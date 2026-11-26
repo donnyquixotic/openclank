@@ -14,7 +14,10 @@ use std::{iter, mem};
 
 use oclank_core::frontend::{Activity, Event, EventKind, View};
 use oclank_core::provider::ContentBlock;
-use oclank_core::record::{InputState, Op, Record, RecordBody, TurnEnd, TurnFinished, Undone};
+use oclank_core::record::{
+    Goal, GoalStop, InputSource, InputState, Op, Record, RecordBody, TurnEnd, TurnFinished, Undone,
+    UserInput, Verdict,
+};
 use oclank_core::tools::TodoArgs;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
@@ -152,7 +155,10 @@ impl Transcript {
                 self.reason(*op, *attempt, text);
             }
             // A background command's output shows in its own view.
-            EventKind::Meter(_) | EventKind::Context(_) | EventKind::CommandOutput { .. } => {}
+            EventKind::Meter(_)
+            | EventKind::Context(_)
+            | EventKind::CommandOutput { .. }
+            | EventKind::Retrying { .. } => {}
         }
     }
 
@@ -232,20 +238,39 @@ impl Transcript {
         self.record(record);
     }
 
+    /// Shows your message, or holds it while it's queued; a goal's next
+    /// turn starts with the judge's reason, which shows only on its
+    /// verdict's line.
+    fn user_input(&mut self, input: &UserInput) {
+        if input.source == InputSource::Goal {
+            return;
+        }
+        match input.state {
+            InputState::Immediate => {
+                self.end_reply();
+                self.finish(sent_rows(&input.text));
+            }
+            InputState::Queued => self.queued.push(Held::Input {
+                waiting: waiting_rows(&input.text),
+                sent: sent_rows(&input.text),
+            }),
+        }
+    }
+
+    /// Shows the line a goal's record says, if any.
+    fn goal(&mut self, goal: &Goal) {
+        if let Some((mark, said)) = goal_line(goal) {
+            let mut row = Row::new(mark.lead(), vec![]);
+            row.push(&said, Style::new());
+            self.show(vec![row]);
+        }
+    }
+
     /// Takes in one record.
     fn record(&mut self, record: &Record) {
         let body = &record.body;
         match body {
-            RecordBody::UserInput(input) => match input.state {
-                InputState::Immediate => {
-                    self.end_reply();
-                    self.finish(sent_rows(&input.text));
-                }
-                InputState::Queued => self.queued.push(Held::Input {
-                    waiting: waiting_rows(&input.text),
-                    sent: sent_rows(&input.text),
-                }),
-            },
+            RecordBody::UserInput(input) => self.user_input(input),
             RecordBody::ModelOutput(output) => {
                 self.end_reply_of(output.op, output.attempt);
             }
@@ -262,6 +287,7 @@ impl Transcript {
                 let rows = vec![error_row(&error.message)];
                 self.show(rows);
             }
+            RecordBody::Goal(goal) => self.goal(goal),
             RecordBody::Model(set) => {
                 self.notice(&[format!("switched to {}, from the next turn", set.model)]);
             }
@@ -729,5 +755,32 @@ fn fence_after(line: &str, open: Option<(char, usize)>) -> Option<(char, usize)>
 mod changes;
 
 pub(crate) use changes::todo_step;
+
+/// The line a goal's record shows, with its mark; `None` for the setting,
+/// whose condition shows as your message, and for an end the verdict's
+/// line already said.
+fn goal_line(goal: &Goal) -> Option<(Mark, String)> {
+    match goal {
+        Goal::Set { .. }
+        | Goal::Stopped {
+            why: GoalStop::Met | GoalStop::Impossible,
+        } => None,
+        Goal::Verdict {
+            verdict, reason, ..
+        } => {
+            let mark = match verdict {
+                Verdict::NotMet => Mark::Step,
+                Verdict::Met => Mark::Finished,
+                Verdict::Impossible => Mark::Failed,
+            };
+            Some((mark, format!("goal {verdict}: {reason}")))
+        }
+        Goal::Stopped { why } if why.pauses() => {
+            Some((Mark::NeedsYou, format!("goal paused: {why}")))
+        }
+        Goal::Stopped { why } => Some((Mark::Stopped, format!("goal ended: {why}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests;

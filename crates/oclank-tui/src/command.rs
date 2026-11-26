@@ -24,6 +24,8 @@ pub(crate) enum Typed {
     Cost,
     /// `/models`: the models `/model` can switch to, described.
     Models,
+    /// `/clear`: start a new conversation, leaving this one to `/resume`.
+    Clear,
     /// `/config`: the settings, and the status of what's in use.
     Config,
     /// `/effort`: pick how hard this session's model reasons.
@@ -46,6 +48,9 @@ pub(crate) enum Typed {
     Init(String),
     /// `/plan`: plan the task typed after it, trimmed; empty when nothing.
     Plan(String),
+    /// `/goal`: the condition typed after it, trimmed, or a word that
+    /// clears it; empty to show the goal.
+    Goal(String),
 }
 
 /// What `/init` sends the model, before anything typed after it.
@@ -150,12 +155,14 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 16] = [
+pub const COMMANDS: [&str; 18] = [
+    "clear",
     "compact",
     "config",
     "cost",
     "diff",
     "effort",
+    "goal",
     "help",
     "init",
     "mcp",
@@ -179,6 +186,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("cost", _)) => Typed::Cost,
         Some(("models", _)) => Typed::Models,
         Some(("config", _)) => Typed::Config,
+        Some(("clear", _)) => Typed::Clear,
         Some(("effort", _)) => Typed::Effort,
         Some(("theme", _)) => Typed::Theme,
         Some(("mcp", _)) => Typed::Mcp,
@@ -188,6 +196,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("tasks", _)) => Typed::Tasks,
         Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
         Some(("plan", rest)) => Typed::Plan(rest.trim().to_owned()),
+        Some(("goal", rest)) => Typed::Goal(rest.trim().to_owned()),
         _ => Typed::Input(text),
     }
 }
@@ -315,6 +324,9 @@ fn common_prefix(a: &str, b: &str) -> usize {
         .find(|((_, x), y)| x != y)
         .map_or_else(|| a.len().min(b.len()), |((at, _), _)| at)
 }
+
+/// The words after `/goal` that clear it, as Claude Code takes them.
+pub(crate) const GOAL_CLEARS: [&str; 6] = ["clear", "stop", "off", "reset", "none", "cancel"];
 
 #[cfg(test)]
 mod tests {

@@ -54,12 +54,18 @@ impl Entry<'_> {
 }
 
 /// The interface's commands and the built-in skills, in the menu's order.
-pub(crate) const ENTRIES: [Entry<'static>; 21] = [
+pub(crate) const ENTRIES: [Entry<'static>; 23] = [
     entry(
         Group::Session,
         "plan",
         "<task>",
         "explore read-only and propose a plan to accept",
+    ),
+    entry(
+        Group::Session,
+        "goal",
+        "[condition]",
+        "keep working until the condition is met; /goal clear stops",
     ),
     entry(
         Group::Session,
@@ -72,6 +78,12 @@ pub(crate) const ENTRIES: [Entry<'static>; 21] = [
         "resume",
         "[number]",
         "pick one of this folder's other sessions to resume",
+    ),
+    entry(
+        Group::Session,
+        "clear",
+        "",
+        "start a new conversation; this one stays for /resume",
     ),
     entry(
         Group::Session,

@@ -3,8 +3,10 @@
 //! the last turn ended, so a run that completed exits 0 even after a
 //! refusal.
 
-use super::{CANCELLED, ERROR, ExecError, Output};
-use oclank_core::record::TurnEnd;
+use super::{CANCELLED, ERROR, ExecError, GoalRun, Output};
+use std::io::{self, Write as _};
+
+use oclank_core::record::{GoalStop, TurnEnd};
 use oclank_core::session::SessionError;
 
 pub(super) fn run(
@@ -18,6 +20,18 @@ pub(super) fn run(
     }
     if let Some(error) = output.first_failure() {
         return Err(ExecError::Output(error));
+    }
+    // A goal's run ends as its goal did: met, or anything else.
+    let why = match output.goal_run() {
+        GoalRun::NotSet => None,
+        GoalRun::Stopped(GoalStop::Met) => return Ok(0),
+        GoalRun::Stopped(why) => Some(why.to_string()),
+        GoalRun::Running => Some("it never ended".to_owned()),
+    };
+    if let Some(why) = why {
+        // Best effort: the records hold it too.
+        let _ = writeln!(io::stderr().lock(), "oclank: the goal wasn't met: {why}");
+        return Ok(ERROR);
     }
     match last {
         Some(TurnEnd::Completed) => Ok(0),

@@ -6,6 +6,7 @@
 //! are never persisted.
 
 use std::borrow::Cow;
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -84,6 +85,12 @@ pub enum Command {
     /// mode in force before planning comes back and the work starts.
     /// `clear` first replaces every turn so far with the plan.
     AcceptPlan { clear: bool },
+    /// Sets the goal `/goal` names, replacing any goal before it; its
+    /// first turn starts with the condition as your message, from where it
+    /// came.
+    SetGoal(Submission),
+    /// Clears the goal, as `/goal clear` asks.
+    ClearGoal,
     /// Ends the session cleanly.
     Quit,
 }
@@ -142,6 +149,9 @@ pub enum EventKind {
     /// What the background command the `shell` call `op` started printed
     /// since its last such event, redacted; nothing after its first 8 MB.
     CommandOutput { op: Op, text: String },
+    /// A failed request is retried after `delay`; the next request's
+    /// record, or the turn's end, says the wait is over.
+    Retrying { delay: Duration },
 }
 
 /// How full a model's context window is.
@@ -223,6 +233,10 @@ enum Transient<'a> {
         session: SessionId,
         text: &'a str,
     },
+    Retrying {
+        session: SessionId,
+        delay_ms: u128,
+    },
     CommandOutput {
         session: SessionId,
         op: Op,
@@ -288,6 +302,10 @@ impl Event {
                 session,
                 op: *op,
                 text,
+            },
+            EventKind::Retrying { delay } => Transient::Retrying {
+                session,
+                delay_ms: delay.as_millis(),
             },
         };
         serde_json::to_string(&transient).map(Cow::Owned)

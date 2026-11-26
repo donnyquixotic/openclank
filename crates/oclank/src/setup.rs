@@ -439,6 +439,7 @@ fn try_model(
         theme: oclank_tui::theme::Theme::default(),
         colors: oclank_tui::theme::Overrides::new(),
         network: false,
+        max_agents: oclank_core::session::DEFAULT_MAX_AGENTS,
         mcp_servers: BTreeMap::new(),
     };
     let catalog = cx

@@ -10,14 +10,16 @@ use super::SessionError;
 use super::commands::Refusal;
 use super::step::Ended;
 use crate::frontend::EventKind;
-use crate::provider::{ContentBlock, Message, MessageRole, ToolChoice};
-use crate::record::{Compacted, RecordBody, RequestOutcome, RequestStarted, RequestStatus};
+use crate::provider::{Capabilities, ContentBlock, Message, MessageRole, ToolChoice};
+use crate::record::{
+    Compacted, ErrorClass, Op, RecordBody, RequestOutcome, RequestStarted, RequestStatus,
+};
 
 /// The turns a compaction keeps as they were, the last one included.
 const KEPT_TURNS: u32 = 2;
 
 /// Why a turn stops when compacting cannot free room.
-const STILL_FULL: &str = "The context is still full after two compactions; start a new session, or ask for less at once.";
+pub(super) const STILL_FULL: &str = "The context is still full after two compactions; start a new session, or ask for less at once.";
 
 /// The compactions that may follow one another, each refused or leaving the
 /// window as full, before the turn stops.
@@ -64,14 +66,37 @@ impl Session {
                 text: SUMMARY_PROMPT.to_owned(),
             }],
         });
+        let (op, asked) = self.ask_aside(messages, cancel).await?;
+        let summary = match asked {
+            Aside::Text(summary) => summary,
+            Aside::Failed { why, .. } => {
+                self.refuse(Refusal::Compact, &format!("Nothing was compacted: {why}."))?;
+                return Ok(false);
+            }
+        };
+        self.append(RecordBody::Compacted(Compacted {
+            op,
+            kept_from,
+            summary,
+        }))?;
+        Ok(true)
+    }
+
+    /// Asks the model `messages` beside a turn, calling no tool, with the
+    /// attempts and retries a turn's request makes, each recorded under one
+    /// new operation, and the meter updated. Returns that operation and the
+    /// reply's text, or why there is none.
+    pub(super) async fn ask_aside(
+        &mut self,
+        messages: Vec<Message>,
+        cancel: &CancellationToken,
+    ) -> Result<(Op, Aside), SessionError> {
         let caps = self.capabilities();
         let op = self.writer.next_seq();
         let mut request = self.request(messages, &caps, op);
         // The tools stay, since a protocol may refuse earlier calls without
         // them and the cached prefix holds them; none may be called.
         request.tool_choice = ToolChoice::None;
-        // Attempts as a turn's request makes them, under the same retry
-        // policy; each is recorded under the one operation.
         let mut attempt = 1;
         let mut waited_out = true;
         let ended = loop {
@@ -110,28 +135,43 @@ impl Session {
         };
         let spent = self.fold()?.spent;
         self.emit(EventKind::Meter(spent));
-        let summary = ended
+        let text = ended
             .completion
             .filter(|_| ended.status == RequestStatus::Completed && ended.error.is_none())
             .map(|completion| text_of(&completion.content))
-            .filter(|summary| !summary.trim().is_empty());
-        let Some(summary) = summary else {
-            let why = match (ended.status, ended.error) {
-                (RequestStatus::Cancelled, _) => "it was cancelled".to_owned(),
-                // A cancel during the wait for another attempt.
-                _ if !waited_out => "it was cancelled".to_owned(),
-                (_, Some(error)) => error.message,
-                (_, None) => "it wrote no summary".to_owned(),
-            };
-            self.refuse(Refusal::Compact, &format!("Nothing was compacted: {why}."))?;
-            return Ok(false);
+            .filter(|text| !text.trim().is_empty());
+        let asked = match (text, ended.status, ended.error) {
+            (Some(text), ..) => Aside::Text(text),
+            (None, RequestStatus::Cancelled, _) => Aside::cancelled(),
+            // A cancel during the wait for another attempt.
+            _ if !waited_out => Aside::cancelled(),
+            (None, _, Some(error)) => Aside::Failed {
+                mendable: error.class == ErrorClass::Refused,
+                why: error.message,
+            },
+            (None, _, None) => Aside::Failed {
+                why: "it wrote nothing".to_owned(),
+                mendable: false,
+            },
         };
-        self.append(RecordBody::Compacted(Compacted {
-            op,
-            kept_from,
-            summary,
-        }))?;
-        Ok(true)
+        Ok((op, asked))
+    }
+
+    /// What the next request needs of a window like `caps`'s: the context
+    /// the last completed request held, what the conversation gained since,
+    /// and the reply it asks for; `None` when nothing is known since the
+    /// last compaction.
+    pub(super) fn context_needed(&self, caps: &Capabilities) -> Result<Option<u64>, SessionError> {
+        let folded = self.fold()?;
+        if folded.context == 0 {
+            return Ok(None);
+        }
+        Ok(Some(
+            folded
+                .context
+                .saturating_add(super::bound::tokens(folded.gained(), caps.max_context))
+                .saturating_add(u64::from(self.reply_limit(caps))),
+        ))
     }
 
     /// Compacts before a request that wouldn't fit the window: the context
@@ -144,17 +184,12 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
         let caps = self.capabilities();
-        let folded = self.fold()?;
-        if folded.context == 0 {
-            // Nothing is known since the last compaction: the next request
-            // says whether it freed enough.
-            return Ok(true);
-        }
-        let needed = folded
-            .context
-            .saturating_add(super::bound::tokens(folded.gained(), caps.max_context))
-            .saturating_add(u64::from(self.reply_limit(&caps)));
-        if needed <= u64::from(caps.max_context) {
+        // Nothing known since the last compaction: the next request says
+        // whether it freed enough.
+        if self
+            .context_needed(&caps)?
+            .is_none_or(|needed| needed <= u64::from(caps.max_context))
+        {
             self.compactions_in_a_row = 0;
             return Ok(true);
         }
@@ -186,4 +221,26 @@ pub(super) fn text_of(content: &[ContentBlock]) -> String {
             _ => None,
         })
         .collect()
+}
+
+/// What a request beside a turn came back with.
+pub(super) enum Aside {
+    /// The reply's text, not empty.
+    Text(String),
+    /// No text, and why, as the user is told.
+    Failed {
+        why: String,
+        /// Whether only you can fix it: a refused key, or a model that
+        /// isn't there.
+        mendable: bool,
+    },
+}
+
+impl Aside {
+    fn cancelled() -> Self {
+        Self::Failed {
+            why: "it was cancelled".to_owned(),
+            mendable: false,
+        }
+    }
 }

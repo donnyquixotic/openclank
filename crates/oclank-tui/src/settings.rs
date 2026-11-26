@@ -3,9 +3,12 @@
 //! [`Personal`]; and the prompts you sent, kept for later sessions through
 //! [`Prompts`].
 
+use std::num::NonZeroUsize;
+
 use oclank_core::frontend::View;
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{Effort, PermissionMode};
+use oclank_core::session::DEFAULT_MAX_AGENTS;
 
 use crate::theme::Theme;
 
@@ -22,11 +25,12 @@ pub enum Setting {
     Network,
     Screen,
     Theme,
+    MaxAgents,
 }
 
 impl Setting {
     /// Every line, in the panel's order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Model,
         Self::Mode,
         Self::Effort,
@@ -37,6 +41,7 @@ impl Setting {
         Self::Network,
         Self::Screen,
         Self::Theme,
+        Self::MaxAgents,
     ];
 
     /// The setting's name on its line.
@@ -52,12 +57,13 @@ impl Setting {
             Self::Network => "Sandbox network",
             Self::Screen => "Screen",
             Self::Theme => "Theme",
+            Self::MaxAgents => "Agents at once",
         }
     }
 }
 
 /// The settings as your configuration file states them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Values {
     /// `None` until setup picks one.
     pub model: Option<ModelRef>,
@@ -75,6 +81,26 @@ pub struct Values {
     pub network: bool,
     pub screen: Screen,
     pub theme: Theme,
+    /// The most background agents that run at once.
+    pub max_agents: NonZeroUsize,
+}
+
+impl Default for Values {
+    fn default() -> Self {
+        Self {
+            model: None,
+            mode: None,
+            effort: None,
+            output: View::default(),
+            planner: None,
+            reviewer: None,
+            agents: None,
+            network: false,
+            screen: Screen::default(),
+            theme: Theme::default(),
+            max_agents: DEFAULT_MAX_AGENTS,
+        }
+    }
 }
 
 /// Where the interface draws: on the terminal's alternate screen,
@@ -101,6 +127,7 @@ pub enum Change {
     Network(bool),
     Screen(Screen),
     Theme(Theme),
+    MaxAgents(NonZeroUsize),
 }
 
 /// Your personal configuration file, which `/config` reads and saves.

@@ -441,6 +441,62 @@ fn finished(app: &mut App) -> Vec<String> {
 }
 
 #[test]
+fn goal_sets_clears_with_any_of_its_words_and_alone_shows_the_goal() {
+    use oclank_core::record::{Goal, GoalStop, Verdict};
+    let mut app = app();
+    let said = |app: &mut App| -> Vec<String> {
+        finished(app)
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    assert_eq!(
+        submit(&mut app, "/goal cargo test exits 0"),
+        Some(Command::SetGoal(Submission {
+            text: "cargo test exits 0".to_owned(),
+            source: InputSource::Tui,
+        }))
+    );
+    for word in ["clear", "STOP", "cancel"] {
+        assert_eq!(
+            submit(&mut app, &format!("/goal {word}")),
+            Some(Command::ClearGoal)
+        );
+    }
+    assert_eq!(submit(&mut app, "/goal"), None);
+    assert_eq!(
+        said(&mut app),
+        ["No goal is set: /goal <condition> sets one."]
+    );
+    app.apply(&record(RecordBody::Goal(Goal::Set {
+        condition: "cargo test exits 0".to_owned(),
+    })));
+    assert!(screen(&app).contains("goal 0s"), "{}", screen(&app));
+    app.apply(&record(RecordBody::Goal(Goal::Verdict {
+        op: Seq(9),
+        verdict: Verdict::NotMet,
+        reason: "two tests still fail".to_owned(),
+    })));
+    assert_eq!(said(&mut app), ["● goal not yet met: two tests still fail"]);
+    app.apply(&record(RecordBody::Goal(Goal::Stopped {
+        why: GoalStop::NoProgress,
+    })));
+    assert_eq!(
+        said(&mut app),
+        ["● goal paused: no tool was called in 8 turns; say what to do next"]
+    );
+    assert!(screen(&app).contains("goal paused"));
+    assert_eq!(submit(&mut app, "/goal"), None);
+    let shown = said(&mut app);
+    assert_eq!(shown[0], "goal: cargo test exits 0");
+    assert!(
+        shown[1].starts_with("paused for ") && shown[1].ends_with(", 0 turns"),
+        "{shown:?}"
+    );
+    assert_eq!(shown[2], "last verdict: two tests still fail");
+}
+
+#[test]
 fn the_transcript_written_again_keeps_its_newest_ten_thousand_rows_then_says_so() {
     let mut app = app();
     for n in 0..6_000 {
@@ -568,6 +624,13 @@ fn effort_picks_this_sessions_level_or_says_the_model_takes_none() {
         app.key(key(KeyCode::Enter)),
         Some(Command::SetEffort(Some(oclank_core::record::Effort::High)))
     );
+}
+
+#[test]
+fn clear_ends_this_session_for_a_new_one() {
+    let mut app = app();
+    assert_eq!(submit(&mut app, "/clear"), Some(Command::Quit));
+    assert_eq!(app.next(), Some(super::Next::New));
 }
 
 #[test]
@@ -743,12 +806,18 @@ fn resume_opens_a_list_of_the_folders_sessions_or_picks_by_number() {
     assert!(menu.contains("❯ 1  2026-11-16 10:00  the docs"), "{menu}");
     assert_eq!(listing.key(key(KeyCode::Down)), None);
     assert_eq!(listing.key(key(KeyCode::Enter)), Some(Command::Quit));
-    assert_eq!(listing.resume_picked(), Some(older.parse().unwrap()));
+    assert_eq!(
+        listing.next(),
+        Some(super::Next::Resume(older.parse().unwrap()))
+    );
     let mut numbered = app().with_sessions(sessions());
     assert_eq!(submit(&mut numbered, "/resume 3"), None);
-    assert_eq!(numbered.resume_picked(), None);
+    assert_eq!(numbered.next(), None);
     assert_eq!(submit(&mut numbered, "/resume 2"), Some(Command::Quit));
-    assert_eq!(numbered.resume_picked(), Some(older.parse().unwrap()));
+    assert_eq!(
+        numbered.next(),
+        Some(super::Next::Resume(older.parse().unwrap()))
+    );
     let mut alone = app();
     assert_eq!(submit(&mut alone, "/resume"), None);
     assert_eq!(finished(&mut alone), ["no other session in this folder"]);

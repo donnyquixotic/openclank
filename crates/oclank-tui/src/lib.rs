@@ -27,7 +27,7 @@ pub mod test_support;
 pub mod theme;
 mod transcript;
 
-pub use app::{App, McpStart, SandboxCheck, Start};
+pub use app::{App, McpStart, Next, SandboxCheck, Start};
 pub use command::COMMANDS;
 pub use mark::{use_no_color, use_plain_forms};
 pub use row::inert;

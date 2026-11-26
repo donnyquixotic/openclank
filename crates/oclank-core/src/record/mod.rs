@@ -91,6 +91,7 @@ pub enum RecordBody {
     ApprovalAnswered(ApprovalAnswered),
     ToolIntent(ToolIntent),
     ToolOutcome(ToolOutcome),
+    Goal(Goal),
 }
 
 #[cfg(test)]

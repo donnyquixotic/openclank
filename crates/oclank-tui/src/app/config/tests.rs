@@ -62,6 +62,7 @@ impl Personal for File {
             Change::Reviewer(model) => values.reviewer = model,
             Change::Agents(model) => values.agents = model,
             Change::Network(network) => values.network = network,
+            Change::MaxAgents(count) => values.max_agents = count,
             Change::Screen(screen) => values.screen = screen,
             Change::Theme(theme) => values.theme = theme,
         }
@@ -121,7 +122,7 @@ fn notices(app: &mut App) -> Vec<String> {
 }
 
 #[test]
-fn config_opens_its_config_tab_of_the_ten_settings_printing_nothing() {
+fn config_opens_its_config_tab_of_the_eleven_settings_ten_at_a_time_printing_nothing() {
     let file = File::holding(Values {
         model: Some(model(MODEL)),
         agents: Some(model(NEXT)),
@@ -144,7 +145,7 @@ fn config_opens_its_config_tab_of_the_ten_settings_printing_nothing() {
             "  Sandbox network  off",
             "  Screen           fullscreen",
             "  Theme            auto",
-            "↑↓ to move, Enter to pick, Esc to close",
+            "↑↓ to move, Enter to pick, Esc to close (1 of 11)",
         ]
     );
 }
@@ -301,7 +302,7 @@ fn a_role_set_to_its_fallback_has_its_key_removed() {
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(file.saved(), [Change::Agents(None)]);
     assert_eq!(
-        list(&app)[7],
+        list(&app)[6],
         "❯ Agents           use fallback: session model"
     );
 }
@@ -353,7 +354,7 @@ fn a_failed_save_changes_nothing_and_says_why() {
         notices(&mut app),
         ["Not saved: config.toml: Permission denied"]
     );
-    assert_eq!(list(&app)[8], "❯ Sandbox network  off");
+    assert_eq!(list(&app)[7], "❯ Sandbox network  off");
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(pick(&mut app, 2), None);
     app.apply(&event(EventKind::ReasoningDelta {

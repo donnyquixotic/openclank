@@ -229,6 +229,39 @@ fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
 }
 
 #[test]
+fn a_copy_joins_the_rows_a_line_was_wrapped_into_and_keeps_real_breaks() {
+    let line = "git commit --message 'a message long enough to wrap twice'";
+    let item = "- one two three four five six seven";
+    let (mut screen, mut app) = fullscreen(24, 20, &format!("{line}\n\n{item}\n\nend\n\n"));
+    let rows = shown(&screen);
+    let first = rows
+        .iter()
+        .position(|row| row.starts_with("git commit"))
+        .unwrap();
+    assert!(rows[first + 2].ends_with("twice'"), "three rows: {rows:#?}");
+    let last = u16::try_from(first + 2).unwrap();
+    drag(
+        &mut app,
+        &mut screen,
+        (0, u16::try_from(first).unwrap()),
+        (23, last),
+    );
+    assert_eq!(clipboard(), line);
+    let bullet = rows
+        .iter()
+        .position(|row| row.starts_with("• one"))
+        .unwrap();
+    let end = rows.iter().position(|row| row == "end").unwrap();
+    drag(
+        &mut app,
+        &mut screen,
+        (0, u16::try_from(bullet).unwrap()),
+        (5, u16::try_from(end).unwrap()),
+    );
+    assert_eq!(clipboard(), "• one two three four five six seven\n\nend");
+}
+
+#[test]
 fn a_click_selects_nothing_and_a_right_click_pastes_into_the_input() {
     let (mut screen, mut app) = fullscreen(40, 8, &paragraphs(3));
     CLIPBOARD.with(|clipboard| clipboard.replace("from the clipboard".to_owned()));

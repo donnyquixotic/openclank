@@ -32,9 +32,9 @@ use crate::menu::{Chose, Menu};
 use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
-use crate::screen;
+use crate::screen::{self, Fitted};
 use crate::settings::{Personal, Prompts, Screen, Setting, Values};
-use crate::status::Status;
+use crate::status::{self, Status};
 use crate::theme::{self, Role};
 use crate::transcript::Transcript;
 
@@ -86,9 +86,9 @@ pub struct App {
     screen: Screen,
     /// Whether a model takes an effort level; `None` when none does.
     reasoning: Option<Reasons>,
-    /// The session `/resume` picked, which the program opens once this one
-    /// has ended.
-    resume: Option<SessionId>,
+    /// The session the program opens once this one has ended: the one
+    /// `/resume` picked, or a new one `/clear` asked for.
+    next: Option<Next>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
     /// The approvals asked while one was open, oldest first.
@@ -127,6 +127,15 @@ pub struct App {
     menu: Menu,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
+}
+
+/// The session the program opens once this one has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// The session of this folder `/resume` picked.
+    Resume(SessionId),
+    /// A new conversation, as `/clear` asks, leaving this one to `/resume`.
+    New,
 }
 
 /// What a second press of the same key does.
@@ -329,10 +338,10 @@ impl App {
         self
     }
 
-    /// The session `/resume` picked, which the program opens next.
+    /// The session the program opens next, once this one has ended.
     #[must_use]
-    pub const fn resume_picked(&self) -> Option<SessionId> {
-        self.resume
+    pub const fn next(&self) -> Option<Next> {
+        self.next
     }
 
     /// Shows the records a resumed session already held, as the transcript
@@ -711,13 +720,13 @@ impl App {
                 })
             }),
             Picking::Resume => {
-                self.resume = self
+                self.next = self
                     .sessions
                     .iter()
                     .rev()
                     .nth(index)
-                    .map(|session| session.id);
-                self.resume.map(|_| Command::Quit)
+                    .map(|session| Next::Resume(session.id));
+                self.next.map(|_| Command::Quit)
             }
             Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
                 confirmed: Some(turn),
@@ -762,6 +771,46 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// What `/goal` followed by `text` does: shows the goal, clears it,
+    /// or sets the condition.
+    fn goal_command(&mut self, text: String) -> Option<Command> {
+        if text.is_empty() {
+            self.show_goal();
+            return None;
+        }
+        if command::GOAL_CLEARS.contains(&text.to_lowercase().as_str()) {
+            return Some(Command::ClearGoal);
+        }
+        Some(Command::SetGoal(Submission {
+            text,
+            source: InputSource::Tui,
+        }))
+    }
+
+    /// Shows what `/goal` alone shows: the condition, its time and state,
+    /// and the judge's last reason; or how to set one.
+    fn show_goal(&mut self) {
+        let lines = match self.status.goal() {
+            Some(goal) => {
+                let time = status::elapsed(Instant::now().saturating_duration_since(goal.since));
+                let state = if goal.paused { "paused" } else { "running" };
+                let mut lines = vec![
+                    format!("goal: {}", goal.condition),
+                    format!("{state} for {time}, {} turns", goal.turns),
+                ];
+                lines.extend(
+                    goal.reason
+                        .iter()
+                        .map(|reason| format!("last verdict: {reason}")),
+                );
+                lines.push("/goal clear stops it".to_owned());
+                lines
+            }
+            None => vec!["No goal is set: /goal <condition> sets one.".to_owned()],
+        };
+        self.transcript.notice(&lines);
     }
 
     /// Shows what `/models` lists, redacted.
@@ -828,6 +877,10 @@ impl App {
                 self.open_panel(Setting::Model);
                 None
             }
+            Typed::Clear => {
+                self.next = Some(Next::New);
+                Some(Command::Quit)
+            }
             Typed::Help => {
                 self.transcript.notice(&command::help());
                 None
@@ -844,6 +897,7 @@ impl App {
                 self.open_tasks();
                 None
             }
+            Typed::Goal(text) => self.goal_command(text),
             Typed::Plan(task) if task.is_empty() => {
                 self.transcript.notice(&[command::PLAN_USAGE]);
                 None
@@ -872,7 +926,7 @@ impl App {
             Typed::Resume(ResumeCommand::Pick(number)) => {
                 let newest_first = self.sessions.iter().rev();
                 if let Some(picked) = newest_first.map(|session| session.id).nth(number - 1) {
-                    self.resume = Some(picked);
+                    self.next = Some(Next::Resume(picked));
                     Some(Command::Quit)
                 } else {
                     self.transcript.notice(&[RESUME_USAGE]);
@@ -925,23 +979,24 @@ impl App {
         self.take_finished_units(width)
             .into_iter()
             .flatten()
+            .map(|(line, _)| line)
             .collect()
     }
 
     /// The units finished since the last call, each wrapped to `width`.
-    pub(crate) fn take_finished_units(&mut self, width: u16) -> Vec<Vec<Line<'static>>> {
+    pub(crate) fn take_finished_units(&mut self, width: u16) -> Vec<Vec<Fitted>> {
         fit_units(self.transcript.take_finished(), width)
     }
 
     /// Every finished unit, each wrapped to `width`, for the fullscreen
     /// view; those not yet taken are taken.
-    pub(crate) fn take_all_finished_units(&mut self, width: u16) -> Vec<Vec<Line<'static>>> {
+    pub(crate) fn take_all_finished_units(&mut self, width: u16) -> Vec<Vec<Fitted>> {
         fit_units(self.transcript.take_all_finished(), width)
     }
 
     /// The reply still arriving and the input queued behind it, wrapped to
     /// `width`, which the fullscreen view shows below the finished units.
-    pub(crate) fn reply(&self, width: u16) -> Vec<Line<'static>> {
+    pub(crate) fn reply(&self, width: u16) -> Vec<Fitted> {
         fit_units(self.transcript.live().iter().map(Vec::as_slice), width).concat()
     }
 
@@ -1078,13 +1133,10 @@ impl App {
 }
 
 /// Each of `units` wrapped to `width`.
-fn fit_units<'a>(
-    units: impl IntoIterator<Item = &'a [Row]>,
-    width: u16,
-) -> Vec<Vec<Line<'static>>> {
+fn fit_units<'a>(units: impl IntoIterator<Item = &'a [Row]>, width: u16) -> Vec<Vec<Fitted>> {
     units
         .into_iter()
-        .map(|unit| screen::fit_unit(unit, width))
+        .map(|unit| screen::fit_unit_joined(unit, width))
         .collect()
 }
 

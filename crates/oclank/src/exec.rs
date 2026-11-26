@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 
 use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission, View};
-use oclank_core::record::{InputSource, PermissionMode, RecordBody};
+use oclank_core::record::{Goal, GoalStop, InputSource, PermissionMode, RecordBody};
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
 use tokio::sync::mpsc;
@@ -153,7 +153,14 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let (sender, commands) = mpsc::channel(1);
     // A fresh channel has room, and its receiver lives until the session
     // ends; dropping the sender ends the input.
-    let _ = sender.try_send(Command::Submit(Submission { text, source }));
+    let command = match text.strip_prefix("/goal ") {
+        Some(condition) => Command::SetGoal(Submission {
+            text: condition.trim().to_owned(),
+            source,
+        }),
+        None => Command::Submit(Submission { text, source }),
+    };
+    let _ = sender.try_send(command);
     drop(sender);
     let quit = CancellationToken::new();
     let stopped = Arc::new(OnceLock::new());
@@ -224,10 +231,21 @@ fn stop() -> io::Result<impl Future<Output = u8> + Send> {
 }
 
 /// The first failure to print, kept so `exec` can report it once the
-/// session has finished recording.
+/// session has finished recording, and how a goal it ran ended, which its
+/// exit code follows.
 #[derive(Clone, Default)]
 struct Output {
     failure: Arc<Mutex<Option<io::Error>>>,
+    goal: Arc<Mutex<GoalRun>>,
+}
+
+/// Where the session's goal stands, as its records say.
+#[derive(Clone, Debug, Default)]
+enum GoalRun {
+    #[default]
+    NotSet,
+    Running,
+    Stopped(GoalStop),
 }
 
 impl Output {
@@ -239,6 +257,22 @@ impl Output {
 
     fn first_failure(&self) -> Option<io::Error> {
         self.failure.lock().ok()?.take()
+    }
+
+    /// Notes what `goal`, a record of the session's own, says of its goal.
+    fn goal(&self, goal: &Goal) {
+        if let Ok(mut last) = self.goal.lock() {
+            match goal {
+                Goal::Set { .. } => *last = GoalRun::Running,
+                Goal::Stopped { why } => *last = GoalRun::Stopped(why.clone()),
+                Goal::Verdict { .. } => {}
+            }
+        }
+    }
+
+    /// Where the session's goal stands.
+    fn goal_run(&self) -> GoalRun {
+        self.goal.lock().map_or(GoalRun::NotSet, |run| run.clone())
     }
 }
 
@@ -266,8 +300,14 @@ fn printer(args: &Args, view: View, output: Output, redactor: Arc<Redactor>) -> 
         {
             agents.insert(delegated.child);
         }
-        if !json && agents.contains(&event.session) {
-            return;
+        if agents.contains(&event.session) {
+            if !json {
+                return;
+            }
+        } else if let EventKind::Record(appended) = &event.kind
+            && let RecordBody::Goal(goal) = &appended.record.body
+        {
+            output.goal(goal);
         }
         // The screen is a view of the session file: a failed print stops no
         // record, and `exec` reports it once the session ends.
