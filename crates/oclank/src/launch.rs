@@ -25,6 +25,7 @@ use oclank_core::tools::command::FullAuto;
 use oclank_core::tools::mcp::McpServers;
 use oclank_core::workspace::Workspace;
 use oclank_tui::SandboxCheck;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::panel::PersonalFile;
 use crate::config::{self, ConfigError};
@@ -33,8 +34,9 @@ use crate::keys::{self, KeyStore};
 use crate::{models, paths};
 
 mod interaction;
+mod prompts;
 pub(crate) mod trust;
-pub(crate) use interaction::Interaction;
+use prompts::PromptFile;
 
 /// The most output a request asks for; a model that allows less, or whose
 /// window holds less than four times as much, lowers it.
@@ -182,10 +184,15 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// What `/config` shows for this place's configuration and rules; a
-    /// configuration that cannot be read shows as missing, since the
-    /// session's start reports it.
-    pub(crate) fn settings(&self) -> Vec<String> {
+    /// The prompts sent in this place's project folder, for Up and Ctrl+R.
+    pub(crate) fn prompts(&self) -> PromptFile {
+        PromptFile::new(&self.data, self.workspace.project_root())
+    }
+
+    /// What `/config`'s Status tab shows of this place's configuration and
+    /// rules; a configuration that cannot be read shows as missing, since
+    /// the session's start reports it.
+    pub(crate) fn details(&self) -> Vec<String> {
         let rules = RuleFiles::new(&self.workspace, self.config.as_deref(), &self.data);
         let Some(dir) = &self.config else {
             return config::shown::lines(
@@ -385,8 +392,8 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
 }
 
 /// Starts the session at `place`: refuses a workspace whose path holds a
-/// configured key, which its records could name only redacted, asks the
-/// trust question a new folder gets, reads the rules, and creates the
+/// configured key, which its records could name only redacted, reads the
+/// rules, and creates the
 /// session or resumes it.
 pub(crate) fn start(
     place: Place,
@@ -394,7 +401,6 @@ pub(crate) fn start(
     mode: PermissionMode,
     sandboxing: Sandboxing,
     events: EventSink,
-    interaction: Interaction,
 ) -> Result<Started, LaunchError> {
     let Place {
         data,
@@ -408,7 +414,6 @@ pub(crate) fn start(
         return Err(LaunchError::KeyInPath);
     }
     let folder = workspace.project_root();
-    check_trust(interaction, &data, folder)?;
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
     let user_skills = config.as_ref().map(|dir| dir.join("skills"));
@@ -544,21 +549,26 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
     (history, problems)
 }
 
-/// Asks whether you trust `folder` unless it is listed already, and lists
-/// it on a yes; a headless start does not ask.
-fn check_trust(interaction: Interaction, data: &Path, folder: &Path) -> Result<(), LaunchError> {
-    match interaction {
-        Interaction::Headless => Ok(()),
-        Interaction::Terminal => {
-            if trust::trusted(data, folder).map_err(LaunchError::Trust)? {
-                return Ok(());
-            }
-            if !interaction::trust(folder).map_err(LaunchError::Output)? {
-                return Err(LaunchError::Untrusted(folder.to_owned()));
-            }
-            trust::trust(data, folder).map_err(LaunchError::Trust)
-        }
+/// Asks at the terminal whether you trust `place`'s project folder unless
+/// it is listed already, and lists it on a yes; `quit` cancelled answers
+/// no. A folder whose path holds a key `redactor` knows is refused first,
+/// so the question never shows it. A headless start doesn't ask.
+pub(crate) fn trust_folder(
+    place: &Place,
+    redactor: &Redactor,
+    quit: &CancellationToken,
+) -> Result<(), LaunchError> {
+    if redactor.finds_key(&recorded(&place.workspace)) {
+        return Err(LaunchError::KeyInPath);
     }
+    let folder = place.workspace.project_root();
+    if trust::trusted(&place.data, folder).map_err(LaunchError::Trust)? {
+        return Ok(());
+    }
+    if !interaction::trust(folder, quit).map_err(LaunchError::Output)? {
+        return Err(LaunchError::Untrusted(folder.to_owned()));
+    }
+    trust::trust(&place.data, folder).map_err(LaunchError::Trust)
 }
 
 fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules: Rules) -> Setup {

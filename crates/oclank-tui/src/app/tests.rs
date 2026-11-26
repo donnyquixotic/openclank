@@ -307,6 +307,78 @@ fn enter_submits_the_input_from_the_interface() {
 }
 
 #[test]
+fn up_reaches_prompts_sent_earlier_and_what_is_sent_is_kept_redacted() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Kept(Rc<RefCell<Vec<String>>>);
+    impl crate::settings::Prompts for Kept {
+        fn keep(&self, text: &str) -> Result<(), String> {
+            self.0.borrow_mut().push(text.to_owned());
+            Ok(())
+        }
+    }
+    let mut redactor = oclank_core::redact::Redactor::new();
+    redactor.add_key("abcdefgh-1234").unwrap();
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let earlier = vec!["older".to_owned(), "newest".to_owned()];
+    let mut app = App::new(Arc::new(redactor))
+        .with_screen(crate::settings::Screen::Scrollback)
+        .with_prompts(Box::new(Kept(Rc::clone(&kept))), earlier);
+    app.key(key(KeyCode::Up));
+    assert!(screen(&app).contains("❯ newest"), "{}", screen(&app));
+    app.key(key(KeyCode::Up));
+    assert!(screen(&app).contains("❯ older"));
+    app.key(key(KeyCode::Esc));
+    app.key(key(KeyCode::Esc));
+    app.paste("use abcdefgh-1234");
+    assert!(matches!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::Submit(_))
+    ));
+    app.paste("/compact");
+    assert_eq!(app.key(key(KeyCode::Enter)), Some(Command::Compact));
+    let kept = kept.borrow();
+    assert_eq!(kept.len(), 2, "a command the menu sends is kept too");
+    assert!(!kept[0].contains("abcdefgh-1234"), "{kept:?}");
+    assert_eq!(kept[1], "/compact");
+}
+
+#[test]
+fn up_reaches_a_resumed_sessions_newest_message_then_the_projects_history_after_it() {
+    struct Dropped;
+    impl crate::settings::Prompts for Dropped {
+        fn keep(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let sent = |text: &str| Record {
+        seq: Seq(3),
+        session: SessionId::generate(),
+        at: String::new(),
+        body: RecordBody::UserInput(UserInput {
+            text: text.to_owned(),
+            source: InputSource::Tui,
+            state: InputState::Immediate,
+        }),
+    };
+    let mut older = app();
+    older.history(&[sent("one"), sent("two"), sent("one")]);
+    older.key(key(KeyCode::Up));
+    assert!(screen(&older).contains("❯ one"), "the last one sent");
+    let mut resumed = app();
+    resumed.history(&[sent("sent in the older one")]);
+    let earlier = vec!["sent in the older one".to_owned(), "sent since".to_owned()];
+    let mut resumed = resumed.with_prompts(Box::new(Dropped), earlier);
+    resumed.key(key(KeyCode::Up));
+    assert!(
+        screen(&resumed).contains("❯ sent since"),
+        "{}",
+        screen(&resumed)
+    );
+}
+
+#[test]
 fn ctrl_c_stops_a_turn_then_clears_the_input_then_quits_on_a_second_press() {
     let mut app = app();
     app.apply(&turn_started());
@@ -466,16 +538,13 @@ fn compact_asks_the_engine_and_the_record_is_noted() {
 }
 
 #[test]
-fn config_shows_the_settings_it_was_given() {
-    let mut app = app().with_settings(vec!["configuration: /c/config.toml".to_owned()]);
+fn config_without_a_configuration_directory_opens_its_status_tab_and_prints_nothing() {
+    let mut app = app().with_details(vec!["configuration: /c/config.toml".to_owned()]);
     assert_eq!(submit(&mut app, "/config"), None);
-    let shown = finished(&mut app);
-    assert!(
-        shown
-            .iter()
-            .any(|line| line == "configuration: /c/config.toml"),
-        "{shown:?}"
-    );
+    assert_eq!(finished(&mut app), Vec::<String>::new());
+    let menu = screen(&app);
+    assert!(menu.contains(" Config   Status "), "{menu}");
+    assert!(menu.contains("configuration: /c/config.toml"), "{menu}");
 }
 
 #[test]
@@ -906,7 +975,7 @@ mod prompt {
     }
 
     #[test]
-    fn shell_capture_result_lines_are_displayed_separately() {
+    fn a_long_result_shows_its_first_lines_until_ctrl_o_expands_it() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("shell")));
@@ -922,10 +991,28 @@ mod prompt {
         })));
         let shown = finished_text(&mut app);
         assert!(
-            shown.contains("first\n") && shown.contains("second\n"),
+            shown.contains("stdout:\n") && shown.contains("first\n"),
             "{shown}"
         );
-        assert!(shown.contains("stderr:") && shown.contains("warning"));
+        assert!(shown.contains("… +3 lines (ctrl+o to expand)"), "{shown}");
+        assert!(!shown.contains("warning"), "{shown}");
+        app.key(ctrl('o'));
+        let whole = text_of(&app.take_all_finished(80));
+        assert!(
+            whole.contains("second\n") && whole.contains("warning"),
+            "{whole}"
+        );
+        assert!(!whole.contains("ctrl+o to expand"), "{whole}");
+        app.key(ctrl('o'));
+        assert!(text_of(&app.take_all_finished(80)).contains("ctrl+o to expand"));
+    }
+
+    fn text_of(lines: &[ratatui::text::Line<'static>]) -> String {
+        lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]

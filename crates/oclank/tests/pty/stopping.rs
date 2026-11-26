@@ -17,8 +17,7 @@ fn running_a_long_command(name: &str) -> (PathBuf, Terminal, Pid) {
     let (port, _server) = serve(vec![shell_call(&long_command(&group))]);
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
     let terminal = Terminal::arguments(&dir, &["--mode", "full-auto", "--no-sandbox"]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("· Small ·");
     terminal.submit("Wait.");
     let group = started_group(&group);

@@ -32,7 +32,7 @@ impl Personal for PersonalFile {
             model: config.model,
             mode: config.mode,
             effort: config.effort,
-            view: config.view,
+            output: config.view,
             planner: config.roles.planner,
             reviewer: config.roles.reviewer,
             agents: config.roles.agents,
@@ -60,7 +60,11 @@ fn set(document: &mut DocumentMut, change: &Change) -> Result<(), &'static str> 
             "effort",
             effort.map(|effort| effort_name(effort).into()),
         ),
-        Change::View(view) => put(root, "view", Some(view_name(*view).into())),
+        Change::Output(view) => {
+            // The new name takes the older one's place.
+            put(root, "view", None);
+            put(root, "output", Some(view_name(*view).into()));
+        }
         Change::Planner(chosen) => put(roles(root)?, "planner", chosen.as_ref().map(model)),
         Change::Reviewer(chosen) => put(roles(root)?, "reviewer", chosen.as_ref().map(model)),
         Change::Agents(chosen) => put(roles(root)?, "agents", chosen.as_ref().map(model)),

@@ -126,7 +126,7 @@ pub(crate) const ENTRIES: [Entry<'static>; 19] = [
         Group::Settings,
         "config",
         "",
-        "change your settings; lists the files they come from",
+        "change your settings, or see the version, model and files in use",
     ),
     entry(Group::Settings, "help", "", "the commands and keys"),
     entry(
