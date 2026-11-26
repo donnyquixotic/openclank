@@ -582,3 +582,40 @@ fn the_line_narrows_the_same_in_its_plain_forms() {
         ]
     );
 }
+
+#[test]
+fn the_wait_before_a_retry_shows_its_time_left_until_the_next_attempt_starts() {
+    let mut status = Status::default();
+    status.apply(&record(header("vendor/model")));
+    status.apply(&turn_started());
+    status.apply(&event(EventKind::Retrying {
+        delay: Duration::from_secs(133),
+    }));
+    let line = status.line(120, false, Instant::now()).to_string();
+    assert!(
+        line.contains("will retry in 2m 13s · check your network"),
+        "{line}"
+    );
+    status.apply(&record(RecordBody::RequestStarted(
+        oclank_core::record::RequestStarted {
+            op: Seq(1),
+            attempt: 2,
+            endpoint: "openrouter".to_owned(),
+            model: "vendor/model".to_owned(),
+        },
+    )));
+    assert!(!shown(&status).contains("will retry"));
+}
+
+#[test]
+fn the_sessions_effort_shows_beside_its_model() {
+    let mut status = Status::default();
+    let RecordBody::Header(mut started) = header("vendor/model") else {
+        unreachable!()
+    };
+    started.model.effort = Some(oclank_core::record::Effort::High);
+    status.apply(&record(RecordBody::Header(started)));
+    assert_eq!(shown(&status), "○ vendor/model · high · $0 · ? for help");
+    status.apply(&record(crate::testing::switched("vendor/other")));
+    assert_eq!(shown(&status), "○ vendor/other · $0 · ? for help");
+}

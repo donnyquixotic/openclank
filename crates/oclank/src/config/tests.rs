@@ -346,9 +346,15 @@ folders = ["~/dev/shop", "{absolute}"]
     );
     let config = load_text(&text, None).unwrap().unwrap();
     let server = &config.mcp_servers["github"];
-    assert_eq!(server.command, "github-mcp-server");
-    assert_eq!(server.args, ["stdio"]);
-    assert_eq!(server.env["GITHUB_TOKEN"], "${GITHUB_TOKEN}");
+    let Transport::Stdio {
+        command, args, env, ..
+    } = &server.transport
+    else {
+        panic!("{server:?}");
+    };
+    assert_eq!(command, "github-mcp-server");
+    assert_eq!(args, &["stdio"]);
+    assert_eq!(env["GITHUB_TOKEN"], "${GITHUB_TOKEN}");
     assert_eq!(
         server.enabled_tools.as_deref(),
         Some(&["search".to_owned()][..])
@@ -362,6 +368,65 @@ folders = ["~/dev/shop", "{absolute}"]
         problem(relative).to_string(),
         "MCP server `github`: `dev/shop` in `folders` is neither an absolute path nor under `~/`"
     );
+}
+
+#[test]
+fn an_mcp_server_at_an_address_takes_https_or_http_to_this_machine_with_its_headers() {
+    let text = r#"
+[mcp_servers.supabase]
+url = "https://mcp.supabase.com/mcp?project_ref=abc"
+bearer_token_env_var = "SUPABASE_ACCESS_TOKEN"
+http_headers = { X-Gitlab-Enabled-Mcp-Server-Toolsets = "issues" }
+env_http_headers = { Authorization = "ATLASSIAN_BASIC" }
+"#;
+    let config = load_text(text, None).unwrap().unwrap();
+    let Transport::Http(server) = &config.mcp_servers["supabase"].transport else {
+        panic!("{:?}", config.mcp_servers);
+    };
+    assert_eq!(
+        server.url.as_str(),
+        "https://mcp.supabase.com/mcp?project_ref=abc"
+    );
+    assert_eq!(
+        server.bearer_token_env_var.as_deref(),
+        Some("SUPABASE_ACCESS_TOKEN")
+    );
+    assert_eq!(
+        server.http_headers["X-Gitlab-Enabled-Mcp-Server-Toolsets"],
+        "issues"
+    );
+    assert_eq!(
+        server.variables().collect::<Vec<_>>(),
+        ["SUPABASE_ACCESS_TOKEN", "ATLASSIAN_BASIC"]
+    );
+    let at = |url: &str| format!("[mcp_servers.x]\nurl = \"{url}\"\n");
+    for local in [
+        "http://127.0.0.1:3845/mcp",
+        "http://localhost:3000/mcp",
+        "http://[::1]:8080/mcp",
+    ] {
+        assert!(load_text(&at(local), None).unwrap().is_some(), "{local}");
+    }
+    assert_eq!(
+        problem(&at("http://mcp.example.com/mcp")).to_string(),
+        "MCP server `x`: `url` must use https, or http to this machine: `http` to mcp.example.com"
+    );
+}
+
+#[test]
+fn an_mcp_server_is_a_program_or_an_address_with_only_that_ones_keys() {
+    for mixed in [
+        "command = \"x\"\nurl = \"https://mcp.example/mcp\"",
+        "url = \"https://mcp.example/mcp\"\nargs = [\"stdio\"]",
+        "command = \"x\"\nbearer_token_env_var = \"TOKEN\"",
+        "enabled_tools = [\"search\"]",
+    ] {
+        assert_eq!(
+            problem(&format!("[mcp_servers.x]\n{mixed}\n")).to_string(),
+            "MCP server `x`: give either `command`, with `args`, `env` and `cwd`, or `url`, with its headers",
+            "{mixed}"
+        );
+    }
 }
 
 #[test]

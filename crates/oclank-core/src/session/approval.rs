@@ -91,6 +91,7 @@ impl Session {
             for_session: for_session.clone(),
             always: proposed,
             outside_sandbox,
+            call: self.call,
         }))?;
         let can_ask = self.ending == Ending::Interactive && self.inbox.is_some();
         let answered = if can_ask {

@@ -34,7 +34,7 @@ use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
 use crate::screen;
-use crate::settings::{Personal, Screen, Setting, Values};
+use crate::settings::{Personal, Prompts, Screen, Setting, Values};
 use crate::status::Status;
 use crate::transcript::Transcript;
 
@@ -45,7 +45,7 @@ mod config;
 mod start;
 mod tasks;
 
-pub use start::{SandboxCheck, Start};
+pub use start::{McpStart, SandboxCheck, Start};
 
 /// Whether a model takes an effort level.
 type Reasons = Box<dyn Fn(&ModelRef) -> bool>;
@@ -67,24 +67,35 @@ pub struct App {
     /// The other sessions in this folder, oldest first, which `/resume`
     /// lists newest first.
     sessions: Vec<Listed>,
-    /// What `/config` shows, one line each.
-    settings: Vec<String>,
+    /// What `/config`'s Status tab shows of the files and endpoints, one
+    /// line each.
+    details: Vec<String>,
+    /// What the start found of the sandbox, which the Status tab shows.
+    sandbox: SandboxCheck,
+    /// The MCP servers in your configuration, as the start found them,
+    /// which `/mcp` lists.
+    mcp: Vec<(String, McpStart)>,
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
+    /// Where what you send is kept for later sessions in this project.
+    prompts: Option<Box<dyn Prompts>>,
     /// The file's settings as the panel last read them.
     values: Values,
     /// Where the terminal draws, which the panel's Screen line switches.
     screen: Screen,
     /// Whether a model takes an effort level; `None` when none does.
     reasoning: Option<Reasons>,
-    /// The session `/resume` picked, which the program opens once this one
-    /// has ended.
-    resume: Option<SessionId>,
+    /// The session the program opens once this one has ended: the one
+    /// `/resume` picked, or a new one `/clear` asked for.
+    next: Option<Next>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
     /// The approvals asked while one was open, oldest first.
     waiting: VecDeque<Prompt>,
+    /// Answers to waiting requests that "don't ask again" settled, sent
+    /// after its own.
+    settled: Vec<Command>,
     /// The list `/model`, `/resume`, `/config` or a proposed plan opened,
     /// while no approval is open.
     picker: Option<(Picker, Picking)>,
@@ -118,6 +129,15 @@ pub struct App {
     answers_blocked: bool,
 }
 
+/// The session the program opens once this one has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// The session of this folder `/resume` picked.
+    Resume(SessionId),
+    /// A new conversation, as `/clear` asks, leaving this one to `/resume`.
+    New,
+}
+
 /// What a second press of the same key does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Again {
@@ -148,8 +168,14 @@ enum Picking {
     /// The confirmation about this turn.
     Undo(u32),
     Plan,
-    /// `/config`'s panel.
+    /// `/config`'s Config tab.
     Settings,
+    /// `/effort`'s levels: the model's default, then lowest first.
+    Effort,
+    /// `/config`'s Status tab.
+    Status,
+    /// `/mcp`'s list of servers.
+    Mcp,
     /// The confirmation before discarding this writer's checkout.
     Discard(SessionId),
     /// The choices for one of the panel's settings.
@@ -231,6 +257,18 @@ impl App {
         self
     }
 
+    /// The interface keeping what you send in `prompts`, with Up and Ctrl+R
+    /// reaching `earlier`, what you sent in this project before, oldest
+    /// first, after any history a resumed session gave it.
+    #[must_use]
+    pub fn with_prompts(mut self, prompts: Box<dyn Prompts>, earlier: Vec<String>) -> Self {
+        for text in earlier {
+            self.input.remember(text);
+        }
+        self.prompts = Some(prompts);
+        self
+    }
+
     /// The interface offering effort levels for the models `reasoning`
     /// says take one.
     #[must_use]
@@ -282,10 +320,11 @@ impl App {
         self
     }
 
-    /// The interface with `settings` as what `/config` shows.
+    /// The interface with `details` as what `/config`'s Status tab shows of
+    /// the files and endpoints.
     #[must_use]
-    pub fn with_settings(mut self, settings: Vec<String>) -> Self {
-        self.settings = settings;
+    pub fn with_details(mut self, details: Vec<String>) -> Self {
+        self.details = details;
         self
     }
 
@@ -297,10 +336,10 @@ impl App {
         self
     }
 
-    /// The session `/resume` picked, which the program opens next.
+    /// The session the program opens next, once this one has ended.
     #[must_use]
-    pub const fn resume_picked(&self) -> Option<SessionId> {
-        self.resume
+    pub const fn next(&self) -> Option<Next> {
+        self.next
     }
 
     /// Shows the records a resumed session already held, as the transcript
@@ -384,7 +423,11 @@ impl App {
                         self.transcript.fetch_prompt(op),
                         self.transcript.mcp_prompt(op),
                     );
-                    self.ask(Prompt::new(op, kind).showing(&requested.display));
+                    self.ask(
+                        Prompt::new(op, kind)
+                            .for_call(requested.call)
+                            .showing(&requested.display),
+                    );
                 }
                 RecordBody::ApprovalAnswered(answered) => {
                     self.close_prompt(None, Some(answered.op));
@@ -453,6 +496,11 @@ impl App {
         }
     }
 
+    /// Whether collapsed output is shown whole, as Ctrl+O switches it.
+    pub(crate) const fn expanded(&self) -> bool {
+        self.transcript.expanded()
+    }
+
     /// Keeps new answer choices unavailable while the terminal drains pre-display input.
     pub(crate) const fn block_answers(&mut self, blocked: bool) {
         self.answers_blocked = blocked;
@@ -493,6 +541,9 @@ impl App {
         {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
+            if matches!(answer, Some(Command::AnswerAlways { .. })) {
+                self.settle_waiting();
+            }
             if answer.is_some() {
                 self.open_next();
             }
@@ -514,6 +565,20 @@ impl App {
                 KeyCode::Char('c') if ctrl => Some(task.stop()),
                 _ => None,
             };
+        }
+        if let Some((_, tab @ (Picking::Settings | Picking::Status))) = &self.picker
+            && !ctrl
+            && matches!(
+                key.code,
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
+            )
+        {
+            if matches!(tab, Picking::Settings) {
+                self.open_status();
+            } else {
+                self.open_panel(Setting::Model);
+            }
+            return None;
         }
         if let Some((picker, picking)) = &mut self.picker
             && !ctrl
@@ -589,6 +654,10 @@ impl App {
                 self.open_tasks();
                 None
             }
+            KeyCode::Char('o') if ctrl => {
+                self.transcript.toggle_expanded();
+                None
+            }
             KeyCode::BackTab => self
                 .status
                 .mode()
@@ -649,13 +718,13 @@ impl App {
                 })
             }),
             Picking::Resume => {
-                self.resume = self
+                self.next = self
                     .sessions
                     .iter()
                     .rev()
                     .nth(index)
-                    .map(|session| session.id);
-                self.resume.map(|_| Command::Quit)
+                    .map(|session| Next::Resume(session.id));
+                self.next.map(|_| Command::Quit)
             }
             Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
                 confirmed: Some(turn),
@@ -666,8 +735,13 @@ impl App {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
-            Picking::Plan => None,
+            Picking::Plan | Picking::Status | Picking::Mcp => None,
             Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
+            Picking::Effort => Some(Command::SetEffort(
+                index
+                    .checked_sub(1)
+                    .and_then(|level| config::EFFORTS.get(level).copied()),
+            )),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None
@@ -733,6 +807,7 @@ impl App {
     }
 
     fn submitted(&mut self, text: String) -> Option<Command> {
+        self.keep(&text);
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
@@ -743,10 +818,21 @@ impl App {
             Typed::Compact => Some(Command::Compact),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(Command::ShowDiff),
+            Typed::Effort => {
+                self.pick_effort();
+                None
+            }
+            Typed::Mcp => {
+                self.list_mcp();
+                None
+            }
             Typed::Config => {
-                self.transcript.notice(&self.settings);
                 self.open_panel(Setting::Model);
                 None
+            }
+            Typed::Clear => {
+                self.next = Some(Next::New);
+                Some(Command::Quit)
             }
             Typed::Help => {
                 self.transcript.notice(&command::help());
@@ -792,7 +878,7 @@ impl App {
             Typed::Resume(ResumeCommand::Pick(number)) => {
                 let newest_first = self.sessions.iter().rev();
                 if let Some(picked) = newest_first.map(|session| session.id).nth(number - 1) {
-                    self.resume = Some(picked);
+                    self.next = Some(Next::Resume(picked));
                     Some(Command::Quit)
                 } else {
                     self.transcript.notice(&[RESUME_USAGE]);
@@ -819,15 +905,24 @@ impl App {
         }
     }
 
+    /// Keeps `text`, just sent, for later sessions, redacted, or says why
+    /// it couldn't.
+    fn keep(&mut self, text: &str) {
+        let kept = self
+            .prompts
+            .as_ref()
+            .map(|prompts| prompts.keep(&self.redactor.redact(text)));
+        if let Some(Err(error)) = kept {
+            self.transcript.notice(&[format!(
+                "What you sent isn't kept for later sessions: {error}"
+            )]);
+        }
+    }
+
     /// Inserts pasted text into the input.
     pub fn paste(&mut self, text: &str) {
-        match &mut self.prompt {
-            Some(prompt) if prompt.editing() => prompt.paste(text),
-            _ => {
-                self.input.paste(text);
-                self.menu.edited(self.input.text().0);
-            }
-        }
+        self.input.paste(text);
+        self.menu.edited(self.input.text().0);
     }
 
     /// The transcript lines finished since the last call, wrapped to
@@ -853,7 +948,7 @@ impl App {
     /// The reply still arriving and the input queued behind it, wrapped to
     /// `width`, which the fullscreen view shows below the finished units.
     pub(crate) fn reply(&self, width: u16) -> Vec<Line<'static>> {
-        fit_units(&self.transcript.live(), width).concat()
+        fit_units(self.transcript.live().iter().map(Vec::as_slice), width).concat()
     }
 
     /// Where the terminal draws.
@@ -866,9 +961,10 @@ impl App {
     /// line saying older ones were left out, if they were.
     pub fn take_all_finished(&mut self, width: u16) -> Vec<Line<'static>> {
         let units = self.transcript.take_all_finished();
+        let total = units.len();
         let mut newest = Vec::new();
         let mut count = 0;
-        for unit in units.iter().rev() {
+        for unit in units.rev() {
             if count >= REWRITTEN_ROWS {
                 break;
             }
@@ -876,7 +972,7 @@ impl App {
             count += lines.len();
             newest.push(lines);
         }
-        let left_out = count > REWRITTEN_ROWS || newest.len() < units.len();
+        let left_out = count > REWRITTEN_ROWS || newest.len() < total;
         let mut lines: Vec<_> = newest.into_iter().rev().flatten().collect();
         lines.drain(..lines.len().saturating_sub(REWRITTEN_ROWS));
         if left_out {
@@ -988,9 +1084,12 @@ impl App {
 }
 
 /// Each of `units` wrapped to `width`.
-fn fit_units(units: &[Vec<Row>], width: u16) -> Vec<Vec<Line<'static>>> {
+fn fit_units<'a>(
+    units: impl IntoIterator<Item = &'a [Row]>,
+    width: u16,
+) -> Vec<Vec<Line<'static>>> {
     units
-        .iter()
+        .into_iter()
         .map(|unit| screen::fit_unit(unit, width))
         .collect()
 }

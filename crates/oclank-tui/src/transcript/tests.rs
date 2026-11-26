@@ -41,7 +41,6 @@ fn finished(transcript: &mut Transcript) -> Vec<String> {
     texts(
         &transcript
             .take_finished()
-            .iter()
             .flatten()
             .cloned()
             .collect::<Vec<_>>(),
@@ -209,7 +208,7 @@ fn turn_end(reason: TurnEnd, files: u64) -> Vec<Row> {
         RecordBody::TurnFinished(finished),
     );
     transcript.apply(&end);
-    transcript.take_finished().concat()
+    transcript.take_finished().flatten().cloned().collect()
 }
 
 #[test]
@@ -405,12 +404,7 @@ fn verbose_streams_the_reasoning_before_the_reply() {
 
 /// The finished rows' text, and the rows drawn at 80 columns.
 fn finished_drawn(transcript: &mut Transcript) -> (Vec<String>, ratatui::buffer::Buffer) {
-    let rows: Vec<_> = transcript
-        .take_finished()
-        .iter()
-        .flatten()
-        .cloned()
-        .collect();
+    let rows: Vec<_> = transcript.take_finished().flatten().cloned().collect();
     (texts(&rows, 80), draw(&rows, 80))
 }
 

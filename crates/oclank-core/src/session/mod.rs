@@ -186,6 +186,8 @@ impl From<SpendingOverflow> for SessionError {
 /// One session, driven by its engine task.
 pub struct Session {
     writer: Writer,
+    /// The digest of the call being answered, which its approval carries.
+    call: u64,
     /// The directory the session works in, as its header records it.
     workspace: String,
     /// Every record of the session, which the fold reads.
@@ -369,6 +371,7 @@ impl Session {
         Ok(Self {
             redactor: Arc::clone(writer.redactor()),
             writer,
+            call: 0,
             workspace: setup.workspace,
             records,
             events,
