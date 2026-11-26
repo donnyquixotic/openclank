@@ -245,28 +245,48 @@ fn the_last_room_goes_to_one_of_two_joins_for_it() {
 }
 
 #[tokio::test]
-async fn a_page_that_stops_reading_is_let_go_and_the_next_one_gets_the_session() {
+async fn a_page_that_stops_reading_holds_nothing_up_once_another_replaces_it() {
     let dir = Scratch::created("relay-stalled");
     let (address, token) = relay(&dir).await;
     let mut desk = session(address, &token).await;
-    let mut stalled = page(address).await;
-    let big = vec![7; 60_000];
-    for _ in 0..200 {
-        send(&mut desk, &big).await;
-    }
-    // Read only now, it gets what was queued for it, and then its end.
-    let mut received = 0;
-    while next(&mut stalled).await.is_some() {
-        received += 1;
-    }
-    assert!(received < 200, "{received}");
+    let stalled = page(address).await;
+    // The session waits for the stalled page, so it floods on its own task.
+    let flood = tokio::spawn(async move {
+        let big = vec![7; 60_000];
+        for _ in 0..200 {
+            send(&mut desk, &big).await;
+        }
+        send(&mut desk, b"after").await;
+        desk
+    });
+    // Long enough for the stalled page's buffers to fill and the session to
+    // wait on it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let mut next_page = page(address).await;
-    send(&mut desk, b"after").await;
     loop {
         let got = next(&mut next_page).await.expect("the new page was closed");
         if got == b"after" {
             break;
         }
+    }
+    flood.await.unwrap();
+    drop(stalled);
+}
+
+#[tokio::test]
+async fn a_burst_reaches_a_page_that_reads_whole_and_in_order() {
+    let dir = Scratch::created("relay-burst");
+    let (address, token) = relay(&dir).await;
+    let mut desk = session(address, &token).await;
+    let mut phone = page(address).await;
+    for number in 0..50_u8 {
+        desk.feed(Message::Binary(vec![number].into()))
+            .await
+            .unwrap();
+    }
+    desk.flush().await.unwrap();
+    for number in 0..50_u8 {
+        assert_eq!(next(&mut phone).await, Some(vec![number]));
     }
 }
 

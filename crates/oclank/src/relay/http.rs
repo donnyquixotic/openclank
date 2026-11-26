@@ -23,6 +23,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Message, Role, WebSocketConfig};
+use tokio_util::sync::CancellationToken;
 
 use super::rooms::{Refused, Room, Rooms, Side};
 
@@ -32,8 +33,7 @@ pub(super) const MOST_BYTES: usize = 65_535;
 /// The most connections open at once, two for each room.
 const MOST_CONNECTIONS: usize = 128;
 
-/// How many messages may wait for an end before it counts as too slow, and
-/// is ended.
+/// How many messages may wait for an end before a sender waits too.
 const QUEUED: usize = 16;
 
 /// How long a connection's close may take.
@@ -155,7 +155,9 @@ fn status(code: StatusCode) -> Response<Empty<Bytes>> {
 }
 
 /// Joins `side` of `room` and passes binary messages both ways until either
-/// end closes, or this one is replaced, too slow, or its room ends.
+/// end closes, or this one is replaced or its room ends. Reading and writing
+/// run apart, so an end waiting for room at the other still writes what is
+/// sent to it.
 async fn forward(
     socket: WebSocketStream<TokioIo<Upgraded>>,
     rooms: &Arc<Rooms>,
@@ -167,30 +169,44 @@ async fn forward(
         return;
     };
     let (mut out, mut incoming) = socket.split();
-    let ended = joined.ended.clone();
-    loop {
-        tokio::select! {
-            () = ended.cancelled() => break,
-            message = incoming.next() => match message {
-                Some(Ok(Message::Binary(bytes))) => rooms.forward(room, side, bytes),
+    // Either loop ending ends the other.
+    let ended = joined.ended.child_token();
+    let reading = async {
+        while let Some(Ok(message)) = ended.run_until_cancelled(incoming.next()).await.flatten() {
+            match message {
+                Message::Binary(bytes) => pass(rooms, room, side, bytes, &ended).await,
                 // tungstenite answers a ping by itself.
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(Message::Text(_) | Message::Close(_) | Message::Frame(_)) | Err(_))
-                | None => break,
-            },
-            Some(bytes) = here.recv() => {
-                // A socket that stops taking it is let go when the end is.
-                let sent = tokio::select! {
-                    () = ended.cancelled() => break,
-                    sent = out.send(Message::Binary(bytes)) => sent,
-                };
-                if sent.is_err() {
-                    break;
-                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                Message::Text(_) | Message::Close(_) | Message::Frame(_) => break,
             }
         }
-    }
+        ended.cancel();
+    };
+    let writing = async {
+        while let Some(Some(bytes)) = ended.run_until_cancelled(here.recv()).await {
+            let sent = ended
+                .run_until_cancelled(out.send(Message::Binary(bytes)))
+                .await;
+            if !matches!(sent, Some(Ok(()))) {
+                break;
+            }
+        }
+        ended.cancel();
+    };
+    tokio::join!(reading, writing);
     drop(joined);
+    // Closing the queue lets go of an end waiting to send here.
+    drop(here);
     // A socket that takes nothing more isn't waited on to close.
     let _ = tokio::time::timeout(CLOSING, out.close()).await;
+}
+
+/// Passes `bytes` from `side` of `room` to its other end, waiting while that
+/// end's queue is full, until this end ends or that one goes, which closes
+/// its queue.
+async fn pass(rooms: &Rooms, room: Room, side: Side, bytes: Bytes, ended: &CancellationToken) {
+    if let Some(to) = rooms.other(room, side) {
+        // An end that has gone takes nothing more.
+        let _ = ended.run_until_cancelled(to.send(bytes)).await;
+    }
 }

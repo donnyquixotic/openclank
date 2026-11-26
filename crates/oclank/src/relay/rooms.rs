@@ -1,8 +1,8 @@
 //! The relay's rooms: each holds one session and at most one page, and
 //! hands each the way to the other. A session takes a room with the token;
 //! a page joins one only while its session is there. A newcomer on either
-//! side replaces the one before, whose connection then ends, as does an end
-//! too slow to take what is sent to it, and a room ends with its session.
+//! side replaces the one before, whose connection then ends, and a room ends
+//! with its session.
 //! Failed joins are bounded per minute, and rooms in all.
 
 use std::collections::HashMap;
@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
-use tokio::sync::mpsc::error::TrySendError;
 use tokio_util::sync::CancellationToken;
 
 use super::token::Token;
@@ -69,7 +68,7 @@ struct Link {
     /// Which connection holds it, so a replaced one leaves nothing behind.
     id: u64,
     to: mpsc::Sender<Bytes>,
-    /// Ends the connection: replaced, too slow, or its room gone.
+    /// Ends the connection: replaced, or its room gone.
     ended: CancellationToken,
 }
 
@@ -205,28 +204,16 @@ impl Rooms {
         })
     }
 
-    /// Passes `bytes` to the other end of `room` from `side`, if there is
-    /// one; an end whose queue is full is too slow, and is ended.
-    pub(super) fn forward(&self, room: Room, side: Side, bytes: Bytes) {
+    /// The way to the other end of `room` from `side`, while there is one;
+    /// it closes when that end goes.
+    pub(super) fn other(&self, room: Room, side: Side) -> Option<mpsc::Sender<Bytes>> {
         let other = match side {
             Side::Session => Side::Page,
             Side::Page => Side::Session,
         };
         let mut state = self.state();
-        let Some(end) = state.rooms.get_mut(&room).map(|peers| peers.end(other)) else {
-            return;
-        };
-        let Some(link) = end.as_ref() else {
-            return;
-        };
-        match link.to.try_send(bytes) {
-            Ok(()) | Err(TrySendError::Closed(_)) => {}
-            // A room ends with its session.
-            Err(TrySendError::Full(_)) if other == Side::Session => {
-                state.rooms.remove(&room);
-            }
-            Err(TrySendError::Full(_)) => *end = None,
-        }
+        let link = state.rooms.get_mut(&room)?.end(other).as_ref()?;
+        Some(link.to.clone())
     }
 }
 
