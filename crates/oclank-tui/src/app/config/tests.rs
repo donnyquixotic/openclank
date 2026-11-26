@@ -148,6 +148,20 @@ fn config_opens_its_config_tab_of_the_eleven_settings_ten_at_a_time_printing_not
             "↑↓ to move, Enter to pick, Esc to close (1 of 11)",
         ]
     );
+    assert_eq!(press(&mut app, KeyCode::End), None);
+    let shown = list(&app);
+    assert_eq!(shown[10], "❯ Agents at once   6");
+    assert_eq!(
+        shown[11],
+        "↑↓ to move, Enter to pick, Esc to close (11 of 11)"
+    );
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(press(&mut app, KeyCode::Home), None);
+    assert_eq!(pick(&mut app, 2), None);
+    assert_eq!(
+        file.saved(),
+        [Change::MaxAgents(std::num::NonZeroUsize::new(3).unwrap())]
+    );
 }
 
 #[test]

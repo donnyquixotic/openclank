@@ -1,7 +1,7 @@
 //! `/config`'s panel, in two tabs that Tab or the side arrows switch. The
-//! Config tab lists the ten settings with their values in your
-//! configuration file. Enter on one lists its choices, and picking one saves
-//! it at once; effort, the output, the network and the screen also apply to
+//! Config tab lists the settings with their values in your configuration
+//! file. Enter on one lists its choices, and picking one saves it at once;
+//! effort, the output, the network, the screen and the theme also apply to
 //! this session, and the rest at the next. The Status tab shows the
 //! version, the model, the sandbox, and the files and endpoints in use. Esc
 //! closes the choices, then the panel.

@@ -1,4 +1,4 @@
-//! What `/config`'s panel changes: ten of your personal settings, read
+//! What `/config`'s panel changes: your personal settings, read
 //! from your configuration file and saved to it by the program, through
 //! [`Personal`]; and the prompts you sent, kept for later sessions through
 //! [`Prompts`].
