@@ -1749,61 +1749,6 @@ mod delegation {
     }
 
     #[test]
-    fn a_short_viewport_keeps_the_question_and_its_answers_whole() {
-        let request = |session: &str, outside_sandbox: bool| {
-            let files: Vec<String> = (1..=10).map(|n| format!("src/file{n:02}.rs")).collect();
-            [
-                in_session(
-                    session,
-                    RecordBody::ToolCall(ToolCall {
-                        op: Seq(7),
-                        call_id: "s".to_owned(),
-                        tool: "shell".to_owned(),
-                        args_display: String::new(),
-                    }),
-                ),
-                in_session(
-                    session,
-                    RecordBody::ApprovalRequested(ApprovalRequested {
-                        op: Seq(7),
-                        display: format!("$ git add {}", files.join(" ")),
-                        for_session: None,
-                        always: vec!["git add".to_owned()],
-                        outside_sandbox,
-                    }),
-                ),
-            ]
-        };
-        // Full-screen's bottom area at 80×11 and 80×10.
-        for (session, outside, rows, question) in [
-            (CHILD, false, 8, "explorer-1 wants to run this command"),
-            (PARENT, true, 7, "Run outside the sandbox?"),
-        ] {
-            for draft in ["", "one\ntwo", "one\ntwo\nthree"] {
-                let mut app = app();
-                app.apply(&turn_started());
-                app.apply(&in_background(CHILD, "explorer-1"));
-                app.paste(draft);
-                for event in request(session, outside) {
-                    app.apply(&event);
-                }
-                app.fit_prompt(80, rows);
-                let (backend, _) = drawn(&app, 80, rows);
-                let menu = format!("{backend:?}");
-                for line in [
-                    question,
-                    "❯ Yes (y)",
-                    "Yes, and don't ask again (a)",
-                    "saves git add",
-                    "No (n)",
-                ] {
-                    assert!(menu.contains(line), "{line} with {draft:?}: {menu}");
-                }
-            }
-        }
-    }
-
-    #[test]
     fn an_agents_approval_names_it_and_is_a_new_question_with_its_own_op() {
         let mut app = app();
         app.apply(&turn_started());

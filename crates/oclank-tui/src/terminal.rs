@@ -535,11 +535,10 @@ impl<B: Surface> Screen<B> {
             (settings::Screen::Scrollback, true) => return self.return_to_scrollback(app, size),
             (settings::Screen::Fullscreen, true) | (settings::Screen::Scrollback, false) => {}
         }
+        app.fit_prompt(size.width, size.height);
         if self.conversation.is_some() {
-            app.fit_prompt(size.width, fullscreen::below(size.height));
             return self.update_fullscreen(app, size);
         }
-        app.fit_prompt(size.width, size.height);
         let previous = self.terminal.size()?;
         if size.width != previous.width {
             self.resized = Some(now);

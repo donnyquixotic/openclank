@@ -194,10 +194,8 @@ impl Prompt {
     /// The question, naming who asks and holding a one-line display, then
     /// unless `choices` is false the answers with the selected one marked.
     /// Under "don't ask again", a dim line names what it saves when that
-    /// isn't the display itself. A `compact` prompt, for a terminal too
-    /// short for the rest, leaves out the hint that opens an agent's thread
-    /// and names what it saves on the choice's own row.
-    pub(crate) fn rows(&self, choices: bool, compact: bool) -> Vec<Row> {
+    /// isn't the display itself.
+    pub(crate) fn rows(&self, choices: bool) -> Vec<Row> {
         let (heading, wants) = match self.kind {
             Kind::Edit | Kind::Outside { read: false } => ("Make this change?", "make this change"),
             Kind::Outside { read: true } => {
@@ -223,7 +221,7 @@ impl Prompt {
         if !choices {
             return rows;
         }
-        if let Some((_, name)) = self.agent.as_ref().filter(|_| !compact) {
+        if let Some((_, name)) = &self.agent {
             rows.push(Row::plain(&format!("o opens {name}'s thread")));
         }
         let saves = self
@@ -239,19 +237,14 @@ impl Prompt {
             } else {
                 row.push(&format!("  {text} ({key})"), Style::new());
             }
-            let dim = Style::new().add_modifier(Modifier::DIM);
-            match (choice, &saves) {
-                (Choice::Always, Some(saves)) if compact => {
-                    row.push(&format!("{}saves {saves}", mark::separator()), dim);
-                    rows.push(row);
-                }
-                (Choice::Always, Some(saves)) => {
-                    rows.push(row);
-                    let mut under = Row::default();
-                    under.push(&format!("    saves {saves}"), dim);
-                    rows.push(under);
-                }
-                _ => rows.push(row),
+            rows.push(row);
+            if let (Choice::Always, Some(saves)) = (choice, &saves) {
+                let mut row = Row::default();
+                row.push(
+                    &format!("    saves {saves}"),
+                    Style::new().add_modifier(Modifier::DIM),
+                );
+                rows.push(row);
             }
         }
         rows
@@ -292,7 +285,7 @@ mod tests {
     }
 
     fn labels(prompt: &Prompt) -> Vec<String> {
-        prompt.rows(true, false).iter().map(Row::text).collect()
+        prompt.rows(true).iter().map(Row::text).collect()
     }
 
     fn command_prompt(always: &[&str], display: &str) -> Prompt {
@@ -328,11 +321,7 @@ mod tests {
     fn without_its_choices_a_prompt_is_its_question() {
         let prompt = command_prompt(&["make"], "$ make");
         assert_eq!(
-            prompt
-                .rows(false, false)
-                .iter()
-                .map(Row::text)
-                .collect::<Vec<_>>(),
+            prompt.rows(false).iter().map(Row::text).collect::<Vec<_>>(),
             ["Run this command? $ make"]
         );
     }

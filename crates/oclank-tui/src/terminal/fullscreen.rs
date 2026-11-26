@@ -22,17 +22,6 @@ use super::guarded::Guarded;
 use super::{Screen, Surface, fitted};
 use crate::app::App;
 
-/// The rows the conversation keeps however tall what's below it grows:
-/// two of it and its foot line, so a request moved above its question can
-/// be read and scrolled.
-const CONVERSATION_ROWS: u16 = 3;
-
-/// The most rows of a screen of `rows` that the input, the status line and
-/// a question or list below the conversation take.
-pub(super) const fn below(rows: u16) -> u16 {
-    rows.saturating_sub(CONVERSATION_ROWS)
-}
-
 /// How many rows a notch of the wheel scrolls.
 const NOTCH: isize = 3;
 
@@ -468,7 +457,7 @@ impl<B: Surface> Screen<B> {
             conversation.rewrap(app.take_all_finished_units(size.width), size.width);
         }
         let reply = app.reply(size.width);
-        let input = Constraint::Length(fitted(app.height(size.width), below(size.height)));
+        let input = Constraint::Length(fitted(app.height(size.width), size.height));
         self.terminal.draw(|frame| {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
             conversation.draw(frame, above, &reply);

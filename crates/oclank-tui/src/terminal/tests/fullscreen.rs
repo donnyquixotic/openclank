@@ -347,52 +347,6 @@ fn switching_screens_writes_the_conversation_to_scrollback_once_and_back() {
 }
 
 #[test]
-fn a_request_too_long_for_a_short_screen_can_be_read_above_its_question() {
-    for height in [11, 30] {
-        let (mut screen, mut app) = fullscreen(80, height, &paragraphs(1));
-        app.apply(&record(RecordBody::ToolCall(ToolCall {
-            op: Seq(5),
-            call_id: "c".to_owned(),
-            tool: "shell".to_owned(),
-            args_display: String::new(),
-        })));
-        let files: Vec<String> = (1..=10).map(|n| format!("src/file{n:02}.rs")).collect();
-        app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
-            op: Seq(5),
-            display: format!("$ git add {}", files.join(" ")),
-            for_session: None,
-            always: vec!["git add".to_owned()],
-            outside_sandbox: false,
-        })));
-        screen.draw(&mut app, *START).unwrap();
-        // A tall screen is shrunk to the short one, with the question open.
-        screen.terminal.backend_mut().inner_mut().resize(80, 11);
-        screen.draw(&mut app, *START).unwrap();
-        let rows = shown(&screen);
-        let rule = rows.iter().position(|row| row.starts_with('─')).unwrap();
-        assert!(rows.contains(&"❯ Yes (y)".to_owned()), "{rows:#?}");
-        let question = rows
-            .iter()
-            .position(|row| row.starts_with("Run this command?"))
-            .unwrap();
-        assert!(question >= 3, "three rows of conversation above: {rows:#?}");
-        assert!(rule > question);
-        press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
-        let mut seen = shown(&screen);
-        for _ in 0..20 {
-            press(&mut app, &mut screen, KeyCode::PageDown, KeyModifiers::NONE);
-            seen.extend(shown(&screen));
-        }
-        for part in ["$ git add src/file01.rs", "src/file10.rs"] {
-            assert!(
-                seen.iter().any(|row| row.contains(part)),
-                "{part}: {seen:#?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn starting_leaves_the_main_screen_as_it_was() {
     let lines: Vec<String> = (1..=6).map(|n| format!("$ shell line {n}")).collect();
     let mut backend = TestBackend::with_lines(lines.clone());

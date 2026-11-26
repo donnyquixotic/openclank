@@ -159,12 +159,7 @@ enum Picking {
 /// The viewport's contents at one width, before they are fitted to its
 /// height.
 struct View {
-    /// The reply or the thread open, and a list open.
-    above: Vec<Line<'static>>,
-    /// The approval open, whose rows are laid out first.
-    question: Vec<Line<'static>>,
-    /// The activity line.
-    below: Vec<Line<'static>>,
+    live: Vec<Line<'static>>,
     input: Vec<Line<'static>>,
     /// Where the cursor sits among the input's lines, if anywhere.
     cursor: Option<Position>,
@@ -907,30 +902,23 @@ impl App {
     /// reply is drawn above it, so it isn't counted.
     #[must_use]
     pub fn height(&self, width: u16) -> usize {
-        let view = self.view(width, Instant::now(), false);
-        view.above.len() + view.question.len() + view.below.len() + view.input.len() + FIXED_ROWS
+        let view = self.view(width, Instant::now());
+        view.live.len() + view.input.len() + FIXED_ROWS
     }
 
     /// The viewport at `width` and `now`: from top to bottom the reply or
     /// the thread open, the question or list open, and the activity line,
-    /// which `/tasks` and a thread stand in for. A `compact` view, for a
-    /// terminal too short for an open approval, leaves out its hint that
-    /// opens an agent's thread.
-    fn view(&self, width: u16, now: Instant, compact: bool) -> View {
+    /// which `/tasks` and a thread stand in for.
+    fn view(&self, width: u16, now: Instant) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
         let blocked = self.answers_blocked && self.question().is_some();
-        let question = self
-            .prompt
-            .as_ref()
-            .map(|prompt| prompt.rows(!blocked, compact));
-        let list = if self.prompt.is_some() {
-            None
-        } else if blocked {
+        let prompt = if blocked && self.prompt.is_none() {
             Some(vec![Row::plain("Review the display above.")])
         } else {
-            self.picker
+            self.prompt
                 .as_ref()
-                .map(|(picker, _)| picker.rows())
+                .map(|prompt| prompt.rows(!blocked))
+                .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
                 .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
                 .or_else(|| self.tasks_rows(width, now))
         };
@@ -943,16 +931,13 @@ impl App {
             .then(|| self.activity_line(width, now))
             .flatten()
             .map(|line| vec![line]);
-        let fit = |units: &[Vec<Row>]| -> Vec<Line<'static>> {
-            units
-                .iter()
-                .flat_map(|unit| screen::fit_unit(unit, width))
-                .collect()
-        };
         View {
-            above: fit(&reply.into_iter().chain(list).collect::<Vec<_>>()),
-            question: fit(question.as_slice()),
-            below: fit(activity.as_slice()),
+            live: reply
+                .iter()
+                .chain(prompt.as_ref())
+                .chain(activity.as_ref())
+                .flat_map(|unit| screen::fit_unit(unit, width))
+                .collect(),
             input,
             cursor,
             status: if self.again == Some(Again::Exit) {
@@ -964,53 +949,23 @@ impl App {
     }
 
     /// Draws the viewport into `area` of `frame`: the rule and the status
-    /// line always, then an open approval whole, then as much of the input
-    /// as fits around the cursor, then the activity line, and the newest
-    /// rows above in what is left.
+    /// line always, then as much of the input as fits around the cursor,
+    /// and the newest live rows in what is left.
     pub fn draw(&self, frame: &mut Frame<'_>, area: Rect) {
-        let now = Instant::now();
+        let view = self.view(area.width, Instant::now());
         let height = usize::from(area.height);
-        let mut view = self.view(area.width, now, false);
-        if view.question.len() + 1 + FIXED_ROWS > height {
-            view = self.view(area.width, now, true);
-        }
-        // An approval is never cut to make room: what it asks and what
-        // answering it saves show with its answers.
-        let question: Vec<_> = view
-            .question
-            .into_iter()
-            .take(height.saturating_sub(FIXED_ROWS + 1))
-            .collect();
-        let input_room = height.saturating_sub(FIXED_ROWS + question.len()).max(1);
+        let input_room = height.saturating_sub(FIXED_ROWS).max(1);
         let cursor_row = view.cursor.map_or(0, |cursor| usize::from(cursor.y));
         let skip = cursor_row.saturating_sub(input_room - 1);
         let input: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
-        let rest = height.saturating_sub(FIXED_ROWS + question.len() + input.len());
-        let below: Vec<_> = view.below.into_iter().take(rest).collect();
-        let above_room = rest - below.len();
-        let older = view.above.len().saturating_sub(above_room);
-        let above: Vec<_> = view.above.into_iter().skip(older).collect();
+        let live_room = height.saturating_sub(FIXED_ROWS + input.len());
+        let older = view.live.len().saturating_sub(live_room);
+        let live: Vec<_> = view.live.into_iter().skip(older).collect();
         let rows = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));
-        let [
-            above_area,
-            question_area,
-            below_area,
-            rule_area,
-            input_area,
-            status_area,
-        ] = Layout::vertical([
-            rows(above_room),
-            rows(question.len()),
-            rows(below.len()),
-            rows(1),
-            rows(input.len()),
-            rows(1),
-        ])
-        .areas(area);
+        let [live_area, rule_area, input_area, status_area] =
+            Layout::vertical([rows(live_room), rows(1), rows(input.len()), rows(1)]).areas(area);
         let rule = crate::mark::rule().repeat(usize::from(area.width));
-        frame.render_widget(Paragraph::new(above), above_area);
-        frame.render_widget(Paragraph::new(question), question_area);
-        frame.render_widget(Paragraph::new(below), below_area);
+        frame.render_widget(Paragraph::new(live), live_area);
         frame.render_widget(
             Paragraph::new(rule).style(Style::new().add_modifier(Modifier::DIM)),
             rule_area,
