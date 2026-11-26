@@ -44,10 +44,12 @@ mod activity;
 mod clipboard;
 mod fullscreen;
 mod guarded;
+mod trust;
 
 use clipboard::Copied;
 use fullscreen::{Conversation, Used};
 use guarded::Guarded;
+pub use trust::ask_trust;
 
 /// How long the loop waits for a key before it looks for engine events.
 const TICK: Duration = Duration::from_millis(20);
