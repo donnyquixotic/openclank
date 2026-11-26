@@ -1,9 +1,9 @@
 //! The relay's rooms: each holds one session and at most one page, and
 //! hands each the way to the other. A session takes a room with the token;
 //! a page joins one only while its session is there. A newcomer on either
-//! side replaces the one before, whose connection then ends, and a room
-//! ends with its session. Failed joins are bounded per minute, and rooms in
-//! all.
+//! side replaces the one before, whose connection then ends, as does an end
+//! too slow to take what is sent to it, and a room ends with its session.
+//! Failed joins are bounded per minute, and rooms in all.
 
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio_util::sync::CancellationToken;
 
 use super::token::Token;
 
@@ -67,6 +69,14 @@ struct Link {
     /// Which connection holds it, so a replaced one leaves nothing behind.
     id: u64,
     to: mpsc::Sender<Bytes>,
+    /// Ends the connection: replaced, too slow, or its room gone.
+    ended: CancellationToken,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.ended.cancel();
+    }
 }
 
 #[derive(Default)]
@@ -105,6 +115,8 @@ pub(super) struct Joined {
     room: Room,
     side: Side,
     id: u64,
+    /// Fires when the connection is to end.
+    pub(super) ended: CancellationToken,
 }
 
 impl Rooms {
@@ -159,7 +171,8 @@ impl Rooms {
     }
 
     /// Puts the connection that receives on `to` at `side` of `room`,
-    /// replacing any before it; `None` for a page whose room has gone.
+    /// replacing any before it; `None` for a page whose room has gone, or a
+    /// new room past the bound, which [`Rooms::admit`] can't hold for it.
     pub(super) fn join(
         self: &Arc<Self>,
         room: Room,
@@ -169,28 +182,51 @@ impl Rooms {
         let mut state = self.state();
         let id = state.next_id;
         state.next_id += 1;
+        let full = state.rooms.len() >= MOST_ROOMS;
         let peers = match side {
+            Side::Session if full && !state.rooms.contains_key(&room) => return None,
             Side::Session => state.rooms.entry(room).or_default(),
             Side::Page => state.rooms.get_mut(&room)?,
         };
-        *peers.end(side) = Some(Link { id, to });
+        let ended = CancellationToken::new();
+        let link = Link {
+            id,
+            to,
+            ended: ended.clone(),
+        };
+        // The one before ends as its link drops.
+        *peers.end(side) = Some(link);
         Some(Joined {
             rooms: Arc::clone(self),
             room,
             side,
             id,
+            ended,
         })
     }
 
-    /// The way to the other end of `room` from `side`, while there is one.
-    pub(super) fn other(&self, room: Room, side: Side) -> Option<mpsc::Sender<Bytes>> {
+    /// Passes `bytes` to the other end of `room` from `side`, if there is
+    /// one; an end whose queue is full is too slow, and is ended.
+    pub(super) fn forward(&self, room: Room, side: Side, bytes: Bytes) {
         let other = match side {
             Side::Session => Side::Page,
             Side::Page => Side::Session,
         };
         let mut state = self.state();
-        let link = state.rooms.get_mut(&room)?.end(other).as_ref()?;
-        Some(link.to.clone())
+        let Some(end) = state.rooms.get_mut(&room).map(|peers| peers.end(other)) else {
+            return;
+        };
+        let Some(link) = end.as_ref() else {
+            return;
+        };
+        match link.to.try_send(bytes) {
+            Ok(()) | Err(TrySendError::Closed(_)) => {}
+            // A room ends with its session.
+            Err(TrySendError::Full(_)) if other == Side::Session => {
+                state.rooms.remove(&room);
+            }
+            Err(TrySendError::Full(_)) => *end = None,
+        }
     }
 }
 

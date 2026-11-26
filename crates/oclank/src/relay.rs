@@ -6,7 +6,7 @@
 //! join a room a session holds.
 
 use std::io::{self, Write as _};
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -88,8 +88,8 @@ async fn run(args: &Args) -> Result<(), RelayError> {
     let token = token_for(&dir, &address)?;
     let rooms = Arc::new(Rooms::new(token));
     if let Some(domain) = &args.domain {
-        let secure = listen(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 443))).await?;
-        let plain = listen(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 80))).await?;
+        let secure = listen_public(443).await?;
+        let plain = listen_public(80).await?;
         say(&format!("serving {address}"))?;
         tls::serve(domain, &dir.join("acme"), secure, plain, rooms).await
     } else {
@@ -129,6 +129,29 @@ fn checked(domain: &str) -> Result<&str, RelayError> {
         }
         _ => Err(RelayError::Domain(domain.to_owned())),
     }
+}
+
+/// A listener on `port` at every address of this machine: one socket for
+/// IPv6 and IPv4, or IPv4 alone where there is no IPv6.
+async fn listen_public(port: u16) -> Result<TcpListener, RelayError> {
+    match dual_stack(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))) {
+        Ok(listener) => Ok(listener),
+        Err(_) => listen(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).await,
+    }
+}
+
+/// A listener at `address`, an IPv6 one, that takes IPv4 too.
+fn dual_stack(address: SocketAddr) -> io::Result<TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_only_v6(false)?;
+    // As tokio's own listeners do, so a restart can take the port at once.
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.bind(&address.into())?;
+    socket.listen(1024)?;
+    socket.set_nonblocking(true)?;
+    TcpListener::from_std(socket.into())
 }
 
 async fn listen(address: SocketAddr) -> Result<TcpListener, RelayError> {

@@ -64,6 +64,9 @@ rustls-acme = { version = "0.15.4", default-features = false, features = ["ring"
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 # The relay's token.
 getrandom = "0.4.3"
+# The relay's one listener for IPv4 and IPv6, which Windows doesn't make by
+# default; already in the tree under the runtime.
+socket2 = "0.6.5"
 # Substring search whose cost does not grow with the needle.
 memchr = "2.8.3"
 # The line diff an edit's approval prompt and transcript show; its timeout needs

@@ -27,6 +27,7 @@ hyper = { workspace = true }
 hyper-util = { workspace = true }
 rustls = { workspace = true }
 rustls-acme = { workspace = true }
+socket2 = { workspace = true }
 tokio-rustls = { workspace = true }
 tokio-tungstenite = { workspace = true }
 clap = { workspace = true }

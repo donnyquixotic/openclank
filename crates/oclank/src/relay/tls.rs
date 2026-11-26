@@ -19,6 +19,7 @@ use rustls_acme::caches::DirCache;
 use rustls_acme::{AcmeConfig, is_tls_alpn_challenge};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio_rustls::LazyConfigAcceptor;
 use tokio_rustls::rustls::server::Acceptor;
 
@@ -57,8 +58,12 @@ pub(super) async fn serve(
             }
         }
     });
-    tokio::spawn(redirect(plain, format!("https://{domain}")));
     let open = http::connections();
+    tokio::spawn(redirect(
+        plain,
+        format!("https://{domain}"),
+        Arc::clone(&open),
+    ));
     loop {
         let (stream, _) = secure.accept().await?;
         let Ok(permit) = Arc::clone(&open).try_acquire_owned() else {
@@ -78,18 +83,16 @@ pub(super) async fn serve(
                     let _ = answered.shutdown().await;
                 }
             } else if let Ok(tls) = start.into_stream(configured).await {
-                http::serve(tls, rooms).await;
+                http::serve(tls, rooms, Arc::new(permit)).await;
             }
-            drop(permit);
         });
     }
 }
 
 /// Answers every request on `plain` with a permanent redirect to the same
-/// path at `secure`.
-async fn redirect(plain: TcpListener, secure: String) {
+/// path at `secure`, within the connections `open` allows.
+async fn redirect(plain: TcpListener, secure: String, open: Arc<Semaphore>) {
     let secure: Arc<str> = secure.into();
-    let open = http::connections();
     while let Ok((stream, _)) = plain.accept().await {
         let Ok(permit) = Arc::clone(&open).try_acquire_owned() else {
             continue;

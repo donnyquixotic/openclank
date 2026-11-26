@@ -191,3 +191,91 @@ fn a_domain_is_a_host_name_and_nothing_more() {
         assert!(checked(refused).is_err(), "{refused}");
     }
 }
+
+/// A room's path for side `path` and room number `number`.
+fn numbered(path: &str, number: usize) -> String {
+    format!("/{path}?room={number:032x}")
+}
+
+#[tokio::test]
+async fn open_websockets_count_toward_the_connection_bound() {
+    let dir = Scratch::created("relay-cap");
+    let (address, token) = relay(&dir).await;
+    let mut open = Vec::new();
+    for number in 0..64 {
+        open.push(
+            connect(address, &numbered("session", number), Some(&token))
+                .await
+                .unwrap(),
+        );
+        open.push(
+            connect(address, &numbered("page", number), None)
+                .await
+                .unwrap(),
+        );
+    }
+    // The 129th connection is closed before it can say anything.
+    let mut extra = TcpStream::connect(address).await.unwrap();
+    extra
+        .write_all(b"GET /elsewhere HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .ok();
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(10), extra.read_to_end(&mut answer)).await;
+    assert!(matches!(read, Ok(Ok(0) | Err(_))), "{answer:?}");
+    drop(open);
+}
+
+#[test]
+fn the_last_room_goes_to_one_of_two_joins_for_it() {
+    let dir = Scratch::created("relay-rooms");
+    let (token, _) = Token::make(&dir.join(token::FILE)).unwrap();
+    let rooms = Arc::new(Rooms::new(token));
+    let held: Vec<_> = (0..64)
+        .map(|number| {
+            let room = format!("{number:032x}").parse().unwrap();
+            let (to, _) = tokio::sync::mpsc::channel(1);
+            rooms.join(room, rooms::Side::Session, to).unwrap()
+        })
+        .collect();
+    let (to, _) = tokio::sync::mpsc::channel(1);
+    let one_more = format!("{:032x}", 64).parse().unwrap();
+    assert!(rooms.join(one_more, rooms::Side::Session, to).is_none());
+    drop(held);
+}
+
+#[tokio::test]
+async fn a_page_that_stops_reading_is_let_go_and_the_next_one_gets_the_session() {
+    let dir = Scratch::created("relay-stalled");
+    let (address, token) = relay(&dir).await;
+    let mut desk = session(address, &token).await;
+    let mut stalled = page(address).await;
+    let big = vec![7; 60_000];
+    for _ in 0..200 {
+        send(&mut desk, &big).await;
+    }
+    // Read only now, it gets what was queued for it, and then its end.
+    let mut received = 0;
+    while next(&mut stalled).await.is_some() {
+        received += 1;
+    }
+    assert!(received < 200, "{received}");
+    let mut next_page = page(address).await;
+    send(&mut desk, b"after").await;
+    loop {
+        let got = next(&mut next_page).await.expect("the new page was closed");
+        if got == b"after" {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_public_listener_takes_ipv4_too() {
+    let listener = dual_stack(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connecting = tokio::spawn(TcpStream::connect((Ipv4Addr::LOCALHOST, port)));
+    let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+    assert!(matches!(accepted, Ok(Ok(_))), "{accepted:?}");
+    connecting.await.unwrap().unwrap();
+}
