@@ -62,6 +62,7 @@ impl Personal for File {
             Change::Reviewer(model) => values.reviewer = model,
             Change::Agents(model) => values.agents = model,
             Change::Network(network) => values.network = network,
+            Change::MaxAgents(count) => values.max_agents = count,
             Change::Screen(screen) => values.screen = screen,
         }
         Ok(())
@@ -120,7 +121,7 @@ fn notices(app: &mut App) -> Vec<String> {
 }
 
 #[test]
-fn config_opens_a_panel_of_the_nine_settings_under_the_files_it_read() {
+fn config_opens_a_panel_of_the_ten_settings_under_the_files_it_read() {
     let file = File::holding(Values {
         model: Some(model(MODEL)),
         agents: Some(model(NEXT)),
@@ -142,6 +143,7 @@ fn config_opens_a_panel_of_the_nine_settings_under_the_files_it_read() {
             "  Agents           openrouter/vendor/next",
             "  Sandbox network  off",
             "  Screen           fullscreen",
+            "  Agents at once   6",
             "↑↓ to move, Enter to pick, Esc to close",
         ]
     );

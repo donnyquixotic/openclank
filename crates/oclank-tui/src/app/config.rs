@@ -1,10 +1,13 @@
-//! `/config`'s panel: the nine settings with their values in your
+//! `/config`'s panel: the ten settings with their values in your
 //! configuration file. Enter on one lists its choices, and picking one saves
 //! it at once; effort, the view, the network and the screen also apply to
 //! this session, and the rest at the next. Esc closes the choices, then the
 //! panel.
 
 use std::iter;
+use std::num::NonZeroUsize;
+
+use oclank_core::session::MOST_AGENTS;
 
 use oclank_core::frontend::{Command, View};
 use oclank_core::provider::ModelRef;
@@ -118,7 +121,8 @@ impl App {
             | Change::Mode(_)
             | Change::Planner(_)
             | Change::Reviewer(_)
-            | Change::Agents(_) => None,
+            | Change::Agents(_)
+            | Change::MaxAgents(_) => None,
         }
     }
 
@@ -146,6 +150,10 @@ impl App {
             Setting::Agents => roles().map(Change::Agents).collect(),
             Setting::Network => [false, true].map(Change::Network).to_vec(),
             Setting::Screen => SCREENS.map(Change::Screen).to_vec(),
+            Setting::MaxAgents => (1..=MOST_AGENTS)
+                .filter_map(NonZeroUsize::new)
+                .map(Change::MaxAgents)
+                .collect(),
         }
     }
 
@@ -163,6 +171,7 @@ impl App {
             Setting::Agents => Change::Agents(values.agents.clone()),
             Setting::Network => Change::Network(values.network),
             Setting::Screen => Change::Screen(values.screen),
+            Setting::MaxAgents => Change::MaxAgents(values.max_agents),
         })
     }
 
@@ -189,6 +198,7 @@ impl App {
             Change::Network(true) => "on".to_owned(),
             Change::Network(false) => "off".to_owned(),
             Change::Screen(screen) => screen_name(*screen).to_owned(),
+            Change::MaxAgents(count) => count.to_string(),
         }
     }
 }

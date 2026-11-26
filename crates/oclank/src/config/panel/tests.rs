@@ -3,6 +3,7 @@ use std::fs;
 use oclank_core::frontend::View;
 use oclank_core::record::{Effort, PermissionMode};
 use oclank_tui::settings::{Change, Personal, Screen, Values};
+use std::num::NonZeroUsize;
 
 use super::PersonalFile;
 use crate::config::FILE;
@@ -63,6 +64,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         Change::Agents(Some("openrouter/vendor/model".parse().unwrap())),
         Change::Network(true),
         Change::Screen(Screen::Fullscreen),
+        Change::MaxAgents(NonZeroUsize::new(3).unwrap()),
     ] {
         file.save(&change).unwrap();
     }
@@ -83,6 +85,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         "view = \"verbose\"",
         "reviewer = \"openrouter/vendor/model\"",
         "tui = \"fullscreen\"",
+        "max_agents = 3",
     ] {
         assert!(text.contains(saved), "{saved}: {text}");
     }
@@ -91,6 +94,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
     assert_eq!(values.view, View::Verbose);
     assert!(values.network);
     assert_eq!(values.screen, Screen::Fullscreen);
+    assert_eq!(values.max_agents.get(), 3);
 }
 
 #[test]

@@ -8,6 +8,7 @@
 //! starts a turn.
 
 use std::mem;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,8 +26,13 @@ use crate::record::{
 };
 use crate::workspace::worktree::Worktree;
 
-/// The most background agents that run at once.
-pub(super) const MAX_RUNNING: usize = 6;
+/// The most background agents that run at once unless your configuration
+/// says otherwise.
+pub const DEFAULT_MAX_AGENTS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(5);
+
+/// The most background agents a configuration may let run at once, as many
+/// as Claude Code runs.
+pub const MOST_AGENTS: usize = 20;
 
 /// A background agent's turn, polled by its parent.
 type Run = Pin<Box<dyn Future<Output = Ended> + Send>>;

@@ -379,3 +379,22 @@ fn an_mcp_servers_name_is_letters_digits_hyphens_and_single_underscores_not_endi
         );
     }
 }
+
+#[test]
+fn max_agents_is_six_unless_the_file_sets_one_to_twenty() {
+    assert_eq!(load_text("", None).unwrap().unwrap().max_agents.get(), 6);
+    let three = load_text("max_agents = 3\n", None).unwrap().unwrap();
+    assert_eq!(three.max_agents.get(), 3);
+    for refused in ["max_agents = 0\n", "max_agents = 21\n"] {
+        assert!(
+            matches!(
+                load_text(refused, None),
+                Err(ConfigError::Invalid {
+                    problem: Problem::MaxAgents(_),
+                    ..
+                })
+            ),
+            "{refused}"
+        );
+    }
+}

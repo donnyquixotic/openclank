@@ -583,6 +583,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         mcp: None,
         skills: Skills::default(),
         agents: Agents::default(),
+        max_agents: connection.max_agents,
         roles: connection.roles,
         pause: Arc::new(Clock),
     }
