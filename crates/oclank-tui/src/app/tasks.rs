@@ -208,12 +208,15 @@ impl App {
     }
 
     /// The line above the input at `width` and `now` while something needs
-    /// you, a todo step is left or a background agent or command runs: how
-    /// many need you, which is never left out, the todo list's steps done,
-    /// the agents and commands running, each kept if it fits, and the key
-    /// that opens `/tasks` at the right edge.
+    /// you that isn't on screen, a todo step is left or a background agent
+    /// or command runs: how many need you, which is never left out, the
+    /// todo list's steps done, the agents and commands running, each kept
+    /// if it fits, and the key that opens `/tasks` at the right edge.
     pub(super) fn activity_line(&self, width: u16, now: Instant) -> Option<Row> {
-        let needs_you = self.needs_you();
+        // The open approval is on screen already.
+        let needs_you = self
+            .needs_you()
+            .saturating_sub(usize::from(self.prompt.is_some()));
         let todo = self.transcript.todo().filter(|todo| {
             todo.steps()
                 .iter()

@@ -10,12 +10,15 @@ use std::time::{Duration, Instant};
 
 use oclank_core::frontend::{ContextUse, Event, EventKind};
 use oclank_core::provider::ModelRef;
-use oclank_core::record::{Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage};
+use oclank_core::record::{
+    Effort, Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage,
+};
 use oclank_core::tools::command::FullAuto;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::mark::{self, Mark};
+use crate::settings::effort_name;
 use crate::{row, screen};
 
 /// Gives a model's short name, as the catalog has it.
@@ -29,6 +32,9 @@ pub(crate) struct Status {
     model: Option<String>,
     /// When a failed request is retried, while it waits.
     retry_at: Option<Instant>,
+    /// The session model's effort, from the same record; `None` for the
+    /// model's own default.
+    effort: Option<Effort>,
     /// The model the open turn runs on, which a planner can make another.
     running: Option<String>,
     mode: Option<PermissionMode>,
@@ -103,8 +109,14 @@ impl Status {
             self.retry_at = None;
         }
         match body {
-            RecordBody::Header(header) => self.model = Some(header.model.to_string()),
-            RecordBody::Model(set) => self.model = Some(set.model.to_string()),
+            RecordBody::Header(header) => {
+                self.model = Some(header.model.to_string());
+                self.effort = header.model.effort;
+            }
+            RecordBody::Model(set) => {
+                self.model = Some(set.model.to_string());
+                self.effort = set.model.effort;
+            }
             RecordBody::Mode(set) => self.mode = Some(set.mode),
             RecordBody::RequestOutcome(outcome) => {
                 self.used = self.used.saturating_add(outcome.usage);
@@ -277,11 +289,18 @@ impl Status {
         if !fits(&state, &parts) {
             state.label = None;
         }
+        // The effort belongs to the session's model, not to another one a
+        // planner runs the turn on.
+        let effort = self
+            .effort
+            .filter(|_| self.running.is_none() || self.running == self.model)
+            .map(|effort| format!("{}{}", mark::separator(), effort_name(effort)))
+            .unwrap_or_default();
         let model = self
             .running
             .as_ref()
             .or(self.model.as_ref())
-            .map(|model| dim(&self.name(model)));
+            .map(|model| dim(&format!("{}{effort}", self.name(model))));
         let retry = self.retry_at.filter(|_| running.is_some()).map(|at| {
             let left = at.saturating_duration_since(now);
             // A time left reads rounded up, as a countdown does.
@@ -518,6 +537,11 @@ impl Status {
     /// not a planner's, which only the line shows.
     pub(crate) fn model(&self) -> Option<&str> {
         self.model.as_deref()
+    }
+
+    /// The session model's effort; `None` for the model's own default.
+    pub(crate) const fn effort(&self) -> Option<Effort> {
+        self.effort
     }
 
     /// What `/cost` shows: the amount spent, by model when there were

@@ -6,6 +6,7 @@
 //! valid call admitted.
 
 use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use std::sync::Arc;
 
@@ -258,6 +259,8 @@ const fn offers_edits(mode: PermissionMode) -> bool {
 pub(super) struct ToolUse {
     id: String,
     name: String,
+    /// The digest an approval of it carries.
+    call: u64,
     /// The redacted copy of a rejected call's arguments; empty otherwise.
     display: String,
     route: Route,
@@ -319,6 +322,7 @@ pub(super) fn tool_uses(
                 Some(ToolUse {
                     id: id.clone(),
                     name: name.clone(),
+                    call: call_digest(name, args),
                     display,
                     route,
                 })
@@ -359,10 +363,12 @@ impl Session {
         for ToolUse {
             id,
             name,
+            call,
             display,
             route,
         } in uses
         {
+            self.call = call;
             let op = self.writer.next_seq();
             let stopping = stopping || ran != Ran::Finished || cancel.is_cancelled();
             let route = match route {
@@ -475,5 +481,45 @@ impl Session {
             message: text.clone(),
         };
         self.finish_call(op, ToolStatus::Error, None, Some(error), 0, &text)
+    }
+}
+
+/// A digest of a call to `name` with `args`: the same for the same call.
+fn call_digest(name: &str, args: &JsonObject) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    // A map with string keys always serializes.
+    serde_json::to_string(args)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_calls_digest_is_the_same_only_for_the_same_tool_and_arguments() {
+        let args = |path: &str| {
+            json!({ "path": path, "content": "x" })
+                .as_object()
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(
+            call_digest("mcp__fs__write", &args("a")),
+            call_digest("mcp__fs__write", &args("a"))
+        );
+        assert_ne!(
+            call_digest("mcp__fs__write", &args("a")),
+            call_digest("mcp__fs__write", &args("b"))
+        );
+        assert_ne!(
+            call_digest("mcp__fs__write", &args("a")),
+            call_digest("mcp__fs__edit", &args("a"))
+        );
     }
 }

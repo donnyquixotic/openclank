@@ -195,7 +195,7 @@ pub(crate) enum ConfigError {
     ModelVariable(ModelRefError),
     #[error("OCLANK_MODEL is not text")]
     ModelVariableNotText,
-    #[error("{}: setup cannot change it: {reason}", path.display())]
+    #[error("{}: can't be changed: {reason}", path.display())]
     Edit { path: PathBuf, reason: &'static str },
     #[error("writing {}: {source}", path.display())]
     Write { path: PathBuf, source: io::Error },
@@ -245,8 +245,9 @@ struct RawConfig {
     model: Option<String>,
     mode: Option<PermissionMode>,
     effort: Option<Effort>,
-    #[serde(default)]
-    view: View,
+    output: Option<View>,
+    /// The older name of `output`, still read.
+    view: Option<View>,
     #[serde(default)]
     tui: Screen,
     #[serde(default)]
@@ -476,7 +477,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         env_exclude: raw.env_exclude,
         roles: raw.roles.check()?,
         effort: raw.effort,
-        view: raw.view,
+        view: raw.output.or(raw.view).unwrap_or_default(),
         tui: raw.tui,
         network: raw.sandbox.network,
         mcp_servers: check_servers(raw.mcp_servers)?,

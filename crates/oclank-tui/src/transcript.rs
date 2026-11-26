@@ -33,6 +33,11 @@ pub(crate) struct Transcript {
     finished: Vec<Vec<Row>>,
     /// How many of `finished` the scrollback has been given.
     given: usize,
+    /// The whole rows of each unit `finished` holds collapsed, by its index
+    /// there.
+    whole: BTreeMap<usize, Vec<Row>>,
+    /// Whether collapsed units are shown whole.
+    expanded: bool,
     /// Whether any row was finished, so the next entry starts after a blank
     /// row.
     started: bool,
@@ -102,7 +107,28 @@ impl Transcript {
 
     /// Every unit, finished and still changing, oldest first.
     pub(crate) fn units(&self) -> Vec<Vec<Row>> {
-        self.finished.iter().cloned().chain(self.live()).collect()
+        (0..self.finished.len())
+            .map(|unit| self.unit(unit).to_vec())
+            .chain(self.live())
+            .collect()
+    }
+
+    /// Shows collapsed units whole, or collapsed again.
+    pub(crate) const fn toggle_expanded(&mut self) {
+        self.expanded = !self.expanded;
+    }
+
+    /// Whether collapsed units are shown whole.
+    pub(crate) const fn expanded(&self) -> bool {
+        self.expanded
+    }
+
+    /// The finished unit at `index`, as shown now.
+    fn unit(&self, index: usize) -> &[Row] {
+        match self.whole.get(&index) {
+            Some(whole) if self.expanded => whole,
+            _ => &self.finished[index],
+        }
     }
 
     /// Takes in one event.
@@ -133,16 +159,22 @@ impl Transcript {
     }
 
     /// The units finished since the last call, for the scrollback.
-    pub(crate) fn take_finished(&mut self) -> &[Vec<Row>] {
+    pub(crate) fn take_finished(
+        &mut self,
+    ) -> impl DoubleEndedIterator<Item = &[Row]> + ExactSizeIterator {
         let given = mem::replace(&mut self.given, self.finished.len());
-        &self.finished[given..]
+        let this = &*self;
+        (given..this.finished.len()).map(|unit| this.unit(unit))
     }
 
     /// Every unit finished, for the scrollback written again; those not yet
     /// taken are taken.
-    pub(crate) fn take_all_finished(&mut self) -> &[Vec<Row>] {
+    pub(crate) fn take_all_finished(
+        &mut self,
+    ) -> impl DoubleEndedIterator<Item = &[Row]> + ExactSizeIterator {
         self.given = self.finished.len();
-        &self.finished
+        let this = &*self;
+        (0..this.finished.len()).map(|unit| this.unit(unit))
     }
 
     /// The units still changing: the unfinished end of the reply, then the
@@ -469,6 +501,18 @@ impl Transcript {
         unit.extend(rows);
         self.finished.push(unit);
         self.started = true;
+    }
+
+    /// Finishes `rows`, shown as `collapsed` until expanded.
+    pub(super) fn finish_collapsed(&mut self, rows: Vec<Row>, collapsed: Vec<Row>) {
+        let count = rows.len();
+        self.finish(rows);
+        let index = self.finished.len() - 1;
+        // The blank row `finish` may have put before the rows.
+        let blank = (self.finished[index].len() > count).then(Row::default);
+        let shown = blank.into_iter().chain(collapsed).collect();
+        let whole = mem::replace(&mut self.finished[index], shown);
+        self.whole.insert(index, whole);
     }
 }
 

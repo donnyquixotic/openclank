@@ -177,7 +177,9 @@ enum Sent {
     /// A request for where the cursor is, which the terminal answers as
     /// input.
     Query,
-    /// Anything that changes what the screen shows.
+    /// Part of the screen cleared.
+    Clear,
+    /// Anything else that changes what the screen shows.
     Output,
 }
 
@@ -251,7 +253,7 @@ impl Backend for Scripted {
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
-        self.sent(Sent::Output);
+        self.sent(Sent::Clear);
         self.inner
             .clear_region(clear_type)
             .map_err(|never| match never {})
@@ -581,12 +583,32 @@ fn every_draw_is_one_synchronized_update() {
                 assert!(open, "{log:?}");
                 open = false;
             }
-            Sent::Purge | Sent::Fullscreen | Sent::Main | Sent::Query | Sent::Output => {
+            Sent::Purge
+            | Sent::Fullscreen
+            | Sent::Main
+            | Sent::Query
+            | Sent::Clear
+            | Sent::Output => {
                 assert!(open, "{log:?}");
             }
         }
     }
     assert!(!open, "{log:?}");
+}
+
+#[test]
+fn a_new_width_asks_where_the_cursor_is_before_it_clears() {
+    let mut screen = open(Scripted::new(40, 6), 3);
+    let mut app = scrollback();
+    app.apply(&delta(1, "kept\n\nnext"));
+    screen.draw(&mut app, *START).unwrap();
+    screen.terminal.backend().inner().log.borrow_mut().clear();
+    Scripted::report(&screen, &[Size::new(30, 6)]);
+    screen.draw(&mut app, after(10)).unwrap();
+    let log = screen.terminal.backend().inner().log.borrow().clone();
+    let cleared = log.iter().position(|&sent| sent == Sent::Clear).unwrap();
+    assert!(log[..cleared].contains(&Sent::Query), "{log:?}");
+    assert!(!log[cleared..].contains(&Sent::Query), "{log:?}");
 }
 
 #[test]
@@ -606,6 +628,7 @@ fn an_approval_open_across_a_rewrite_is_shown_whole_and_still_answers() {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        call: 0,
     })));
     screen.draw(&mut app, *START).unwrap();
     let question = app.question();
@@ -615,7 +638,7 @@ fn an_approval_open_across_a_rewrite_is_shown_whole_and_still_answers() {
     screen.draw(&mut app, after(100)).unwrap();
     assert_eq!(screen.written, 30);
     let shown = everything(&screen, &[]).join("\n");
-    for line in ["● needs you · Make this", "❯ Yes (y)", "No (n)"] {
+    for line in ["$ cargo test", "Make this change?", "❯ Yes (y)", "No (n)"] {
         assert!(shown.contains(line), "{shown}");
     }
     assert_eq!(app.question(), question);
@@ -662,6 +685,7 @@ fn approving() -> (Screen<TestBackend>, App) {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        call: 0,
     })));
     screen.draw(&mut app, *START).unwrap();
     (screen, app)
