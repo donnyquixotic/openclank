@@ -387,12 +387,23 @@ impl Session {
                 }
                 route => route,
             };
+            // Only a call your hooks may see keeps its arguments for them.
+            let hooked = hooked_args(&route)
+                .filter(|_| !self.hooks.is_empty())
+                .cloned();
             self.append(RecordBody::ToolCall(ToolCall {
                 op,
-                call_id: id,
-                tool: name,
+                call_id: id.clone(),
+                tool: name.clone(),
                 args_display: display,
             }))?;
+            if let Some(args) = &hooked
+                && let Some(refused) = self.hooks_before((op, &id), &name, args, cancel).await?
+            {
+                let reason = Some(DenyReason::Hook);
+                self.finish_call(op, ToolStatus::Denied, reason, None, 0, &refused)?;
+                continue;
+            }
             match route {
                 Route::Shell(backend, files, args) => match ShellCall::validate(&args) {
                     Ok(call) => {
@@ -451,6 +462,9 @@ impl Session {
                     Err(_) => self.invalid_arguments(op, tool.name())?,
                 },
             }
+            if let Some(args) = &hooked {
+                self.hooks_after((op, &id), &name, args, cancel).await?;
+            }
         }
         Ok(ran)
     }
@@ -493,6 +507,15 @@ fn call_digest(name: &str, args: &JsonObject) -> u64 {
         .unwrap_or_default()
         .hash(&mut hasher);
     hasher.finish()
+}
+
+/// The arguments of a call your tool hooks see: a command, an edit or a
+/// write, and an MCP server's tool.
+fn hooked_args(route: &Route) -> Option<&JsonObject> {
+    match route {
+        Route::Shell(_, _, args) | Route::Write(_, _, args) | Route::Mcp(_, _, args) => Some(args),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

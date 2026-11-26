@@ -327,6 +327,10 @@ impl Session {
             agents: Agents::default(),
             roles: Roles::default(),
             max_agents: self.max_agents,
+            // An agent's calls meet your tool hooks too; `Stop` is the
+            // session's alone.
+            hooks: Arc::clone(&self.hooks),
+            hook_runner: self.hook_runner.clone(),
             pause: Arc::clone(&self.pause),
         };
         let mut child = Self::new(writer, Vec::new(), setup, Arc::clone(&self.events))?;

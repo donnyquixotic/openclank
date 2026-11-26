@@ -153,6 +153,12 @@ impl Writer {
         self.session
     }
 
+    /// This session's record file, as a hook is told it.
+    #[must_use]
+    pub fn records_path(&self) -> PathBuf {
+        self.dir.join(RECORDS)
+    }
+
     /// The directory that holds this session's directory and its
     /// neighbours'.
     #[must_use]

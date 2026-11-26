@@ -67,6 +67,12 @@ pub struct Hooks {
 }
 
 impl Hooks {
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.pre_tool_use.is_empty() && self.post_tool_use.is_empty() && self.stop.is_empty()
+    }
+
     /// The hooks `event` runs for the tool a hook knows as `tool`, or for
     /// the turn's end.
     #[must_use]

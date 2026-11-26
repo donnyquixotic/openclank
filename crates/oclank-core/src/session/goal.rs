@@ -92,8 +92,10 @@ impl Session {
         self.stop_goal(GoalStop::Cleared)
     }
 
-    /// Continues a paused goal on your message.
+    /// Continues a paused goal on your message, and lets a `Stop` hook
+    /// send the model back again.
     pub(super) const fn heard_you(&mut self) {
+        self.stop_idle = 0;
         if let Some(goal) = &mut self.goal {
             goal.paused = false;
             goal.idle = 0;
@@ -203,6 +205,14 @@ impl Session {
         })
     }
 
+    /// Pauses the goal, as a `Stop` hook that ends the turn asks.
+    pub(super) fn pause_goal_for_a_hook(&mut self) -> Result<(), SessionError> {
+        if self.goal.is_some() {
+            self.stop_goal(GoalStop::Hook)?;
+        }
+        Ok(())
+    }
+
     /// Whether a goal is paused, which holds the turns that start without
     /// you: a report's turn waits for your next message.
     pub(super) fn goal_paused(&self) -> bool {
@@ -231,7 +241,7 @@ impl Session {
     }
 
     /// Whether the last turn called a tool.
-    fn last_turn_called_a_tool(&self) -> bool {
+    pub(super) fn last_turn_called_a_tool(&self) -> bool {
         self.records
             .iter()
             .rev()

@@ -9,8 +9,9 @@ use std::iter;
 use std::mem;
 
 use super::{
-    AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, Op, PermissionMode, Record,
-    RecordBody, RequestOutcome, RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
+    AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, HookRan, HookResult, Op,
+    PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq, Spending, ToolStatus,
+    Undone, Usage, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -99,6 +100,9 @@ impl Conversation {
         // The background agents' reports and commands' ends that arrived
         // while no turn ran, each with whether it starts a turn.
         let mut reports: Vec<(Vec<ContentBlock>, bool)> = Vec::new();
+        // Each call's provider id, by its operation, for what a hook adds
+        // to its result.
+        let mut called: BTreeMap<Op, &str> = BTreeMap::new();
         for record in records {
             match &record.body {
                 RecordBody::Header(header) => state.model = Some(header.model.clone()),
@@ -156,8 +160,18 @@ impl Conversation {
                 }
                 RecordBody::ModelOutput(output) => state.model_output(&output.content),
                 RecordBody::ToolCall(call) => {
+                    called.insert(call.op, &call.call_id);
                     if let Some(open) = state.open_with_id(&call.call_id) {
                         open.op = Some(call.op);
+                    }
+                }
+                RecordBody::HookRan(HookRan {
+                    op: Some(op),
+                    result: HookResult::Added { text },
+                    ..
+                }) => {
+                    if let Some(id) = called.get(op) {
+                        state.add_to_result(id, text);
                     }
                 }
                 RecordBody::ToolIntent(intent) => {
@@ -186,7 +200,8 @@ impl Conversation {
                 | RecordBody::Error(_)
                 | RecordBody::ApprovalRequested(_)
                 | RecordBody::ApprovalAnswered(_)
-                | RecordBody::Goal(_) => {}
+                | RecordBody::Goal(_)
+                | RecordBody::HookRan(_) => {}
             }
         }
         state.waiting(&inputs, &ran, &started, &reports);
@@ -362,6 +377,25 @@ impl Conversation {
     }
 
     /// Answers the open call `op` with its result.
+    /// Adds `text` to the result of the call `id`, as a hook gave it.
+    fn add_to_result(&mut self, id: &str, text: &str) {
+        let block = self
+            .messages
+            .iter_mut()
+            .rev()
+            .flat_map(|message| message.content.iter_mut())
+            .find_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id, text, ..
+                } if tool_use_id == id => Some(text),
+                _ => None,
+            });
+        if let Some(result) = block {
+            result.push_str("\n\n");
+            result.push_str(text);
+        }
+    }
+
     fn answer(&mut self, op: Op, result: &str, status: ToolStatus) {
         let Some(at) = self.open_calls.iter().position(|open| open.op == Some(op)) else {
             return;

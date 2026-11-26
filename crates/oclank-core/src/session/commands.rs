@@ -64,6 +64,8 @@ pub(super) enum Refusal {
     Checkouts,
     /// A goal that couldn't be set or cleared.
     Goal,
+    /// A `Stop` hook that kept sending the model back.
+    Hook,
 }
 
 impl Refusal {
@@ -82,6 +84,7 @@ impl Refusal {
             Self::Apply => "apply",
             Self::Checkouts => "checkouts",
             Self::Goal => "goal",
+            Self::Hook => "hook",
         }
     }
 }
@@ -131,6 +134,9 @@ impl Session {
                 self.drain_inbox(None)?;
                 // A report that came in starts the turn the goal waits for.
                 self.report_ended()?;
+                if !self.quitting && end == TurnEnd::Completed {
+                    self.at_turn_end(&quit.child_token()).await?;
+                }
                 if !self.quitting {
                     self.pursue_goal(end, &quit.child_token()).await?;
                 }

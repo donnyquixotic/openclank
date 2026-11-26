@@ -1,0 +1,236 @@
+//! Your hooks at a session's three points: before and after each call a
+//! hook sees, and when the session's turn ends. Each run is recorded; what
+//! a hook says is redacted, and bounded as a tool's result is.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use super::{Session, SessionError};
+use crate::hooks::{self, Answer, Event};
+use crate::record::{HookRan, HookResult, InputSource, InputState, JsonObject, Op, RecordBody};
+use crate::tools::Stop;
+
+/// The turns in a row a `Stop` hook may start that call no tool, Claude
+/// Code's guard.
+const STOP_IDLE_TURNS: u32 = 8;
+
+/// What a call refused by a hook tells the model, as C3 has it.
+const REFUSED: &str = "One of the user's hooks refused this call. Don't try to get around the refusal with another tool or command; ask the user if it's needed.";
+
+/// What the `Stop` hooks ask of the turn that ended.
+pub(super) enum AtStop {
+    /// Another turn, starting with this reason.
+    Continue(String),
+    /// The turn ends here, and a goal pauses.
+    End,
+}
+
+impl Session {
+    /// Runs the `PreToolUse` hooks for the call `op`, provider id `id`, to
+    /// `name` with `args`; returns what the model is told when one refuses.
+    pub(super) async fn hooks_before(
+        &mut self,
+        (op, id): (Op, &str),
+        name: &str,
+        args: &JsonObject,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, SessionError> {
+        let Some((tool, input)) = self.hooks.tool(name, args) else {
+            return Ok(None);
+        };
+        let fields = json!({ "tool_name": tool, "tool_use_id": id, "tool_input": input });
+        let answers = self
+            .run_hooks(Event::PreToolUse, Some(op), Some(&tool), fields, cancel)
+            .await?;
+        Ok(answers.into_iter().find_map(|answer| match answer {
+            Answer::Block(reason) => Some(format!("{REFUSED} Its reason: {reason}")),
+            _ => None,
+        }))
+    }
+
+    /// Runs the `PostToolUse` hooks for the call `op` once it has its
+    /// result; what they say joins the result.
+    pub(super) async fn hooks_after(
+        &mut self,
+        (op, id): (Op, &str),
+        name: &str,
+        args: &JsonObject,
+        cancel: &CancellationToken,
+    ) -> Result<(), SessionError> {
+        let Some((tool, input)) = self.hooks.tool(name, args) else {
+            return Ok(());
+        };
+        let response = self
+            .records
+            .iter()
+            .rev()
+            .find_map(|record| match &record.body {
+                RecordBody::ToolOutcome(outcome) if outcome.op == op => {
+                    Some(outcome.result.clone())
+                }
+                _ => None,
+            });
+        let fields = json!({
+            "tool_name": tool,
+            "tool_use_id": id,
+            "tool_input": input,
+            "tool_response": response.unwrap_or_default(),
+        });
+        self.run_hooks(Event::PostToolUse, Some(op), Some(&tool), fields, cancel)
+            .await
+            .map(drop)
+    }
+
+    /// Runs the `Stop` hooks once the session's turn has ended; `continued`
+    /// says whether a `Stop` hook started that turn. An end wins over a
+    /// continuation, as in Codex.
+    pub(super) async fn hooks_at_stop(
+        &mut self,
+        continued: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Option<AtStop>, SessionError> {
+        let last = self.last_reply_text();
+        let fields = json!({ "stop_hook_active": continued, "last_assistant_message": last });
+        let answers = self
+            .run_hooks(Event::Stop, None, None, fields, cancel)
+            .await?;
+        if answers.contains(&Answer::End) {
+            return Ok(Some(AtStop::End));
+        }
+        Ok(answers.into_iter().find_map(|answer| match answer {
+            Answer::Block(reason) => Some(AtStop::Continue(reason)),
+            _ => None,
+        }))
+    }
+
+    /// Runs `event`'s hooks for `tool`, one after another, each with the
+    /// session's fields and `fields` on its input, and records each run.
+    async fn run_hooks(
+        &mut self,
+        event: Event,
+        op: Option<Op>,
+        tool: Option<&str>,
+        fields: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Answer>, SessionError> {
+        let Some(runner) = self.hook_runner.clone() else {
+            return Ok(Vec::new());
+        };
+        let hooks: Vec<hooks::Hook> = self
+            .hooks
+            .matching(event, tool)
+            .into_iter()
+            .cloned()
+            .collect();
+        let mut input = json!({
+            "session_id": self.writer.session().to_string(),
+            "transcript_path": self.writer.records_path(),
+            "cwd": self.workspace,
+            "hook_event_name": event.name(),
+        });
+        if let (Some(input), Value::Object(fields)) = (input.as_object_mut(), fields) {
+            input.extend(fields);
+        }
+        let input = input.to_string().into_bytes();
+        let mut answers = Vec::new();
+        for hook in hooks {
+            let stop = Stop::new(cancel.clone(), Instant::now() + hook.timeout);
+            let (runner, command, input) =
+                (Arc::clone(&runner), hook.command.clone(), input.clone());
+            let began = Instant::now();
+            let ran = self
+                .on_worker(cancel, move || runner.run(&command, &input, &stop))
+                .await?;
+            let answer = ran.map_or_else(Answer::Failed, |exit| hooks::answer(event, &exit));
+            let result = self.hook_result(event, &answer);
+            self.append(RecordBody::HookRan(HookRan {
+                op,
+                event: event.name().to_owned(),
+                command: self.redactor.redact(&hook.command).into_owned(),
+                result,
+                duration_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+            }))?;
+            answers.push(answer);
+        }
+        Ok(answers)
+    }
+
+    /// What `answer`, from a hook for `event`, did, as its record says it,
+    /// redacted and bounded.
+    fn hook_result(&self, event: Event, answer: &Answer) -> HookResult {
+        let said = |text: &str| self.bounded(text);
+        match (event, answer) {
+            (_, Answer::Nothing) => HookResult::Nothing,
+            (Event::PreToolUse, Answer::Block(reason)) => HookResult::Refused {
+                reason: said(reason),
+            },
+            (Event::PostToolUse, Answer::Block(text) | Answer::Context(text)) => {
+                HookResult::Added { text: said(text) }
+            }
+            (Event::Stop, Answer::Block(reason)) => HookResult::Continued {
+                reason: said(reason),
+            },
+            (_, Answer::End) => HookResult::Ended,
+            (_, Answer::Context(_)) => HookResult::Nothing,
+            (_, Answer::Failed(why)) => HookResult::Failed { why: said(why) },
+        }
+    }
+
+    /// Runs the `Stop` hooks after the session's turn ended as asked: a
+    /// continuation starts the next turn with its reason, held after
+    /// [`STOP_IDLE_TURNS`] in a row called no tool; an end pauses a goal.
+    pub(super) async fn at_turn_end(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<(), SessionError> {
+        if self.hooks.stop.is_empty() {
+            return Ok(());
+        }
+        let continued = self.last_input_from_a_hook();
+        match self.hooks_at_stop(continued, cancel).await? {
+            None => Ok(()),
+            Some(AtStop::End) if self.goal_paused() => Ok(()),
+            Some(AtStop::End) => self.pause_goal_for_a_hook(),
+            Some(AtStop::Continue(reason)) => {
+                let idle = continued && !self.last_turn_called_a_tool();
+                self.stop_idle = if idle { self.stop_idle + 1 } else { 0 };
+                if self.stop_idle >= STOP_IDLE_TURNS {
+                    self.stop_idle = 0;
+                    let text = format!(
+                        "A Stop hook sent the model back {STOP_IDLE_TURNS} times in a row with no tool called, so the turn ends here."
+                    );
+                    return self.refuse(super::commands::Refusal::Hook, &text);
+                }
+                self.record_input(reason, InputSource::Hook, InputState::Immediate)
+                    .map(drop)
+            }
+        }
+    }
+
+    /// Whether the last input was a `Stop` hook's reason.
+    fn last_input_from_a_hook(&self) -> bool {
+        self.records
+            .iter()
+            .rev()
+            .find_map(|record| match &record.body {
+                RecordBody::UserInput(input) => Some(input.source == InputSource::Hook),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
+    /// The text of the model's last reply, for a `Stop` hook.
+    fn last_reply_text(&self) -> String {
+        self.records
+            .iter()
+            .rev()
+            .find_map(|record| match &record.body {
+                RecordBody::ModelOutput(output) => Some(super::compact::text_of(&output.content)),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+}

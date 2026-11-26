@@ -92,6 +92,7 @@ pub enum RecordBody {
     ToolIntent(ToolIntent),
     ToolOutcome(ToolOutcome),
     Goal(Goal),
+    HookRan(HookRan),
 }
 
 #[cfg(test)]
