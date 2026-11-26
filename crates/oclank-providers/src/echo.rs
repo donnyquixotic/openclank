@@ -69,7 +69,6 @@ fn input_tokens(request: &ModelRequest) -> u64 {
         .flat_map(|message| &message.content)
         .map(|block| match block {
             ContentBlock::Text { text }
-            | ContentBlock::HookReason { text }
             | ContentBlock::ReasoningSummary { text }
             | ContentBlock::ToolResult { text, .. } => text.len(),
             ContentBlock::ToolUse { .. }
@@ -92,9 +91,7 @@ fn last_user_text(request: &ModelRequest) -> String {
                 .content
                 .iter()
                 .filter_map(|block| match block {
-                    ContentBlock::Text { text } | ContentBlock::HookReason { text } => {
-                        Some(text.as_str())
-                    }
+                    ContentBlock::Text { text } => Some(text.as_str()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()

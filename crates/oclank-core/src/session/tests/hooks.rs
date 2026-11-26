@@ -310,29 +310,19 @@ fn with_a_goal_set_a_stop_hook_that_always_continues_pauses_it_and_the_judge_isn
 }
 
 #[test]
-fn a_long_reason_from_a_stop_hook_is_kept_whole_and_cut_to_each_requests_window() {
-    let runner = Runner {
-        exits: Mutex::new([exit(2, "", &"x".repeat(100_000)), exit(0, "", "")].into()),
-        ..Runner::default()
-    };
-    let message = Command::Submit(Submission {
-        text: "Clean up.".to_owned(),
-        source: InputSource::ExecArg,
-    });
-    let provider =
-        FakeProvider::new(vec![reply("Done."), reply("Again.")]).with_window(8_000, 1_000);
-    let (bodies, provider, _) = run_from(message, provider, stop_hooks(), runner);
-    // Bounded as a hook's output is, the record still holds more than this
-    // model's request does, so a larger model would get more of it.
-    let recorded = hook_inputs(&bodies)[0].len();
+fn a_long_reason_from_a_stop_hook_is_cut_as_an_agents_report_is_and_sent_as_text() {
+    let (bodies, provider, _) = ran(
+        vec![reply("Done."), reply("Again.")],
+        stop_hooks(),
+        vec![exit(2, "", &"x".repeat(1024 * 1024)), exit(0, "", "")],
+    );
+    let recorded = hook_inputs(&bodies)[0];
+    assert!(recorded.len() <= 31_000, "{}", recorded.len());
     let sent = &provider.requests()[1].messages;
-    let ContentBlock::HookReason { text } = &sent.last().unwrap().content[0] else {
+    let ContentBlock::Text { text } = &sent.last().unwrap().content[0] else {
         panic!("{sent:?}");
     };
-    // A quarter of 8,000 tokens, at three bytes each.
-    assert!(text.len() <= 6_000, "{}", text.len());
-    assert!(recorded > 6_000, "{recorded}");
-    assert!(text.contains("cut here to fit the model's context window"));
+    assert_eq!(text, recorded);
 }
 
 #[test]

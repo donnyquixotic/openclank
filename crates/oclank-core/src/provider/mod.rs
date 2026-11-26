@@ -75,11 +75,6 @@ pub enum ContentBlock {
     Text {
         text: String,
     },
-    /// What one of your `Stop` hooks sent the model back with: sent as
-    /// text, and cut to the model's window as a tool result is.
-    HookReason {
-        text: String,
-    },
     ToolUse {
         /// The provider's call id.
         id: String,

@@ -284,8 +284,8 @@ fn wire_messages(conversation: &[Message]) -> Vec<WireMessage<'_>> {
 
 fn part(block: &ContentBlock) -> Option<Part<'_>> {
     match block {
-        ContentBlock::Text { text } | ContentBlock::HookReason { text } if text.is_empty() => None,
-        ContentBlock::Text { text } | ContentBlock::HookReason { text } => Some(Part::Text {
+        ContentBlock::Text { text } if text.is_empty() => None,
+        ContentBlock::Text { text } => Some(Part::Text {
             text,
             cache_control: None,
         }),

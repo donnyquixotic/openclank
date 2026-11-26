@@ -203,9 +203,7 @@ fn wire_messages<'a>(
     let mut calls = Vec::new();
     for block in &message.content {
         match block {
-            ContentBlock::Text { text } | ContentBlock::HookReason { text } => {
-                parts.push(Part::Text { text });
-            }
+            ContentBlock::Text { text } => parts.push(Part::Text { text }),
             ContentBlock::Image { kind, data } => {
                 let url = format!("data:{};base64,{data}", kind.media_type());
                 parts.push(Part::ImageUrl {
