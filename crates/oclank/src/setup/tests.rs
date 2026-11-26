@@ -292,6 +292,79 @@ fn ollama_is_offered_at_its_default_address_with_its_reasoning_field() {
 }
 
 #[test]
+fn gemini_and_deepseek_are_offered_with_their_models_and_reasoning() {
+    for (choice, endpoint, address, model, field) in [
+        (
+            "7",
+            "google",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "google/gemini-4-argon",
+            ReasoningField::default(),
+        ),
+        (
+            "8",
+            "deepseek",
+            "https://api.deepseek.com",
+            "deepseek/deepseek-flash",
+            ReasoningField::ReasoningContent,
+        ),
+    ] {
+        let keychain = FakeKeychain::default();
+        let run = run_with(&[choice, KEY, ""], &keychain);
+        run.result.as_ref().unwrap();
+        let config = run.config();
+        assert_eq!(config.model.clone().unwrap().to_string(), model);
+        let configured = &config.endpoints[&id(endpoint)];
+        assert_eq!(configured.base_url, address);
+        assert_eq!(configured.key, Some(KeySource::Keychain));
+        assert_eq!(
+            configured.dialect.reasoning_param,
+            oclank_providers::openai::ReasoningParam::ReasoningEffort
+        );
+        assert_eq!(configured.dialect.reasoning_delta_field, field);
+    }
+}
+
+#[test]
+fn lm_studio_is_offered_at_its_default_address() {
+    let run = run_with(&["6", "", "", "", "qwen3-coder"], &FakeKeychain::default());
+    run.result.as_ref().unwrap();
+    assert!(run.script.said.iter().any(|line| line == "  6. LM Studio"));
+    let config = run.config();
+    let endpoint = &config.endpoints[&id("lmstudio")];
+    assert_eq!(endpoint.base_url, "http://127.0.0.1:1234/v1");
+    assert_eq!(endpoint.key, None);
+    assert_eq!(run.tried, [("lmstudio/qwen3-coder".to_owned(), false)]);
+}
+
+#[test]
+fn another_anthropic_compatible_endpoint_speaks_anthropics_protocol() {
+    let keychain = FakeKeychain::default();
+    let run = run_with(
+        &[
+            "10",
+            "MiniMax",
+            "minimax",
+            "",
+            "https://api.minimax.io/anthropic",
+            "",
+            KEY,
+            "MiniMax-M3",
+        ],
+        &keychain,
+    );
+    run.result.as_ref().unwrap();
+    let config = run.config();
+    let endpoint = &config.endpoints[&id("minimax")];
+    assert_eq!(
+        endpoint.protocol,
+        oclank_core::provider::Protocol::AnthropicMessages
+    );
+    assert_eq!(endpoint.base_url, "https://api.minimax.io/anthropic");
+    assert_eq!(keychain.held("minimax").as_deref(), Some(KEY));
+}
+
+#[test]
 fn a_model_name_past_the_bound_is_asked_for_again() {
     let keychain = FakeKeychain::default();
     let long = "m".repeat(MAX_MODEL_ID_BYTES + 1);
@@ -313,7 +386,7 @@ fn another_endpoint_is_named_and_its_url_checked() {
     let keychain = FakeKeychain::default();
     let run = run_with(
         &[
-            "6",
+            "9",
             "Corp/LLM",
             "echo",
             "corp",
@@ -347,12 +420,15 @@ fn another_endpoint_is_named_and_its_url_checked() {
 #[test]
 fn numbers_out_of_range_are_asked_again() {
     let run = run_with(
-        &["9", "x", "0", "2", KEY, "7", "3"],
+        &["11", "x", "0", "2", KEY, "7", "3"],
         &FakeKeychain::default(),
     );
     run.result.as_ref().unwrap();
     let said = run.script.said.join("\n");
-    assert_eq!(said.matches("Answer with a number from 1 to 6.").count(), 3);
+    assert_eq!(
+        said.matches("Answer with a number from 1 to 10.").count(),
+        3
+    );
     assert_eq!(said.matches("Answer with a number from 1 to 3.").count(), 1);
     assert_eq!(run.config().model.unwrap().to_string(), "openai/gpt-6-luna");
 }

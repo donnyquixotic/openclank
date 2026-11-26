@@ -21,7 +21,7 @@ else
 fi
 jq -c '
   def money: if . == null then null else tostring end;
-  ["anthropic", "openai", "openrouter"][] as $endpoint
+  ["anthropic", "deepseek", "google", "openai", "openrouter"][] as $endpoint
   | .[$endpoint].models // {} | to_entries[] | .value
   | select(.limit.context > 0 and .limit.output > 0)
   | {
