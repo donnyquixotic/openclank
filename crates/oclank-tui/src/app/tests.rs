@@ -479,6 +479,29 @@ fn config_shows_the_settings_it_was_given() {
 }
 
 #[test]
+fn effort_picks_this_sessions_level_or_says_the_model_takes_none() {
+    let mut plain = app();
+    plain.apply(&record(header("vendor/model")));
+    assert_eq!(submit(&mut plain, "/effort"), None);
+    assert_eq!(
+        finished(&mut plain),
+        ["openrouter/vendor/model takes no effort level."]
+    );
+    let mut app = app().with_reasoning(|_| true);
+    app.apply(&record(header("vendor/model")));
+    assert_eq!(submit(&mut app, "/effort"), None);
+    let menu = screen(&app);
+    assert!(menu.contains("❯ ● model default"), "{menu}");
+    for _ in 0..3 {
+        app.key(key(KeyCode::Down));
+    }
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::SetEffort(Some(oclank_core::record::Effort::High)))
+    );
+}
+
+#[test]
 fn help_and_cost_show_notes_and_send_nothing() {
     let mut app = app();
     assert_eq!(submit(&mut app, "/help"), None);
