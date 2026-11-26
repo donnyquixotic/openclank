@@ -16,8 +16,7 @@ fn started(name: &str, args: &[&str]) -> Terminal {
     .unwrap();
     fs::write(dir.join("work/AGENTS.md"), "Run the tests.\n").unwrap();
     let terminal = Terminal::arguments(&dir, args);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("· Small ·");
     terminal
 }

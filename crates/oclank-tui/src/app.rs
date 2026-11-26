@@ -34,7 +34,7 @@ use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
 use crate::screen;
-use crate::settings::{Personal, Screen, Setting, Values};
+use crate::settings::{Personal, Prompts, Screen, Setting, Values};
 use crate::status::Status;
 use crate::transcript::Transcript;
 
@@ -75,6 +75,8 @@ pub struct App {
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
+    /// Where what you send is kept for later sessions in this project.
+    prompts: Option<Box<dyn Prompts>>,
     /// The file's settings as the panel last read them.
     values: Values,
     /// Where the terminal draws, which the panel's Screen line switches.
@@ -233,6 +235,18 @@ impl App {
     #[must_use]
     pub fn with_personal(mut self, personal: Box<dyn Personal>) -> Self {
         self.personal = Some(personal);
+        self
+    }
+
+    /// The interface keeping what you send in `prompts`, with Up and Ctrl+R
+    /// reaching `earlier`, what you sent in this project before, oldest
+    /// first, after any history a resumed session gave it.
+    #[must_use]
+    pub fn with_prompts(mut self, prompts: Box<dyn Prompts>, earlier: Vec<String>) -> Self {
+        for text in earlier {
+            self.input.remember(text);
+        }
+        self.prompts = Some(prompts);
         self
     }
 
@@ -459,6 +473,11 @@ impl App {
         }
     }
 
+    /// Whether collapsed output is shown whole, as Ctrl+O switches it.
+    pub(crate) const fn expanded(&self) -> bool {
+        self.transcript.expanded()
+    }
+
     /// Keeps new answer choices unavailable while the terminal drains pre-display input.
     pub(crate) const fn block_answers(&mut self, blocked: bool) {
         self.answers_blocked = blocked;
@@ -609,6 +628,10 @@ impl App {
                 self.open_tasks();
                 None
             }
+            KeyCode::Char('o') if ctrl => {
+                self.transcript.toggle_expanded();
+                None
+            }
             KeyCode::BackTab => self
                 .status
                 .mode()
@@ -753,6 +776,7 @@ impl App {
     }
 
     fn submitted(&mut self, text: String) -> Option<Command> {
+        self.keep(&text);
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
@@ -838,6 +862,20 @@ impl App {
         }
     }
 
+    /// Keeps `text`, just sent, for later sessions, redacted, or says why
+    /// it couldn't.
+    fn keep(&mut self, text: &str) {
+        let kept = self
+            .prompts
+            .as_ref()
+            .map(|prompts| prompts.keep(&self.redactor.redact(text)));
+        if let Some(Err(error)) = kept {
+            self.transcript.notice(&[format!(
+                "What you sent isn't kept for later sessions: {error}"
+            )]);
+        }
+    }
+
     /// Inserts pasted text into the input.
     pub fn paste(&mut self, text: &str) {
         match &mut self.prompt {
@@ -872,7 +910,7 @@ impl App {
     /// The reply still arriving and the input queued behind it, wrapped to
     /// `width`, which the fullscreen view shows below the finished units.
     pub(crate) fn reply(&self, width: u16) -> Vec<Line<'static>> {
-        fit_units(&self.transcript.live(), width).concat()
+        fit_units(self.transcript.live().iter().map(Vec::as_slice), width).concat()
     }
 
     /// Where the terminal draws.
@@ -885,9 +923,10 @@ impl App {
     /// line saying older ones were left out, if they were.
     pub fn take_all_finished(&mut self, width: u16) -> Vec<Line<'static>> {
         let units = self.transcript.take_all_finished();
+        let total = units.len();
         let mut newest = Vec::new();
         let mut count = 0;
-        for unit in units.iter().rev() {
+        for unit in units.rev() {
             if count >= REWRITTEN_ROWS {
                 break;
             }
@@ -895,7 +934,7 @@ impl App {
             count += lines.len();
             newest.push(lines);
         }
-        let left_out = count > REWRITTEN_ROWS || newest.len() < units.len();
+        let left_out = count > REWRITTEN_ROWS || newest.len() < total;
         let mut lines: Vec<_> = newest.into_iter().rev().flatten().collect();
         lines.drain(..lines.len().saturating_sub(REWRITTEN_ROWS));
         if left_out {
@@ -1007,9 +1046,12 @@ impl App {
 }
 
 /// Each of `units` wrapped to `width`.
-fn fit_units(units: &[Vec<Row>], width: u16) -> Vec<Vec<Line<'static>>> {
+fn fit_units<'a>(
+    units: impl IntoIterator<Item = &'a [Row]>,
+    width: u16,
+) -> Vec<Vec<Line<'static>>> {
     units
-        .iter()
+        .into_iter()
         .map(|unit| screen::fit_unit(unit, width))
         .collect()
 }

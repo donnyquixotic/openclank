@@ -1,6 +1,7 @@
 //! What `/config`'s panel changes: nine of your personal settings, read
 //! from your configuration file and saved to it by the program, through
-//! [`Personal`].
+//! [`Personal`]; and the prompts you sent, kept for later sessions through
+//! [`Prompts`].
 
 use oclank_core::frontend::View;
 use oclank_core::provider::ModelRef;
@@ -12,7 +13,7 @@ pub enum Setting {
     Model,
     Mode,
     Effort,
-    View,
+    Output,
     Planner,
     Reviewer,
     Agents,
@@ -26,7 +27,7 @@ impl Setting {
         Self::Model,
         Self::Mode,
         Self::Effort,
-        Self::View,
+        Self::Output,
         Self::Planner,
         Self::Reviewer,
         Self::Agents,
@@ -40,7 +41,7 @@ impl Setting {
             Self::Model => "Default model",
             Self::Mode => "Default mode",
             Self::Effort => "Effort",
-            Self::View => "View",
+            Self::Output => "Output",
             Self::Planner => "Planner",
             Self::Reviewer => "Reviewer",
             Self::Agents => "Agents",
@@ -59,7 +60,9 @@ pub struct Values {
     pub mode: Option<PermissionMode>,
     /// `None` for the model's own default.
     pub effort: Option<Effort>,
-    pub view: View,
+    /// How much the interface shows, the file's `output`, or its older
+    /// `view`.
+    pub output: View,
     /// `None` for D79's fallback, as for the other roles.
     pub planner: Option<ModelRef>,
     pub reviewer: Option<ModelRef>,
@@ -85,7 +88,7 @@ pub enum Change {
     Model(ModelRef),
     Mode(PermissionMode),
     Effort(Option<Effort>),
-    View(View),
+    Output(View),
     Planner(Option<ModelRef>),
     Reviewer(Option<ModelRef>),
     Agents(Option<ModelRef>),
@@ -109,6 +112,16 @@ pub trait Personal {
     ///
     /// Returns why the change wasn't saved, naming the file.
     fn save(&self, change: &Change) -> Result<(), String>;
+}
+
+/// The prompts you sent, kept for later sessions in the same project.
+pub trait Prompts {
+    /// Keeps `text`, sent just now.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it wasn't kept, naming the file.
+    fn keep(&self, text: &str) -> Result<(), String>;
 }
 
 /// A mode as the configuration file spells it.

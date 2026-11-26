@@ -124,7 +124,7 @@ fn help_lists_the_menus_entries_then_the_keys() {
         help[6],
         "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)"
     );
-    assert_eq!(help.len(), 1 + ENTRIES.len() + 1 + 15);
+    assert_eq!(help.len(), 1 + ENTRIES.len() + 1 + 16);
     assert_eq!(
         help.last().unwrap(),
         "  ?                    this list, when the input is empty"

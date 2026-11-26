@@ -146,7 +146,6 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         mode,
         sandboxing,
         printer(args, view, output.clone(), lines),
-        launch::Interaction::Headless,
     )?;
     // The signal listener runs on the worker, so a session that never
     // yields cannot keep Ctrl-C or SIGTERM from being seen.
