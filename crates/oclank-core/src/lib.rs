@@ -11,6 +11,7 @@ pub mod behavior;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 pub mod frontend;
 pub mod hash;
+pub mod hooks;
 pub mod permissions;
 pub mod provider;
 pub mod record;
