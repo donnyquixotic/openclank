@@ -6,10 +6,10 @@ The conventions every contributor and every agent follows in this repository. Th
 
 | Path | Holds |
 | --- | --- |
-| `crates/oclank-core` | The engine: commands and events, the session loop, session records, the system prompt, skills, agents, the workspace and its tools, permissions, redaction, and the provider contract |
-| `crates/oclank-providers` | Provider adapters (OpenAI-compatible, and the built-in echo) and the model catalog |
-| `crates/oclank-tui` | The terminal user interface |
-| `crates/oclank` | The `oclank` binary: argument parsing, setup, keys, configuration, `doctor`, headless mode, the command launchers and process entry points |
+| `crates/openclank-core` | The engine: commands and events, the session loop, session records, the system prompt, skills, agents, the workspace and its tools, permissions, redaction, and the provider contract |
+| `crates/openclank-providers` | Provider adapters (OpenAI-compatible, and the built-in echo) and the model catalog |
+| `crates/openclank-tui` | The terminal user interface |
+| `crates/openclank` | The `openclank` binary: argument parsing, setup, keys, configuration, `doctor`, headless mode, the command launchers and process entry points |
 | `ci/` | Scripts the CI workflows run, and the one that writes the catalog's models.dev snapshot before a release; each one also runs locally |
 | `.github/` | Workflows, templates, Dependabot, code owners |
 
@@ -67,7 +67,7 @@ Rust convention first, then one test: a comment tells the reader something the n
 
 ## Branches, commits and pull requests
 
-- Branches are `feat/`, `fix/`, `docs/` or `chore/` plus a short slug; `oclank/<slug>` is reserved for branches the tool creates. Nothing is committed to `main` directly.
+- Branches are `feat/`, `fix/`, `docs/` or `chore/` plus a short slug; `openclank/<slug>` is reserved for branches the tool creates. Nothing is committed to `main` directly.
 - Commit titles follow Conventional Commits, `type(scope): summary`, enforced on pull requests by the title check. Commits are signed. Commit messages carry no co-author, generated-by or reviewed-by trailers and never name tools or assistants used to write the change.
 - Pull requests are small and single-concern, normally a few hundred changed lines, mapped to a requirement or an issue, written on the template, and describe the final state only. A larger cohesive change needs a scoped review rationale rather than artificial component splits.
 - `main` takes squash merges only, with every required check green.

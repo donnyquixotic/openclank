@@ -1,0 +1,32 @@
+[package]
+name = "openclank-tui"
+description = "The terminal user interface for OpenClank"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+openclank-core = { workspace = true }
+base64 = { workspace = true }
+pulldown-cmark = { workspace = true }
+ratatui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+parking_lot = { workspace = true }
+unicode-segmentation = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event", "process"] }
+
+[dev-dependencies]
+insta = { workspace = true }
+
+[lints]
+workspace = true

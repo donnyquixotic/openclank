@@ -10,7 +10,7 @@ param([string] $Shell = 'pwsh')
 
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
-$work = Join-Path ([System.IO.Path]::GetTempPath()) "oclank-install-test-$([guid]::NewGuid())"
+$work = Join-Path ([System.IO.Path]::GetTempPath()) "openclank-install-test-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $work | Out-Null
 $script:failures = 0
 $target = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq 'Arm64') {
@@ -29,13 +29,13 @@ function Check([string] $What, $Got, $Expected) {
 }
 
 # A release of version $Version in folder $Folder: an archive holding a
-# stand-in oclank.exe that names its version, and SHA256SUMS.
+# stand-in openclank.exe that names its version, and SHA256SUMS.
 function Release([string] $Version, [string] $Folder) {
     $staging = Join-Path $Folder 'staging'
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
-    Set-Content -LiteralPath (Join-Path $staging 'oclank.exe') -Value "oclank $Version" -NoNewline
-    $archive = "oclank-$Version-$target.zip"
-    Compress-Archive -Path (Join-Path $staging 'oclank.exe') -DestinationPath (Join-Path $Folder $archive)
+    Set-Content -LiteralPath (Join-Path $staging 'openclank.exe') -Value "openclank $Version" -NoNewline
+    $archive = "openclank-$Version-$target.zip"
+    Compress-Archive -Path (Join-Path $staging 'openclank.exe') -DestinationPath (Join-Path $Folder $archive)
     Remove-Item -LiteralPath $staging -Recurse
     $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Folder $archive)).Hash.ToLowerInvariant()
     Set-Content -LiteralPath (Join-Path $Folder 'SHA256SUMS') -Value "$sum  $archive"
@@ -44,8 +44,8 @@ function Release([string] $Version, [string] $Folder) {
 # Runs install.ps1 from release folder $From into $Into, with $Into on the
 # PATH when $OnPath says; gives its output and whether it succeeded.
 function Install([string] $From, [string] $Into, [bool] $OnPath) {
-    $env:OCLANK_DOWNLOAD_URL = $From
-    $env:OCLANK_INSTALL_DIR = $Into
+    $env:OPENCLANK_DOWNLOAD_URL = $From
+    $env:OPENCLANK_INSTALL_DIR = $Into
     $saved = $env:Path
     if ($OnPath) { $env:Path = "$Into;$env:Path" }
     try {
@@ -53,7 +53,7 @@ function Install([string] $From, [string] $Into, [bool] $OnPath) {
         [pscustomobject] @{ Output = $out.Trim(); Succeeded = ($LASTEXITCODE -eq 0) }
     } finally {
         $env:Path = $saved
-        Remove-Item Env:OCLANK_DOWNLOAD_URL, Env:OCLANK_INSTALL_DIR
+        Remove-Item Env:OPENCLANK_DOWNLOAD_URL, Env:OPENCLANK_INSTALL_DIR
     }
 }
 
@@ -69,7 +69,7 @@ function Added([string] $Output) {
 }
 
 function Installed([string] $Into) {
-    Get-Content -LiteralPath (Join-Path $Into 'oclank.exe') -Raw
+    Get-Content -LiteralPath (Join-Path $Into 'openclank.exe') -Raw
 }
 
 try {
@@ -77,35 +77,35 @@ try {
     Release '1.0.0' (Join-Path $work 'one')
     Release '2.0.0' (Join-Path $work 'two')
     $first = Install (Join-Path $work 'one') $bin $false
-    Check 'this machine''s archive installs' (Installed $bin) 'oclank 1.0.0'
-    Check 'a first install says what it installed' ($first.Output -split "`r?`n")[0] "Installed oclank 1.0.0 in $bin"
+    Check 'this machine''s archive installs' (Installed $bin) 'openclank 1.0.0'
+    Check 'a first install says what it installed' ($first.Output -split "`r?`n")[0] "Installed openclank 1.0.0 in $bin"
     Check 'a folder off PATH gets the line that adds it' (Added $first.Output) $bin
     $second = Install (Join-Path $work 'two') $bin $true
-    Check 'a newer release replaces the install' (Installed $bin) 'oclank 2.0.0'
+    Check 'a newer release replaces the install' (Installed $bin) 'openclank 2.0.0'
     Check 'a folder on PATH gets no line' (($second.Output -split "`r?`n").Count) 1
 
     $bad = Join-Path $work 'bad'
     Release '3.0.0' $bad
     # The archive changes after it was summed.
-    Add-Content -LiteralPath (Join-Path $bad "oclank-3.0.0-$target.zip") -Value 'x'
+    Add-Content -LiteralPath (Join-Path $bad "openclank-3.0.0-$target.zip") -Value 'x'
     $mismatched = Install $bad $bin $false
     Check 'a mismatched sum fails' $mismatched.Succeeded $false
     Check 'a mismatched sum says so' ([bool]($mismatched.Output -match "doesn't match its sum")) $true
-    Check 'a mismatched sum keeps the install as it was' (Installed $bin) 'oclank 2.0.0'
+    Check 'a mismatched sum keeps the install as it was' (Installed $bin) 'openclank 2.0.0'
     $fresh = Join-Path $work 'fresh'
     $none = Install $bad $fresh $false
     Check 'a mismatched sum installs nothing' "$($none.Succeeded) $(@(Get-ChildItem -LiteralPath $fresh -Force -ErrorAction SilentlyContinue).Count)" 'False 0'
 
-    $env:OCLANK_DOWNLOAD_URL = Join-Path $work 'two'
-    $env:OCLANK_INSTALL_DIR = Join-Path $work 'piped'
+    $env:OPENCLANK_DOWNLOAD_URL = Join-Path $work 'two'
+    $env:OPENCLANK_INSTALL_DIR = Join-Path $work 'piped'
     $left = & $Shell -NoProfile -Command {
         param($script)
         Get-Content -Raw -LiteralPath $script | Invoke-Expression 6> $null
         "$ErrorActionPreference $([bool](Get-Command Get-Release -ErrorAction SilentlyContinue))"
     } -args (Join-Path $root 'install.ps1')
-    Remove-Item Env:OCLANK_DOWNLOAD_URL, Env:OCLANK_INSTALL_DIR
+    Remove-Item Env:OPENCLANK_DOWNLOAD_URL, Env:OPENCLANK_INSTALL_DIR
     Check 'iex leaves the shell''s settings and functions as they were' ($left | Select-Object -Last 1) 'Continue False'
-    Check 'iex installs' (Installed (Join-Path $work 'piped')) 'oclank 2.0.0'
+    Check 'iex installs' (Installed (Join-Path $work 'piped')) 'openclank 2.0.0'
 
     $empty = Join-Path $work 'empty'
     New-Item -ItemType Directory -Path $empty | Out-Null

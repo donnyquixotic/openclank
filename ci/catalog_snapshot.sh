@@ -13,7 +13,7 @@
 # Exit status: 0 written, 1 a failed download or an unreadable dataset.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-out=crates/oclank-providers/src/catalog/models_dev.jsonl
+out=crates/openclank-providers/src/catalog/models_dev.jsonl
 if [[ $# -gt 0 ]]; then
     source=$(cat "$1")
 else

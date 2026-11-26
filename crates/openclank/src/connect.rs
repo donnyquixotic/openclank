@@ -1,0 +1,462 @@
+//! The session's model made usable: its catalog entry, what it costs, and
+//! its endpoint's adapter, holding the endpoint's key, which the redactor
+//! the session records through holds too; and the models the session can
+//! switch to with what it read as it started. The offline `echo/echo` is
+//! built in and needs neither a configuration nor a key.
+
+use std::num::NonZeroUsize;
+
+use openclank_core::session::DEFAULT_MAX_AGENTS;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::{env, iter};
+
+use openclank_core::frontend::View;
+use openclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider, Reasoning};
+use openclank_core::record::{Binding, PermissionMode};
+use openclank_core::redact::{RedactError, Redactor};
+use openclank_core::session::{ModelUnavailable, Models, Opened, Roles};
+use openclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
+use openclank_providers::http::EndpointError;
+use openclank_providers::{Echo, Proxy, ProxyError};
+use openclank_tui::settings::Screen;
+use openclank_tui::theme::{Overrides, Theme};
+
+use crate::config::{Config, EndpointConfig, McpServer};
+use crate::keys::{Key, KeyError, KeyStore};
+use crate::setup;
+use openclank_core::hooks::Hooks;
+
+/// What a session needs to talk to its model.
+pub(crate) struct Connection {
+    pub(crate) binding: Binding,
+    pub(crate) provider: Arc<dyn Provider>,
+    /// `None` for a model without a price.
+    pub(crate) prices: Option<Prices>,
+    /// Holds the endpoint's key; the session's writer must use this one.
+    pub(crate) redactor: Arc<Redactor>,
+    /// The mode the configuration starts sessions in, if it names one.
+    pub(crate) mode: Option<PermissionMode>,
+    pub(crate) models: Switchable,
+    /// The variables commands are not given.
+    pub(crate) excluded_variables: Vec<String>,
+    /// What provider requests and `web_fetch` go through.
+    pub(crate) proxy: Proxy,
+    /// The models for planning and for agents beside the session's own.
+    pub(crate) roles: Roles,
+    /// How much the interface and `exec`'s text output show.
+    pub(crate) view: View,
+    /// Where the interface draws.
+    pub(crate) tui: Screen,
+    pub(crate) theme: Theme,
+    pub(crate) colors: Overrides,
+    /// Whether sandboxed commands get your network.
+    pub(crate) network: bool,
+    /// The most background agents that run at once.
+    pub(crate) max_agents: NonZeroUsize,
+    /// The MCP servers a session starts, by name.
+    pub(crate) mcp_servers: BTreeMap<String, McpServer>,
+    pub(crate) hooks: Hooks,
+}
+
+/// Why the model cannot be used. No message carries a key.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ConnectError {
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
+    #[error("`{0}` is not in the catalog: add a [[models]] entry for it")]
+    NotInCatalog(String),
+    #[error("`{0}` is not configured")]
+    NotConfigured(String),
+    #[error(
+        "endpoint `{0}` takes a key this session could not read as it started: fix it, then start a new session"
+    )]
+    KeyAtStart(String),
+    #[error("the built-in echo endpoint serves only `echo/echo`")]
+    Echo,
+    #[error(transparent)]
+    Id(#[from] IdError),
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    #[error(transparent)]
+    Endpoint(EndpointError),
+    #[error("the key cannot be redacted: {0}")]
+    Redact(#[from] RedactError),
+    #[error(transparent)]
+    Proxy(#[from] ProxyError),
+}
+
+/// Whether `model` is on the built-in echo endpoint.
+pub(crate) fn is_echo(model: &ModelRef) -> bool {
+    model.endpoint.as_str() == Echo::ENDPOINT
+}
+
+/// The connection to `model`, configured by `config` and described by
+/// `catalog`, with keys from `keys`.
+/// Its key, and every other configured endpoint's key that can be read,
+/// join `redactor` before anything else can fail, so the caller can redact
+/// what it shows of a failure with the same redactor.
+///
+/// # Errors
+///
+/// Returns [`ConnectError`] when the model is not in the catalog, or its
+/// endpoint is not configured, speaks a protocol this build lacks, has no
+/// usable key, or has an unusable URL.
+pub(crate) fn connect(
+    model: &ModelRef,
+    config: Config,
+    catalog: Catalog,
+    keys: &KeyStore<'_>,
+    redactor: &mut Redactor,
+) -> Result<Connection, ConnectError> {
+    // Every configured key is replaced, not only the session's, and kept for
+    // switching to its endpoint. One that cannot be read is in no use, so
+    // there is nothing of it to replace.
+    let mut others = BTreeMap::new();
+    for (id, endpoint) in &config.endpoints {
+        if *id != model.endpoint
+            && let Some(Ok(key)) = endpoint.key.as_ref().map(|source| keys.read(id, source))
+        {
+            key.register(redactor)?;
+            others.insert(id.clone(), key);
+        }
+    }
+    connect_with(
+        model,
+        config,
+        catalog,
+        others,
+        |endpoint| {
+            endpoint
+                .key
+                .as_ref()
+                .map(|source| keys.read(&model.endpoint, source))
+                .transpose()
+        },
+        redactor,
+    )
+}
+
+/// The connection to `model`, configured by `config` and described by
+/// `catalog`, with the key `key` gives for its endpoint, asked before
+/// anything else can fail, and the `others` keys read for the other
+/// endpoints; otherwise as [`connect`].
+///
+/// # Errors
+///
+/// As [`connect`], with `key`'s error for the key.
+pub(crate) fn connect_with(
+    model: &ModelRef,
+    config: Config,
+    catalog: Catalog,
+    mut others: BTreeMap<EndpointId, Key>,
+    key: impl FnOnce(&EndpointConfig) -> Result<Option<Key>, KeyError>,
+    redactor: &mut Redactor,
+) -> Result<Connection, ConnectError> {
+    let endpoint = config
+        .endpoints
+        .get(&model.endpoint)
+        .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.to_string()))?;
+    let key = register_key(key(endpoint), redactor)?;
+    crate::mcp::register_tokens(
+        &config.mcp_servers,
+        |variable| env::var(variable).ok(),
+        redactor,
+    );
+    let proxy = proxy()?;
+    let redactor = Arc::new(redactor.clone());
+    let excluded_variables = config.excluded_variables();
+    let Config {
+        mode,
+        endpoints,
+        roles,
+        effort,
+        view,
+        tui,
+        theme,
+        colors,
+        network,
+        max_agents,
+        mcp_servers,
+        hooks,
+        ..
+    } = config;
+    if let Some(key) = key {
+        others.insert(model.endpoint.clone(), key);
+    }
+    let models = Switchable {
+        catalog: Some(catalog),
+        endpoints,
+        endpoint: model.endpoint.clone(),
+        keys: others,
+        redactor,
+        proxy: proxy.clone(),
+        echo: echo_ref()?,
+    };
+    let opened = models.opened(model)?;
+    Ok(Connection {
+        binding: Binding {
+            effort,
+            ..binding(model)
+        },
+        provider: opened.provider,
+        prices: opened.prices,
+        redactor: Arc::clone(&models.redactor),
+        models,
+        mode,
+        excluded_variables,
+        proxy,
+        roles,
+        view,
+        tui,
+        theme,
+        colors,
+        network,
+        max_agents,
+        mcp_servers,
+        hooks,
+    })
+}
+
+/// Registers the selected key, if any, with `redactor`.
+///
+/// # Errors
+///
+/// Returns the failure to read the key, or to register it.
+pub(crate) fn register_key(
+    key: Result<Option<Key>, KeyError>,
+    redactor: &mut Redactor,
+) -> Result<Option<Key>, ConnectError> {
+    let key = key?;
+    if let Some(key) = &key {
+        key.register(redactor)?;
+    }
+    Ok(key)
+}
+
+/// The models a session can switch to: those the catalog has on a
+/// configured endpoint that takes no key, or whose key the session read as
+/// it started; and the built-in echo. Keys are read only as a session
+/// starts, so an endpoint whose key could not be read then needs a new
+/// session.
+pub(crate) struct Switchable {
+    /// `None` for a session on the echo, which started without the
+    /// configuration.
+    catalog: Option<Catalog>,
+    endpoints: BTreeMap<EndpointId, EndpointConfig>,
+    endpoint: EndpointId,
+    /// The keys read as the session started, by endpoint.
+    keys: BTreeMap<EndpointId, Key>,
+    /// The session's, holding its key.
+    redactor: Arc<Redactor>,
+    proxy: Proxy,
+    /// The built-in echo, which a switch can always name.
+    echo: ModelRef,
+}
+
+impl Switchable {
+    /// The adapter and prices for `model`.
+    fn opened(&self, model: &ModelRef) -> Result<Opened, ConnectError> {
+        if is_echo(model) {
+            return echo_opened(model);
+        }
+        let not_configured = || ConnectError::NotConfigured(model.endpoint.to_string());
+        let catalog = self.catalog.as_ref().ok_or_else(not_configured)?;
+        let endpoint = self
+            .endpoints
+            .get(&model.endpoint)
+            .ok_or_else(not_configured)?;
+        let key = self.keys.get(&model.endpoint).cloned();
+        if endpoint.key.is_some() && key.is_none() {
+            return Err(ConnectError::KeyAtStart(model.endpoint.to_string()));
+        }
+        let entry = catalog
+            .entry(model)
+            .ok_or_else(|| ConnectError::NotInCatalog(model.to_string()))?;
+        let provider = endpoint
+            .adapter(
+                model.endpoint.clone(),
+                key.map(Key::into_credential),
+                entry.capabilities(),
+                Arc::clone(&self.redactor),
+                self.proxy.clone(),
+            )
+            .map_err(ConnectError::Endpoint)?;
+        Ok(Opened {
+            provider,
+            prices: entry.prices,
+        })
+    }
+
+    /// The usable models a switch can name: the session's endpoint first,
+    /// then the other endpoints that take no key or whose key was read,
+    /// then the built-in echo.
+    pub(crate) fn names(&self) -> Vec<ModelRef> {
+        self.usable().map_or_else(Vec::new, |entries| {
+            entries
+                .map(|entry| entry.model.clone())
+                .chain(iter::once(self.echo.clone()))
+                .collect()
+        })
+    }
+
+    /// Whether a model takes an effort level, as the catalog says.
+    pub(crate) fn reasoning(&self) -> impl Fn(&ModelRef) -> bool + use<> {
+        let catalog = self.catalog.clone();
+        move |model| {
+            catalog
+                .as_ref()
+                .and_then(|catalog| catalog.entry(model))
+                .is_some_and(|entry| entry.reasoning != Reasoning::None)
+        }
+    }
+
+    /// A model's short name, as the status line shows it: the catalog's
+    /// name for it, as the catalog spells it, without a leading "Claude".
+    pub(crate) fn short_names(&self) -> impl Fn(&ModelRef) -> Option<String> + use<> {
+        let catalog = self.catalog.clone();
+        move |model| {
+            let name = &catalog.as_ref()?.entry(model)?.name;
+            Some(name.strip_prefix("Claude ").unwrap_or(name).to_owned())
+        }
+    }
+
+    /// What `/models` shows: one line for each model [`Self::names`]
+    /// lists, with its price per million tokens and its context.
+    pub(crate) fn listing(&self) -> Vec<String> {
+        self.usable().map_or_else(Vec::new, |entries| {
+            entries
+                .map(|entry| format!("{}  {}", entry.model, setup::describe(entry)))
+                .chain(iter::once(format!(
+                    "{}  built in; repeats your message, free",
+                    self.echo
+                )))
+                .collect()
+        })
+    }
+
+    /// The catalog's entries for the session's endpoint, then for the other
+    /// endpoints that take no key or whose key was read; `None` for a
+    /// session on the echo, which has no catalog.
+    fn usable(&self) -> Option<impl Iterator<Item = &CatalogEntry>> {
+        let catalog = self.catalog.as_ref()?;
+        let others = self
+            .endpoints
+            .iter()
+            .filter(|(id, endpoint)| {
+                **id != self.endpoint && (endpoint.key.is_none() || self.keys.contains_key(*id))
+            })
+            .map(|(id, _)| id);
+        Some(
+            iter::once(&self.endpoint)
+                .chain(others)
+                .flat_map(|endpoint| catalog.shortlist(endpoint)),
+        )
+    }
+}
+
+impl Models for Switchable {
+    fn open(&self, model: &ModelRef) -> Result<Opened, ModelUnavailable> {
+        self.opened(model)
+            .map_err(|error| ModelUnavailable(error.to_string()))
+    }
+}
+
+impl Connection {
+    /// The echo's connection with what your configuration sets beside the
+    /// model: the mode, the view, the screen, the network and the MCP
+    /// servers.
+    pub(crate) fn configured(mut self, config: Config) -> Self {
+        self.excluded_variables = config.excluded_variables();
+        self.mode = config.mode;
+        self.view = config.view;
+        self.tui = config.tui;
+        self.theme = config.theme;
+        self.colors = config.colors;
+        self.network = config.network;
+        self.max_agents = config.max_agents;
+        // The echo's redactor holds no key, so it can take the servers' tokens.
+        let mut redactor = Redactor::new();
+        crate::mcp::register_tokens(
+            &config.mcp_servers,
+            |variable| env::var(variable).ok(),
+            &mut redactor,
+        );
+        self.redactor = Arc::new(redactor);
+        self.models.redactor = Arc::clone(&self.redactor);
+        self.mcp_servers = config.mcp_servers;
+        self.hooks = config.hooks;
+        self
+    }
+}
+
+/// The connection to the built-in echo, which needs no configuration.
+///
+/// # Errors
+///
+/// Returns [`ConnectError::Echo`] for any model but `echo/echo`.
+pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
+    let opened = echo_opened(model)?;
+    let redactor = Arc::new(Redactor::new());
+    Ok(Connection {
+        binding: binding(model),
+        provider: opened.provider,
+        prices: opened.prices,
+        redactor: Arc::clone(&redactor),
+        models: Switchable {
+            catalog: None,
+            endpoints: BTreeMap::new(),
+            endpoint: model.endpoint.clone(),
+            keys: BTreeMap::new(),
+            redactor,
+            proxy: Proxy::default(),
+            echo: echo_ref()?,
+        },
+        mode: None,
+        excluded_variables: Vec::new(),
+        proxy: proxy()?,
+        roles: Roles::default(),
+        view: View::default(),
+        tui: Screen::default(),
+        theme: Theme::default(),
+        colors: Overrides::new(),
+        network: false,
+        max_agents: DEFAULT_MAX_AGENTS,
+        mcp_servers: BTreeMap::new(),
+        hooks: Hooks::default(),
+    })
+}
+
+/// The proxy the environment names, if any.
+pub(crate) fn proxy() -> Result<Proxy, ProxyError> {
+    Proxy::from_variables(|name| env::var_os(name))
+}
+
+/// The built-in echo's model reference.
+fn echo_ref() -> Result<ModelRef, IdError> {
+    Ok(ModelRef {
+        endpoint: Echo::ENDPOINT.parse()?,
+        model: Echo::MODEL.parse()?,
+    })
+}
+
+fn echo_opened(model: &ModelRef) -> Result<Opened, ConnectError> {
+    if model.model.as_str() != Echo::MODEL {
+        return Err(ConnectError::Echo);
+    }
+    Ok(Opened {
+        provider: Arc::new(Echo::new()?),
+        prices: Some(Echo::prices()),
+    })
+}
+
+fn binding(model: &ModelRef) -> Binding {
+    Binding {
+        endpoint: model.endpoint.to_string(),
+        model: model.model.to_string(),
+        effort: None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

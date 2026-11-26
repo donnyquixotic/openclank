@@ -1,4 +1,4 @@
-# Fails when a Windows oclank binary would route MXC's events to Windows's
+# Fails when a Windows openclank binary would route MXC's events to Windows's
 # diagnostic data: when it holds the provider group that MXC's signed
 # telemetry component names, which a routed build writes into its event
 # providers. The group is read from the component in the locked mxc-sdk, so

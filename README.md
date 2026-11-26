@@ -13,26 +13,26 @@ Pre-release. The first release runs on Linux, macOS and Windows; on Windows, com
 From v0.1.0 on, on Linux (x86_64 or arm64) or macOS:
 
 ```sh
-curl -fsSL https://oclank.ai/install.sh | sh
+curl -fsSL https://openclank.ai/install.sh | sh
 ```
 
 On Windows (x64 or arm64), in PowerShell:
 
 ```powershell
-irm https://oclank.ai/install.ps1 | iex
+irm https://openclank.ai/install.ps1 | iex
 ```
 
-The script checks the download against the release's `SHA256SUMS` and puts `oclank` in `~/.local/bin`, or in `OCLANK_INSTALL_DIR`. When that folder isn't on your `PATH`, it prints the line that adds it. Run it again to update. The Windows binary isn't signed, so SmartScreen may warn about one downloaded in a browser. To build from source instead:
+The script checks the download against the release's `SHA256SUMS` and puts `openclank` in `~/.local/bin`, or in `OPENCLANK_INSTALL_DIR`. When that folder isn't on your `PATH`, it prints the line that adds it. Run it again to update. The Windows binary isn't signed, so SmartScreen may warn about one downloaded in a browser. To build from source instead:
 
 ```sh
-cargo install --locked --path crates/oclank
+cargo install --locked --path crates/openclank
 ```
 
 On Windows 11 builds that have it, full-auto runs commands in Microsoft Execution Containers (MXC). OpenClank is built so that MXC's diagnostic events stay on your machine as local Windows events, which nothing uploads; a build outside the repository needs `--config "env.MXC_TELEMETRY_COMPONENT_PATH=''"` for that, and fails without it.
 
 ## Documentation
 
-User guides and the architecture overview live at [oclank.ai](https://oclank.ai).
+User guides and the architecture overview live at [openclank.ai](https://openclank.ai).
 
 ## Contributing and security
 

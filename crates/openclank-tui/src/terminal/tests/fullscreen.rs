@@ -1,0 +1,507 @@
+//! The fullscreen view: the conversation on the alternate screen, scrolled
+//! by its keys and the wheel, jumped to the bottom, selected and copied,
+//! redrawn at a new size, switched to and from scrollback, and entered and
+//! left with the main screen as it was.
+
+use ratatui::crossterm::event::{Event as TerminalEvent, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::style::Modifier;
+
+use super::*;
+
+use crate::settings::Screen as Setting;
+use crate::terminal::fullscreen::JUMP;
+use crate::terminal::{CONTINUE, input, undo};
+
+/// Paragraphs `1..=count` as one finished reply, then a reply still
+/// streaming.
+fn paragraphs(count: usize) -> String {
+    let text: Vec<String> = (1..=count).map(|n| format!("paragraph {n}")).collect();
+    format!("{}\n\nstill stre", text.join("\n\n"))
+}
+
+/// A session started in the default fullscreen view, `width` by `height`,
+/// on a terminal whose first row shows what the shell printed, after
+/// `text` arrived.
+fn fullscreen(width: u16, height: u16, text: &str) -> (Screen<TestBackend>, App) {
+    let mut backend = TestBackend::with_lines(["$ ls -la"]);
+    backend.resize(width, height);
+    backend.set_cursor_position(Position::new(0, 1)).unwrap();
+    let mut app = App::new(Arc::default());
+    let size = backend.size().unwrap();
+    let mut screen = Screen::start(&mut app, backend, size, 3, TestBackend::clone).unwrap();
+    app.apply(&delta(1, text));
+    screen.draw(&mut app, *START).unwrap();
+    (screen, app)
+}
+
+fn shown(screen: &Screen<TestBackend>) -> Vec<String> {
+    rows(screen.terminal.backend().inner().buffer())
+}
+
+/// The jump row's text, when the view shows it.
+fn jump(screen: &Screen<TestBackend>) -> Option<String> {
+    shown(screen).into_iter().find(|row| row.contains(JUMP))
+}
+
+fn press(app: &mut App, screen: &mut Screen<TestBackend>, code: KeyCode, modifiers: KeyModifiers) {
+    let key = TerminalEvent::Key(KeyEvent::new(code, modifiers));
+    input(app, screen, key);
+    screen.draw(app, *START).unwrap();
+}
+
+fn wheel(app: &mut App, screen: &mut Screen<TestBackend>, kind: MouseEventKind) {
+    mouse(app, screen, kind, (0, 0));
+}
+
+fn mouse(
+    app: &mut App,
+    screen: &mut Screen<TestBackend>,
+    kind: MouseEventKind,
+    (column, row): (u16, u16),
+) -> Option<Command> {
+    let mouse = MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let command = input(app, screen, TerminalEvent::Mouse(mouse));
+    screen.draw(app, *START).unwrap();
+    command
+}
+
+/// Drags from `from` to `to` with the left button.
+fn drag(app: &mut App, screen: &mut Screen<TestBackend>, from: (u16, u16), to: (u16, u16)) {
+    mouse(app, screen, MouseEventKind::Down(MouseButton::Left), from);
+    mouse(app, screen, MouseEventKind::Drag(MouseButton::Left), to);
+    mouse(app, screen, MouseEventKind::Up(MouseButton::Left), to);
+}
+
+fn clipboard() -> String {
+    CLIPBOARD.with(|clipboard| clipboard.borrow().clone())
+}
+
+#[test]
+fn the_conversation_fills_the_alternate_screen_above_the_input() {
+    let (screen, _) = fullscreen(40, 8, &paragraphs(1));
+    assert_eq!(
+        shown(&screen)[..4],
+        ["paragraph 1", "", "still stre", ""],
+        "{:#?}",
+        shown(&screen)
+    );
+    assert!(shown(&screen)[5].starts_with('─'));
+    assert!(!shown(&screen).contains(&"$ ls -la".to_owned()));
+}
+
+#[test]
+fn the_rows_shown_are_the_rows_scrollback_writes() {
+    let text = WRAPPING.concat();
+    let (mut inline, mut app) = session(30, 40, &[&text]);
+    inline.draw(&mut app, *START).unwrap();
+    let written = everything(&inline, &[]);
+    let (screen, _) = fullscreen(30, 40, &text);
+    let full = shown(&screen);
+    let finished = written.iter().position(|row| row.starts_with('─')).unwrap();
+    assert_eq!(full[..finished], written[..finished]);
+}
+
+#[test]
+fn the_keys_and_the_wheel_scroll_and_stop_at_both_ends() {
+    let (mut screen, mut app) = fullscreen(50, 10, &paragraphs(20));
+    let first = |screen: &Screen<TestBackend>| shown(screen)[0].clone();
+    let latest = first(&screen);
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    let up = first(&screen);
+    assert_ne!(up, latest);
+    wheel(&mut app, &mut screen, MouseEventKind::ScrollUp);
+    assert_ne!(first(&screen), up);
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    assert_eq!(first(&screen), "paragraph 1");
+    wheel(&mut app, &mut screen, MouseEventKind::ScrollUp);
+    assert_eq!(first(&screen), "paragraph 1", "the view stops at the start");
+    assert_eq!(jump(&screen).as_deref(), Some("↓ Jump to bottom"));
+    for _ in 0..20 {
+        press(&mut app, &mut screen, KeyCode::PageDown, KeyModifiers::NONE);
+    }
+    assert_eq!(first(&screen), latest, "the view stops at the end");
+    assert_eq!(jump(&screen), None);
+}
+
+#[test]
+fn output_while_scrolled_up_leaves_the_view_until_it_follows_again() {
+    let (mut screen, mut app) = fullscreen(50, 10, &paragraphs(20));
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    app.apply(&delta(1, "aming\n\nmore\n\nand more\n\nlast"));
+    screen.draw(&mut app, *START).unwrap();
+    assert_eq!(shown(&screen)[0], "paragraph 1");
+    assert_eq!(
+        jump(&screen).as_deref(),
+        Some("↓ Jump to bottom · 3 new messages")
+    );
+    press(&mut app, &mut screen, KeyCode::End, KeyModifiers::CONTROL);
+    assert!(shown(&screen).contains(&"and more".to_owned()));
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    assert_eq!(jump(&screen).as_deref(), Some("↓ Jump to bottom"));
+    app.paste("next question");
+    screen.draw(&mut app, *START).unwrap();
+    assert!(jump(&screen).is_some());
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(jump(&screen), None);
+}
+
+#[test]
+fn a_click_on_the_jump_row_end_and_esc_each_jump_to_the_bottom() {
+    let (mut screen, mut app) = fullscreen(50, 10, &paragraphs(20));
+    let foot = u16::try_from(
+        shown(&screen)
+            .iter()
+            .position(|row| row.starts_with('─'))
+            .unwrap()
+            - 1,
+    )
+    .unwrap();
+    for jumps in [
+        |app: &mut App, screen: &mut Screen<TestBackend>, foot: u16| {
+            mouse(
+                app,
+                screen,
+                MouseEventKind::Down(MouseButton::Left),
+                (3, foot),
+            );
+        },
+        |app: &mut App, screen: &mut Screen<TestBackend>, _| {
+            press(app, screen, KeyCode::End, KeyModifiers::NONE);
+        },
+        |app: &mut App, screen: &mut Screen<TestBackend>, _| {
+            press(app, screen, KeyCode::Esc, KeyModifiers::NONE);
+        },
+    ] {
+        press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+        assert!(jump(&screen).is_some());
+        jumps(&mut app, &mut screen, foot);
+        assert_eq!(jump(&screen), None);
+        assert!(shown(&screen).contains(&"still stre".to_owned()));
+    }
+}
+
+#[test]
+fn esc_closes_what_is_open_then_jumps_and_only_at_the_bottom_stops_the_turn() {
+    let (mut screen, mut app) = fullscreen(50, 10, &paragraphs(20));
+    app.apply(&turn_started());
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    app.paste("/");
+    assert!(app.overlay_open(), "the / menu is open");
+    let esc = TerminalEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(input(&mut app, &mut screen, esc.clone()), None);
+    screen.draw(&mut app, *START).unwrap();
+    assert!(jump(&screen).is_some(), "the menu took Esc");
+    assert_eq!(input(&mut app, &mut screen, esc.clone()), None);
+    screen.draw(&mut app, *START).unwrap();
+    assert_eq!(jump(&screen), None);
+    assert_eq!(input(&mut app, &mut screen, esc), Some(Command::Cancel));
+}
+
+#[test]
+fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
+    let (mut screen, mut app) = fullscreen(40, 8, &paragraphs(3));
+    let rows = shown(&screen);
+    let first = u16::try_from(rows.iter().position(|row| row == "paragraph 2").unwrap()).unwrap();
+    drag(&mut app, &mut screen, (4, first), (8, first + 2));
+    assert_eq!(clipboard(), "graph 2\n\nparagraph");
+    assert!(shown(&screen).contains(&"Copied with test-copy".to_owned()));
+    let selected = &screen.terminal.backend().inner().buffer()[(4, first)];
+    assert!(selected.modifier.contains(Modifier::REVERSED));
+    CLIPBOARD.with(|clipboard| clipboard.borrow_mut().clear());
+    let ctrl_c = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c.clone()),
+        None,
+        "it copied instead of quitting"
+    );
+    assert_eq!(clipboard(), "graph 2\n\nparagraph");
+    assert_eq!(input(&mut app, &mut screen, ctrl_c.clone()), None);
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c),
+        Some(Command::Quit),
+        "the selection went with the copy, so Ctrl+C on an empty input asked and quit"
+    );
+}
+
+#[test]
+fn a_copy_joins_the_rows_a_line_was_wrapped_into_and_keeps_real_breaks() {
+    let line = "git commit --message 'a message long enough to wrap twice'";
+    let item = "- one two three four five six seven";
+    let (mut screen, mut app) = fullscreen(24, 20, &format!("{line}\n\n{item}\n\nend\n\n"));
+    let rows = shown(&screen);
+    let first = rows
+        .iter()
+        .position(|row| row.starts_with("git commit"))
+        .unwrap();
+    assert!(rows[first + 2].ends_with("twice'"), "three rows: {rows:#?}");
+    let last = u16::try_from(first + 2).unwrap();
+    drag(
+        &mut app,
+        &mut screen,
+        (0, u16::try_from(first).unwrap()),
+        (23, last),
+    );
+    assert_eq!(clipboard(), line);
+    let bullet = rows
+        .iter()
+        .position(|row| row.starts_with("• one"))
+        .unwrap();
+    let end = rows.iter().position(|row| row == "end").unwrap();
+    drag(
+        &mut app,
+        &mut screen,
+        (0, u16::try_from(bullet).unwrap()),
+        (5, u16::try_from(end).unwrap()),
+    );
+    assert_eq!(clipboard(), "• one two three four five six seven\n\nend");
+}
+
+#[test]
+fn a_click_selects_nothing_and_a_right_click_pastes_into_the_input() {
+    let (mut screen, mut app) = fullscreen(40, 8, &paragraphs(3));
+    CLIPBOARD.with(|clipboard| clipboard.replace("from the clipboard".to_owned()));
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Down(MouseButton::Left),
+        (2, 0),
+    );
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Up(MouseButton::Left),
+        (2, 0),
+    );
+    assert_eq!(clipboard(), "from the clipboard");
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Down(MouseButton::Right),
+        (2, 7),
+    );
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.ends_with("from the clipboard")),
+        "{:#?}",
+        shown(&screen)
+    );
+}
+
+#[test]
+fn a_resize_keeps_the_top_passage_or_the_latest_and_purges_nothing() {
+    let (mut screen, mut app) = fullscreen(40, 10, &paragraphs(20));
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    for _ in 0..2 {
+        press(&mut app, &mut screen, KeyCode::PageDown, KeyModifiers::NONE);
+    }
+    let top = shown(&screen)[0].clone();
+    for width in [20, 60] {
+        screen.terminal.backend_mut().inner_mut().resize(width, 10);
+        screen.draw(&mut app, *START).unwrap();
+        assert_eq!(shown(&screen)[0], top, "{width}");
+    }
+    press(&mut app, &mut screen, KeyCode::End, KeyModifiers::CONTROL);
+    screen.terminal.backend_mut().inner_mut().resize(30, 12);
+    screen.draw(&mut app, *START).unwrap();
+    assert!(shown(&screen).contains(&"still stre".to_owned()));
+    assert_eq!(
+        screen.terminal.backend().inner().scrollback().area.height,
+        0
+    );
+}
+
+#[test]
+fn a_conversation_past_the_rewrite_cap_scrolls_to_its_first_row() {
+    let (mut screen, mut app) = fullscreen(40, 10, &paragraphs(6_000));
+    screen.terminal.backend_mut().inner_mut().resize(30, 10);
+    screen.draw(&mut app, *START).unwrap();
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    assert_eq!(shown(&screen)[0], "paragraph 1");
+}
+
+#[test]
+fn an_approval_is_whole_and_answers_while_scrolled_up_and_across_a_resize() {
+    let (mut screen, mut app) = fullscreen(60, 14, &paragraphs(20));
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "command".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(5),
+        display: "$ cargo test".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        call: 0,
+    })));
+    screen.terminal.backend_mut().inner_mut().resize(50, 14);
+    screen.draw(&mut app, *START).unwrap();
+    let text = shown(&screen).join("\n");
+    for line in ["Make this change?", "❯ Yes (y)", "No (n)", JUMP] {
+        assert!(text.contains(line), "{text}");
+    }
+    let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(matches!(
+        app.key(yes),
+        Some(Command::Answer {
+            session: None,
+            op: Seq(5),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn switching_screens_writes_the_conversation_to_scrollback_once_and_back() {
+    let (mut screen, mut app) = fullscreen(40, 8, &paragraphs(3));
+    app = app.with_screen(Setting::Scrollback);
+    screen.draw(&mut app, *START).unwrap();
+    assert!(screen.conversation.is_none());
+    let written = everything(&screen, &[]);
+    assert_eq!(
+        written.iter().filter(|row| *row == "paragraph 2").count(),
+        1,
+        "{written:#?}"
+    );
+    app = app.with_screen(Setting::Fullscreen);
+    screen.draw(&mut app, *START).unwrap();
+    assert_eq!(
+        shown(&screen)[..5],
+        ["paragraph 2", "", "paragraph 3", "", "still stre"]
+    );
+}
+
+#[test]
+fn ctrl_o_expands_and_collapses_a_long_result_in_place() {
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ToolOutcome(
+        openclank_core::record::ToolOutcome {
+            op: Seq(5),
+            status: openclank_core::record::ToolStatus::Ok,
+            reason: None,
+            error: None,
+            exit: None,
+            duration_ms: 1,
+            result: "one\ntwo\nthree\nfour\nfive".into(),
+            edit: None,
+        },
+    )));
+    screen.draw(&mut app, *START).unwrap();
+    assert!(shown(&screen).contains(&"… +2 lines (ctrl+o to expand)".to_owned()));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(
+        shown(&screen).contains(&"five".to_owned()),
+        "{:#?}",
+        shown(&screen)
+    );
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(!shown(&screen).contains(&"five".to_owned()));
+}
+
+#[test]
+fn starting_leaves_the_main_screen_as_it_was() {
+    let lines: Vec<String> = (1..=6).map(|n| format!("$ shell line {n}")).collect();
+    let mut backend = TestBackend::with_lines(lines.clone());
+    backend.set_cursor_position(Position::new(0, 5)).unwrap();
+    let size = backend.size().unwrap();
+    let mut app = App::new(Arc::default());
+    let mut screen = Screen::start(&mut app, backend, size, 3, TestBackend::clone).unwrap();
+    screen.draw(&mut app, *START).unwrap();
+    screen
+        .terminal
+        .backend_mut()
+        .inner_mut()
+        .leave_fullscreen(None)
+        .unwrap();
+    assert_eq!(shown(&screen), lines);
+}
+
+#[test]
+fn starting_and_resizing_never_ask_where_the_cursor_is() {
+    let backend = Scripted::new(40, 8);
+    let size = backend.size().unwrap();
+    let mut app = App::new(Arc::default());
+    app.apply(&delta(1, &paragraphs(3)));
+    let mut screen = Screen::start(&mut app, backend, size, 3, Scripted::clone).unwrap();
+    screen.draw(&mut app, *START).unwrap();
+    Scripted::report(&screen, &[Size::new(30, 6)]);
+    screen.draw(&mut app, *START).unwrap();
+    let log = screen.terminal.backend().inner().log.borrow().clone();
+    assert!(log.contains(&Sent::Fullscreen), "{log:?}");
+    assert!(log.contains(&Sent::Output), "{log:?}");
+    assert!(!log.contains(&Sent::Query), "{log:?}");
+}
+
+#[test]
+fn leaving_the_fullscreen_view_brings_back_the_main_screen_and_says_how_to_continue() {
+    let (mut screen, _) = fullscreen(60, 8, &paragraphs(3));
+    screen.leave(Some(CONTINUE)).unwrap();
+    assert_eq!(shown(&screen)[..2], ["$ ls -la", CONTINUE]);
+}
+
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "on a console without ANSI, crossterm switches screens and the mouse through the console API"
+)]
+fn the_terminal_is_sent_the_fullscreen_sequences() {
+    let mut sent = Vec::new();
+    let mut backend = CrosstermBackend::new(&mut sent);
+    backend.enter_fullscreen().unwrap();
+    backend.leave_fullscreen(Some("bye")).unwrap();
+    backend.flush().unwrap();
+    let sent = String::from_utf8(sent).unwrap();
+    assert!(sent.starts_with("\x1b[?1049h\x1b[?1000h"), "{sent:?}");
+    assert!(sent.contains("\x1b[?1000l"), "{sent:?}");
+    assert!(sent.ends_with("\x1b[?1049lbye\r\n"), "{sent:?}");
+}
+
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "on a console without ANSI, crossterm switches screens and the mouse through the console API"
+)]
+fn a_panic_leaves_the_fullscreen_view_as_quitting_does() {
+    let mut quitting = Vec::new();
+    let mut backend = CrosstermBackend::new(&mut quitting);
+    backend.leave_fullscreen(Some(CONTINUE)).unwrap();
+    backend.flush().unwrap();
+    CrosstermBackend::new(Vec::new())
+        .enter_fullscreen()
+        .unwrap();
+    let mut restored = Vec::new();
+    undo(&mut restored).unwrap();
+    assert!(restored.starts_with(&quitting), "{restored:?}");
+    let mut again = Vec::new();
+    undo(&mut again).unwrap();
+    assert_eq!(
+        &restored[quitting.len()..],
+        &again[..],
+        "the view is left once"
+    );
+}
