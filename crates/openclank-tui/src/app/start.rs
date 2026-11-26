@@ -113,7 +113,7 @@ fn start_rows(start: &Start) -> Vec<Row> {
         ),
     };
     vec![
-        Row::plain(&format!("openclank {version}{sep}{}", start.folder)),
+        Row::plain(&format!("OpenClank {version}{sep}{}", start.folder)),
         check(Mark::Finished, "model", &model, found),
         check(Mark::Finished, "project", &project, found),
         sandbox,
@@ -166,7 +166,7 @@ mod tests {
     /// The version line as it reads in this build, separated by `sep`.
     fn version(sep: &str) -> String {
         format!(
-            "openclank {}{sep}~/src/openclank-demo",
+            "OpenClank {}{sep}~/src/openclank-demo",
             env!("CARGO_PKG_VERSION")
         )
     }

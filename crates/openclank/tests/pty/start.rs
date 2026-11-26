@@ -24,7 +24,7 @@ fn started(name: &str, args: &[&str]) -> Terminal {
 #[test]
 fn an_ordinary_start_leaves_the_sandbox_unchecked_and_a_full_auto_one_without_it_says_so() {
     let mut terminal = started("start-ask", &[]);
-    let version = format!("openclank {}", env!("CARGO_PKG_VERSION"));
+    let version = format!("OpenClank {}", env!("CARGO_PKG_VERSION"));
     for shown in [
         version.as_str(),
         "AGENTS.md",

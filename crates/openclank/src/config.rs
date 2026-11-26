@@ -272,7 +272,7 @@ pub(crate) enum ConfigError {
         source: io::Error,
         restore: io::Error,
     },
-    #[error("another openclank is changing the configuration ({} is held); try again when it is done", path.display())]
+    #[error("another OpenClank process is changing the configuration ({} is held); try again when it is done", path.display())]
     Busy { path: PathBuf },
 }
 
