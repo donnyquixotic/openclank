@@ -10,7 +10,6 @@ mod exec;
 mod filesystem;
 #[cfg(test)]
 mod fixture;
-mod hook;
 mod interactive;
 mod keys;
 mod launch;

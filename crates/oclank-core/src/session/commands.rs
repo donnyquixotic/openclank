@@ -134,9 +134,6 @@ impl Session {
                 self.drain_inbox(None)?;
                 // A report that came in starts the turn the goal waits for.
                 self.report_ended()?;
-                if !self.quitting && end == TurnEnd::Completed {
-                    self.at_turn_end(&quit.child_token()).await?;
-                }
                 if !self.quitting {
                     self.pursue_goal(end, &quit.child_token()).await?;
                 }

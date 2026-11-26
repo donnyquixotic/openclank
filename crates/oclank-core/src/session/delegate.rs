@@ -341,6 +341,7 @@ impl Session {
         child.lasting = Arc::clone(&self.lasting);
         child.lasting_taken = self.lasting_taken;
         child.agent_tools.clone_from(&agent.tools);
+        child.agent_type = Some(agent.name.clone());
         child.outside_reads.clone_from(&self.outside_reads);
         child.ending = self.ending;
         child.quit.clone_from(&self.quit);

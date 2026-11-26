@@ -472,11 +472,7 @@ pub(crate) fn start(
     let sessions = data.join("sessions");
     let redactor = Arc::clone(&connection.redactor);
     let fetcher = oclank_providers::WebFetcher::new(&connection.proxy)?;
-    let hooks = (!connection.hooks.is_empty()).then(|| {
-        let workspace = files.workspace().root().to_owned();
-        let excluded = connection.excluded_variables.clone();
-        Arc::new(crate::hook::Hooks::new(workspace, excluded)) as Arc<dyn HookRunner>
-    });
+    let hooks = hook_runner(&connection, files.workspace().root())?;
     let mut setup = setup(connection, root, mode, rules);
     setup.hook_runner = hooks;
     setup.rule_files = Some(rule_files);
@@ -579,6 +575,20 @@ pub(crate) fn trust_folder(
         return Err(LaunchError::Untrusted(folder.to_owned()));
     }
     trust::trust(&place.data, folder).map_err(LaunchError::Trust)
+}
+
+/// What runs your hooks, in the shell commands in `workspace` use, when
+/// you have any.
+fn hook_runner(
+    connection: &Connection,
+    workspace: &Path,
+) -> Result<Option<Arc<dyn HookRunner>>, LaunchError> {
+    if connection.hooks.is_empty() {
+        return Ok(None);
+    }
+    let runner = crate::command::Hooks::open(workspace, &connection.excluded_variables)
+        .map_err(LaunchError::Commands)?;
+    Ok(Some(Arc::new(runner)))
 }
 
 fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules: Rules) -> Setup {

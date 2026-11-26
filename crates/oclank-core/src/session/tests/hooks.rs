@@ -9,28 +9,35 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::frontend::{Command, Submission};
 use crate::hooks::{DEFAULT_TIMEOUT, Hook, HookExit, HookRunner, Hooks};
-use crate::record::{DenyReason, HookResult, InputSource, ToolOutcome, ToolStatus};
+use crate::record::{
+    DenyReason, GoalStop, HookResult, InputSource, ToolOutcome, ToolStatus, TurnEnd,
+};
 use crate::workspace::Workspace;
 
 /// Answers each hook run with the next of its exits, and keeps what each
-/// was given.
+/// was given, with the folder it ran in as `folder`; with `cancels`, the
+/// turn is cancelled while a hook runs, as Esc does.
 #[derive(Default)]
-struct Runner {
+pub(super) struct Runner {
     exits: Mutex<VecDeque<HookExit>>,
-    inputs: Mutex<Vec<Value>>,
+    pub(super) inputs: Mutex<Vec<Value>>,
+    cancels: bool,
 }
 
 impl HookRunner for Runner {
     fn run(
         &self,
         _command: &str,
+        folder: &std::path::Path,
         input: &[u8],
-        _stop: &crate::tools::Stop,
+        stop: &crate::tools::Stop,
     ) -> Result<HookExit, String> {
-        self.inputs
-            .lock()
-            .unwrap()
-            .push(serde_json::from_slice(input).unwrap());
+        if self.cancels {
+            stop.cancel().cancel();
+        }
+        let mut input: Value = serde_json::from_slice(input).unwrap();
+        input["folder"] = folder.to_string_lossy().into();
+        self.inputs.lock().unwrap().push(input);
         Ok(self.exits.lock().unwrap().pop_front().unwrap_or_default())
     }
 }
@@ -43,7 +50,7 @@ fn exit(code: i32, stdout: &str, stderr: &str) -> HookExit {
     }
 }
 
-fn hook() -> Hook {
+pub(super) fn hook() -> Hook {
     Hook {
         matcher: None,
         command: "check.sh".to_owned(),
@@ -58,12 +65,27 @@ fn ran(
     hooks: Hooks,
     exits: Vec<HookExit>,
 ) -> (Vec<RecordBody>, Arc<FakeProvider>, Arc<Runner>) {
-    let store = Store::new();
-    let provider = Arc::new(FakeProvider::new(replies));
-    let runner = Arc::new(Runner {
+    let runner = Runner {
         exits: Mutex::new(exits.into()),
         ..Runner::default()
+    };
+    let message = Command::Submit(Submission {
+        text: "Clean up.".to_owned(),
+        source: InputSource::ExecArg,
     });
+    run_from(message, replies, hooks, runner)
+}
+
+/// Runs `replies` with `hooks` and `runner` from `first`, as `exec` would.
+fn run_from(
+    first: Command,
+    replies: Vec<Vec<Scripted>>,
+    hooks: Hooks,
+    runner: Runner,
+) -> (Vec<RecordBody>, Arc<FakeProvider>, Arc<Runner>) {
+    let store = Store::new();
+    let provider = Arc::new(FakeProvider::new(replies));
+    let runner = Arc::new(runner);
     let root = Scratch::new();
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
     setup.shell = Some(Arc::new(shell::Backend::default()));
@@ -76,12 +98,7 @@ fn ran(
     setup.hooks = Arc::new(hooks);
     setup.hook_runner = Some(Arc::clone(&runner) as Arc<dyn HookRunner>);
     let (sender, commands) = mpsc::channel(8);
-    sender
-        .try_send(Command::Submit(Submission {
-            text: "Clean up.".to_owned(),
-            source: InputSource::ExecArg,
-        }))
-        .unwrap();
+    sender.try_send(first).unwrap();
     drop(sender);
     let session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
     block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
@@ -222,4 +239,84 @@ fn a_failed_hook_changes_nothing_and_says_so() {
         body,
         RecordBody::HookRan(ran) if ran.result == HookResult::Failed { why: "exited 127".to_owned() }
     )));
+}
+
+fn hook_inputs(bodies: &[RecordBody]) -> Vec<&str> {
+    bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::UserInput(input) if input.source == InputSource::Hook => {
+                Some(input.text.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn stop_hooks() -> Hooks {
+    Hooks {
+        stop: vec![hook()],
+        ..Hooks::default()
+    }
+}
+
+#[test]
+fn a_cancel_while_a_stop_hook_runs_ends_the_turn_and_drops_its_continuation() {
+    let runner = Runner {
+        exits: Mutex::new([exit(2, "", "go on")].into()),
+        cancels: true,
+        ..Runner::default()
+    };
+    let message = Command::Submit(Submission {
+        text: "Clean up.".to_owned(),
+        source: InputSource::ExecArg,
+    });
+    let (bodies, provider, _) = run_from(
+        message,
+        vec![reply("Done."), reply("Again.")],
+        stop_hooks(),
+        runner,
+    );
+    assert_eq!(hook_inputs(&bodies), Vec::<&str>::new());
+    assert_eq!(provider.requests().len(), 1);
+    assert!(bodies.iter().any(|body| matches!(
+        body,
+        RecordBody::TurnFinished(finished) if finished.reason == TurnEnd::Cancelled
+    )));
+}
+
+#[test]
+fn with_a_goal_set_a_stop_hook_that_always_continues_pauses_it_and_the_judge_isnt_asked() {
+    let runner = Runner {
+        exits: Mutex::new((0..10).map(|_| exit(2, "", "keep going")).collect()),
+        ..Runner::default()
+    };
+    let goal = Command::SetGoal(Submission {
+        text: "ship it".to_owned(),
+        source: InputSource::Tui,
+    });
+    let replies = (0..10).map(|_| reply("Still nothing.")).collect();
+    let (bodies, provider, _) = run_from(goal, replies, stop_hooks(), runner);
+    assert_eq!(provider.requests().len(), 9, "no judge among them");
+    assert!(
+        bodies.iter().any(|body| matches!(
+            body,
+            RecordBody::Goal(crate::record::Goal::Stopped {
+                why: GoalStop::NoProgress
+            })
+        )),
+        "{bodies:?}"
+    );
+}
+
+#[test]
+fn a_long_reason_from_a_hook_is_bounded_where_the_model_reads_it() {
+    let long = "x".repeat(1024 * 1024);
+    let (bodies, _, _) = ran(
+        vec![reply("Done."), reply("Again.")],
+        stop_hooks(),
+        vec![exit(2, "", &long), exit(0, "", "")],
+    );
+    let reason = hook_inputs(&bodies)[0];
+    assert!(reason.len() < 200 * 1024, "{}", reason.len());
 }

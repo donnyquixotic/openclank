@@ -349,9 +349,9 @@ struct RawHookGroup {
     hooks: Vec<RawHook>,
 }
 
-/// `[[hooks.<Event>.hooks]]`.
+/// `[[hooks.<Event>.hooks]]`. Other fields are left alone, so a hook of a
+/// type this build doesn't run is listed and skipped.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawHook {
     #[serde(rename = "type")]
     kind: String,

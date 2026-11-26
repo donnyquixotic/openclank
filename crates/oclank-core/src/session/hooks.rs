@@ -2,6 +2,7 @@
 //! hook sees, and when the session's turn ends. Each run is recorded; what
 //! a hook says is redacted, and bounded as a tool's result is.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -10,7 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Session, SessionError};
 use crate::hooks::{self, Answer, Event};
-use crate::record::{HookRan, HookResult, InputSource, InputState, JsonObject, Op, RecordBody};
+use crate::record::{
+    GoalStop, HookRan, HookResult, InputSource, InputState, JsonObject, Op, RecordBody,
+};
 use crate::tools::Stop;
 
 /// The turns in a row a `Stop` hook may start that call no tool, Claude
@@ -84,7 +87,7 @@ impl Session {
             .map(drop)
     }
 
-    /// Runs the `Stop` hooks once the session's turn has ended; `continued`
+    /// Runs the `Stop` hooks as the session's turn ends; `continued`
     /// says whether a `Stop` hook started that turn. An end wins over a
     /// continuation, as in Codex.
     pub(super) async fn hooks_at_stop(
@@ -119,33 +122,43 @@ impl Session {
         let Some(runner) = self.hook_runner.clone() else {
             return Ok(Vec::new());
         };
-        let hooks: Vec<hooks::Hook> = self
-            .hooks
-            .matching(event, tool)
-            .into_iter()
-            .cloned()
-            .collect();
+        // A snapshot, so the hooks stay borrowed while the session records.
+        let hooks = Arc::clone(&self.hooks);
         let mut input = json!({
             "session_id": self.writer.session().to_string(),
             "transcript_path": self.writer.records_path(),
             "cwd": self.workspace,
             "hook_event_name": event.name(),
         });
+        if let Some(agent) = &self.agent_type {
+            input["agent_type"] = json!(agent);
+        }
         if let (Some(input), Value::Object(fields)) = (input.as_object_mut(), fields) {
             input.extend(fields);
         }
         let input = input.to_string().into_bytes();
+        let folder = PathBuf::from(&self.workspace);
         let mut answers = Vec::new();
-        for hook in hooks {
+        for hook in hooks.matching(event, tool) {
             let stop = Stop::new(cancel.clone(), Instant::now() + hook.timeout);
-            let (runner, command, input) =
-                (Arc::clone(&runner), hook.command.clone(), input.clone());
+            let (runner, command, input, folder) = (
+                Arc::clone(&runner),
+                hook.command.clone(),
+                input.clone(),
+                folder.clone(),
+            );
             let began = Instant::now();
             let ran = self
-                .on_worker(cancel, move || runner.run(&command, &input, &stop))
+                .on_worker(cancel, move || runner.run(&command, &folder, &input, &stop))
                 .await?;
-            let answer = ran.map_or_else(Answer::Failed, |exit| hooks::answer(event, &exit));
-            let result = self.hook_result(event, &answer);
+            // Bounded and redacted once, for its effect and its record alike.
+            let answer = match ran.map_or_else(Answer::Failed, |exit| hooks::answer(event, &exit)) {
+                Answer::Block(text) => Answer::Block(self.bounded(&text)),
+                Answer::Context(text) => Answer::Context(self.bounded(&text)),
+                Answer::Failed(why) => Answer::Failed(self.bounded(&why)),
+                other => other,
+            };
+            let result = hook_result(event, &answer);
             self.append(RecordBody::HookRan(HookRan {
                 op,
                 event: event.name().to_owned(),
@@ -158,29 +171,11 @@ impl Session {
         Ok(answers)
     }
 
-    /// What `answer`, from a hook for `event`, did, as its record says it,
-    /// redacted and bounded.
-    fn hook_result(&self, event: Event, answer: &Answer) -> HookResult {
-        let said = |text: &str| self.bounded(text);
-        match (event, answer) {
-            (Event::PreToolUse, Answer::Block(reason)) => HookResult::Refused {
-                reason: said(reason),
-            },
-            (Event::PostToolUse, Answer::Block(text) | Answer::Context(text)) => {
-                HookResult::Added { text: said(text) }
-            }
-            (Event::Stop, Answer::Block(reason)) => HookResult::Continued {
-                reason: said(reason),
-            },
-            (_, Answer::End) => HookResult::Ended,
-            (_, Answer::Nothing | Answer::Context(_)) => HookResult::Nothing,
-            (_, Answer::Failed(why)) => HookResult::Failed { why: said(why) },
-        }
-    }
-
-    /// Runs the `Stop` hooks after the session's turn ended as asked: a
-    /// continuation starts the next turn with its reason, held after
-    /// [`STOP_IDLE_TURNS`] in a row called no tool; an end pauses a goal.
+    /// Runs the `Stop` hooks as the session's turn ends, still inside it
+    /// so a cancel stops them and drops what they asked: a continuation
+    /// waits to start the next turn with its reason, and is held, pausing a
+    /// goal, after [`STOP_IDLE_TURNS`] in a row called no tool; an end
+    /// pauses a goal.
     pub(super) async fn at_turn_end(
         &mut self,
         cancel: &CancellationToken,
@@ -189,10 +184,14 @@ impl Session {
             return Ok(());
         }
         let continued = self.last_input_from_a_hook();
-        match self.hooks_at_stop(continued, cancel).await? {
+        let asked = self.hooks_at_stop(continued, cancel).await?;
+        // Stopped, the turn ends as a cancel, and nothing it asked holds.
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        match asked {
             None => Ok(()),
-            Some(AtStop::End) if self.goal_paused() => Ok(()),
-            Some(AtStop::End) => self.pause_goal_for_a_hook(),
+            Some(AtStop::End) => self.pause_goal_for(GoalStop::Hook),
             Some(AtStop::Continue(reason)) => {
                 let idle = continued && !self.last_turn_called_a_tool();
                 self.stop_idle = if idle { self.stop_idle + 1 } else { 0 };
@@ -201,9 +200,11 @@ impl Session {
                     let text = format!(
                         "A Stop hook sent the model back {STOP_IDLE_TURNS} times in a row with no tool called, so the turn ends here."
                     );
-                    return self.refuse(super::commands::Refusal::Hook, &text);
+                    self.refuse(super::commands::Refusal::Hook, &text)?;
+                    return self.pause_goal_for(GoalStop::NoProgress);
                 }
-                self.record_input(reason, InputSource::Hook, InputState::Immediate)
+                // Asked inside the turn, it waits for the next one.
+                self.record_input(reason, InputSource::Hook, InputState::Queued)
                     .map(drop)
             }
         }
@@ -231,5 +232,23 @@ impl Session {
                 _ => None,
             })
             .unwrap_or_default()
+    }
+}
+
+/// What `answer`, from a hook for `event`, did, as its record says it.
+fn hook_result(event: Event, answer: &Answer) -> HookResult {
+    match (event, answer) {
+        (Event::PreToolUse, Answer::Block(reason)) => HookResult::Refused {
+            reason: reason.clone(),
+        },
+        (Event::PostToolUse, Answer::Block(text) | Answer::Context(text)) => {
+            HookResult::Added { text: text.clone() }
+        }
+        (Event::Stop, Answer::Block(reason)) => HookResult::Continued {
+            reason: reason.clone(),
+        },
+        (_, Answer::End) => HookResult::Ended,
+        (_, Answer::Nothing | Answer::Context(_)) => HookResult::Nothing,
+        (_, Answer::Failed(why)) => HookResult::Failed { why: why.clone() },
     }
 }

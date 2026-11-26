@@ -205,10 +205,10 @@ impl Session {
         })
     }
 
-    /// Pauses the goal, as a `Stop` hook that ends the turn asks.
-    pub(super) fn pause_goal_for_a_hook(&mut self) -> Result<(), SessionError> {
-        if self.goal.is_some() {
-            self.stop_goal(GoalStop::Hook)?;
+    /// Pauses a goal still running, for `why`, as a `Stop` hook asks.
+    pub(super) fn pause_goal_for(&mut self, why: GoalStop) -> Result<(), SessionError> {
+        if self.goal.is_some() && !self.goal_paused() {
+            self.stop_goal(why)?;
         }
         Ok(())
     }

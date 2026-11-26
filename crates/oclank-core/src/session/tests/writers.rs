@@ -439,3 +439,31 @@ fn a_secret_your_configuration_excludes_stays_excluded_in_a_writers_checkout() {
     );
     assert!(!read.result.contains("production"), "{}", read.result);
 }
+
+#[test]
+fn a_writers_hooks_run_in_its_own_checkout_and_name_the_agent() {
+    use super::hooks::{Runner, hook};
+    use crate::hooks::{HookRunner, Hooks};
+    let args = json!({ "agent": "worker", "task": "Make a file." }).to_string();
+    let (mut d, _) = writing(
+        vec![calls(&[("d1", "delegate", &args)]), reply("Waiting.")],
+        vec![writing_file("w1", "a.txt"), reply("Made a.txt.")],
+        PermissionMode::AutoEdit,
+    );
+    let runner = Arc::new(Runner::default());
+    d.session.hooks = Arc::new(Hooks {
+        pre_tool_use: vec![hook()],
+        ..Hooks::default()
+    });
+    d.session.hook_runner = Some(Arc::clone(&runner) as Arc<dyn HookRunner>);
+    d.say("Make a file.");
+    d.finish_agents();
+    let inputs = runner.inputs.lock().unwrap();
+    let agent = inputs
+        .iter()
+        .find(|input| input["agent_type"] == "worker")
+        .unwrap();
+    let folder = agent["folder"].as_str().unwrap();
+    assert!(folder.contains("worktrees"), "{folder}");
+    assert_eq!(agent["cwd"], agent["folder"]);
+}

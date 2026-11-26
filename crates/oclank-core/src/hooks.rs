@@ -6,6 +6,7 @@
 //! back to work, or end the turn. A hook that fails or times out changes
 //! nothing.
 
+use std::path::Path;
 use std::time::Duration;
 
 use regex::Regex;
@@ -132,12 +133,19 @@ impl Hooks {
 /// Runs a hook's command, as you, outside the sandbox, with `input` on its
 /// standard input.
 pub trait HookRunner: Send + Sync {
-    /// Runs `command` until it exits or `stop` fires, which stops it.
+    /// Runs `command` in `folder`, the session's own, until it and what it
+    /// started end, or `stop` fires, which stops them.
     ///
     /// # Errors
     ///
     /// Returns why it couldn't run or was stopped, in words for the user.
-    fn run(&self, command: &str, input: &[u8], stop: &Stop) -> Result<HookExit, String>;
+    fn run(
+        &self,
+        command: &str,
+        folder: &Path,
+        input: &[u8],
+        stop: &Stop,
+    ) -> Result<HookExit, String>;
 }
 
 /// How a hook's command ended.

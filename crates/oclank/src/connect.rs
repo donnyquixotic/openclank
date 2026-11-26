@@ -374,6 +374,7 @@ impl Connection {
         );
         self.redactor = Arc::new(redactor);
         self.models.redactor = Arc::clone(&self.redactor);
+        self.excluded_variables = config.excluded_variables();
         self.mcp_servers = config.mcp_servers;
         self.hooks = config.hooks;
         self

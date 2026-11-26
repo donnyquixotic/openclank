@@ -1,6 +1,7 @@
-//! Running commands: the shell a session's commands run in, the environment
-//! they get, the runner that starts each one in its own process group, or
-//! on Windows its own job, and stops it, and the sandbox it can run in.
+//! Running commands: the shell a session's commands, and your hooks, run in,
+//! the environment they get, the runner that starts each one in its own
+//! process group, or on Windows its own job, and stops it, and the sandbox
+//! it can run in.
 
 use std::env;
 use std::io;
@@ -10,11 +11,13 @@ use oclank_core::tools::command::Shell;
 
 mod backend;
 mod environment;
+mod hook;
 mod runner;
 pub(crate) mod sandbox;
 mod temp;
 
 pub(crate) use backend::open;
+pub(crate) use hook::Hooks;
 
 /// The shell commands run in: bash on the `PATH`, or else `/bin/sh`.
 #[cfg(unix)]

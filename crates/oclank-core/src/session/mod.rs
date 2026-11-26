@@ -270,6 +270,8 @@ pub struct Session {
     hook_runner: Option<Arc<dyn crate::hooks::HookRunner>>,
     /// The turns in a row a `Stop` hook started that called no tool.
     stop_idle: u32,
+    /// The agent this session runs, as a hook is told; `None` for yours.
+    agent_type: Option<String>,
 
     /// Set by accepting a plan, with whether to clear the context first:
     /// the work starts once no turn runs.
@@ -430,6 +432,7 @@ impl Session {
             hooks: Arc::clone(&setup.hooks),
             hook_runner: setup.hook_runner.clone(),
             stop_idle: 0,
+            agent_type: None,
 
             diff_asked: false,
             compactions_in_a_row: 0,

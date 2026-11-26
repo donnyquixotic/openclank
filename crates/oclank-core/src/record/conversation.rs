@@ -362,7 +362,6 @@ impl Conversation {
         self.open_calls.iter_mut().find(|open| open.op == Some(op))
     }
 
-    /// Answers the open call `op` with its result.
     /// Notes that the call `id` became the operation `op`.
     fn called(&mut self, op: Op, id: &str) {
         self.called.insert(op, id.to_owned());
@@ -376,7 +375,7 @@ impl Conversation {
         let (Some(op), HookResult::Added { text }) = (ran.op, &ran.result) else {
             return;
         };
-        let Some(id) = self.called.get(&op).cloned() else {
+        let Some(id) = self.called.get(&op) else {
             return;
         };
         let block = self
@@ -387,7 +386,7 @@ impl Conversation {
             .find_map(|block| match block {
                 ContentBlock::ToolResult {
                     tool_use_id, text, ..
-                } if *tool_use_id == id => Some(text),
+                } if tool_use_id == id => Some(text),
                 _ => None,
             });
         if let Some(result) = block {
@@ -396,6 +395,7 @@ impl Conversation {
         }
     }
 
+    /// Answers the open call `op` with its result.
     fn answer(&mut self, op: Op, result: &str, status: ToolStatus) {
         let Some(at) = self.open_calls.iter().position(|open| open.op == Some(op)) else {
             return;
