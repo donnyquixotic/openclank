@@ -538,16 +538,13 @@ fn compact_asks_the_engine_and_the_record_is_noted() {
 }
 
 #[test]
-fn config_shows_the_settings_it_was_given() {
-    let mut app = app().with_settings(vec!["configuration: /c/config.toml".to_owned()]);
+fn config_without_a_configuration_directory_opens_its_status_tab_and_prints_nothing() {
+    let mut app = app().with_details(vec!["configuration: /c/config.toml".to_owned()]);
     assert_eq!(submit(&mut app, "/config"), None);
-    let shown = finished(&mut app);
-    assert!(
-        shown
-            .iter()
-            .any(|line| line == "configuration: /c/config.toml"),
-        "{shown:?}"
-    );
+    assert_eq!(finished(&mut app), Vec::<String>::new());
+    let menu = screen(&app);
+    assert!(menu.contains(" Config   Status "), "{menu}");
+    assert!(menu.contains("configuration: /c/config.toml"), "{menu}");
 }
 
 #[test]

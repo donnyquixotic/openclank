@@ -1,16 +1,15 @@
-//! What `/config` shows: the configuration file's settings, never a key,
-//! and the other files a session's settings come from.
+//! What `/config`'s Status tab shows of where a session's settings come
+//! from: the configuration file and its endpoints, never a key, and the
+//! other files.
 
 use std::path::Path;
 
-use oclank_core::frontend::View;
 use oclank_core::permissions::RuleFiles;
 use oclank_core::provider::Protocol;
-use oclank_core::record::{Effort, PermissionMode};
 
 use super::{Config, KeySource};
 
-/// The lines `/config` shows for the configuration `file`, which holds
+/// The lines the Status tab shows for the configuration `file`, which holds
 /// `config` when it exists, the rules `rules` reads, and the personal
 /// instructions `personal`.
 pub(crate) fn lines(
@@ -23,7 +22,7 @@ pub(crate) fn lines(
     match config {
         Some(config) => {
             lines.push(format!("configuration: {}", file.display()));
-            lines.extend(settings(config));
+            lines.extend(endpoints(config));
         }
         None => lines.push(format!("no configuration file at {}", file.display())),
     }
@@ -46,52 +45,13 @@ pub(crate) fn lines(
     if let Some(personal) = personal {
         lines.push(format!("personal instructions: {}", personal.display()));
     }
-    lines.push(
-        "/model and /permissions switch this session; the defaults change in the configuration file"
-            .to_owned(),
-    );
     lines
 }
 
-/// One line per setting `config` holds.
-fn settings(config: &Config) -> Vec<String> {
-    let model = config
-        .model
-        .as_ref()
-        .map_or_else(|| "none".to_owned(), ToString::to_string);
-    let mode = mode_name(config.mode.unwrap_or(PermissionMode::Ask));
-    let view = match config.view {
-        View::Minimal => "minimal",
-        View::Normal => "normal",
-        View::Verbose => "verbose",
-    };
-    let mut lines = vec![
-        format!("  model: {model}"),
-        format!("  mode: {mode}"),
-        format!("  output: {view}"),
-    ];
-    if let Some(effort) = config.effort {
-        let effort = match effort {
-            Effort::Low => "low",
-            Effort::Medium => "medium",
-            Effort::High => "high",
-            Effort::Max => "max",
-        };
-        lines.push(format!("  effort: {effort}"));
-    }
-    if config.network {
-        lines.push("  sandbox.network: on".to_owned());
-    }
-    let roles = [
-        ("planner", &config.roles.planner),
-        ("reviewer", &config.roles.reviewer),
-        ("agents", &config.roles.agents),
-    ];
-    lines.extend(
-        roles
-            .iter()
-            .filter_map(|(role, model)| Some(format!("  roles.{role}: {}", model.as_ref()?))),
-    );
+/// One line per endpoint `config` sets up, then the catalog's entries and
+/// the variables left out of commands, when it has them.
+fn endpoints(config: &Config) -> Vec<String> {
+    let mut lines = Vec::new();
     lines.extend(config.endpoints.iter().map(|(id, endpoint)| {
         let protocol = match endpoint.protocol {
             Protocol::OpenAiCompatible => "openai_compatible",
@@ -118,15 +78,6 @@ fn settings(config: &Config) -> Vec<String> {
         ));
     }
     lines
-}
-
-const fn mode_name(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::ReadOnly => "read-only",
-        PermissionMode::Ask => "ask",
-        PermissionMode::AutoEdit => "auto-edit",
-        PermissionMode::FullAuto => "full-auto",
-    }
 }
 
 #[cfg(test)]
@@ -176,13 +127,6 @@ network = true
         let shown = lines(&file, config.as_ref(), &rules, Some(&dir.join("AGENTS.md")));
         let expected = [
             format!("configuration: {}", file.display()),
-            "  model: openrouter/vendor/model".to_owned(),
-            "  mode: auto-edit".to_owned(),
-            "  output: minimal".to_owned(),
-            "  effort: high".to_owned(),
-            "  sandbox.network: on".to_owned(),
-            "  roles.planner: openrouter/vendor/planner".to_owned(),
-            "  roles.agents: ci/cheap".to_owned(),
             "  endpoint ci: openai_compatible at https://ci.example/v1, key from $CI_LLM_KEY".to_owned(),
             "  endpoint openrouter: openai_compatible at https://openrouter.ai/api/v1, key in the keychain".to_owned(),
             "  left out of commands: DEPLOY_TOKEN".to_owned(),
@@ -193,8 +137,7 @@ network = true
             ),
             format!("personal instructions: {}", dir.join("AGENTS.md").display()),
         ];
-        assert_eq!(shown[..expected.len()], expected);
-        assert!(shown[expected.len()].starts_with("/model and /permissions"));
+        assert_eq!(shown, expected);
         let missing = lines(&file, None, &rules, None);
         assert_eq!(
             missing[0],

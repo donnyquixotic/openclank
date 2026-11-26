@@ -67,8 +67,11 @@ pub struct App {
     /// The other sessions in this folder, oldest first, which `/resume`
     /// lists newest first.
     sessions: Vec<Listed>,
-    /// What `/config` shows, one line each.
-    settings: Vec<String>,
+    /// What `/config`'s Status tab shows of the files and endpoints, one
+    /// line each.
+    details: Vec<String>,
+    /// What the start found of the sandbox, which the Status tab shows.
+    sandbox: SandboxCheck,
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
@@ -153,8 +156,10 @@ enum Picking {
     /// The confirmation about this turn.
     Undo(u32),
     Plan,
-    /// `/config`'s panel.
+    /// `/config`'s Config tab.
     Settings,
+    /// `/config`'s Status tab.
+    Status,
     /// The confirmation before discarding this writer's checkout.
     Discard(SessionId),
     /// The choices for one of the panel's settings.
@@ -299,10 +304,11 @@ impl App {
         self
     }
 
-    /// The interface with `settings` as what `/config` shows.
+    /// The interface with `details` as what `/config`'s Status tab shows of
+    /// the files and endpoints.
     #[must_use]
-    pub fn with_settings(mut self, settings: Vec<String>) -> Self {
-        self.settings = settings;
+    pub fn with_details(mut self, details: Vec<String>) -> Self {
+        self.details = details;
         self
     }
 
@@ -540,6 +546,20 @@ impl App {
                 _ => None,
             };
         }
+        if let Some((_, tab @ (Picking::Settings | Picking::Status))) = &self.picker
+            && !ctrl
+            && matches!(
+                key.code,
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
+            )
+        {
+            if matches!(tab, Picking::Settings) {
+                self.open_status();
+            } else {
+                self.open_panel(Setting::Model);
+            }
+            return None;
+        }
         if let Some((picker, picking)) = &mut self.picker
             && !ctrl
         {
@@ -695,7 +715,7 @@ impl App {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
-            Picking::Plan => None,
+            Picking::Plan | Picking::Status => None,
             Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
@@ -774,7 +794,6 @@ impl App {
             Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(Command::ShowDiff),
             Typed::Config => {
-                self.transcript.notice(&self.settings);
                 self.open_panel(Setting::Model);
                 None
             }
