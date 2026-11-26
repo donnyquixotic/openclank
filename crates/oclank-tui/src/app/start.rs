@@ -29,10 +29,22 @@ pub struct Start {
     /// Your skills and the project's, beside the built-in ones: each name,
     /// and the first line of what it's for.
     pub skills: Vec<(String, String)>,
-    /// The MCP servers that started.
-    pub mcp_servers: usize,
+    /// The MCP servers in your configuration, by name, as the start found
+    /// them.
+    pub mcp: Vec<(String, McpStart)>,
     /// What the start found of the sandbox.
     pub sandbox: SandboxCheck,
+}
+
+/// What the start found of an MCP server in your configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum McpStart {
+    /// It started, offering this many tools.
+    Started(usize),
+    /// Its `folders` leave this one out.
+    NotHere,
+    /// It didn't start, for this reason.
+    Failed(String),
 }
 
 /// What a start knows of the sandbox.
@@ -70,7 +82,14 @@ fn start_rows(start: &Start) -> Vec<Row> {
     let project = [
         Some(guidance.to_owned()),
         counted(start.skills.len(), "skill"),
-        counted(start.mcp_servers, "MCP server"),
+        counted(
+            start
+                .mcp
+                .iter()
+                .filter(|(_, found)| matches!(found, McpStart::Started(_)))
+                .count(),
+            "MCP server",
+        ),
     ];
     let project = project.into_iter().flatten().collect::<Vec<_>>().join(sep);
     let model = start.model.to_string();
@@ -130,7 +149,10 @@ mod tests {
             skills: ["deploy", "release-notes", "triage", "upgrade"]
                 .map(|name| (name.to_owned(), format!("what {name} does")))
                 .into(),
-            mcp_servers: 2,
+            mcp: vec![
+                ("files".to_owned(), McpStart::Started(14)),
+                ("github".to_owned(), McpStart::Started(3)),
+            ],
             sandbox: SandboxCheck::NotChecked,
         }
     }
@@ -183,7 +205,7 @@ mod tests {
         let start = Start {
             guidance: false,
             skills: vec![("deploy".to_owned(), "ship it".to_owned())],
-            mcp_servers: 0,
+            mcp: Vec::new(),
             ..a1()
         };
         assert_eq!(

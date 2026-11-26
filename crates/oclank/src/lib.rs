@@ -17,6 +17,7 @@ mod mcp;
 mod models;
 mod paths;
 mod report;
+mod servers;
 mod setup;
 
 use std::io::{self, IsTerminal, Write};
@@ -69,6 +70,11 @@ enum Commands {
         #[command(subcommand)]
         action: models::Action,
     },
+    /// Adds, lists and removes the MCP servers in your configuration.
+    Mcp {
+        #[command(subcommand)]
+        action: servers::Action,
+    },
     /// Prints a shell's completion script for `oclank`.
     Completion {
         #[arg(value_enum, default_value_t = Shell::Bash)]
@@ -107,6 +113,7 @@ pub fn run() -> ExitCode {
         Some(Commands::Doctor) => doctor::main(),
         Some(Commands::Setup) => setup::main(setup::Then::Exit),
         Some(Commands::Models { action }) => models::main(&action),
+        Some(Commands::Mcp { action }) => servers::main(&action),
         Some(Commands::Completion { shell }) => completion(shell),
         None => match bare(Streams::now(), configured()) {
             Bare::Setup => first_run(cli.mode, sandboxing),
