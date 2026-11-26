@@ -120,6 +120,11 @@ pub(crate) fn arrows() -> &'static str {
     if plain() { "Up/Down" } else { "↑↓" }
 }
 
+/// What points down to the newest output.
+pub(crate) fn down() -> &'static str {
+    if plain() { "v" } else { "↓" }
+}
+
 /// One cell of the rule above the input.
 pub(crate) fn rule() -> &'static str {
     if plain() { "-" } else { "─" }
@@ -139,8 +144,9 @@ mod tests {
             ellipsis(),
             rule(),
             arrows(),
+            down(),
         ];
-        assert_eq!(unicode, ["○", "●", "❯ ", " · ", "…", "─", "↑↓"]);
+        assert_eq!(unicode, ["○", "●", "❯ ", " · ", "…", "─", "↑↓", "↓"]);
         use_plain_forms();
         let plain = [
             Mark::Waiting.glyph(),
@@ -150,8 +156,9 @@ mod tests {
             ellipsis(),
             rule(),
             arrows(),
+            down(),
         ];
-        assert_eq!(plain, ["o", "*", "> ", " | ", "...", "-", "Up/Down"]);
+        assert_eq!(plain, ["o", "*", "> ", " | ", "...", "-", "Up/Down", "v"]);
     }
 
     #[test]

@@ -301,13 +301,13 @@ fn effort_is_one_of_four_levels_or_left_to_the_model() {
 }
 
 #[test]
-fn the_interface_draws_in_scrollback_unless_the_file_says_fullscreen() {
+fn the_interface_draws_fullscreen_unless_the_file_says_scrollback() {
     assert_eq!(
         load_text("", None).unwrap().unwrap().tui,
-        Screen::Scrollback
+        Screen::Fullscreen
     );
-    let full = load_text("tui = \"fullscreen\"\n", None).unwrap().unwrap();
-    assert_eq!(full.tui, Screen::Fullscreen);
+    let inline = load_text("tui = \"scrollback\"\n", None).unwrap().unwrap();
+    assert_eq!(inline.tui, Screen::Scrollback);
     assert!(matches!(
         load_text("tui = \"full\"\n", None),
         Err(ConfigError::Parse { .. })

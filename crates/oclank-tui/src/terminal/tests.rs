@@ -14,7 +14,7 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Size};
 
-use super::{Screen, Surface, rows_above};
+use super::{Copied, Screen, Surface, rows_above};
 use crate::app::App;
 use crate::testing::{delta, record, turn_started};
 
@@ -30,6 +30,13 @@ fn after(ms: u64) -> Instant {
 thread_local! {
     /// The main screen while a test terminal shows the alternate one.
     static MAIN: RefCell<Option<TestBackend>> = const { RefCell::new(None) };
+    /// The system clipboard as a test terminal reaches it.
+    static CLIPBOARD: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// An interface drawn in the inline viewport.
+fn scrollback() -> App {
+    App::new(Arc::default()).with_screen(crate::settings::Screen::Scrollback)
 }
 
 /// As a terminal does: an empty screen and scrollback, the cursor kept; the
@@ -76,6 +83,15 @@ impl Surface for TestBackend {
         }
         Ok(())
     }
+
+    fn copy(&mut self, text: &str) -> Result<Copied, Infallible> {
+        CLIPBOARD.with(|clipboard| clipboard.replace(text.to_owned()));
+        Ok(Copied::Program("test-copy"))
+    }
+
+    fn paste(&mut self) -> Result<String, Infallible> {
+        Ok(CLIPBOARD.with(|clipboard| clipboard.borrow().clone()))
+    }
 }
 
 fn open<B: Surface + Clone>(backend: B, height: u16) -> Screen<B> {
@@ -101,7 +117,7 @@ fn rows(buffer: &Buffer) -> Vec<String> {
 #[test]
 fn a_line_finished_across_a_resize_is_written_whole_at_the_new_width() {
     let mut screen = open(TestBackend::new(40, 6), 3);
-    let mut app = App::new(Arc::default());
+    let mut app = scrollback();
     let line = "a line of sixty columns, which is wider than forty columns!";
     app.apply(&delta(1, &format!("{line}\n\nnext")));
     screen.terminal.backend_mut().inner_mut().resize(80, 6);
@@ -116,7 +132,7 @@ fn a_line_finished_across_a_resize_is_written_whole_at_the_new_width() {
 fn finished_lines_wait_while_the_terminal_has_no_cell() {
     for (width, height) in [(0, 6), (40, 0)] {
         let mut screen = open(TestBackend::new(40, 6), 3);
-        let mut app = App::new(Arc::default());
+        let mut app = scrollback();
         app.apply(&delta(1, "kept for later\n\nnext"));
         screen
             .terminal
@@ -285,6 +301,14 @@ impl Surface for Scripted {
             .leave_fullscreen(line)
             .map_err(|never| match never {})
     }
+
+    fn copy(&mut self, text: &str) -> io::Result<Copied> {
+        self.inner.copy(text).map_err(|never| match never {})
+    }
+
+    fn paste(&mut self) -> io::Result<String> {
+        self.inner.paste().map_err(|never| match never {})
+    }
 }
 
 #[test]
@@ -298,7 +322,7 @@ fn a_resize_between_reads_neither_loses_nor_stalls_finished_lines() {
         vec![Size::new(40, 0), Size::new(40, 6)],
     ] {
         let mut screen = open(Scripted::new(40, 6), 3);
-        let mut app = App::new(Arc::default());
+        let mut app = scrollback();
         app.apply(&delta(1, "kept\n\nnext"));
         Scripted::report(&screen, &script);
         screen.draw(&mut app, *START).unwrap();
@@ -318,7 +342,7 @@ fn a_resize_between_reads_neither_loses_nor_stalls_finished_lines() {
 #[test]
 fn ratatui_draws_at_the_size_the_screen_read_even_if_the_terminal_changed_since() {
     let mut screen = open(Scripted::new(80, 6), 3);
-    let mut app = App::new(Arc::default());
+    let mut app = scrollback();
     Scripted::report(&screen, &[Size::new(80, 6), Size::new(40, 6)]);
     screen.draw(&mut app, *START).unwrap();
     let inner = &screen.terminal.backend().inner().inner;
@@ -385,7 +409,7 @@ fn transcript(width: u16, height: u16) -> (Screen<TestBackend>, App) {
 /// A screen of `width` by `height` that has drawn after each of `deltas`.
 fn session(width: u16, height: u16, deltas: &[&str]) -> (Screen<TestBackend>, App) {
     let mut screen = open(TestBackend::new(width, height), 3);
-    let mut app = App::new(Arc::default());
+    let mut app = scrollback();
     for text in deltas {
         app.apply(&delta(1, text));
         screen.draw(&mut app, *START).unwrap();
@@ -492,7 +516,7 @@ fn paragraphs_finished_while_the_width_settles_are_written_once_in_order() {
 #[test]
 fn a_drag_writes_the_transcript_once_at_its_last_width() {
     let mut screen = open(Scripted::new(40, 6), 3);
-    let mut app = App::new(Arc::default());
+    let mut app = scrollback();
     app.apply(&delta(1, "kept\n\nnext"));
     screen.draw(&mut app, *START).unwrap();
     for (width, at) in [(30, 10), (20, 50)] {
@@ -517,7 +541,7 @@ fn a_change_of_height_alone_or_back_to_the_written_width_clears_nothing() {
         vec![Size::new(30, 6), Size::new(40, 6)],
     ] {
         let mut screen = open(Scripted::new(40, 6), 3);
-        let mut app = App::new(Arc::default());
+        let mut app = scrollback();
         app.apply(&delta(1, "kept\n\nnext"));
         screen.draw(&mut app, *START).unwrap();
         for (at, &size) in (10..).step_by(10).zip(&sizes) {
@@ -534,7 +558,7 @@ fn every_draw_is_one_synchronized_update() {
     let mut screen = open(Scripted::new(40, 6), 3);
     // Opening the viewport at the start isn't a draw.
     screen.terminal.backend().inner().log.borrow_mut().clear();
-    let mut app = App::new(Arc::default());
+    let mut app = scrollback();
     app.apply(&delta(1, "kept\n\nnext"));
     screen.draw(&mut app, *START).unwrap();
     Scripted::report(&screen, &[Size::new(20, 6)]);
@@ -564,7 +588,7 @@ fn every_draw_is_one_synchronized_update() {
 #[test]
 fn an_approval_open_across_a_rewrite_is_shown_whole_and_still_answers() {
     let mut screen = open(TestBackend::new(40, 12), 3);
-    let mut app = App::new(Arc::default());
+    let mut app = scrollback();
     app.apply(&turn_started());
     app.apply(&record(RecordBody::ToolCall(ToolCall {
         op: Seq(5),
@@ -620,7 +644,7 @@ mod fullscreen;
 /// A screen of 40 by 12 with an approval open, whose heading is colored.
 fn approving() -> (Screen<TestBackend>, App) {
     let mut screen = open(TestBackend::new(40, 12), 3);
-    let mut app = App::new(Arc::default());
+    let mut app = scrollback();
     app.apply(&turn_started());
     app.apply(&record(RecordBody::ToolCall(ToolCall {
         op: Seq(5),

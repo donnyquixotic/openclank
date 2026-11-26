@@ -44,6 +44,11 @@ mod start;
 #[path = "pty/stopping.rs"]
 mod stopping;
 
+/// Draws in scrollback, for a test that reads the conversation's text from
+/// what the session writes: scrollback writes each finished line whole,
+/// where fullscreen, the default, redraws only the cells that changed.
+const SCROLLBACK: &str = "tui = \"scrollback\"\n";
+
 /// A fresh directory for one test, under the system's temporary one.
 fn scratch(name: &str) -> PathBuf {
     let nanos = SystemTime::now()

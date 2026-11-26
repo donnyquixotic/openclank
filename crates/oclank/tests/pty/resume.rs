@@ -25,6 +25,7 @@ fn exec(dir: &Path, folder: &str, prompt: &str) {
 #[test]
 fn continue_shows_the_newest_conversation_and_goes_on_with_it() {
     let dir = scratch("resume-continue");
+    fs::write(dir.join("config/config.toml"), SCROLLBACK).unwrap();
     exec(&dir, "work", "the first question");
     let mut terminal = Terminal::arguments(&dir, &["--continue"]);
     terminal.wait_for("Trust this folder? [y/N]");

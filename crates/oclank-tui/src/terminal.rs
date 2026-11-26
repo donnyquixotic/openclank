@@ -8,13 +8,13 @@
 //! the same for [`QUIET`], the screen and scrollback are cleared and the
 //! transcript is written again at the new width. Every draw is one
 //! synchronized update, so it shows whole. With the screen set to
-//! fullscreen, the interface draws on the terminal's alternate screen
-//! instead and scrolls the conversation itself, and a resize redraws the
-//! next frame at the new size. The tab title follows the session's state,
-//! and the bell rings after the terminal reports losing focus. Raw mode,
-//! paste, focus reports, the title and the fullscreen view are undone on
-//! every way out; on a panic, by [`restore`], which the program's panic
-//! hook calls.
+//! fullscreen, the default, the interface draws on the terminal's alternate
+//! screen instead, scrolls the conversation itself and copies what a drag
+//! selects, and a resize redraws the next frame at the new size. The tab
+//! title follows the session's state, and the bell rings after the
+//! terminal reports losing focus. Raw mode, paste, focus reports, the title
+//! and the fullscreen view are undone on every way out; on a panic, by
+//! [`restore`], which the program's panic hook calls.
 
 use std::io::{self, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,10 +39,12 @@ use crate::app::{App, Question};
 use crate::settings;
 
 mod activity;
+mod clipboard;
 mod fullscreen;
 mod guarded;
 
-use fullscreen::Conversation;
+use clipboard::Copied;
+use fullscreen::{Conversation, Used};
 use guarded::Guarded;
 
 /// How long the loop waits for a key before it looks for engine events.
@@ -250,40 +252,60 @@ fn drain_buffered<B: Surface>(
 }
 
 /// Interprets the real terminal event under the current activation gate:
-/// in the fullscreen view, its scrolling keys and the mouse move the
-/// conversation, and sending a message follows it again.
+/// in the fullscreen view, the view takes its keys and the mouse first,
+/// and sending a message follows it again.
 fn input<B: Surface>(
     app: &mut App,
     screen: &mut Screen<B>,
     event: TerminalEvent,
 ) -> Option<Command> {
-    let conversation = screen.conversation.as_mut();
-    let reply = conversation
-        .as_ref()
-        .map_or(0, |view| app.reply(view.width()).len());
+    if let Some(view) = screen.conversation.as_mut() {
+        let reply = app.reply(view.width());
+        let used = match event {
+            TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
+                view.key(key, &reply, app.overlay_open())
+            }
+            TerminalEvent::Mouse(mouse) => view.mouse(mouse, &reply),
+            _ => Used::Not,
+        };
+        let surface = screen.terminal.backend_mut().inner_mut();
+        match used {
+            Used::Not => {}
+            Used::View => return None,
+            Used::Copy(text) => {
+                view.notify(match surface.copy(&text) {
+                    Ok(copied) => copied.notice(),
+                    Err(error) => format!("Couldn't copy: {error}"),
+                });
+                return None;
+            }
+            Used::Paste => {
+                match surface.paste() {
+                    Ok(text) => app.paste(&text),
+                    Err(error) => view.notify(format!("Couldn't paste: {error}")),
+                }
+                return None;
+            }
+        }
+    }
+    let command = take(app, event);
+    if matches!(command, Some(Command::Submit(_) | Command::Plan(_)))
+        && let Some(view) = screen.conversation.as_mut()
+    {
+        view.follow();
+    }
+    command
+}
+
+/// What `event` does to the interface.
+fn take(app: &mut App, event: TerminalEvent) -> Option<Command> {
     match event {
         TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
             #[cfg(feature = "test-support")]
             if key.code == terminal_event::KeyCode::Enter {
                 crate::test_support::at(crate::test_support::Point::Enter);
             }
-            if let Some(view) = conversation {
-                if view.key(key, reply) {
-                    return None;
-                }
-                let command = app.key(key);
-                if matches!(command, Some(Command::Submit(_) | Command::Plan(_))) {
-                    view.follow();
-                }
-                return command;
-            }
             app.key(key)
-        }
-        TerminalEvent::Mouse(mouse) => {
-            if let Some(view) = conversation {
-                view.mouse(mouse, reply);
-            }
-            None
         }
         TerminalEvent::Paste(text) => {
             app.paste(&text);
@@ -297,8 +319,9 @@ fn input<B: Surface>(
             app.focus(false);
             None
         }
-        // A key's release; the next draw reads the size a resize left.
-        TerminalEvent::Key(_) | TerminalEvent::Resize(..) => None,
+        // A key's release, or the mouse outside the fullscreen view; the
+        // next draw reads the size a resize left.
+        TerminalEvent::Key(_) | TerminalEvent::Mouse(_) | TerminalEvent::Resize(..) => None,
     }
 }
 
@@ -320,6 +343,12 @@ trait Surface: Backend {
     /// Stops reporting the mouse and returns to the main screen as it was,
     /// then writes `line` there.
     fn leave_fullscreen(&mut self, line: Option<&str>) -> Result<(), Self::Error>;
+
+    /// Puts `text` on the system clipboard, saying how.
+    fn copy(&mut self, text: &str) -> Result<Copied, Self::Error>;
+
+    /// The system clipboard's text.
+    fn paste(&mut self) -> Result<String, Self::Error>;
 }
 
 impl<W: Write> Surface for CrosstermBackend<W> {
@@ -355,6 +384,16 @@ impl<W: Write> Surface for CrosstermBackend<W> {
             None => Ok(()),
         }
     }
+
+    fn copy(&mut self, text: &str) -> io::Result<Copied> {
+        let copied = clipboard::copy(text, self)?;
+        Write::flush(self)?;
+        Ok(copied)
+    }
+
+    fn paste(&mut self) -> io::Result<String> {
+        clipboard::paste()
+    }
 }
 
 /// The inline viewport and its height, or the fullscreen view.
@@ -375,18 +414,54 @@ struct Screen<B: Surface> {
 }
 
 impl<B: Surface> Screen<B> {
+    /// The screen `app` is set to, at `size` on `backend`: a viewport of
+    /// `height` rows under its cursor, or the fullscreen view, which leaves
+    /// the main screen as it was.
+    fn start(
+        app: &mut App,
+        backend: B,
+        size: Size,
+        height: u16,
+        fresh: fn(&B) -> B,
+    ) -> Result<Self, B::Error> {
+        if app.screen() == settings::Screen::Scrollback {
+            return Self::open(backend, size, height, fresh);
+        }
+        let full = TerminalOptions {
+            viewport: Viewport::Fullscreen,
+        };
+        let terminal = Terminal::with_options(Guarded::new(backend, size), full)?;
+        let mut screen = Self::with(terminal, size, height, fresh);
+        screen.show_fullscreen(app, size)?;
+        Ok(screen)
+    }
+
     /// A viewport of `height` rows under the cursor of `backend`, drawn at
     /// `size`.
     fn open(backend: B, size: Size, height: u16, fresh: fn(&B) -> B) -> Result<Self, B::Error> {
-        Ok(Self {
-            terminal: viewport(backend, size, height)?,
+        Ok(Self::with(
+            viewport(backend, size, height)?,
+            size,
+            height,
+            fresh,
+        ))
+    }
+
+    const fn with(
+        terminal: Terminal<Guarded<B>>,
+        size: Size,
+        height: u16,
+        fresh: fn(&B) -> B,
+    ) -> Self {
+        Self {
+            terminal,
             height,
             drawn: Vec::new(),
             fresh,
             written: size.width,
             resized: None,
             conversation: None,
-        })
+        }
     }
 
     /// Whether the width has stayed the same for [`QUIET`] since it last
@@ -556,12 +631,14 @@ impl<B: Surface> Screen<B> {
 }
 
 impl Screen<CrosstermBackend<Stdout>> {
-    fn new(app: &App) -> io::Result<Self> {
+    fn new(app: &mut App) -> io::Result<Self> {
         let (width, rows) = terminal::size()?;
-        Self::open(
+        let height = fitted(app.height(width), rows);
+        Self::start(
+            app,
             CrosstermBackend::new(io::stdout()),
             Size::new(width, rows),
-            fitted(app.height(width), rows),
+            height,
             |_| CrosstermBackend::new(io::stdout()),
         )
     }
