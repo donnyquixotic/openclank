@@ -1,12 +1,15 @@
 //! The fullscreen view: the conversation on the alternate screen, scrolled
-//! by its keys and the wheel, redrawn at a new size, switched to and from
-//! scrollback, and left with the main screen as it was.
+//! by its keys and the wheel, jumped to the bottom, selected and copied,
+//! redrawn at a new size, switched to and from scrollback, and entered and
+//! left with the main screen as it was.
 
 use ratatui::crossterm::event::{Event as TerminalEvent, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::style::Modifier;
 
 use super::*;
+
 use crate::settings::Screen as Setting;
-use crate::terminal::fullscreen::{SCROLLED, SELECT};
+use crate::terminal::fullscreen::JUMP;
 use crate::terminal::{CONTINUE, input, undo};
 
 /// Paragraphs `1..=count` as one finished reply, then a reply still
@@ -16,14 +19,16 @@ fn paragraphs(count: usize) -> String {
     format!("{}\n\nstill stre", text.join("\n\n"))
 }
 
-/// A fullscreen session of `width` by `height` on a terminal whose first
-/// row shows what the shell printed, after `text` arrived.
+/// A session started in the default fullscreen view, `width` by `height`,
+/// on a terminal whose first row shows what the shell printed, after
+/// `text` arrived.
 fn fullscreen(width: u16, height: u16, text: &str) -> (Screen<TestBackend>, App) {
     let mut backend = TestBackend::with_lines(["$ ls -la"]);
     backend.resize(width, height);
     backend.set_cursor_position(Position::new(0, 1)).unwrap();
-    let mut screen = open(backend, 3);
-    let mut app = App::new(Arc::default()).with_screen(Setting::Fullscreen);
+    let mut app = App::new(Arc::default());
+    let size = backend.size().unwrap();
+    let mut screen = Screen::start(&mut app, backend, size, 3, TestBackend::clone).unwrap();
     app.apply(&delta(1, text));
     screen.draw(&mut app, *START).unwrap();
     (screen, app)
@@ -33,6 +38,11 @@ fn shown(screen: &Screen<TestBackend>) -> Vec<String> {
     rows(screen.terminal.backend().inner().buffer())
 }
 
+/// The jump row's text, when the view shows it.
+fn jump(screen: &Screen<TestBackend>) -> Option<String> {
+    shown(screen).into_iter().find(|row| row.contains(JUMP))
+}
+
 fn press(app: &mut App, screen: &mut Screen<TestBackend>, code: KeyCode, modifiers: KeyModifiers) {
     let key = TerminalEvent::Key(KeyEvent::new(code, modifiers));
     input(app, screen, key);
@@ -40,14 +50,35 @@ fn press(app: &mut App, screen: &mut Screen<TestBackend>, code: KeyCode, modifie
 }
 
 fn wheel(app: &mut App, screen: &mut Screen<TestBackend>, kind: MouseEventKind) {
+    mouse(app, screen, kind, (0, 0));
+}
+
+fn mouse(
+    app: &mut App,
+    screen: &mut Screen<TestBackend>,
+    kind: MouseEventKind,
+    (column, row): (u16, u16),
+) -> Option<Command> {
     let mouse = MouseEvent {
         kind,
-        column: 0,
-        row: 0,
+        column,
+        row,
         modifiers: KeyModifiers::NONE,
     };
-    input(app, screen, TerminalEvent::Mouse(mouse));
+    let command = input(app, screen, TerminalEvent::Mouse(mouse));
     screen.draw(app, *START).unwrap();
+    command
+}
+
+/// Drags from `from` to `to` with the left button.
+fn drag(app: &mut App, screen: &mut Screen<TestBackend>, from: (u16, u16), to: (u16, u16)) {
+    mouse(app, screen, MouseEventKind::Down(MouseButton::Left), from);
+    mouse(app, screen, MouseEventKind::Drag(MouseButton::Left), to);
+    mouse(app, screen, MouseEventKind::Up(MouseButton::Left), to);
+}
+
+fn clipboard() -> String {
+    CLIPBOARD.with(|clipboard| clipboard.borrow().clone())
 }
 
 #[test]
@@ -89,53 +120,143 @@ fn the_keys_and_the_wheel_scroll_and_stop_at_both_ends() {
     assert_eq!(first(&screen), "paragraph 1");
     wheel(&mut app, &mut screen, MouseEventKind::ScrollUp);
     assert_eq!(first(&screen), "paragraph 1", "the view stops at the start");
-    assert!(shown(&screen).contains(&SCROLLED.to_owned()));
+    assert_eq!(jump(&screen).as_deref(), Some("↓ Jump to bottom"));
     for _ in 0..20 {
         press(&mut app, &mut screen, KeyCode::PageDown, KeyModifiers::NONE);
     }
     assert_eq!(first(&screen), latest, "the view stops at the end");
-    assert!(!shown(&screen).contains(&SCROLLED.to_owned()));
+    assert_eq!(jump(&screen), None);
 }
 
 #[test]
 fn output_while_scrolled_up_leaves_the_view_until_it_follows_again() {
     let (mut screen, mut app) = fullscreen(50, 10, &paragraphs(20));
     press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
-    app.apply(&delta(1, "aming\n\nmore"));
+    app.apply(&delta(1, "aming\n\nmore\n\nand more\n\nlast"));
     screen.draw(&mut app, *START).unwrap();
     assert_eq!(shown(&screen)[0], "paragraph 1");
-    assert!(shown(&screen).contains(&SCROLLED.to_owned()));
+    assert_eq!(
+        jump(&screen).as_deref(),
+        Some("↓ Jump to bottom · 3 new messages")
+    );
     press(&mut app, &mut screen, KeyCode::End, KeyModifiers::CONTROL);
-    assert!(shown(&screen).contains(&"more".to_owned()));
+    assert!(shown(&screen).contains(&"and more".to_owned()));
     press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    assert_eq!(jump(&screen).as_deref(), Some("↓ Jump to bottom"));
     app.paste("next question");
     screen.draw(&mut app, *START).unwrap();
-    assert!(shown(&screen).contains(&SCROLLED.to_owned()));
+    assert!(jump(&screen).is_some());
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
-    assert!(!shown(&screen).contains(&SCROLLED.to_owned()));
+    assert_eq!(jump(&screen), None);
 }
 
 #[test]
-fn a_plain_drag_says_how_to_select_once() {
-    let (mut screen, mut app) = fullscreen(80, 10, &paragraphs(1));
-    wheel(
+fn a_click_on_the_jump_row_end_and_esc_each_jump_to_the_bottom() {
+    let (mut screen, mut app) = fullscreen(50, 10, &paragraphs(20));
+    let foot = u16::try_from(
+        shown(&screen)
+            .iter()
+            .position(|row| row.starts_with('─'))
+            .unwrap()
+            - 1,
+    )
+    .unwrap();
+    for jumps in [
+        |app: &mut App, screen: &mut Screen<TestBackend>, foot: u16| {
+            mouse(
+                app,
+                screen,
+                MouseEventKind::Down(MouseButton::Left),
+                (3, foot),
+            );
+        },
+        |app: &mut App, screen: &mut Screen<TestBackend>, _| {
+            press(app, screen, KeyCode::End, KeyModifiers::NONE);
+        },
+        |app: &mut App, screen: &mut Screen<TestBackend>, _| {
+            press(app, screen, KeyCode::Esc, KeyModifiers::NONE);
+        },
+    ] {
+        press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+        assert!(jump(&screen).is_some());
+        jumps(&mut app, &mut screen, foot);
+        assert_eq!(jump(&screen), None);
+        assert!(shown(&screen).contains(&"still stre".to_owned()));
+    }
+}
+
+#[test]
+fn esc_closes_what_is_open_then_jumps_and_only_at_the_bottom_stops_the_turn() {
+    let (mut screen, mut app) = fullscreen(50, 10, &paragraphs(20));
+    app.apply(&turn_started());
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    app.paste("/");
+    assert!(app.overlay_open(), "the / menu is open");
+    let esc = TerminalEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(input(&mut app, &mut screen, esc.clone()), None);
+    screen.draw(&mut app, *START).unwrap();
+    assert!(jump(&screen).is_some(), "the menu took Esc");
+    assert_eq!(input(&mut app, &mut screen, esc.clone()), None);
+    screen.draw(&mut app, *START).unwrap();
+    assert_eq!(jump(&screen), None);
+    assert_eq!(input(&mut app, &mut screen, esc), Some(Command::Cancel));
+}
+
+#[test]
+fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
+    let (mut screen, mut app) = fullscreen(40, 8, &paragraphs(3));
+    let rows = shown(&screen);
+    let first = u16::try_from(rows.iter().position(|row| row == "paragraph 2").unwrap()).unwrap();
+    drag(&mut app, &mut screen, (4, first), (8, first + 2));
+    assert_eq!(clipboard(), "graph 2\n\nparagraph");
+    assert!(shown(&screen).contains(&"Copied with test-copy".to_owned()));
+    let selected = &screen.terminal.backend().inner().buffer()[(4, first)];
+    assert!(selected.modifier.contains(Modifier::REVERSED));
+    CLIPBOARD.with(|clipboard| clipboard.borrow_mut().clear());
+    let ctrl_c = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c.clone()),
+        None,
+        "it copied instead of quitting"
+    );
+    assert_eq!(clipboard(), "graph 2\n\nparagraph");
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c),
+        Some(Command::Quit),
+        "the selection went with the copy"
+    );
+}
+
+#[test]
+fn a_click_selects_nothing_and_a_right_click_pastes_into_the_input() {
+    let (mut screen, mut app) = fullscreen(40, 8, &paragraphs(3));
+    CLIPBOARD.with(|clipboard| clipboard.replace("from the clipboard".to_owned()));
+    mouse(
         &mut app,
         &mut screen,
-        MouseEventKind::Drag(MouseButton::Left),
+        MouseEventKind::Down(MouseButton::Left),
+        (2, 0),
     );
-    assert!(shown(&screen).contains(&SELECT.to_owned()));
-    press(
+    mouse(
         &mut app,
         &mut screen,
-        KeyCode::Char('x'),
-        KeyModifiers::NONE,
+        MouseEventKind::Up(MouseButton::Left),
+        (2, 0),
     );
-    wheel(
+    assert_eq!(clipboard(), "from the clipboard");
+    mouse(
         &mut app,
         &mut screen,
-        MouseEventKind::Drag(MouseButton::Left),
+        MouseEventKind::Down(MouseButton::Right),
+        (2, 7),
     );
-    assert!(!shown(&screen).contains(&SELECT.to_owned()));
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.ends_with("from the clipboard")),
+        "{:#?}",
+        shown(&screen)
+    );
 }
 
 #[test]
@@ -190,7 +311,7 @@ fn an_approval_is_whole_and_answers_while_scrolled_up_and_across_a_resize() {
     screen.terminal.backend_mut().inner_mut().resize(50, 14);
     screen.draw(&mut app, *START).unwrap();
     let text = shown(&screen).join("\n");
-    for line in ["Make this change?", "❯ Yes (y)", "No (n)", SCROLLED] {
+    for line in ["Make this change?", "❯ Yes (y)", "No (n)", JUMP] {
         assert!(text.contains(line), "{text}");
     }
     let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
@@ -222,6 +343,24 @@ fn switching_screens_writes_the_conversation_to_scrollback_once_and_back() {
         shown(&screen)[..5],
         ["paragraph 2", "", "paragraph 3", "", "still stre"]
     );
+}
+
+#[test]
+fn starting_leaves_the_main_screen_as_it_was() {
+    let lines: Vec<String> = (1..=6).map(|n| format!("$ shell line {n}")).collect();
+    let mut backend = TestBackend::with_lines(lines.clone());
+    backend.set_cursor_position(Position::new(0, 5)).unwrap();
+    let size = backend.size().unwrap();
+    let mut app = App::new(Arc::default());
+    let mut screen = Screen::start(&mut app, backend, size, 3, TestBackend::clone).unwrap();
+    screen.draw(&mut app, *START).unwrap();
+    screen
+        .terminal
+        .backend_mut()
+        .inner_mut()
+        .leave_fullscreen(None)
+        .unwrap();
+    assert_eq!(shown(&screen), lines);
 }
 
 #[test]

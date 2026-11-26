@@ -103,7 +103,11 @@ fn esc_twice_clears_a_draft_that_up_and_ctrl_r_bring_back() {
 fn the_menu_lists_your_skills_completes_with_tab_and_waits_for_plans_task() {
     let dir = scratch("slash-menu");
     let (port, _server) = serve(vec![reply("Drafted."), reply("A plan.")]);
-    fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("{SCROLLBACK}{}", fixture_config(port)),
+    )
+    .unwrap();
     let skill = dir.join("config/skills/release-notes");
     fs::create_dir_all(&skill).unwrap();
     fs::write(

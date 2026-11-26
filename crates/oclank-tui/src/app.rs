@@ -414,6 +414,18 @@ impl App {
         self.status.working()
     }
 
+    /// Whether an approval, a list, a thread, the `/` menu or a search is
+    /// open, which Esc closes before the fullscreen view jumps or a turn
+    /// stops.
+    pub(crate) fn overlay_open(&self) -> bool {
+        self.prompt.is_some()
+            || self.picker.is_some()
+            || self.tasks.is_some()
+            || self.viewing.is_some()
+            || self.input.searching()
+            || self.menu_typed().is_some()
+    }
+
     /// The operation whose prompt the answer keys belong to, if any.
     pub(crate) fn answer_context(&self) -> Option<Op> {
         self.prompt.as_ref().map(Prompt::op)

@@ -14,8 +14,10 @@ use ratatui::layout::Position;
 use super::App;
 use crate::testing::{delta, header, record, switched, turn_finished, turn_started};
 
+/// An interface drawn in the inline viewport, whose live area holds the
+/// reply still arriving.
 fn app() -> App {
-    App::new(Arc::default())
+    App::new(Arc::default()).with_screen(crate::settings::Screen::Scrollback)
 }
 
 fn key(code: KeyCode) -> KeyEvent {

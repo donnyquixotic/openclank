@@ -2019,6 +2019,7 @@ dependencies = [
 name = "oclank-tui"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "insta",
  "oclank-core",
  "parking_lot 0.13.0",

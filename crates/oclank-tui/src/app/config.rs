@@ -26,7 +26,7 @@ const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::High, Effort:
 
 const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
 
-const SCREENS: [Screen; 2] = [Screen::Scrollback, Screen::Fullscreen];
+const SCREENS: [Screen; 2] = [Screen::Fullscreen, Screen::Scrollback];
 
 /// How wide a setting's name is on its line.
 const LABEL_WIDTH: usize = 17;
