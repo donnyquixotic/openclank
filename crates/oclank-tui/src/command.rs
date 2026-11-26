@@ -78,7 +78,7 @@ const UNDO_KEEPS: &str =
     "(a command's or an agent's changes stay, except to a file the turn's edits changed)";
 
 /// What `/help` shows after the menu's entries.
-const HELP_REST: [&str; 15] = [
+const HELP_REST: [&str; 16] = [
     "  /<skill> [text]      run a skill with your text",
     "  !command             run a command yourself",
     "  @path                attach a file to your message",
@@ -87,8 +87,9 @@ const HELP_REST: [&str; 15] = [
     "  Alt+Enter, Ctrl+J    a new line",
     "  Esc                  cancel the running turn",
     "  Esc Esc              clear the input, kept in the history",
-    "  Ctrl+C               cancel, clear the input, or quit when it is empty",
+    "  Ctrl+C               cancel, clear the input, or quit on a second press",
     "  Ctrl+D               quit when the input is empty",
+    "  Ctrl+O               show long output whole, or collapse it again",
     "  Ctrl+R               search what you sent earlier",
     "  Ctrl+T               /tasks",
     "  Shift+Tab            switch to ask, auto-edit or read-only in turn",

@@ -21,8 +21,44 @@ fn draws_the_common_blocks_and_their_styles() {
 #[test]
 fn keeps_line_breaks_inside_a_paragraph() {
     assert_eq!(
-        shown("| a | b |\n|---|---|\n| 1 | 2 |"),
-        ["| a | b |", "|---|---|", "| 1 | 2 |"]
+        shown("first line\nsecond line"),
+        ["first line", "second line"]
+    );
+}
+
+#[test]
+fn draws_a_table_in_columns_with_a_rule_under_its_head() {
+    assert_eq!(
+        shown(
+            "| Name | Count | Note |\n|---|---:|:---:|\n| apples | 3 | `ripe` |\n| kiwis | 12 | x |"
+        ),
+        [
+            "Name   │ Count │ Note",
+            "───────┼───────┼─────",
+            "apples │     3 │ ripe",
+            "kiwis  │    12 │  x",
+        ]
+    );
+    let drawn = drawn("| a | b |\n|---|---|\n| 1 | 2 |", 20);
+    assert!(
+        drawn[(0, 0)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD)
+    );
+    assert!(
+        !drawn[(0, 2)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD)
+    );
+}
+
+#[test]
+fn draws_a_quote_in_italics() {
+    let drawn = drawn("> quoted", 20);
+    assert!(
+        drawn[(2, 0)]
+            .modifier
+            .contains(ratatui::style::Modifier::ITALIC)
     );
 }
 
