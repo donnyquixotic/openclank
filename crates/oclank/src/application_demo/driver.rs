@@ -241,7 +241,7 @@ pub(super) fn resume_twice(root: &Path, start: impl Fn(usize) -> Terminal, uncha
     for pass in 0..2 {
         let mut terminal = start(pass);
         if pass == 0 {
-            terminal.wait_for("1. Trust and continue");
+            terminal.wait_for("Trust");
             terminal.keys("1");
         }
         terminal.wait_for("nothing that was interrupted runs again");
