@@ -8,6 +8,7 @@ use ratatui::style::{Modifier, Style};
 
 use crate::mark;
 use crate::row::Row;
+use crate::theme::{self, Role};
 
 /// The most items shown at once.
 const SHOWN: usize = 10;
@@ -69,7 +70,7 @@ impl Picker {
             let style = if index == active {
                 Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED)
             } else {
-                Style::new().add_modifier(Modifier::DIM)
+                theme::style(Role::Dim)
             };
             if index > 0 {
                 heading.push(" ", Style::new());

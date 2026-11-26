@@ -24,6 +24,7 @@ mod status;
 mod terminal;
 #[cfg(feature = "test-support")]
 pub mod test_support;
+pub mod theme;
 mod transcript;
 
 pub use app::{App, McpStart, SandboxCheck, Start};

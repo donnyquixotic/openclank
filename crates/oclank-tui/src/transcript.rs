@@ -16,13 +16,14 @@ use oclank_core::frontend::{Activity, Event, EventKind, View};
 use oclank_core::provider::ContentBlock;
 use oclank_core::record::{InputState, Op, Record, RecordBody, TurnEnd, TurnFinished, Undone};
 use oclank_core::tools::TodoArgs;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
 use crate::mark::{self, Mark};
 use crate::markdown;
 use crate::row::{self, Row};
 use crate::status;
+use crate::theme::{self, Role};
 
 /// The transcript of one session, fed its events in order.
 #[derive(Default)]
@@ -515,7 +516,7 @@ impl Transcript {
 
 pub(super) fn error_row(message: &str) -> Row {
     let mut row = Row::default();
-    row.push(&format!("error: {message}"), Style::new().fg(Color::Red));
+    row.push(&format!("error: {message}"), theme::style(Role::Failed));
     row
 }
 

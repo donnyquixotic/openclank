@@ -63,6 +63,7 @@ impl Personal for File {
             Change::Agents(model) => values.agents = model,
             Change::Network(network) => values.network = network,
             Change::Screen(screen) => values.screen = screen,
+            Change::Theme(theme) => values.theme = theme,
         }
         Ok(())
     }
@@ -120,7 +121,7 @@ fn notices(app: &mut App) -> Vec<String> {
 }
 
 #[test]
-fn config_opens_its_config_tab_of_the_nine_settings_printing_nothing() {
+fn config_opens_its_config_tab_of_the_ten_settings_printing_nothing() {
     let file = File::holding(Values {
         model: Some(model(MODEL)),
         agents: Some(model(NEXT)),
@@ -142,6 +143,7 @@ fn config_opens_its_config_tab_of_the_nine_settings_printing_nothing() {
             "  Agents           openrouter/vendor/next",
             "  Sandbox network  off",
             "  Screen           fullscreen",
+            "  Theme            auto",
             "↑↓ to move, Enter to pick, Esc to close",
         ]
     );
@@ -226,6 +228,38 @@ fn effort_offers_the_levels_of_a_session_model_that_reasons_outside_the_model_li
     assert_eq!(
         pick(&mut app, 4),
         Some(Command::SetEffort(Some(Effort::Max)))
+    );
+}
+
+#[test]
+fn theme_picks_from_the_files_theme_saves_the_choice_and_applies_it_at_once() {
+    use crate::theme::{self, Role, Theme};
+    let file = File::holding(Values {
+        theme: Theme::Light,
+        ..Values::default()
+    });
+    let mut app = app(&file);
+    app.paste("/theme");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(
+        list(&app),
+        [
+            "Theme:",
+            "    auto",
+            "    dark",
+            "❯ ● light",
+            "    terminal",
+            "↑↓ to move, Enter to pick, Esc to close"
+        ]
+    );
+    assert_eq!(press(&mut app, KeyCode::Down), None);
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(file.saved(), [Change::Theme(Theme::Terminal)]);
+    assert!(app.picker.is_none(), "closed once picked");
+    assert_eq!(
+        theme::style(Role::Finished).fg,
+        Some(ratatui::style::Color::Green),
+        "the terminal's own colours, at once"
     );
 }
 

@@ -250,6 +250,7 @@ fn run(
     }
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Published);
+    oclank_tui::theme::use_theme(connection.theme, connection.colors.clone());
     let mut app = App::new(Arc::clone(&connection.redactor));
     if let Some(personal) = place.personal() {
         app = app.with_personal(Box::new(personal));

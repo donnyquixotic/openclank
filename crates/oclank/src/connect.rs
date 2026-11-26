@@ -17,6 +17,7 @@ use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use oclank_providers::http::EndpointError;
 use oclank_providers::{Echo, Proxy, ProxyError};
 use oclank_tui::settings::Screen;
+use oclank_tui::theme::{Overrides, Theme};
 
 use crate::config::{Config, EndpointConfig, McpServer};
 use crate::keys::{Key, KeyError, KeyStore};
@@ -43,6 +44,8 @@ pub(crate) struct Connection {
     pub(crate) view: View,
     /// Where the interface draws.
     pub(crate) tui: Screen,
+    pub(crate) theme: Theme,
+    pub(crate) colors: Overrides,
     /// Whether sandboxed commands get your network.
     pub(crate) network: bool,
     /// The MCP servers a session starts, by name.
@@ -163,6 +166,8 @@ pub(crate) fn connect_with(
         effort,
         view,
         tui,
+        theme,
+        colors,
         network,
         mcp_servers,
         ..
@@ -195,6 +200,8 @@ pub(crate) fn connect_with(
         roles,
         view,
         tui,
+        theme,
+        colors,
         network,
         mcp_servers,
     })
@@ -352,6 +359,8 @@ impl Connection {
         self.mode = config.mode;
         self.view = config.view;
         self.tui = config.tui;
+        self.theme = config.theme;
+        self.colors = config.colors;
         self.network = config.network;
         // The echo's redactor holds no key, so it can take the servers' tokens.
         let mut redactor = Redactor::new();
@@ -395,6 +404,8 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         roles: Roles::default(),
         view: View::default(),
         tui: Screen::default(),
+        theme: Theme::default(),
+        colors: Overrides::new(),
         network: false,
         mcp_servers: BTreeMap::new(),
     })

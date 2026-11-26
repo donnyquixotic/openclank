@@ -18,6 +18,7 @@ use super::background_commands::Task;
 use crate::mark::{self, Mark};
 use crate::row::{self, Row};
 use crate::screen;
+use crate::theme::{self, Role};
 use crate::transcript::todo_step;
 
 /// The cells before a task's name: the selector and the mark.
@@ -268,7 +269,7 @@ impl App {
         let hint = screen::width(HINT);
         if room >= hint + screen::width(GAP) {
             line.push(&" ".repeat(usize::from(room - hint)), Style::new());
-            line.push(HINT, Style::new().add_modifier(Modifier::DIM));
+            line.push(HINT, theme::style(Role::Dim));
         }
         Some(line)
     }
@@ -350,7 +351,7 @@ fn keys_rows(keys: &[&str], width: u16) -> Vec<Row> {
         .iter()
         .map(|line| {
             let mut row = Row::default();
-            row.push(line, Style::new().add_modifier(Modifier::DIM));
+            row.push(line, theme::style(Role::Dim));
             row
         })
         .collect()

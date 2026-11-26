@@ -1,4 +1,4 @@
-//! What `/config`'s panel changes: nine of your personal settings, read
+//! What `/config`'s panel changes: ten of your personal settings, read
 //! from your configuration file and saved to it by the program, through
 //! [`Personal`]; and the prompts you sent, kept for later sessions through
 //! [`Prompts`].
@@ -6,6 +6,8 @@
 use oclank_core::frontend::View;
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{Effort, PermissionMode};
+
+use crate::theme::Theme;
 
 /// A line of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,11 +21,12 @@ pub enum Setting {
     Agents,
     Network,
     Screen,
+    Theme,
 }
 
 impl Setting {
     /// Every line, in the panel's order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Model,
         Self::Mode,
         Self::Effort,
@@ -33,6 +36,7 @@ impl Setting {
         Self::Agents,
         Self::Network,
         Self::Screen,
+        Self::Theme,
     ];
 
     /// The setting's name on its line.
@@ -47,6 +51,7 @@ impl Setting {
             Self::Agents => "Agents",
             Self::Network => "Sandbox network",
             Self::Screen => "Screen",
+            Self::Theme => "Theme",
         }
     }
 }
@@ -69,6 +74,7 @@ pub struct Values {
     pub agents: Option<ModelRef>,
     pub network: bool,
     pub screen: Screen,
+    pub theme: Theme,
 }
 
 /// Where the interface draws: on the terminal's alternate screen,
@@ -94,6 +100,7 @@ pub enum Change {
     Agents(Option<ModelRef>),
     Network(bool),
     Screen(Screen),
+    Theme(Theme),
 }
 
 /// Your personal configuration file, which `/config` reads and saves.
@@ -162,5 +169,16 @@ pub const fn screen_name(screen: Screen) -> &'static str {
     match screen {
         Screen::Scrollback => "scrollback",
         Screen::Fullscreen => "fullscreen",
+    }
+}
+
+/// A theme as the configuration file spells it.
+#[must_use]
+pub const fn theme_name(theme: Theme) -> &'static str {
+    match theme {
+        Theme::Auto => "auto",
+        Theme::Dark => "dark",
+        Theme::Light => "light",
+        Theme::Terminal => "terminal",
     }
 }

@@ -20,7 +20,6 @@ use oclank_core::tools::command::FullAuto;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
@@ -36,6 +35,7 @@ use crate::row::Row;
 use crate::screen;
 use crate::settings::{Personal, Prompts, Screen, Setting, Values};
 use crate::status::Status;
+use crate::theme::{self, Role};
 use crate::transcript::Transcript;
 
 mod agents;
@@ -163,6 +163,8 @@ enum Picking {
     Settings,
     /// `/effort`'s levels: the model's default, then lowest first.
     Effort,
+    /// `/theme`'s themes.
+    Theme,
     /// `/config`'s Status tab.
     Status,
     /// `/mcp`'s list of servers.
@@ -733,6 +735,7 @@ impl App {
                     .checked_sub(1)
                     .and_then(|level| config::EFFORTS.get(level).copied()),
             )),
+            Picking::Theme => self.choose_theme(index),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None
@@ -811,6 +814,10 @@ impl App {
             Typed::Diff => Some(Command::ShowDiff),
             Typed::Effort => {
                 self.pick_effort();
+                None
+            }
+            Typed::Theme => {
+                self.pick_theme();
                 None
             }
             Typed::Mcp => {
@@ -964,7 +971,7 @@ impl App {
         lines.drain(..lines.len().saturating_sub(REWRITTEN_ROWS));
         if left_out {
             let mut notice = Row::default();
-            notice.push(NOT_REWRITTEN, Style::new().add_modifier(Modifier::DIM));
+            notice.push(NOT_REWRITTEN, theme::style(Role::Dim));
             lines.extend(notice.wrap(width));
         }
         lines
@@ -1028,7 +1035,7 @@ impl App {
             input,
             cursor,
             status: if self.again == Some(Again::Exit) {
-                Line::styled(EXIT_AGAIN, Style::new().add_modifier(Modifier::DIM))
+                Line::styled(EXIT_AGAIN, theme::style(Role::Dim))
             } else {
                 self.status.line(width, self.needs_you() > 0, now)
             },
@@ -1054,7 +1061,7 @@ impl App {
         let rule = crate::mark::rule().repeat(usize::from(area.width));
         frame.render_widget(Paragraph::new(live), live_area);
         frame.render_widget(
-            Paragraph::new(rule).style(Style::new().add_modifier(Modifier::DIM)),
+            Paragraph::new(rule).style(theme::style(Role::Dim)),
             rule_area,
         );
         frame.render_widget(Paragraph::new(input), input_area);

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use oclank_core::provider::ModelRef;
 use oclank_tui::settings::{
-    Change, Personal, Values, effort_name, mode_name, screen_name, view_name,
+    Change, Personal, Values, effort_name, mode_name, screen_name, theme_name, view_name,
 };
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
@@ -38,6 +38,7 @@ impl Personal for PersonalFile {
             agents: config.roles.agents,
             network: config.network,
             screen: config.tui,
+            theme: config.theme,
         }))
     }
 
@@ -74,6 +75,7 @@ fn set(document: &mut DocumentMut, change: &Change) -> Result<(), &'static str> 
             Some((*network).into()),
         ),
         Change::Screen(screen) => put(root, "tui", Some(screen_name(*screen).into())),
+        Change::Theme(theme) => put(root, "theme", Some(theme_name(*theme).into())),
     }
     Ok(())
 }

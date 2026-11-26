@@ -16,7 +16,10 @@ use oclank_core::tools::command::FullAuto;
 use super::{App, McpStart, Picking, SandboxCheck};
 use crate::mark;
 use crate::picker::Picker;
-use crate::settings::{Change, Screen, Setting, effort_name, mode_name, screen_name, view_name};
+use crate::settings::{
+    Change, Screen, Setting, effort_name, mode_name, screen_name, theme_name, view_name,
+};
+use crate::theme::{self, Theme};
 
 const MODES: [PermissionMode; 4] = [
     PermissionMode::ReadOnly,
@@ -31,6 +34,8 @@ pub(super) const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::Hi
 const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
 
 const SCREENS: [Screen; 2] = [Screen::Fullscreen, Screen::Scrollback];
+
+const THEMES: [Theme; 4] = [Theme::Auto, Theme::Dark, Theme::Light, Theme::Terminal];
 
 /// How wide a setting's name is on its line.
 const LABEL_WIDTH: usize = 17;
@@ -184,8 +189,42 @@ impl App {
         let change = self.choices(setting).into_iter().nth(index)?;
         let saved = self.personal.as_ref()?.save(&change);
         self.open_panel(setting);
+        self.saved(saved, &change)
+    }
+
+    /// Lists the themes `/theme` saves, the one in the file marked.
+    pub(super) fn pick_theme(&mut self) {
+        if let Some(Ok(values)) = self.personal.as_ref().map(|personal| personal.read()) {
+            self.values = values;
+        }
+        let current = THEMES
+            .iter()
+            .position(|&theme| theme == self.values.theme)
+            .unwrap_or(0);
+        let items = THEMES.map(|theme| theme_name(theme).to_owned()).to_vec();
+        self.picker = Picker::new("Theme:", items, current)
+            .map(|picker| (picker.with_current(current), Picking::Theme));
+    }
+
+    /// Saves and applies the theme at `index`; without a configuration
+    /// file it applies to this session alone.
+    pub(super) fn choose_theme(&mut self, index: usize) -> Option<Command> {
+        let change = Change::Theme(*THEMES.get(index)?);
+        let saved = self
+            .personal
+            .as_ref()
+            .map_or(Ok(()), |personal| personal.save(&change));
+        if saved.is_ok() {
+            self.values.theme = THEMES[index];
+        }
+        self.saved(saved, &change)
+    }
+
+    /// What `saved`, the save of `change`, does: the change takes effect,
+    /// or why it wasn't saved is said.
+    fn saved(&mut self, saved: Result<(), String>, change: &Change) -> Option<Command> {
         match saved {
-            Ok(()) => self.take_effect(&change),
+            Ok(()) => self.take_effect(change),
             Err(error) => {
                 self.transcript.notice(&[&format!("Not saved: {error}")]);
                 None
@@ -215,6 +254,10 @@ impl App {
                 self.screen = screen;
                 None
             }
+            Change::Theme(chosen) => {
+                theme::switch(chosen);
+                None
+            }
             Change::Model(_)
             | Change::Mode(_)
             | Change::Planner(_)
@@ -242,6 +285,7 @@ impl App {
             Setting::Agents => roles().map(Change::Agents).collect(),
             Setting::Network => [false, true].map(Change::Network).to_vec(),
             Setting::Screen => SCREENS.map(Change::Screen).to_vec(),
+            Setting::Theme => THEMES.map(Change::Theme).to_vec(),
         }
     }
 
@@ -259,6 +303,7 @@ impl App {
             Setting::Agents => Change::Agents(values.agents.clone()),
             Setting::Network => Change::Network(values.network),
             Setting::Screen => Change::Screen(values.screen),
+            Setting::Theme => Change::Theme(values.theme),
         })
     }
 
@@ -285,6 +330,7 @@ impl App {
             Change::Network(true) => "on".to_owned(),
             Change::Network(false) => "off".to_owned(),
             Change::Screen(screen) => screen_name(*screen).to_owned(),
+            Change::Theme(theme) => theme_name(*theme).to_owned(),
         }
     }
 }
