@@ -38,8 +38,7 @@ fn shift_tab_switches_the_mode_in_turn_and_never_into_full_auto() {
     let (port, _server) = serve(Vec::<String>::new());
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
     let mut terminal = Terminal::arguments(&dir, &["--mode", "full-auto", "--no-sandbox"]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("· Small ·");
     let started = modes(&dir).len();
     // The status line redraws only the cells that change: after ask,
@@ -77,8 +76,7 @@ fn esc_twice_clears_a_draft_that_up_and_ctrl_r_bring_back() {
     let (port, _server) = serve(vec![reply("One."), reply("Two.")]);
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
     let mut terminal = Terminal::arguments(&dir, &[]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("· Small ·");
     terminal.send(b"a draft");
     // Two presses, as a person makes them, so the terminal sends each Esc
@@ -119,8 +117,7 @@ fn the_menu_lists_your_skills_completes_with_tab_and_waits_for_plans_task() {
     )
     .unwrap();
     let mut terminal = Terminal::arguments(&dir, &[]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("· Small ·");
     // Your skill shows with the first line of what it's for.
     terminal.send(b"/rel");
@@ -149,14 +146,15 @@ fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
     let dir = scratch("suspend");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     let mut terminal = Terminal::bare(&dir);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("? for help");
     let entered = |terminal: &Terminal| terminal.written().matches("\x1b[?1049h").count();
-    assert_eq!(entered(&terminal), 1);
+    let before = entered(&terminal);
+    let left = |terminal: &Terminal| terminal.written().matches("\x1b[?1049l").count();
+    let left_before = left(&terminal);
     terminal.send(b"\x1a");
     until(
-        || terminal.written().contains("\x1b[?1049l"),
+        || left(&terminal) > left_before,
         "the screen to be left",
         || terminal.written(),
     );
@@ -170,7 +168,7 @@ fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
         .unwrap();
     assert!(continued.success());
     until(
-        || entered(&terminal) == 2,
+        || entered(&terminal) == before + 1,
         "the screen to be drawn again",
         || terminal.written(),
     );

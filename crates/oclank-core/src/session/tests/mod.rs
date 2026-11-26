@@ -171,6 +171,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         skills: Skills::default(),
         agents: Agents::default(),
         roles: Roles::default(),
+        max_agents: DEFAULT_MAX_AGENTS,
         pause: waits,
     }
 }

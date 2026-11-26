@@ -89,10 +89,6 @@ impl Terminal {
     pub(super) fn keys(&mut self, text: &str) {
         self.writer.write_all(text.as_bytes()).unwrap();
     }
-    pub(super) fn answer(&mut self, text: &str) {
-        self.writer.write_all(text.as_bytes()).unwrap();
-        self.writer.write_all(b"\n").unwrap();
-    }
     pub(super) fn wait(&mut self) -> u32 {
         let mut status = None;
         self.until(|terminal| {

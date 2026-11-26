@@ -65,6 +65,19 @@ fn a_transmitted_failure_is_retried_under_the_same_op_and_succeeds() {
         RequestStatus::Completed
     );
     assert_eq!(waited(&h), [Duration::from_secs(1)]);
+    let events = h.events.lock().unwrap();
+    let retrying = events
+        .iter()
+        .position(|event| {
+            matches!(event.kind, EventKind::Retrying { delay } if delay == Duration::from_secs(1))
+        })
+        .expect("the wait is announced");
+    let second_start = events
+        .iter()
+        .rposition(|event| matches!(&event.kind, EventKind::Record(appended) if matches!(appended.record.body, RecordBody::RequestStarted(_))))
+        .unwrap();
+    assert!(retrying < second_start, "before the retry starts");
+    drop(events);
     assert_eq!(h.provider.requests().len(), 2);
     assert_eq!(h.provider.requests()[1].tags.attempt, 2);
     let output = h.bodies().into_iter().find_map(|body| match body {

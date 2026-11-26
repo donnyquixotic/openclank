@@ -278,6 +278,7 @@ impl Session {
         delay: Duration,
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
+        self.emit(EventKind::Retrying { delay });
         let pause = Arc::clone(&self.pause);
         let mut slept = pause.sleep(delay);
         let mut cancelled = pin!(cancel.cancelled());

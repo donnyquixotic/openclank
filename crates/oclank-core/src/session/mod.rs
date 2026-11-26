@@ -17,9 +17,11 @@ mod commands;
 use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use commands::Refusal;
+use std::num::NonZeroUsize;
 mod apply;
 mod attach;
 mod background;
+pub use background::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
 mod background_command;
 mod bound;
 mod compact;
@@ -128,6 +130,8 @@ pub struct Setup {
     pub agents: Agents,
     /// The models for planning and for agents beside the session's own.
     pub roles: Roles,
+    /// The most background agents that run at once.
+    pub max_agents: NonZeroUsize,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -182,6 +186,8 @@ impl From<SpendingOverflow> for SessionError {
 /// One session, driven by its engine task.
 pub struct Session {
     writer: Writer,
+    /// The digest of the call being answered, which its approval carries.
+    call: u64,
     /// The directory the session works in, as its header records it.
     workspace: String,
     /// Every record of the session, which the fold reads.
@@ -220,6 +226,8 @@ pub struct Session {
     typed: HashMap<Seq, String>,
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
+    /// The most background agents that run at once.
+    max_agents: NonZeroUsize,
     pause: Arc<dyn Pause>,
     /// The mode that decides from now on, shared with the sessions of the
     /// agents it delegates to, so a switch or an answer in either holds
@@ -363,6 +371,7 @@ impl Session {
         Ok(Self {
             redactor: Arc::clone(writer.redactor()),
             writer,
+            call: 0,
             workspace: setup.workspace,
             records,
             events,
@@ -391,6 +400,7 @@ impl Session {
             offering: None,
             outside_reads: Vec::new(),
             pause: setup.pause,
+            max_agents: setup.max_agents,
             mode: Arc::new(Mutex::new(setup.mode)),
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,

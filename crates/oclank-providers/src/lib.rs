@@ -4,8 +4,8 @@
 //! OpenAI-compatible chat completions or Anthropic Messages, besides the
 //! built-in echo, and the catalog describes the models an endpoint offers,
 //! with pricing and limits, keyed by endpoint and model. The adapters share
-//! one request walk and body writer, and `web_fetch` shares their HTTP
-//! client setup and their proxy.
+//! one request walk and body writer, and `web_fetch` and the client for MCP
+//! servers reached at an address share their HTTP setup and their proxy.
 
 pub mod anthropic;
 pub mod body;
@@ -15,6 +15,7 @@ mod echo;
 mod exchange;
 mod fetch;
 pub mod http;
+pub mod mcp_http;
 pub mod openai;
 mod proxy;
 pub mod sse;

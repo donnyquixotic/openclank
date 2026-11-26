@@ -9,6 +9,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read};
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,12 +21,14 @@ use oclank_core::provider::{
 use oclank_core::record::{Effort, PermissionMode};
 use oclank_core::redact::Redactor;
 use oclank_core::session::Roles;
+use oclank_core::session::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
 use oclank_providers::catalog::{CatalogEntry, CatalogError};
 use oclank_providers::http::{Credential, EndpointError};
 use oclank_providers::openai::{Dialect, OpenAiCompatible};
 use oclank_providers::{Echo, Proxy, anthropic, openai};
 use oclank_tui::settings::Screen;
 use serde::Deserialize;
+use url::{Host, Url};
 
 /// The file's name in the configuration directory.
 pub(crate) const FILE: &str = "config.toml";
@@ -62,30 +65,82 @@ pub(crate) struct Config {
     pub(crate) tui: Screen,
     /// Whether sandboxed commands get your network: `[sandbox] network`.
     pub(crate) network: bool,
+    /// The most background agents that run at once: `max_agents`.
+    pub(crate) max_agents: NonZeroUsize,
     /// The MCP servers a session starts, by name.
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
 }
 
-/// An MCP server as `[mcp_servers.<name>]` describes it: a program a
-/// session starts and speaks to over its standard input and output. The
-/// keys are Codex's for a stdio server.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// An MCP server as `[mcp_servers.<name>]` describes it, with Codex's
+/// keys: a program a session starts, or a server at an address.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct McpServer {
-    pub(crate) command: String,
-    #[serde(default)]
-    pub(crate) args: Vec<String>,
-    /// Set for the server, a `${VAR}` in a value read from your
-    /// environment.
-    #[serde(default)]
-    pub(crate) env: BTreeMap<String, String>,
-    /// Where it starts; the workspace when absent.
-    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) transport: Transport,
     /// The only tools offered, by the server's names; all when absent.
     pub(crate) enabled_tools: Option<Vec<String>>,
     /// The folders it starts in, each absolute or under `~/`; every
     /// session's when absent.
     pub(crate) folders: Option<Vec<String>>,
+}
+
+/// How a session reaches an MCP server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Transport {
+    /// A program spoken to over its standard input and output.
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        /// Set for the server, a `${VAR}` in a value read from your
+        /// environment.
+        env: BTreeMap<String, String>,
+        /// Where it starts; the workspace when absent.
+        cwd: Option<PathBuf>,
+    },
+    /// A streamable-HTTP server.
+    Http(HttpServer),
+}
+
+/// A streamable-HTTP server and the headers every request to it carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HttpServer {
+    /// Over `https`, or `http` to this machine.
+    pub(crate) url: Url,
+    /// The variable holding the token sent as `Authorization: Bearer`.
+    pub(crate) bearer_token_env_var: Option<String>,
+    pub(crate) http_headers: BTreeMap<String, String>,
+    /// Each header's value, read from the variable named.
+    pub(crate) env_http_headers: BTreeMap<String, String>,
+}
+
+impl HttpServer {
+    /// The variables whose values the server's requests carry.
+    pub(crate) fn variables(&self) -> impl Iterator<Item = &str> {
+        self.bearer_token_env_var
+            .iter()
+            .chain(self.env_http_headers.values())
+            .map(String::as_str)
+    }
+}
+
+/// `[mcp_servers.<name>]` as written, before [`check_servers`] reads it as
+/// one transport or the other.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMcpServer {
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    cwd: Option<PathBuf>,
+    url: Option<String>,
+    bearer_token_env_var: Option<String>,
+    #[serde(default)]
+    http_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    env_http_headers: BTreeMap<String, String>,
+    enabled_tools: Option<Vec<String>>,
+    folders: Option<Vec<String>>,
 }
 
 /// An endpoint as the configuration describes it.
@@ -195,7 +250,7 @@ pub(crate) enum ConfigError {
     ModelVariable(ModelRefError),
     #[error("OCLANK_MODEL is not text")]
     ModelVariableNotText,
-    #[error("{}: setup cannot change it: {reason}", path.display())]
+    #[error("{}: can't be changed: {reason}", path.display())]
     Edit { path: PathBuf, reason: &'static str },
     #[error("writing {}: {source}", path.display())]
     Write { path: PathBuf, source: io::Error },
@@ -236,6 +291,14 @@ pub(crate) enum Problem {
     McpName(String),
     #[error("MCP server `{0}`: `{1}` in `folders` is neither an absolute path nor under `~/`")]
     McpFolder(String, String),
+    #[error("`max_agents` is {0}; it is from 1 to {MOST_AGENTS}")]
+    MaxAgents(usize),
+    #[error(
+        "MCP server `{0}`: give either `command`, with `args`, `env` and `cwd`, or `url`, with its headers"
+    )]
+    McpTransport(String),
+    #[error("MCP server `{0}`: `url` must use https, or http to this machine: {1}")]
+    McpUrl(String, String),
 }
 
 /// The file as it is spelled.
@@ -250,6 +313,7 @@ struct RawConfig {
     view: Option<View>,
     #[serde(default)]
     tui: Screen,
+    max_agents: Option<usize>,
     #[serde(default)]
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
@@ -261,7 +325,7 @@ struct RawConfig {
     #[serde(default)]
     sandbox: RawSandbox,
     #[serde(default)]
-    mcp_servers: BTreeMap<String, McpServer>,
+    mcp_servers: BTreeMap<String, RawMcpServer>,
 }
 
 /// The `[sandbox]` table.
@@ -480,29 +544,113 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         view: raw.output.or(raw.view).unwrap_or_default(),
         tui: raw.tui,
         network: raw.sandbox.network,
+        max_agents: max_agents(raw.max_agents)?,
         mcp_servers: check_servers(raw.mcp_servers)?,
     })
 }
 
 /// `servers`, once each one's name can't be read as part of another's
 /// tool names, and each folder they list is absolute or under `~/`.
-fn check_servers(
-    servers: BTreeMap<String, McpServer>,
-) -> Result<BTreeMap<String, McpServer>, Problem> {
-    for (name, server) in &servers {
-        let plain = name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        if !plain || name.contains("__") || name.ends_with('_') {
-            return Err(Problem::McpName(name.clone()));
+/// The `max_agents` the file sets, from 1 to [`MOST_AGENTS`], or six.
+fn max_agents(set: Option<usize>) -> Result<NonZeroUsize, Problem> {
+    match set {
+        None => Ok(DEFAULT_MAX_AGENTS),
+        Some(count) if count <= MOST_AGENTS => {
+            NonZeroUsize::new(count).ok_or(Problem::MaxAgents(count))
         }
-        for folder in server.folders.iter().flatten() {
-            if !(Path::new(folder).is_absolute() || folder.starts_with("~/")) {
-                return Err(Problem::McpFolder(name.clone(), folder.clone()));
-            }
-        }
+        Some(count) => Err(Problem::MaxAgents(count)),
     }
-    Ok(servers)
+}
+
+/// tool names, each is a program or an address but not both, and each
+/// folder they list is absolute or under `~/`.
+fn check_servers(
+    servers: BTreeMap<String, RawMcpServer>,
+) -> Result<BTreeMap<String, McpServer>, Problem> {
+    servers
+        .into_iter()
+        .map(|(name, raw)| {
+            let plain = name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if !plain || name.contains("__") || name.ends_with('_') {
+                return Err(Problem::McpName(name));
+            }
+            if let Some(folder) = raw
+                .folders
+                .iter()
+                .flatten()
+                .find(|folder| !(Path::new(folder).is_absolute() || folder.starts_with("~/")))
+            {
+                return Err(Problem::McpFolder(name, folder.clone()));
+            }
+            let server = raw.check(&name)?;
+            Ok((name, server))
+        })
+        .collect()
+}
+
+impl RawMcpServer {
+    /// The program `command` names, or the server at `url`, with the rest
+    /// of the keys for that one; a key of the other is a problem.
+    fn check(self, name: &str) -> Result<McpServer, Problem> {
+        let Self {
+            command,
+            args,
+            env,
+            cwd,
+            url,
+            bearer_token_env_var,
+            http_headers,
+            env_http_headers,
+            enabled_tools,
+            folders,
+        } = self;
+        let stdio_keys = !args.is_empty() || !env.is_empty() || cwd.is_some();
+        let http_keys = bearer_token_env_var.is_some()
+            || !http_headers.is_empty()
+            || !env_http_headers.is_empty();
+        let transport = match (command, url) {
+            (Some(command), None) if !http_keys => Transport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            },
+            (None, Some(url)) if !stdio_keys => Transport::Http(HttpServer {
+                url: http_url(&url).map_err(|why| Problem::McpUrl(name.to_owned(), why))?,
+                bearer_token_env_var,
+                http_headers,
+                env_http_headers,
+            }),
+            _ => return Err(Problem::McpTransport(name.to_owned())),
+        };
+        Ok(McpServer {
+            transport,
+            enabled_tools,
+            folders,
+        })
+    }
+}
+
+/// `url` parsed, when it uses `https`, or `http` to a loopback address,
+/// where nothing it carries leaves the machine.
+fn http_url(url: &str) -> Result<Url, String> {
+    let parsed = Url::parse(url).map_err(|error| error.to_string())?;
+    let loopback = match parsed.host() {
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => return Err("it has no host".to_owned()),
+    };
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" if loopback => Ok(parsed),
+        scheme => Err(format!(
+            "`{scheme}` to {}",
+            parsed.host_str().unwrap_or_default()
+        )),
+    }
 }
 
 impl Config {

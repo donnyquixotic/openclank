@@ -28,8 +28,7 @@ fn continue_shows_the_newest_conversation_and_goes_on_with_it() {
     fs::write(dir.join("config/config.toml"), SCROLLBACK).unwrap();
     exec(&dir, "work", "the first question");
     let mut terminal = Terminal::arguments(&dir, &["--continue"]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("nothing that was interrupted runs again");
     // The echo model answered with the question, so the earlier
     // conversation shows it twice: as the input, and as the answer.
@@ -126,4 +125,36 @@ fn a_delegated_agents_session_names_its_parent_instead() {
     assert!(!terminal.quit());
     assert!(terminal.cooked());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn clear_opens_a_new_session_and_leaves_the_old_one_to_resume() {
+    let dir = scratch("clear");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("○ ask · echo · $0");
+    terminal.submit("before-the-clear");
+    until(
+        || {
+            records(&dir)
+                .iter()
+                .any(|record| record["type"] == "turn_finished")
+        },
+        "the turn to end",
+        || terminal.shown(),
+    );
+    terminal.submit("/clear");
+    until(
+        || {
+            records(&dir)
+                .iter()
+                .filter(|record| record["type"] == "header")
+                .count()
+                == 2
+        },
+        "a second session to start",
+        || terminal.shown(),
+    );
+    assert!(terminal.quit(), "the new session ends cleanly");
 }

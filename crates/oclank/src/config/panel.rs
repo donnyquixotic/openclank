@@ -38,6 +38,7 @@ impl Personal for PersonalFile {
             agents: config.roles.agents,
             network: config.network,
             screen: config.tui,
+            max_agents: config.max_agents,
         }))
     }
 
@@ -74,6 +75,15 @@ fn set(document: &mut DocumentMut, change: &Change) -> Result<(), &'static str> 
             Some((*network).into()),
         ),
         Change::Screen(screen) => put(root, "tui", Some(screen_name(*screen).into())),
+        Change::MaxAgents(count) => put(
+            root,
+            "max_agents",
+            Some(
+                i64::try_from(count.get())
+                    .map_err(|_| "too many agents")?
+                    .into(),
+            ),
+        ),
     }
     Ok(())
 }
