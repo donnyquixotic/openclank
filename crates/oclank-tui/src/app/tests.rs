@@ -774,6 +774,7 @@ fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                call: 0,
             }),
         ),
     ]);
@@ -826,6 +827,7 @@ mod prompt {
             for_session: Some(oclank_core::record::ForSession::Edits),
             always: Vec::new(),
             outside_sandbox: false,
+            call: 0,
         })
     }
 
@@ -844,6 +846,7 @@ mod prompt {
             for_session: None,
             always: always.iter().map(|&rule| rule.to_owned()).collect(),
             outside_sandbox: false,
+            call: 0,
         })
     }
 
@@ -884,6 +887,7 @@ mod prompt {
             for_session: None,
             always: vec!["example.com".to_owned()],
             outside_sandbox: false,
+            call: 0,
         })));
         let menu = screen(&app);
         assert!(menu.contains("Fetch this page?"), "{menu}");
@@ -988,6 +992,7 @@ mod prompt {
             for_session: None,
             always: vec!["mcp__github__search".to_owned()],
             outside_sandbox: false,
+            call: 0,
         })));
         let menu = screen(&app);
         assert!(menu.contains("Use this tool?"), "{menu}");
@@ -1365,6 +1370,7 @@ mod permissions {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                call: 0,
             },
         )));
         assert_eq!(app.key(shift_tab()), None);
@@ -1806,6 +1812,7 @@ mod delegation {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                call: 0,
             }),
         ));
         // The command shows once, above its question, as it opens.
@@ -1866,6 +1873,7 @@ mod delegation {
                     for_session: None,
                     always: Vec::new(),
                     outside_sandbox: false,
+                    call: 0,
                 }),
             ),
         ]
@@ -1970,25 +1978,33 @@ mod delegation {
     }
 
     #[test]
-    fn dont_ask_again_answers_yes_to_the_same_request_waiting_from_another_agent() {
+    fn dont_ask_again_answers_yes_to_the_same_call_waiting_from_another_agent() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&in_background(CHILD, "explorer-1"));
         app.apply(&in_background(SECOND, "explorer-2"));
-        let offering = |child: &str, command: &str, always: &[&str], outside_sandbox: bool| {
-            let [call, mut asked] = asking(child, command);
+        let offering = |child: &str, call: u64, always: &[&str], outside_sandbox: bool| {
+            let [tool, mut asked] = asking(child, "cargo test");
             if let EventKind::Record(record) = &mut asked.kind
                 && let RecordBody::ApprovalRequested(requested) = &mut record.record.body
             {
+                requested.call = call;
                 requested.always = always.iter().map(|&rule| rule.to_owned()).collect();
                 requested.outside_sandbox = outside_sandbox;
             }
-            [call, asked]
+            [tool, asked]
         };
-        for event in offering(CHILD, "cargo test", &["cargo test"], false)
-            .into_iter()
-            .chain(offering(SECOND, "cargo test", &["cargo test"], false))
-            .chain(offering(PARENT, "cargo test", &["cargo test"], true))
+        let rules = ["cargo test"];
+        for event in [
+            offering(CHILD, 1, &rules, false),
+            offering(SECOND, 1, &rules, false),
+            // Displayed alike, but another call.
+            offering(SECOND, 2, &rules, false),
+            offering(SECOND, 1, &["cargo"], false),
+            offering(PARENT, 1, &rules, true),
+        ]
+        .into_iter()
+        .flatten()
         {
             app.apply(&event);
         }
@@ -2005,10 +2021,8 @@ mod delegation {
             }]
         );
         assert_eq!(app.take_settled(), []);
-        assert!(
-            screen(&app).contains("Run outside the sandbox?"),
-            "a request outside the sandbox is another request"
-        );
+        assert_eq!(app.waiting.len(), 2, "the other call and other rules wait");
+        assert!(screen(&app).contains("explorer-2 wants to run this command"));
     }
 
     #[test]

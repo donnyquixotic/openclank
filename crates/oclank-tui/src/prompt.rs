@@ -51,6 +51,8 @@ pub(crate) struct Prompt {
     agent: Option<(SessionId, String)>,
     /// What the call will do, as the approval shows it above the question.
     display: String,
+    /// The engine's digest of the call, equal for the same call.
+    call: u64,
     /// Choices in the order shown, each with its key and label.
     choices: Vec<(Choice, char, String)>,
     selected: usize,
@@ -93,6 +95,7 @@ impl Prompt {
             choices,
             selected: 0,
             display: String::new(),
+            call: 0,
         }
     }
 
@@ -132,10 +135,15 @@ impl Prompt {
         self.agent.as_ref().map(|(session, _)| *session)
     }
 
-    /// Whether this asks what `other` does, offering the same answers,
-    /// whoever asks.
+    /// The prompt for the call the engine's digest `call` names.
+    pub(crate) fn for_call(self, call: u64) -> Self {
+        Self { call, ..self }
+    }
+
+    /// Whether this asks for the same call as `other`, offering the same
+    /// answers, whoever asks.
     pub(crate) fn asks_as(&self, other: &Self) -> bool {
-        self.kind == other.kind && self.display == other.display
+        self.call == other.call && self.kind == other.kind
     }
 
     /// The operation the prompt asks about.

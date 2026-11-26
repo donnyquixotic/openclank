@@ -407,7 +407,11 @@ impl App {
                         self.transcript.fetch_prompt(op),
                         self.transcript.mcp_prompt(op),
                     );
-                    self.ask(Prompt::new(op, kind).showing(&requested.display));
+                    self.ask(
+                        Prompt::new(op, kind)
+                            .for_call(requested.call)
+                            .showing(&requested.display),
+                    );
                 }
                 RecordBody::ApprovalAnswered(answered) => {
                     self.close_prompt(None, Some(answered.op));

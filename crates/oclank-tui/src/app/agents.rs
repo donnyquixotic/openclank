@@ -157,6 +157,7 @@ impl App {
                 );
                 asked = Some(
                     Prompt::new(requested.op, kind)
+                        .for_call(requested.call)
                         .asked_by(event.session, agent.name.clone())
                         .showing(&requested.display),
                 );
@@ -404,9 +405,8 @@ impl App {
         self.prompt = Some(prompt);
     }
 
-    /// Answers yes to each waiting request that asks what the open one
-    /// does, offering the same rules: what its "don't ask again" saves now
-    /// allows it.
+    /// Answers yes to each waiting request for the same call as the open
+    /// one, offering the same rules, as its "don't ask again" asks.
     pub(super) fn settle_waiting(&mut self) {
         let Some(open) = &self.prompt else {
             return;
