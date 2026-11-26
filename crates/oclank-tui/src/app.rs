@@ -338,7 +338,7 @@ impl App {
                     if input.source == InputSource::Tui
                         && !command::written_for_you(&input.text) =>
                 {
-                    self.input.remember(input.text.clone());
+                    self.input.recall_earlier(input.text.clone());
                 }
                 _ => {}
             }
@@ -613,10 +613,7 @@ impl App {
                 None
             }
             _ => match self.input.key(key) {
-                Edit::Submitted(text) => {
-                    self.keep(&text);
-                    self.submitted(text)
-                }
+                Edit::Submitted(text) => self.submitted(text),
                 // A line Up or Down recalls doesn't open the menu, so they
                 // keep walking the history; the next edit to it does.
                 Edit::Edited if matches!(key.code, KeyCode::Up | KeyCode::Down) => {
@@ -750,6 +747,7 @@ impl App {
     }
 
     fn submitted(&mut self, text: String) -> Option<Command> {
+        self.keep(&text);
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),

@@ -336,9 +336,36 @@ fn up_reaches_prompts_sent_earlier_and_what_is_sent_is_kept_redacted() {
         app.key(key(KeyCode::Enter)),
         Some(Command::Submit(_))
     ));
+    app.paste("/compact");
+    assert_eq!(app.key(key(KeyCode::Enter)), Some(Command::Compact));
     let kept = kept.borrow();
-    assert_eq!(kept.len(), 1);
+    assert_eq!(kept.len(), 2, "a command the menu sends is kept too");
     assert!(!kept[0].contains("abcdefgh-1234"), "{kept:?}");
+    assert_eq!(kept[1], "/compact");
+}
+
+#[test]
+fn resuming_an_older_session_keeps_the_projects_order_for_up() {
+    struct Dropped;
+    impl crate::settings::Prompts for Dropped {
+        fn keep(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let earlier = vec!["sent in the older one".to_owned(), "sent since".to_owned()];
+    let mut app = app().with_prompts(Box::new(Dropped), earlier);
+    app.history(&[Record {
+        seq: Seq(3),
+        session: SessionId::generate(),
+        at: String::new(),
+        body: RecordBody::UserInput(UserInput {
+            text: "sent in the older one".to_owned(),
+            source: InputSource::Tui,
+            state: InputState::Immediate,
+        }),
+    }]);
+    app.key(key(KeyCode::Up));
+    assert!(screen(&app).contains("❯ sent since"), "{}", screen(&app));
 }
 
 #[test]

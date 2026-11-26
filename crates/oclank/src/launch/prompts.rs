@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -41,19 +41,23 @@ impl PromptFile {
     ///
     /// # Errors
     ///
-    /// Returns the failure to read the file; a missing one holds nothing.
+    /// Returns the failure to read the file, naming it; a missing one
+    /// holds nothing.
     pub(crate) fn earlier(&self) -> io::Result<Vec<String>> {
-        let text = match fs::read_to_string(&self.path) {
-            Ok(text) => text,
+        let bytes = match fs::read(&self.path) {
+            Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error),
+            Err(error) => {
+                let named = format!("{}: {error}", self.path.display());
+                return Err(io::Error::new(error.kind(), named));
+            }
         };
         let mut sent: Vec<String> = Vec::new();
-        // A line cut short by a crash mid-write doesn't parse, and is passed
-        // over.
-        for line in text
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Line<'_>>(line).ok())
+        // A line cut short by a crash mid-write doesn't parse, even inside a
+        // character, and is passed over.
+        for line in bytes
+            .split(|&byte| byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Line<'_>>(line).ok())
         {
             if line.project == self.project {
                 sent.retain(|earlier| *earlier != line.text);
@@ -72,13 +76,26 @@ impl oclank_tui::settings::Prompts for PromptFile {
         };
         let mut bytes = serde_json::to_vec(&line).map_err(|error| error.to_string())?;
         bytes.push(b'\n');
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .and_then(|mut file| file.write_all(&bytes))
-            .map_err(|error| format!("{}: {error}", self.path.display()))
+        append(&self.path, &bytes).map_err(|error| format!("{}: {error}", self.path.display()))
     }
+}
+
+/// Appends `line` to the file at `path`, on a line of its own after one a
+/// crash cut short.
+fn append(path: &Path, line: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    let mut last = [0];
+    let cut = file.seek(SeekFrom::End(-1)).is_ok()
+        && file.read_exact(&mut last).is_ok()
+        && last[0] != b'\n';
+    if cut {
+        file.write_all(b"\n")?;
+    }
+    file.write_all(line)
 }
 
 #[cfg(test)]
@@ -103,18 +120,16 @@ mod tests {
     }
 
     #[test]
-    fn a_line_cut_short_is_passed_over() {
+    fn a_line_cut_short_is_passed_over_and_the_next_one_starts_anew() {
         let data = Scratch::created("prompts-cut");
         let file = PromptFile::new(&data, Path::new("/work/a"));
         file.keep("kept").unwrap();
-        fs::write(
-            data.join(FILE),
-            format!(
-                "{}{{\"project\":\"/work/a\",\"te",
-                fs::read_to_string(data.join(FILE)).unwrap()
-            ),
-        )
-        .unwrap();
+        let mut cut = fs::read(data.join(FILE)).unwrap();
+        // Cut inside the two bytes of an "é".
+        cut.extend_from_slice(b"{\"project\":\"/work/a\",\"text\":\"bonjour \xc3");
+        fs::write(data.join(FILE), cut).unwrap();
         assert_eq!(file.earlier().unwrap(), ["kept"]);
+        file.keep("after").unwrap();
+        assert_eq!(file.earlier().unwrap(), ["kept", "after"]);
     }
 }
