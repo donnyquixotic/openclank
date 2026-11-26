@@ -67,7 +67,7 @@ fn child() {
             }
             if event_case.starts_with("script-") {script_support::event(&event_root,&event_case,&event);}
             sink.send(event).ok();
-        }),crate::launch::Interaction::Headless).unwrap();
+        })).unwrap();
     let (sender, commands) = tokio::sync::mpsc::channel(64);
     if case.starts_with("script-") {
         script_support::scope_snapshot(&root, "after-startup");

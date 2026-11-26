@@ -34,7 +34,7 @@ use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
 use crate::screen;
-use crate::settings::{Personal, Screen, Setting, Values};
+use crate::settings::{Personal, Prompts, Screen, Setting, Values};
 use crate::status::Status;
 use crate::transcript::Transcript;
 
@@ -72,6 +72,8 @@ pub struct App {
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
+    /// Where what you send is kept for later sessions in this project.
+    prompts: Option<Box<dyn Prompts>>,
     /// The file's settings as the panel last read them.
     values: Values,
     /// Where the terminal draws, which the panel's Screen line switches.
@@ -228,6 +230,18 @@ impl App {
     #[must_use]
     pub fn with_personal(mut self, personal: Box<dyn Personal>) -> Self {
         self.personal = Some(personal);
+        self
+    }
+
+    /// The interface keeping what you send in `prompts`, with Up and Ctrl+R
+    /// reaching `earlier`, what you sent in this project before, oldest
+    /// first, after any history a resumed session gave it.
+    #[must_use]
+    pub fn with_prompts(mut self, prompts: Box<dyn Prompts>, earlier: Vec<String>) -> Self {
+        for text in earlier {
+            self.input.remember(text);
+        }
+        self.prompts = Some(prompts);
         self
     }
 
@@ -742,6 +756,7 @@ impl App {
     }
 
     fn submitted(&mut self, text: String) -> Option<Command> {
+        self.keep(&text);
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
@@ -825,6 +840,20 @@ impl App {
                 self.transcript.notice(&[MODEL_USAGE]);
                 None
             }
+        }
+    }
+
+    /// Keeps `text`, just sent, for later sessions, redacted, or says why
+    /// it couldn't.
+    fn keep(&mut self, text: &str) {
+        let kept = self
+            .prompts
+            .as_ref()
+            .map(|prompts| prompts.keep(&self.redactor.redact(text)));
+        if let Some(Err(error)) = kept {
+            self.transcript.notice(&[format!(
+                "What you sent isn't kept for later sessions: {error}"
+            )]);
         }
     }
 
