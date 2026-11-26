@@ -1779,22 +1779,26 @@ mod delegation {
             (CHILD, false, 8, "explorer-1 wants to run this command"),
             (PARENT, true, 7, "Run outside the sandbox?"),
         ] {
-            let mut app = app();
-            app.apply(&turn_started());
-            app.apply(&in_background(CHILD, "explorer-1"));
-            for event in request(session, outside) {
-                app.apply(&event);
-            }
-            app.fit_prompt(80, rows);
-            let (backend, _) = drawn(&app, 80, rows);
-            let menu = format!("{backend:?}");
-            for line in [
-                question,
-                "❯ Yes (y)",
-                "Yes, and don't ask again (a)",
-                "No (n)",
-            ] {
-                assert!(menu.contains(line), "{line}: {menu}");
+            for draft in ["", "one\ntwo", "one\ntwo\nthree"] {
+                let mut app = app();
+                app.apply(&turn_started());
+                app.apply(&in_background(CHILD, "explorer-1"));
+                app.paste(draft);
+                for event in request(session, outside) {
+                    app.apply(&event);
+                }
+                app.fit_prompt(80, rows);
+                let (backend, _) = drawn(&app, 80, rows);
+                let menu = format!("{backend:?}");
+                for line in [
+                    question,
+                    "❯ Yes (y)",
+                    "Yes, and don't ask again (a)",
+                    "saves git add",
+                    "No (n)",
+                ] {
+                    assert!(menu.contains(line), "{line} with {draft:?}: {menu}");
+                }
             }
         }
     }

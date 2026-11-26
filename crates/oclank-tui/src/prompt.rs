@@ -195,8 +195,8 @@ impl Prompt {
     /// unless `choices` is false the answers with the selected one marked.
     /// Under "don't ask again", a dim line names what it saves when that
     /// isn't the display itself. A `compact` prompt, for a terminal too
-    /// short for the rest, leaves out that line and the hint that opens an
-    /// agent's thread.
+    /// short for the rest, leaves out the hint that opens an agent's thread
+    /// and names what it saves on the choice's own row.
     pub(crate) fn rows(&self, choices: bool, compact: bool) -> Vec<Row> {
         let (heading, wants) = match self.kind {
             Kind::Edit | Kind::Outside { read: false } => ("Make this change?", "make this change"),
@@ -226,9 +226,9 @@ impl Prompt {
         if let Some((_, name)) = self.agent.as_ref().filter(|_| !compact) {
             rows.push(Row::plain(&format!("o opens {name}'s thread")));
         }
-        let saves = self.saved().filter(|saved| {
-            !compact && self.display.strip_prefix("$ ").unwrap_or(&self.display) != saved
-        });
+        let saves = self
+            .saved()
+            .filter(|saved| self.display.strip_prefix("$ ").unwrap_or(&self.display) != saved);
         for (index, (choice, key, text)) in self.choices.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {
@@ -239,14 +239,19 @@ impl Prompt {
             } else {
                 row.push(&format!("  {text} ({key})"), Style::new());
             }
-            rows.push(row);
-            if let (Choice::Always, Some(saves)) = (choice, &saves) {
-                let mut row = Row::default();
-                row.push(
-                    &format!("    saves {saves}"),
-                    Style::new().add_modifier(Modifier::DIM),
-                );
-                rows.push(row);
+            let dim = Style::new().add_modifier(Modifier::DIM);
+            match (choice, &saves) {
+                (Choice::Always, Some(saves)) if compact => {
+                    row.push(&format!("{}saves {saves}", mark::separator()), dim);
+                    rows.push(row);
+                }
+                (Choice::Always, Some(saves)) => {
+                    rows.push(row);
+                    let mut under = Row::default();
+                    under.push(&format!("    saves {saves}"), dim);
+                    rows.push(under);
+                }
+                _ => rows.push(row),
             }
         }
         rows
