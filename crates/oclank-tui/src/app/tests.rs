@@ -795,6 +795,33 @@ mod prompt {
     }
 
     #[test]
+    fn a_long_one_line_command_is_whole_above_its_question_at_any_height() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        let files: Vec<String> = (1..=150).map(|n| format!("src/file{n}.rs")).collect();
+        let command = format!("$ git add {}", files.join(" "));
+        app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+            op: Seq(5),
+            display: command,
+            for_session: None,
+            always: Vec::new(),
+            outside_sandbox: false,
+        })));
+        let written = app.take_finished(80);
+        let written: String = written.iter().map(ToString::to_string).collect();
+        assert!(written.contains("src/file1.rs") && written.contains("src/file150.rs"));
+        let (backend, _) = drawn(&app, 80, 24);
+        let menu = format!("{backend:?}");
+        assert!(menu.contains("Run this command?"), "{menu}");
+        assert!(
+            menu.contains("❯ Yes (y)") && menu.contains("No (n)"),
+            "{menu}"
+        );
+        assert!(!menu.contains("src/file"), "{menu}");
+    }
+
+    #[test]
     fn a_fetch_prompt_offers_always_for_its_host() {
         let mut app = app();
         app.apply(&turn_started());

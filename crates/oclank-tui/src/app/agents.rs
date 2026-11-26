@@ -390,12 +390,12 @@ impl App {
         }
     }
 
-    /// Closes the open approval, keeping a one-line request in the
-    /// transcript, which its question showed, and opens the next one
+    /// Closes the open approval, keeping a request its question showed in
+    /// the transcript, and opens the next one
     /// waiting, if any.
     pub(super) fn open_next(&mut self) {
         if let Some(closed) = self.prompt.take()
-            && closed.one_line()
+            && closed.in_question()
         {
             self.transcript.approval(closed.display());
         }
@@ -404,10 +404,10 @@ impl App {
         }
     }
 
-    /// Opens `prompt`, showing a display of more than one line, such as an
-    /// edit's diff, above its question.
+    /// Opens `prompt`, showing a display too long for its question, such as
+    /// an edit's diff, above it.
     fn open(&mut self, prompt: Prompt) {
-        if !prompt.one_line() {
+        if !prompt.in_question() {
             self.transcript.approval(prompt.display());
         }
         self.prompt = Some(prompt);
