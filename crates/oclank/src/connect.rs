@@ -4,6 +4,9 @@
 //! switch to with what it read as it started. The offline `echo/echo` is
 //! built in and needs neither a configuration nor a key.
 
+use std::num::NonZeroUsize;
+
+use oclank_core::session::DEFAULT_MAX_AGENTS;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::{env, iter};
@@ -45,6 +48,8 @@ pub(crate) struct Connection {
     pub(crate) tui: Screen,
     /// Whether sandboxed commands get your network.
     pub(crate) network: bool,
+    /// The most background agents that run at once.
+    pub(crate) max_agents: NonZeroUsize,
     /// The MCP servers a session starts, by name.
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
 }
@@ -164,6 +169,7 @@ pub(crate) fn connect_with(
         view,
         tui,
         network,
+        max_agents,
         mcp_servers,
         ..
     } = config;
@@ -196,6 +202,7 @@ pub(crate) fn connect_with(
         view,
         tui,
         network,
+        max_agents,
         mcp_servers,
     })
 }
@@ -353,6 +360,7 @@ impl Connection {
         self.view = config.view;
         self.tui = config.tui;
         self.network = config.network;
+        self.max_agents = config.max_agents;
         // The echo's redactor holds no key, so it can take the servers' tokens.
         let mut redactor = Redactor::new();
         crate::mcp::register_tokens(
@@ -396,6 +404,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         view: View::default(),
         tui: Screen::default(),
         network: false,
+        max_agents: DEFAULT_MAX_AGENTS,
         mcp_servers: BTreeMap::new(),
     })
 }
