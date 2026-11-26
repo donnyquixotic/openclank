@@ -112,6 +112,9 @@ pub enum InputSource {
     ExecArg,
     /// The task a `delegate` call gave a delegated agent.
     Delegate,
+    /// The judge's reason a goal's next turn starts with, which isn't
+    /// your message.
+    Goal,
 }
 
 /// Whether input arrived between turns or during one.
@@ -478,4 +481,104 @@ pub struct TurnFinished {
     pub steps: u32,
     pub usage: Usage,
     pub cost_usd: Spending,
+}
+
+/// What happened to the session's goal, which `/goal` sets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "goal", rename_all = "snake_case")]
+pub enum Goal {
+    /// Set, replacing any goal before it; its first turn carries the
+    /// condition as typed input.
+    Set { condition: String },
+    /// The judge's answer after a turn, the request `op` that asked.
+    Verdict {
+        op: Op,
+        verdict: Verdict,
+        /// One sentence, as the judge gave it.
+        reason: String,
+    },
+    /// Paused or ended, and why.
+    Stopped { why: GoalStop },
+}
+
+/// The judge's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Met,
+    NotMet,
+    Impossible,
+}
+
+impl fmt::Display for Verdict {
+    /// As a goal's line says it, after "goal".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Met => "met",
+            Self::NotMet => "not yet met",
+            Self::Impossible => "impossible",
+        })
+    }
+}
+
+/// Why a goal stopped: the first six pause it, kept for your next
+/// message; the rest end it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum GoalStop {
+    /// `goal_budget` was spent since the goal was set or you last wrote.
+    Allowance,
+    /// Eight turns in a row called no tool.
+    NoProgress,
+    /// You stopped a turn.
+    Stopped,
+    /// A request failed after its retries.
+    Failed,
+    /// The session was opened again.
+    Resumed,
+    /// The judge's answer was none of the three.
+    Unclear,
+    Met,
+    Impossible,
+    /// `/goal clear`, or another goal set in its place.
+    Cleared,
+    /// A failure only you can fix, such as a refused key or a model that
+    /// isn't there.
+    Unusable {
+        message: String,
+    },
+}
+
+impl fmt::Display for GoalStop {
+    /// Why, as a goal's line says it after "paused:" or "ended:".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Allowance => f.write_str("its goal_budget is spent; reply to go on"),
+            Self::NoProgress => f.write_str("no tool was called in 8 turns; say what to do next"),
+            Self::Stopped => f.write_str("you stopped the turn; reply to go on"),
+            Self::Failed => f.write_str("a request failed; reply to go on"),
+            Self::Resumed => f.write_str("the session was opened again; reply to go on"),
+            Self::Unclear => f.write_str("the judge's answer was unclear; reply to go on"),
+            Self::Met => f.write_str("met"),
+            Self::Impossible => f.write_str("impossible"),
+            Self::Cleared => f.write_str("cleared"),
+            Self::Unusable { message } => write!(f, "{message}; fix it, then run /goal again"),
+        }
+    }
+}
+
+impl GoalStop {
+    /// Whether the goal is kept, to continue with your next message.
+    #[must_use]
+    pub const fn pauses(&self) -> bool {
+        matches!(
+            self,
+            Self::Allowance
+                | Self::NoProgress
+                | Self::Stopped
+                | Self::Failed
+                | Self::Resumed
+                | Self::Unclear
+        )
+    }
 }

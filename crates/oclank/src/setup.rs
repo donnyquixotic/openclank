@@ -436,6 +436,7 @@ fn try_model(
         effort: None,
         view: oclank_core::frontend::View::default(),
         tui: oclank_tui::settings::Screen::default(),
+        goal_budget: None,
         network: false,
         mcp_servers: BTreeMap::new(),
     };

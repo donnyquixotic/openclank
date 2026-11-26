@@ -10,7 +10,7 @@ use std::{env, iter};
 
 use oclank_core::frontend::View;
 use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider, Reasoning};
-use oclank_core::record::{Binding, PermissionMode};
+use oclank_core::record::{Binding, Money, PermissionMode};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened, Roles};
 use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
@@ -43,6 +43,7 @@ pub(crate) struct Connection {
     pub(crate) view: View,
     /// Where the interface draws.
     pub(crate) tui: Screen,
+    pub(crate) goal_budget: Option<Money>,
     /// Whether sandboxed commands get your network.
     pub(crate) network: bool,
     /// The MCP servers a session starts, by name.
@@ -163,6 +164,7 @@ pub(crate) fn connect_with(
         effort,
         view,
         tui,
+        goal_budget,
         network,
         mcp_servers,
         ..
@@ -195,6 +197,7 @@ pub(crate) fn connect_with(
         roles,
         view,
         tui,
+        goal_budget,
         network,
         mcp_servers,
     })
@@ -352,6 +355,7 @@ impl Connection {
         self.mode = config.mode;
         self.view = config.view;
         self.tui = config.tui;
+        self.goal_budget = config.goal_budget;
         self.network = config.network;
         // The echo's redactor holds no key, so it can take the servers' tokens.
         let mut redactor = Redactor::new();
@@ -395,6 +399,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         roles: Roles::default(),
         view: View::default(),
         tui: Screen::default(),
+        goal_budget: None,
         network: false,
         mcp_servers: BTreeMap::new(),
     })

@@ -35,7 +35,7 @@ use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
 use crate::screen;
 use crate::settings::{Personal, Prompts, Screen, Setting, Values};
-use crate::status::Status;
+use crate::status::{self, Status};
 use crate::transcript::Transcript;
 
 mod agents;
@@ -761,6 +761,30 @@ impl App {
         }
     }
 
+    /// Shows what `/goal` alone shows: the condition, its time and state,
+    /// and the judge's last reason; or how to set one.
+    fn show_goal(&mut self) {
+        let lines = match self.status.goal() {
+            Some(goal) => {
+                let time = status::elapsed(Instant::now().saturating_duration_since(goal.since));
+                let state = if goal.paused { "paused" } else { "running" };
+                let mut lines = vec![
+                    format!("goal: {}", goal.condition),
+                    format!("{state} for {time}"),
+                ];
+                lines.extend(
+                    goal.reason
+                        .iter()
+                        .map(|reason| format!("last verdict: {reason}")),
+                );
+                lines.push("/goal clear stops it".to_owned());
+                lines
+            }
+            None => vec!["No goal is set: /goal <condition> sets one.".to_owned()],
+        };
+        self.transcript.notice(&lines);
+    }
+
     /// Shows what `/models` lists, redacted.
     fn show_models(&mut self) {
         let lines: Vec<String> = iter::once("models, per million tokens:".to_owned())
@@ -837,6 +861,14 @@ impl App {
                 self.open_tasks();
                 None
             }
+            Typed::Goal(text) if text.is_empty() => {
+                self.show_goal();
+                None
+            }
+            Typed::Goal(text) if command::GOAL_CLEARS.contains(&text.to_lowercase().as_str()) => {
+                Some(Command::ClearGoal)
+            }
+            Typed::Goal(text) => Some(Command::SetGoal(text)),
             Typed::Plan(task) if task.is_empty() => {
                 self.transcript.notice(&[command::PLAN_USAGE]);
                 None

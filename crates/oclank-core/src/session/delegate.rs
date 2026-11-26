@@ -326,6 +326,8 @@ impl Session {
             skills: self.skills.clone(),
             agents: Agents::default(),
             roles: Roles::default(),
+            // Only you set a goal, so an agent has none to spend on.
+            goal_budget: None,
             pause: Arc::clone(&self.pause),
         };
         let mut child = Self::new(writer, Vec::new(), setup, Arc::clone(&self.events))?;

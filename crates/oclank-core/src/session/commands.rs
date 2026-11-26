@@ -62,6 +62,8 @@ pub(super) enum Refusal {
     Apply,
     /// The writers' work still in their checkouts.
     Checkouts,
+    /// A goal that couldn't be set or cleared.
+    Goal,
 }
 
 impl Refusal {
@@ -79,6 +81,7 @@ impl Refusal {
             Self::Delegate => "delegate",
             Self::Apply => "apply",
             Self::Checkouts => "checkouts",
+            Self::Goal => "goal",
         }
     }
 }
@@ -122,9 +125,13 @@ impl Session {
             self.show_diff_if_asked(&quit).await?;
             self.run_user_commands(&quit).await?;
             while !self.quitting && self.ready()? {
-                last = Some(self.run_turn(&quit.child_token()).await?.reason);
+                let end = self.run_turn(&quit.child_token()).await?.reason;
+                last = Some(end);
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
+                if !self.quitting && !self.ready()? {
+                    self.pursue_goal(end, &quit.child_token()).await?;
+                }
                 self.report_ended()?;
                 self.apply_if_asked()?;
                 self.compact_if_asked(&quit).await?;
@@ -230,8 +237,10 @@ impl Session {
                     InputState::Immediate
                 };
                 self.record_input(submission.text, submission.source, state)?;
-                Ok(())
+                self.heard_you()
             }
+            Command::SetGoal(condition) => self.set_goal(condition, turn.is_some()),
+            Command::ClearGoal => self.clear_goal(),
             Command::Cancel => {
                 if let Some(turn) = turn {
                     turn.cancel();

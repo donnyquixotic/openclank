@@ -24,6 +24,7 @@ mod diff;
 mod fake;
 mod files;
 mod full;
+mod goal;
 mod mcp;
 mod plan;
 mod resume;
@@ -124,9 +125,13 @@ struct Harness {
 struct Options {
     /// The session model has no price.
     unpriced: bool,
+    goal_budget: Option<Money>,
 }
 
-const PLAIN: Options = Options { unpriced: false };
+const PLAIN: Options = Options {
+    unpriced: false,
+    goal_budget: None,
+};
 
 fn writer(store: &Store) -> Writer {
     writer_knowing(store, &[])
@@ -171,6 +176,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         skills: Skills::default(),
         agents: Agents::default(),
         roles: Roles::default(),
+        goal_budget: options.goal_budget,
         pause: waits,
     }
 }

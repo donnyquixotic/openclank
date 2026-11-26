@@ -17,7 +17,7 @@ use oclank_core::frontend::View;
 use oclank_core::provider::{
     Capabilities, EndpointId, IdError, ModelRef, ModelRefError, Protocol, Provider,
 };
-use oclank_core::record::{Effort, PermissionMode};
+use oclank_core::record::{Effort, Money, PermissionMode};
 use oclank_core::redact::Redactor;
 use oclank_core::session::Roles;
 use oclank_providers::catalog::{CatalogEntry, CatalogError};
@@ -61,6 +61,9 @@ pub(crate) struct Config {
     pub(crate) view: View,
     /// Where the interface draws: `tui`.
     pub(crate) tui: Screen,
+    /// What a goal may spend before it pauses: `goal_budget`, in dollars;
+    /// `None` for no allowance.
+    pub(crate) goal_budget: Option<Money>,
     /// Whether sandboxed commands get your network: `[sandbox] network`.
     pub(crate) network: bool,
     /// The MCP servers a session starts, by name.
@@ -293,6 +296,8 @@ pub(crate) enum Problem {
     McpTransport(String),
     #[error("MCP server `{0}`: `url` must use https, or http to this machine: {1}")]
     McpUrl(String, String),
+    #[error("`goal_budget`: `{0}` isn't a positive amount of dollars")]
+    GoalBudget(f64),
 }
 
 /// The file as it is spelled.
@@ -307,6 +312,7 @@ struct RawConfig {
     view: Option<View>,
     #[serde(default)]
     tui: Screen,
+    goal_budget: Option<f64>,
     #[serde(default)]
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
@@ -336,6 +342,7 @@ struct RawRoles {
     planner: Option<String>,
     reviewer: Option<String>,
     agents: Option<String>,
+    judge: Option<String>,
 }
 
 impl RawRoles {
@@ -350,6 +357,7 @@ impl RawRoles {
             planner: parse("planner", self.planner)?,
             reviewer: parse("reviewer", self.reviewer)?,
             agents: parse("agents", self.agents)?,
+            judge: parse("judge", self.judge)?,
         })
     }
 }
@@ -536,6 +544,16 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         effort: raw.effort,
         view: raw.output.or(raw.view).unwrap_or_default(),
         tui: raw.tui,
+        goal_budget: raw
+            .goal_budget
+            .map(|dollars| {
+                format!("{dollars}")
+                    .parse::<Money>()
+                    .ok()
+                    .filter(|budget| dollars > 0.0 && *budget > Money::ZERO)
+                    .ok_or(Problem::GoalBudget(dollars))
+            })
+            .transpose()?,
         network: raw.sandbox.network,
         mcp_servers: check_servers(raw.mcp_servers)?,
     })

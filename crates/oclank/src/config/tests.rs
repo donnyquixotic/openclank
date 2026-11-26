@@ -444,3 +444,25 @@ fn an_mcp_servers_name_is_letters_digits_hyphens_and_single_underscores_not_endi
         );
     }
 }
+
+#[test]
+fn a_goal_budget_is_dollars_above_nothing_and_the_judge_a_role() {
+    let config = load_text(
+        "goal_budget = 2.5\n[roles]\njudge = \"openrouter/vendor/small\"\n",
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(config.goal_budget, Some("2.5".parse().unwrap()));
+    assert_eq!(
+        config.roles.judge.unwrap().to_string(),
+        "openrouter/vendor/small"
+    );
+    assert_eq!(load_text("", None).unwrap().unwrap().goal_budget, None);
+    for wrong in ["0", "-1"] {
+        assert_eq!(
+            problem(&format!("goal_budget = {wrong}\n")).to_string(),
+            format!("`goal_budget`: `{wrong}` isn't a positive amount of dollars")
+        );
+    }
+}

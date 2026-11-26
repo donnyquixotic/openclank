@@ -85,6 +85,11 @@ pub enum Command {
     /// mode in force before planning comes back and the work starts.
     /// `clear` first replaces every turn so far with the plan.
     AcceptPlan { clear: bool },
+    /// Sets the goal `/goal` names, replacing any goal before it; its
+    /// first turn starts with the condition as your message.
+    SetGoal(String),
+    /// Clears the goal, as `/goal clear` asks.
+    ClearGoal,
     /// Ends the session cleanly.
     Quit,
 }

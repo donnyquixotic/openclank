@@ -27,6 +27,7 @@ mod delegate;
 mod diff;
 mod edit;
 mod error;
+mod goal;
 mod inbox;
 mod mcp;
 mod model;
@@ -69,6 +70,7 @@ use crate::tools::FileTools;
 use calls::{Offering, Registry, registry};
 pub use commands::Ending;
 use error::error_message;
+pub use goal::MAX_CONDITION_CHARS;
 use model::{Active, RoleModels};
 pub use model::{ModelUnavailable, Models, Opened, Roles};
 pub use plan::IMPLEMENT;
@@ -128,6 +130,9 @@ pub struct Setup {
     pub agents: Agents,
     /// The models for planning and for agents beside the session's own.
     pub roles: Roles,
+    /// What a goal may spend since it was set or you last wrote before it
+    /// pauses; `None` for no allowance.
+    pub goal_budget: Option<Money>,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -251,6 +256,9 @@ pub struct Session {
     compact_asked: bool,
     /// The mode before `/plan`, while planning.
     planned_from: Option<PermissionMode>,
+    /// The goal `/goal` set, while one is.
+    goal: Option<goal::Pursuit>,
+    goal_budget: Option<Money>,
     /// Set by accepting a plan, with whether to clear the context first:
     /// the work starts once no turn runs.
     plan_accepted: Option<bool>,
@@ -405,6 +413,8 @@ impl Session {
             compact_asked: false,
             planned_from: None,
             plan_accepted: None,
+            goal: None,
+            goal_budget: setup.goal_budget,
             diff_asked: false,
             compactions_in_a_row: 0,
             background: Vec::new(),

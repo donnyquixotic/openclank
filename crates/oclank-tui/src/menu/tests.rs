@@ -61,7 +61,7 @@ fn ten_entries_show_at_a_time_around_the_selected_one() {
     );
     assert_eq!(
         first[1],
-        "❯ /plan <task>      explore read-only and propose a plan to accept"
+        "❯ /plan <task>       explore read-only and propose a plan to accept"
     );
     for _ in 0..30 {
         menu.key(KeyCode::Down, "/");
@@ -121,7 +121,7 @@ fn help_lists_the_menus_entries_then_the_keys() {
         "  /plan <task>         explore read-only and propose a plan to accept"
     );
     assert_eq!(
-        help[6],
+        help[7],
         "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)"
     );
     assert_eq!(help.len(), 1 + ENTRIES.len() + 1 + 16);

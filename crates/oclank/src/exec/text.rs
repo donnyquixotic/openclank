@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::io::{self, Write};
 
 use oclank_core::frontend::{Activity, Event, EventKind, Shown, View, delegation_line};
-use oclank_core::record::RecordBody;
+use oclank_core::record::{Goal, RecordBody};
 use oclank_core::redact::Redactor;
 
 /// Which streams are terminals, where control characters are shown as
@@ -87,6 +87,13 @@ impl Text {
             RecordBody::Error(error) => {
                 self.line(err, &redactor.redact(&format!("oclank: {}", error.message)))
             }
+            // How it ended is said once the run ends.
+            RecordBody::Goal(Goal::Verdict {
+                verdict, reason, ..
+            }) => self.line(
+                err,
+                &redactor.redact(&format!("oclank: goal {verdict}: {reason}")),
+            ),
             RecordBody::RequestOutcome(outcome) => {
                 if let Some(error) = &outcome.error {
                     self.line(err, &redactor.redact(&format!("oclank: {}", error.message)))?;
@@ -136,7 +143,8 @@ impl Text {
             | RecordBody::CommandRan(_)
             | RecordBody::RequestStarted(_)
             | RecordBody::ModelOutput(_)
-            | RecordBody::ApprovalAnswered(_) => Ok(()),
+            | RecordBody::ApprovalAnswered(_)
+            | RecordBody::Goal(Goal::Set { .. } | Goal::Stopped { .. }) => Ok(()),
         }
     }
 
