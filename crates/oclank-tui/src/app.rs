@@ -889,13 +889,8 @@ impl App {
 
     /// Inserts pasted text into the input.
     pub fn paste(&mut self, text: &str) {
-        match &mut self.prompt {
-            Some(prompt) if prompt.editing() => prompt.paste(text),
-            _ => {
-                self.input.paste(text);
-                self.menu.edited(self.input.text().0);
-            }
-        }
+        self.input.paste(text);
+        self.menu.edited(self.input.text().0);
     }
 
     /// The transcript lines finished since the last call, wrapped to

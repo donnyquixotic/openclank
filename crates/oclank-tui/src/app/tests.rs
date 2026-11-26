@@ -871,7 +871,7 @@ mod prompt {
     }
 
     #[test]
-    fn a_command_prompt_shows_the_command_and_offers_always_with_its_rules() {
+    fn a_command_prompt_shows_the_command_once_and_dont_ask_again_saves_its_rules() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("shell")));
@@ -879,18 +879,21 @@ mod prompt {
         assert!(finished_text(&mut app).contains("$ cargo test --release"));
         let menu = screen(&app);
         assert!(menu.contains("Run this command?"), "{menu}");
-        assert!(menu.contains("don't ask again for `cargo test`"), "{menu}");
-        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-        assert!(screen(&app).contains("Save these rules?"));
+        assert!(!menu.contains("--release"), "shown once, above: {menu}");
+        assert!(
+            menu.contains("Yes, and don't ask again for `cargo test` (a)"),
+            "{menu}"
+        );
+        assert!(!menu.contains("needs you 1"), "{menu}");
         assert_eq!(
-            app.key(key(KeyCode::Enter)),
+            app.key(key(KeyCode::Char('a'))),
             Some(Command::AnswerAlways {
                 session: None,
                 op: Seq(5),
                 rules: "cargo test".to_owned(),
             })
         );
-        assert!(!screen(&app).contains("Save these rules?"), "answered once");
+        assert!(!screen(&app).contains("Run this command?"), "answered once");
     }
 
     #[test]
@@ -913,24 +916,6 @@ mod prompt {
                 session: None,
                 op: Seq(5),
                 rules: "example.com".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn paste_goes_to_the_rules_being_edited() {
-        let mut app = app();
-        app.apply(&turn_started());
-        app.apply(&record(call("shell")));
-        app.apply(&record(command_requested(&["cargo test"])));
-        app.key(key(KeyCode::Char('a')));
-        app.paste(" --release");
-        assert_eq!(
-            app.key(key(KeyCode::Enter)),
-            Some(Command::AnswerAlways {
-                session: None,
-                op: Seq(5),
-                rules: "cargo test --release".to_owned(),
             })
         );
     }
@@ -1846,11 +1831,11 @@ mod delegation {
                 outside_sandbox: false,
             }),
         ));
-        // The command shows as its question opens, and the heading repeats it.
+        // The command shows once, above its question, as it opens.
         assert!(finished(&mut app).join("\n").contains("$ make build"));
         let menu = screen(&app);
         assert!(
-            menu.contains("explorer wants to run this command: $ make build"),
+            menu.contains("explorer wants to run this command"),
             "{menu}"
         );
         assert_eq!(
@@ -1973,7 +1958,7 @@ mod delegation {
         let (backend, _) = drawn(&app, 80, 24);
         let menu = format!("{backend:?}");
         assert!(
-            menu.contains("explorer-1 wants to run this command: $ echo step 1"),
+            menu.contains("explorer-1 wants to run this command"),
             "{menu}"
         );
     }
@@ -1993,9 +1978,7 @@ mod delegation {
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("$ git push origin --all"), "{shown}");
         assert!(!shown.contains("git push origin feature"), "{shown}");
-        assert!(
-            screen(&app).contains("explorer-1 wants to run this command: $ git push origin --all")
-        );
+        assert!(screen(&app).contains("explorer-1 wants to run this command"));
         assert_eq!(
             app.key(key(KeyCode::Char('y'))),
             Some(Command::Answer {
@@ -2006,10 +1989,7 @@ mod delegation {
         );
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("$ git push origin feature"), "{shown}");
-        assert!(
-            screen(&app)
-                .contains("explorer-2 wants to run this command: $ git push origin feature")
-        );
+        assert!(screen(&app).contains("explorer-2 wants to run this command"));
     }
 
     #[test]
@@ -2028,11 +2008,11 @@ mod delegation {
         app.key(key(KeyCode::Char('n')));
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("$ git push origin main"), "{shown}");
-        assert!(screen(&app).contains("Run this command? $ git push origin main"));
+        assert!(screen(&app).contains("Run this command?"));
     }
 
     #[test]
-    fn output_streamed_while_a_question_is_open_leaves_its_heading_naming_its_command() {
+    fn output_streamed_while_a_question_is_open_leaves_its_question_and_answers() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&in_background(CHILD, "explorer-1"));
@@ -2044,7 +2024,7 @@ mod delegation {
         }
         let menu = screen(&app);
         assert!(
-            menu.contains("explorer-1 wants to run this command: $ git push origin --all"),
+            menu.contains("explorer-1 wants to run this command"),
             "{menu}"
         );
     }
@@ -2402,7 +2382,7 @@ mod delegation {
         let thread = screen(&app);
         assert!(thread.contains("explorer-1 · Build it."), "{thread}");
         assert!(
-            thread.contains("explorer-1 wants to run this command: $ make build"),
+            thread.contains("explorer-1 wants to run this command"),
             "{thread}"
         );
         assert_eq!(
