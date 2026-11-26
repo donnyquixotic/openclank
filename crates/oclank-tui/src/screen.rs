@@ -6,14 +6,25 @@ use ratatui::buffer::CellWidth;
 use ratatui::text::Line;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::row::Row;
+use crate::row::{Join, Row};
+
+/// A line as drawn, with how it joins the line before.
+pub(crate) type Fitted = (Line<'static>, Join);
 
 /// The rows of `unit` wrapped to `width`, or none when no column fits.
 pub(crate) fn fit_unit(unit: &[Row], width: u16) -> Vec<Line<'static>> {
+    fit_unit_joined(unit, width)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect()
+}
+
+/// As [`fit_unit`], each line with how it joins the one before.
+pub(crate) fn fit_unit_joined(unit: &[Row], width: u16) -> Vec<Fitted> {
     if width == 0 {
         return Vec::new();
     }
-    unit.iter().flat_map(|row| row.wrap(width)).collect()
+    unit.iter().flat_map(|row| row.wrap_joined(width)).collect()
 }
 
 /// The longest start of `text` that fits in `cells`, ending before the first
