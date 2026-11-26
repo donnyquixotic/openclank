@@ -125,7 +125,10 @@ impl Transcript {
                 self.reason(*op, *attempt, text);
             }
             // A background command's output shows in its own view.
-            EventKind::Meter(_) | EventKind::Context(_) | EventKind::CommandOutput { .. } => {}
+            EventKind::Meter(_)
+            | EventKind::Context(_)
+            | EventKind::CommandOutput { .. }
+            | EventKind::Retrying { .. } => {}
         }
     }
 

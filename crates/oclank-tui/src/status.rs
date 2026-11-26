@@ -27,6 +27,8 @@ pub(crate) struct Status {
     /// The session's model, as `endpoint/model`, from the header or the
     /// latest switch.
     model: Option<String>,
+    /// When a failed request is retried, while it waits.
+    retry_at: Option<Instant>,
     /// The model the open turn runs on, which a planner can make another.
     running: Option<String>,
     mode: Option<PermissionMode>,
@@ -71,6 +73,7 @@ impl Status {
             EventKind::Meter(cost) => self.spent = *cost,
             EventKind::Context(context) => self.context = Some(*context),
             EventKind::Record(appended) => self.record(&appended.record.body),
+            EventKind::Retrying { delay } => self.retry_at = Some(Instant::now() + *delay),
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
@@ -92,6 +95,13 @@ impl Status {
     }
 
     fn take(&mut self, body: &RecordBody) {
+        // A new attempt, or the end of what waited, ends the wait.
+        if matches!(
+            body,
+            RecordBody::RequestStarted(_) | RecordBody::TurnFinished(_) | RecordBody::Error(_)
+        ) {
+            self.retry_at = None;
+        }
         match body {
             RecordBody::Header(header) => self.model = Some(header.model.to_string()),
             RecordBody::Model(set) => self.model = Some(set.model.to_string()),
@@ -228,8 +238,9 @@ impl Status {
     /// `needs_you`. The state's mark, the mode and the cost are always
     /// there. Too narrow for them, a full-auto warning shortens, then the
     /// time goes. Each other part is kept by importance, only if it fits
-    /// beside those kept: "esc to stop", the context, the model, the branch,
-    /// the hint. Under the fewest columns the line is cut at the edge.
+    /// beside those kept: a retry's wait, "esc to stop", the context, the
+    /// model, the branch, the hint. Under the fewest columns the line is cut
+    /// at the edge.
     #[must_use]
     pub(crate) fn line(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
         let running = self.running_for(now);
@@ -271,7 +282,18 @@ impl Status {
             .as_ref()
             .or(self.model.as_ref())
             .map(|model| dim(&self.name(model)));
+        let retry = self.retry_at.filter(|_| running.is_some()).map(|at| {
+            let left = at.saturating_duration_since(now);
+            // A time left reads rounded up, as a countdown does.
+            let left = Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0));
+            format!(
+                "will retry in {}{}check your network",
+                elapsed(left),
+                mark::separator()
+            )
+        });
         let optional = [
+            (Place::Retry, retry.as_deref().map(dim)),
             (
                 Place::Esc,
                 running.filter(|_| !needs_you).map(|_| dim("esc to stop")),
@@ -320,6 +342,7 @@ impl Status {
 /// Where a part goes on the line, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
+    Retry,
     Esc,
     Mode,
     Model,
