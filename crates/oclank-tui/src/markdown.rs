@@ -1,18 +1,21 @@
 //! Markdown in a reply, rendered into styled rows. Line breaks in the source
-//! are kept, since a model lays out tables and lists with them; blocks are
-//! separated by one blank row; and only strikethrough is enabled beyond
-//! `CommonMark`, so pipes, task boxes and footnotes read as they were written.
+//! are kept, since a model lays out lists with them; blocks are separated by
+//! one blank row; a table is drawn in columns and a quote in italics.
+//! Tables and strikethrough are enabled beyond `CommonMark`, so task boxes
+//! and footnotes read as they were written.
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use crate::row::Row;
+use crate::screen;
 
 /// `source` as rows, in order.
 pub(crate) fn render(source: &str) -> Vec<Row> {
     let mut renderer = Renderer::default();
-    for event in Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH) {
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    for event in Parser::new_ext(source, options) {
         renderer.event(event);
     }
     renderer.end_row();
@@ -42,6 +45,18 @@ struct Renderer {
     /// Whether the next block is drawn after a blank row.
     gap: bool,
     in_code: bool,
+    /// The table being read, drawn once it ends, when its columns' widths
+    /// are known.
+    table: Option<Table>,
+}
+
+/// A table's columns and cells as read.
+struct Table {
+    alignments: Vec<Alignment>,
+    /// Each row's cells, each cell its text in styled pieces.
+    rows: Vec<Vec<Vec<(String, Style)>>>,
+    /// How many of the rows are the head.
+    head: usize,
 }
 
 const fn code_style() -> Style {
@@ -85,7 +100,25 @@ impl Renderer {
 
     fn start(&mut self, tag: Tag<'_>) {
         match tag {
-            Tag::Paragraph | Tag::HtmlBlock | Tag::Table(_) | Tag::DefinitionList => self.block(),
+            Tag::Paragraph | Tag::HtmlBlock | Tag::DefinitionList => self.block(),
+            Tag::Table(alignments) => {
+                self.block();
+                self.table = Some(Table {
+                    alignments,
+                    rows: Vec::new(),
+                    head: 0,
+                });
+            }
+            Tag::TableHead | Tag::TableRow => {
+                if let Some(table) = &mut self.table {
+                    table.rows.push(Vec::new());
+                }
+            }
+            Tag::TableCell => {
+                if let Some(row) = self.table.as_mut().and_then(|table| table.rows.last_mut()) {
+                    row.push(Vec::new());
+                }
+            }
             Tag::Heading { level, .. } => {
                 self.block();
                 let style = if level == HeadingLevel::H1 {
@@ -102,6 +135,7 @@ impl Renderer {
                     rest: "│ ".to_owned(),
                     style: dim(),
                 });
+                self.styles.push(Style::new().italic());
             }
             Tag::CodeBlock(_) => {
                 self.block();
@@ -129,9 +163,6 @@ impl Renderer {
             Tag::FootnoteDefinition(_)
             | Tag::DefinitionListTitle
             | Tag::DefinitionListDefinition
-            | Tag::TableHead
-            | Tag::TableRow
-            | Tag::TableCell
             | Tag::Superscript
             | Tag::Subscript
             | Tag::MetadataBlock(_) => {}
@@ -140,8 +171,14 @@ impl Renderer {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph | TagEnd::HtmlBlock | TagEnd::Table | TagEnd::DefinitionList => {
+            TagEnd::Paragraph | TagEnd::HtmlBlock | TagEnd::DefinitionList => {
                 self.end_block();
+            }
+            TagEnd::Table => self.end_table(),
+            TagEnd::TableHead => {
+                if let Some(table) = &mut self.table {
+                    table.head = table.rows.len();
+                }
             }
             TagEnd::Heading(_) => {
                 self.styles.pop();
@@ -150,6 +187,7 @@ impl Renderer {
             TagEnd::BlockQuote(_) => {
                 self.end_row();
                 self.levels.pop();
+                self.styles.pop();
                 self.gap = true;
             }
             TagEnd::CodeBlock => {
@@ -183,7 +221,6 @@ impl Renderer {
             TagEnd::FootnoteDefinition
             | TagEnd::DefinitionListTitle
             | TagEnd::DefinitionListDefinition
-            | TagEnd::TableHead
             | TagEnd::TableRow
             | TagEnd::TableCell
             | TagEnd::Superscript
@@ -246,10 +283,74 @@ impl Renderer {
             .fold(Style::new(), |style, inner| style.patch(*inner))
     }
 
-    /// Adds `text`, ending the row at each line feed it holds.
+    /// Draws the table read, each column as wide as its widest cell, with
+    /// a rule under its head.
+    fn end_table(&mut self) {
+        let Some(table) = self.table.take() else {
+            return;
+        };
+        let columns = table.rows.iter().map(Vec::len).max().unwrap_or(0);
+        let widths: Vec<u16> = (0..columns)
+            .map(|column| {
+                table
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.get(column))
+                    .map(|cell| cell_width(cell))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        for (index, cells) in table.rows.iter().enumerate() {
+            let head = index < table.head;
+            let row = self.open_row();
+            for (column, &width) in widths.iter().enumerate() {
+                if column > 0 {
+                    row.push(" │ ", dim());
+                }
+                let cell = cells.get(column).map_or(&[][..], Vec::as_slice);
+                let pad = usize::from(width.saturating_sub(cell_width(cell)));
+                let left = match table.alignments.get(column) {
+                    Some(Alignment::Right) => pad,
+                    Some(Alignment::Center) => pad / 2,
+                    _ => 0,
+                };
+                row.push(&" ".repeat(left), Style::new());
+                for (text, style) in cell {
+                    let style = if head { style.bold() } else { *style };
+                    row.push(text, style);
+                }
+                if column + 1 < columns {
+                    row.push(&" ".repeat(pad - left), Style::new());
+                }
+            }
+            self.end_row();
+            if index + 1 == table.head {
+                let rule: Vec<String> = widths
+                    .iter()
+                    .map(|&width| "─".repeat(usize::from(width)))
+                    .collect();
+                self.open_row().push(&rule.join("─┼─"), dim());
+                self.end_row();
+            }
+        }
+        self.end_block();
+    }
+
+    /// Adds `text`, ending the row at each line feed it holds, or to the
+    /// table cell being read.
     fn text(&mut self, text: &str, style: Style) {
         if let Some((_, link)) = self.links.last_mut() {
             link.push_str(text);
+        }
+        if let Some(cell) = self
+            .table
+            .as_mut()
+            .and_then(|table| table.rows.last_mut())
+            .and_then(|row| row.last_mut())
+        {
+            cell.push((text.to_owned(), style));
+            return;
         }
         for piece in text.split_inclusive('\n') {
             let (content, ends) = piece
@@ -285,6 +386,13 @@ impl Renderer {
             self.rows.push(row);
         }
     }
+}
+
+/// How many cells a table cell's text takes.
+fn cell_width(cell: &[(String, Style)]) -> u16 {
+    cell.iter()
+        .map(|(text, _)| screen::width(text))
+        .fold(0, u16::saturating_add)
 }
 
 #[cfg(test)]

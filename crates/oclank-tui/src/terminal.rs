@@ -17,6 +17,7 @@
 //! [`restore`], which the program's panic hook calls.
 
 use std::io::{self, Stdout, Write};
+use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -411,6 +412,8 @@ struct Screen<B: Surface> {
     resized: Option<Instant>,
     /// The conversation, while the fullscreen view is shown.
     conversation: Option<Conversation>,
+    /// Whether collapsed output was written whole.
+    expanded: bool,
 }
 
 impl<B: Surface> Screen<B> {
@@ -461,6 +464,7 @@ impl<B: Surface> Screen<B> {
             written: size.width,
             resized: None,
             conversation: None,
+            expanded: false,
         }
     }
 
@@ -494,13 +498,15 @@ impl<B: Surface> Screen<B> {
     /// and in the fullscreen view draws that instead. The size is read
     /// once, so the lines are wrapped, inserted and drawn at one size.
     fn update(&mut self, app: &mut App, size: Size, now: Instant) -> Result<(), B::Error> {
+        // Ctrl+O expanded or collapsed what was written.
+        let rewrite = mem::replace(&mut self.expanded, app.expanded()) != app.expanded();
         match (app.screen(), self.conversation.is_some()) {
             (settings::Screen::Fullscreen, false) => self.enter_fullscreen(app, size)?,
             (settings::Screen::Scrollback, true) => return self.return_to_scrollback(app, size),
             (settings::Screen::Fullscreen, true) | (settings::Screen::Scrollback, false) => {}
         }
         if self.conversation.is_some() {
-            return self.update_fullscreen(app, size);
+            return self.update_fullscreen(app, size, rewrite);
         }
         let previous = self.terminal.size()?;
         if size.width != previous.width {
@@ -513,7 +519,7 @@ impl<B: Surface> Screen<B> {
         if settled {
             self.resized = None;
         }
-        let finished = if settled && size.width != self.written {
+        let finished = if (settled && size.width != self.written) || rewrite {
             self.purge(size)?;
             app.take_all_finished(size.width)
         } else {

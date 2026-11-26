@@ -96,7 +96,7 @@ impl App {
     fn take_effect(&mut self, change: &Change) -> Option<Command> {
         match *change {
             Change::Effort(effort) => Some(Command::SetEffort(effort)),
-            Change::View(view) => {
+            Change::Output(view) => {
                 self.transcript.set_view(view);
                 None
             }
@@ -140,7 +140,7 @@ impl App {
                 let levels = EFFORTS.into_iter().filter(|_| reasons).map(Some);
                 iter::once(None).chain(levels).map(Change::Effort).collect()
             }
-            Setting::View => VIEWS.map(Change::View).to_vec(),
+            Setting::Output => VIEWS.map(Change::Output).to_vec(),
             Setting::Planner => roles().map(Change::Planner).collect(),
             Setting::Reviewer => roles().map(Change::Reviewer).collect(),
             Setting::Agents => roles().map(Change::Agents).collect(),
@@ -157,7 +157,7 @@ impl App {
             Setting::Model => Change::Model(values.model.clone()?),
             Setting::Mode => Change::Mode(values.mode.unwrap_or(PermissionMode::Ask)),
             Setting::Effort => Change::Effort(values.effort),
-            Setting::View => Change::View(values.view),
+            Setting::Output => Change::Output(values.output),
             Setting::Planner => Change::Planner(values.planner.clone()),
             Setting::Reviewer => Change::Reviewer(values.reviewer.clone()),
             Setting::Agents => Change::Agents(values.agents.clone()),
@@ -185,7 +185,7 @@ impl App {
             Change::Mode(mode) => mode_name(*mode).to_owned(),
             Change::Effort(None) => "model default".to_owned(),
             Change::Effort(Some(effort)) => effort_name(*effort).to_owned(),
-            Change::View(view) => view_name(*view).to_owned(),
+            Change::Output(view) => view_name(*view).to_owned(),
             Change::Network(true) => "on".to_owned(),
             Change::Network(false) => "off".to_owned(),
             Change::Screen(screen) => screen_name(*screen).to_owned(),
