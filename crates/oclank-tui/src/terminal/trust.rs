@@ -1,14 +1,15 @@
 //! The question before a session starts in a folder not yet trusted, on a
 //! screen of its own, as Claude Code and Codex ask it: the folder, what
 //! trusting it allows, links to the guides, and two choices at the foot,
-//! which a short terminal keeps in view. Answering leaves nothing of it on
-//! the screen.
+//! which a short terminal keeps in view while Page Up, Page Down and the
+//! wheel scroll what is told above them. Answering leaves nothing of it on the
+//! screen.
 
 use std::io::{self, Write};
 use std::time::Duration;
 
 use ratatui::backend::{Backend, CrosstermBackend};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::crossterm::style::Print;
 use ratatui::crossterm::{cursor, queue, terminal};
 use ratatui::layout::{Constraint, Layout};
@@ -20,6 +21,7 @@ use ratatui::{Frame, Terminal};
 use super::{Restore, Surface};
 use crate::mark;
 use crate::row::Row;
+use crate::screen;
 
 /// What trusting a folder allows.
 const WHAT: &str = "Trust this folder? OpenClank and the models you use can read, edit and run \
@@ -74,7 +76,7 @@ pub fn ask_trust(folder: &str, stopped: &dyn Fn() -> bool) -> io::Result<bool> {
 
 /// Draws the question on `screen` and answers it from the events `next`
 /// reads, no once it reads none, letting `links` make the guides' names
-/// links on their row after each draw that shows it.
+/// links on their row after each draw that shows it whole.
 fn answer<B: Backend>(
     screen: &mut Terminal<B>,
     folder: &str,
@@ -82,22 +84,32 @@ fn answer<B: Backend>(
     mut links: impl FnMut(&mut B, u16) -> Result<(), B::Error>,
 ) -> Result<bool, B::Error> {
     let mut selected = 0;
+    let mut scrolled = 0;
     loop {
-        let mut row = None;
-        screen.draw(|frame| row = draw(frame, folder, selected))?;
-        if let Some(row) = row {
+        let mut drawn = Drawn::default();
+        screen.draw(|frame| drawn = draw(frame, folder, selected, scrolled))?;
+        scrolled = scrolled.min(drawn.hidden);
+        if let Some(row) = drawn.links {
             links(screen.backend_mut(), row)?;
         }
         let Some(event) = next()? else {
             return Ok(false);
         };
-        let Event::Key(key) = event else {
-            continue;
+        let key = match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => key,
+            Event::Mouse(mouse) => {
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => scrolled = scrolled.saturating_sub(1),
+                    MouseEventKind::ScrollDown => scrolled = (scrolled + 1).min(drawn.hidden),
+                    _ => {}
+                }
+                continue;
+            }
+            _ => continue,
         };
-        if key.kind == KeyEventKind::Release {
-            continue;
-        }
         match key.code {
+            KeyCode::PageUp => scrolled = scrolled.saturating_sub(drawn.page),
+            KeyCode::PageDown => scrolled = (scrolled + drawn.page).min(drawn.hidden),
             KeyCode::Up => selected = 0,
             KeyCode::Down => selected = 1,
             KeyCode::Char('1') => return Ok(true),
@@ -111,10 +123,22 @@ fn answer<B: Backend>(
     }
 }
 
-/// Draws the question with the choice at `selected` marked, the choices
-/// and the keys at the foot and what is told above them as far as it fits,
-/// and returns the row of the guides' names when it's shown.
-fn draw(frame: &mut Frame<'_>, folder: &str, selected: usize) -> Option<u16> {
+/// What a draw of the question left where.
+#[derive(Default)]
+struct Drawn {
+    /// The screen row of the guides' names, when it's shown whole.
+    links: Option<u16>,
+    /// How many rows of what is told don't fit, which is as far as it
+    /// scrolls.
+    hidden: u16,
+    /// The rows Page Up and Page Down move by: half of those shown.
+    page: u16,
+}
+
+/// Draws the question with the choice at `selected` marked: the choices and
+/// the keys at the foot, and what is told above them, `scrolled` rows down
+/// when it doesn't fit.
+fn draw(frame: &mut Frame<'_>, folder: &str, selected: usize, scrolled: u16) -> Drawn {
     let [told, asked] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(frame.area());
     let width = told.width;
@@ -126,13 +150,18 @@ fn draw(frame: &mut Frame<'_>, folder: &str, selected: usize) -> Option<u16> {
     ];
     lines.extend(Row::plain(WHAT).wrap(width));
     lines.push(Line::default());
-    let names: Vec<&str> = LINKS.iter().map(|(name, _)| *name).collect();
+    let names = LINKS.map(|(name, _)| name).join("   ");
     let links_row = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let links_width = screen::width(&names);
     lines.push(Line::styled(
-        names.join("   "),
+        names,
         Style::new().add_modifier(Modifier::UNDERLINED),
     ));
-    frame.render_widget(Paragraph::new(lines), told);
+    let hidden = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_sub(told.height);
+    let scrolled = scrolled.min(hidden);
+    frame.render_widget(Paragraph::new(lines).scroll((scrolled, 0)), told);
     let mut lines = vec![Line::default()];
     for (index, choice) in CHOICES.iter().enumerate() {
         let lead = if index == selected {
@@ -143,12 +172,20 @@ fn draw(frame: &mut Frame<'_>, folder: &str, selected: usize) -> Option<u16> {
         lines.push(Line::raw(format!("{lead}{choice}")));
     }
     lines.push(Line::default());
-    lines.push(Line::styled(
-        format!("enter to confirm{}esc to cancel", mark::separator()),
-        dim,
-    ));
+    let separator = mark::separator();
+    let mut keys = format!("enter to confirm{separator}esc to cancel");
+    if hidden > 0 {
+        keys.push_str(separator);
+        keys.push_str("pgup/pgdn to read more");
+    }
+    lines.push(Line::styled(keys, dim));
     frame.render_widget(Paragraph::new(lines), asked);
-    (links_row < told.height).then_some(links_row)
+    let shown = (scrolled..scrolled + told.height).contains(&links_row) && links_width <= width;
+    Drawn {
+        links: shown.then(|| told.y + links_row - scrolled),
+        hidden,
+        page: (told.height / 2).max(1),
+    }
 }
 
 /// The guides' names as OSC 8 links, which a terminal that knows them makes
@@ -179,22 +216,28 @@ mod tests {
     fn answered_at(height: u16, keys: impl IntoIterator<Item = KeyEvent>) -> (bool, Vec<String>) {
         let mut screen = Terminal::new(TestBackend::new(60, height)).unwrap();
         let mut keys = keys.into_iter().map(|key| Some(Event::Key(key)));
-        let mut links_at = None;
         let trusted = answer(
             &mut screen,
             "/work/repo",
             || Ok(keys.next().unwrap()),
-            |_, row| {
-                links_at = Some(row);
+            |backend: &mut TestBackend, row| {
+                let rows = rows(backend);
+                assert!(
+                    rows[usize::from(row)].starts_with("Permissions"),
+                    "{rows:?}"
+                );
                 Ok(())
             },
         )
         .unwrap();
-        let rows: Vec<String> = screen
-            .backend()
+        (trusted, rows(screen.backend()))
+    }
+
+    fn rows(backend: &TestBackend) -> Vec<String> {
+        backend
             .buffer()
             .content
-            .chunks(60)
+            .chunks(usize::from(backend.buffer().area.width))
             .map(|row| {
                 row.iter()
                     .map(Cell::symbol)
@@ -202,14 +245,7 @@ mod tests {
                     .trim_end()
                     .to_owned()
             })
-            .collect();
-        if let Some(row) = links_at {
-            assert!(
-                rows[usize::from(row)].starts_with("Permissions"),
-                "{rows:?}"
-            );
-        }
-        (trusted, rows)
+            .collect()
     }
 
     #[test]
@@ -225,22 +261,48 @@ mod tests {
     }
 
     #[test]
-    fn a_short_terminal_keeps_both_choices_and_the_keys_in_view() {
+    fn a_short_terminal_scrolls_what_is_told_above_the_choices_it_keeps_in_view() {
         let (_, rows) = answered_at(8, [KeyEvent::from(KeyCode::Esc)]);
         assert_eq!(rows[0], "Folder access");
         assert!(
             !rows.iter().any(|row| row.starts_with("Permissions")),
             "{rows:?}"
         );
-        assert_eq!(
-            rows[4..],
-            [
-                "❯ 1. Trust and continue",
-                "  2. No, exit",
-                "",
-                "enter to confirm · esc to cancel"
-            ]
+        assert_eq!(rows[4..7], ["❯ 1. Trust and continue", "  2. No, exit", ""]);
+        assert!(rows[7].ends_with("pgup/pgdn to read more"), "{rows:?}");
+        let down = [KeyCode::PageDown; 10];
+        let keys = down.into_iter().chain([KeyCode::Esc]).map(KeyEvent::from);
+        let (_, scrolled) = answered_at(8, keys);
+        assert!(
+            scrolled[..3]
+                .iter()
+                .any(|row| row.starts_with("Permissions")),
+            "{scrolled:?}"
         );
+        let keys = down
+            .into_iter()
+            .chain([KeyCode::PageUp; 10])
+            .chain([KeyCode::Esc])
+            .map(KeyEvent::from);
+        assert_eq!(answered_at(8, keys).1[0], "Folder access");
+    }
+
+    #[test]
+    fn the_links_are_left_plain_where_their_row_does_not_fit() {
+        let mut screen = Terminal::new(TestBackend::new(20, 30)).unwrap();
+        let mut keys = std::iter::once(Some(Event::Key(KeyEvent::from(KeyCode::Esc))));
+        let mut linked = false;
+        answer(
+            &mut screen,
+            "/w",
+            || Ok(keys.next().unwrap()),
+            |_, _| {
+                linked = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!linked);
     }
 
     #[test]

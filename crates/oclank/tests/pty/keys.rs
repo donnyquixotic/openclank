@@ -146,14 +146,15 @@ fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
     let dir = scratch("suspend");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     let mut terminal = Terminal::bare(&dir);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("? for help");
     let entered = |terminal: &Terminal| terminal.written().matches("\x1b[?1049h").count();
-    assert_eq!(entered(&terminal), 1);
+    let before = entered(&terminal);
+    let left = |terminal: &Terminal| terminal.written().matches("\x1b[?1049l").count();
+    let left_before = left(&terminal);
     terminal.send(b"\x1a");
     until(
-        || terminal.written().contains("\x1b[?1049l"),
+        || left(&terminal) > left_before,
         "the screen to be left",
         || terminal.written(),
     );
@@ -167,7 +168,7 @@ fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
         .unwrap();
     assert!(continued.success());
     until(
-        || entered(&terminal) == 2,
+        || entered(&terminal) == before + 1,
         "the screen to be drawn again",
         || terminal.written(),
     );
