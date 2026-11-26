@@ -33,7 +33,7 @@ use crate::menu::{Chose, Menu};
 use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
-use crate::screen;
+use crate::screen::{self, Fitted};
 use crate::settings::{Personal, Screen, Setting, Values};
 use crate::status::Status;
 use crate::transcript::Transcript;
@@ -845,23 +845,24 @@ impl App {
         self.take_finished_units(width)
             .into_iter()
             .flatten()
+            .map(|(line, _)| line)
             .collect()
     }
 
     /// The units finished since the last call, each wrapped to `width`.
-    pub(crate) fn take_finished_units(&mut self, width: u16) -> Vec<Vec<Line<'static>>> {
+    pub(crate) fn take_finished_units(&mut self, width: u16) -> Vec<Vec<Fitted>> {
         fit_units(self.transcript.take_finished(), width)
     }
 
     /// Every finished unit, each wrapped to `width`, for the fullscreen
     /// view; those not yet taken are taken.
-    pub(crate) fn take_all_finished_units(&mut self, width: u16) -> Vec<Vec<Line<'static>>> {
+    pub(crate) fn take_all_finished_units(&mut self, width: u16) -> Vec<Vec<Fitted>> {
         fit_units(self.transcript.take_all_finished(), width)
     }
 
     /// The reply still arriving and the input queued behind it, wrapped to
     /// `width`, which the fullscreen view shows below the finished units.
-    pub(crate) fn reply(&self, width: u16) -> Vec<Line<'static>> {
+    pub(crate) fn reply(&self, width: u16) -> Vec<Fitted> {
         fit_units(self.transcript.live().iter().map(Vec::as_slice), width).concat()
     }
 
@@ -998,13 +999,10 @@ impl App {
 }
 
 /// Each of `units` wrapped to `width`.
-fn fit_units<'a>(
-    units: impl IntoIterator<Item = &'a [Row]>,
-    width: u16,
-) -> Vec<Vec<Line<'static>>> {
+fn fit_units<'a>(units: impl IntoIterator<Item = &'a [Row]>, width: u16) -> Vec<Vec<Fitted>> {
     units
         .into_iter()
-        .map(|unit| screen::fit_unit(unit, width))
+        .map(|unit| screen::fit_unit_joined(unit, width))
         .collect()
 }
 
