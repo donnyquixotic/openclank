@@ -210,6 +210,9 @@ pub enum ErrorClass {
     Final,
     /// The request needs something the adapter or model lacks.
     Unsupported,
+    /// The endpoint refused the key, or doesn't serve the model: an
+    /// answer only you can fix.
+    Refused,
 }
 
 /// A classified failure.

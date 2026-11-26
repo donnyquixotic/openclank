@@ -10,12 +10,15 @@ use std::time::{Duration, Instant};
 
 use oclank_core::frontend::{ContextUse, Event, EventKind};
 use oclank_core::provider::ModelRef;
-use oclank_core::record::{Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage};
+use oclank_core::record::{
+    Effort, Goal, InputSource, Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage,
+};
 use oclank_core::tools::command::FullAuto;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::mark::{self, Mark};
+use crate::settings::effort_name;
 use crate::{row, screen};
 
 /// Gives a model's short name, as the catalog has it.
@@ -27,6 +30,13 @@ pub(crate) struct Status {
     /// The session's model, as `endpoint/model`, from the header or the
     /// latest switch.
     model: Option<String>,
+    /// When a failed request is retried, while it waits.
+    retry_at: Option<Instant>,
+    /// The goal `/goal` set, while one is.
+    goal: Option<Pursued>,
+    /// The session model's effort, from the same record; `None` for the
+    /// model's own default.
+    effort: Option<Effort>,
     /// The model the open turn runs on, which a planner can make another.
     running: Option<String>,
     mode: Option<PermissionMode>,
@@ -71,6 +81,7 @@ impl Status {
             EventKind::Meter(cost) => self.spent = *cost,
             EventKind::Context(context) => self.context = Some(*context),
             EventKind::Record(appended) => self.record(&appended.record.body),
+            EventKind::Retrying { delay } => self.retry_at = Some(Instant::now() + *delay),
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
@@ -92,9 +103,22 @@ impl Status {
     }
 
     fn take(&mut self, body: &RecordBody) {
+        // A new attempt, or the end of what waited, ends the wait.
+        if matches!(
+            body,
+            RecordBody::RequestStarted(_) | RecordBody::TurnFinished(_) | RecordBody::Error(_)
+        ) {
+            self.retry_at = None;
+        }
         match body {
-            RecordBody::Header(header) => self.model = Some(header.model.to_string()),
-            RecordBody::Model(set) => self.model = Some(set.model.to_string()),
+            RecordBody::Header(header) => {
+                self.model = Some(header.model.to_string());
+                self.effort = header.model.effort;
+            }
+            RecordBody::Model(set) => {
+                self.model = Some(set.model.to_string());
+                self.effort = set.model.effort;
+            }
             RecordBody::Mode(set) => self.mode = Some(set.mode),
             RecordBody::RequestOutcome(outcome) => {
                 self.used = self.used.saturating_add(outcome.usage);
@@ -105,11 +129,24 @@ impl Status {
             RecordBody::TurnStarted(started) => {
                 self.turn = true;
                 self.running = Some(started.model.to_string());
+                if let Some(goal) = &mut self.goal {
+                    goal.turns += 1;
+                }
             }
             RecordBody::TurnFinished(_) => {
                 self.turn = false;
                 self.running = None;
                 self.read_branch();
+            }
+            RecordBody::Goal(goal) => {
+                // The judge's request, outside a turn, has ended.
+                self.working = false;
+                self.take_goal(goal);
+            }
+            RecordBody::UserInput(input) if input.source != InputSource::Goal => {
+                if let Some(goal) = &mut self.goal {
+                    goal.paused = false;
+                }
             }
             // Outside a turn, a request is a compaction's summary, which a
             // cancel stops as it stops a turn.
@@ -228,8 +265,9 @@ impl Status {
     /// `needs_you`. The state's mark, the mode and the cost are always
     /// there. Too narrow for them, a full-auto warning shortens, then the
     /// time goes. Each other part is kept by importance, only if it fits
-    /// beside those kept: "esc to stop", the context, the model, the branch,
-    /// the hint. Under the fewest columns the line is cut at the edge.
+    /// beside those kept: a retry's wait, "esc to stop", the context, the
+    /// model, the branch, the hint. Under the fewest columns the line is cut
+    /// at the edge.
     #[must_use]
     pub(crate) fn line(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
         let running = self.running_for(now);
@@ -266,15 +304,46 @@ impl Status {
         if !fits(&state, &parts) {
             state.label = None;
         }
+        // The effort belongs to the session's model, not to another one a
+        // planner runs the turn on.
+        let effort = self
+            .effort
+            .filter(|_| self.running.is_none() || self.running == self.model)
+            .map(|effort| format!("{}{}", mark::separator(), effort_name(effort)))
+            .unwrap_or_default();
         let model = self
             .running
             .as_ref()
             .or(self.model.as_ref())
-            .map(|model| dim(&self.name(model)));
+            .map(|model| dim(&format!("{}{effort}", self.name(model))));
+        let retry = self.retry_at.filter(|_| running.is_some()).map(|at| {
+            let left = at.saturating_duration_since(now);
+            // A time left reads rounded up, as a countdown does.
+            let left = Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0));
+            format!(
+                "will retry in {}{}check your network",
+                elapsed(left),
+                mark::separator()
+            )
+        });
         let optional = [
+            (Place::Retry, retry.as_deref().map(dim)),
             (
                 Place::Esc,
                 running.filter(|_| !needs_you).map(|_| dim("esc to stop")),
+            ),
+            (
+                Place::Goal,
+                self.goal.as_ref().map(|goal| {
+                    if goal.paused {
+                        dim("goal paused")
+                    } else {
+                        dim(&format!(
+                            "goal {}",
+                            elapsed(now.saturating_duration_since(goal.since))
+                        ))
+                    }
+                }),
             ),
             (
                 Place::Context,
@@ -317,10 +386,59 @@ impl Status {
     }
 }
 
+/// The goal `/goal` set, as `/goal` alone shows it.
+#[derive(Clone, Debug)]
+pub(crate) struct Pursued {
+    pub(crate) condition: String,
+    /// When it was set.
+    pub(crate) since: Instant,
+    /// The turns since it was set.
+    pub(crate) turns: u32,
+    /// Kept for your next message.
+    pub(crate) paused: bool,
+    /// The judge's last reason.
+    pub(crate) reason: Option<String>,
+}
+
+impl Status {
+    /// Takes in what a goal's record says of it.
+    fn take_goal(&mut self, goal: &Goal) {
+        match goal {
+            Goal::Set { condition } => {
+                self.goal = Some(Pursued {
+                    condition: condition.clone(),
+                    since: Instant::now(),
+                    turns: 0,
+                    paused: false,
+                    reason: None,
+                });
+            }
+            Goal::Verdict { reason, .. } => {
+                if let Some(goal) = &mut self.goal {
+                    goal.reason = Some(reason.clone());
+                }
+            }
+            Goal::Stopped { why } if why.pauses() => {
+                if let Some(goal) = &mut self.goal {
+                    goal.paused = true;
+                }
+            }
+            Goal::Stopped { .. } => self.goal = None,
+        }
+    }
+
+    /// The goal set, while one is.
+    pub(crate) const fn goal(&self) -> Option<&Pursued> {
+        self.goal.as_ref()
+    }
+}
+
 /// Where a part goes on the line, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
+    Retry,
     Esc,
+    Goal,
     Mode,
     Model,
     Cost,
@@ -495,6 +613,11 @@ impl Status {
     /// not a planner's, which only the line shows.
     pub(crate) fn model(&self) -> Option<&str> {
         self.model.as_deref()
+    }
+
+    /// The session model's effort; `None` for the model's own default.
+    pub(crate) const fn effort(&self) -> Option<Effort> {
+        self.effort
     }
 
     /// What `/cost` shows: the amount spent, by model when there were

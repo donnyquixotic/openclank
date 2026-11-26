@@ -17,9 +17,11 @@ mod commands;
 use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use commands::Refusal;
+use std::num::NonZeroUsize;
 mod apply;
 mod attach;
 mod background;
+pub use background::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
 mod background_command;
 mod bound;
 mod compact;
@@ -27,6 +29,7 @@ mod delegate;
 mod diff;
 mod edit;
 mod error;
+mod goal;
 mod inbox;
 mod mcp;
 mod model;
@@ -69,6 +72,7 @@ use crate::tools::FileTools;
 use calls::{Offering, Registry, registry};
 pub use commands::Ending;
 use error::error_message;
+pub use goal::MAX_CONDITION_CHARS;
 use model::{Active, RoleModels};
 pub use model::{ModelUnavailable, Models, Opened, Roles};
 pub use plan::IMPLEMENT;
@@ -128,6 +132,8 @@ pub struct Setup {
     pub agents: Agents,
     /// The models for planning and for agents beside the session's own.
     pub roles: Roles,
+    /// The most background agents that run at once.
+    pub max_agents: NonZeroUsize,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -182,6 +188,8 @@ impl From<SpendingOverflow> for SessionError {
 /// One session, driven by its engine task.
 pub struct Session {
     writer: Writer,
+    /// The digest of the call being answered, which its approval carries.
+    call: u64,
     /// The directory the session works in, as its header records it.
     workspace: String,
     /// Every record of the session, which the fold reads.
@@ -220,6 +228,8 @@ pub struct Session {
     typed: HashMap<Seq, String>,
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
+    /// The most background agents that run at once.
+    max_agents: NonZeroUsize,
     pause: Arc<dyn Pause>,
     /// The mode that decides from now on, shared with the sessions of the
     /// agents it delegates to, so a switch or an answer in either holds
@@ -249,6 +259,9 @@ pub struct Session {
     compact_asked: bool,
     /// The mode before `/plan`, while planning.
     planned_from: Option<PermissionMode>,
+    /// The goal `/goal` set, while one is.
+    goal: Option<goal::Pursuit>,
+
     /// Set by accepting a plan, with whether to clear the context first:
     /// the work starts once no turn runs.
     plan_accepted: Option<bool>,
@@ -363,6 +376,7 @@ impl Session {
         Ok(Self {
             redactor: Arc::clone(writer.redactor()),
             writer,
+            call: 0,
             workspace: setup.workspace,
             records,
             events,
@@ -391,6 +405,7 @@ impl Session {
             offering: None,
             outside_reads: Vec::new(),
             pause: setup.pause,
+            max_agents: setup.max_agents,
             mode: Arc::new(Mutex::new(setup.mode)),
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
@@ -402,6 +417,8 @@ impl Session {
             compact_asked: false,
             planned_from: None,
             plan_accepted: None,
+            goal: None,
+
             diff_asked: false,
             compactions_in_a_row: 0,
             background: Vec::new(),
@@ -448,15 +465,17 @@ impl Session {
 
     /// Loads the skill each of `inputs` invokes as `/name`, under the rules
     /// the turn delivering them has just read, and records its text, or why
-    /// it was not loaded. A delegated agent's task invokes none: the model
-    /// wrote it, and only you invoke a skill.
+    /// it was not loaded. A delegated agent's task and a goal judge's
+    /// reason invoke none: a model wrote them, and only you invoke a skill.
     fn load_skills(&mut self, inputs: &[Seq]) -> Result<(), SessionError> {
         let texts: Vec<(Seq, String)> = self
             .records
             .iter()
             .filter(|record| inputs.contains(&record.seq))
             .filter_map(|record| match &record.body {
-                RecordBody::UserInput(input) if input.source != InputSource::Delegate => {
+                RecordBody::UserInput(input)
+                    if !matches!(input.source, InputSource::Delegate | InputSource::Goal) =>
+                {
                     Some((record.seq, input.text.clone()))
                 }
                 _ => None,

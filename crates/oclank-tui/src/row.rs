@@ -67,6 +67,16 @@ impl Row {
     /// wider than the terminal.
     #[must_use]
     pub(crate) fn wrap(&self, width: u16) -> Vec<Line<'static>> {
+        self.wrap_joined(width)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect()
+    }
+
+    /// The row wrapped as [`Row::wrap`] wraps it, each line with how it
+    /// joins the one before.
+    #[must_use]
+    pub(crate) fn wrap_joined(&self, width: u16) -> Vec<(Line<'static>, Join)> {
         if width == 0 {
             return Vec::new();
         }
@@ -80,7 +90,9 @@ impl Row {
             line: Vec::new(),
             used: 0,
             space: None,
+            spaced: false,
         };
+        let hang_width = u16::try_from(spans_width(&hang)).unwrap_or(u16::MAX);
         // Each grapheme keeps the index of its span, so that a wrapped line
         // joins only graphemes that were together, which ratatui measures
         // and draws as they were measured here.
@@ -93,14 +105,18 @@ impl Row {
             .finish()
             .into_iter()
             .enumerate()
-            .map(|(index, graphemes)| {
-                let mut spans = if index == 0 {
-                    lead.clone()
+            .map(|(index, (graphemes, spaced))| {
+                let (mut spans, join) = if index == 0 {
+                    (lead.clone(), Join::New)
                 } else {
-                    hang.clone()
+                    let join = Join::Wrapped {
+                        hang: hang_width,
+                        space: spaced,
+                    };
+                    (hang.clone(), join)
                 };
                 spans.extend(self.merge(graphemes));
-                Line::from(spans)
+                (Line::from(spans), join)
             })
             .collect()
     }
@@ -127,11 +143,26 @@ impl Row {
 struct Breaker<'a> {
     first: usize,
     rest: usize,
-    lines: Vec<Vec<(&'a str, usize)>>,
+    /// Each line, and whether the break before it took a space.
+    lines: Vec<(Vec<(&'a str, usize)>, bool)>,
     line: Vec<(&'a str, usize)>,
     used: usize,
     /// The index in `line` of its last space, where it can break.
     space: Option<usize>,
+    /// Whether the break before `line` took a space.
+    spaced: bool,
+}
+
+/// How a wrapped line joins the one before it, so that a copy can give the
+/// row's text back as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Join {
+    /// It starts a row: a line of its own.
+    New,
+    /// It goes on with the row after its first `hang` cells of indent,
+    /// with a space between it and the line before when `space` says the
+    /// break took one.
+    Wrapped { hang: u16, space: bool },
 }
 
 /// What a grapheme too wide for any line is drawn as.
@@ -149,24 +180,26 @@ impl<'a> Breaker<'a> {
     fn push(&mut self, grapheme: &'a str, span: usize) {
         let wide = usize::from(grapheme.cell_width());
         if grapheme == " " && !self.line.is_empty() && self.used + wide > self.room() {
-            self.lines.push(mem::take(&mut self.line));
+            self.lines.push((mem::take(&mut self.line), self.spaced));
+            self.spaced = true;
             self.used = 0;
             self.space = None;
             return;
         }
         // The word carried down may not leave the grapheme room either.
         while !self.line.is_empty() && self.used + wide > self.room() {
-            let carried = match self.space.take() {
+            let (carried, spaced) = match self.space.take() {
                 Some(at) => {
                     let carried = self.line.split_off(at + 1);
                     self.line.pop();
-                    carried
+                    (carried, true)
                 }
-                None => Vec::new(),
+                None => (Vec::new(), false),
             };
             let broken = mem::replace(&mut self.line, carried);
             if !broken.is_empty() {
-                self.lines.push(broken);
+                self.lines.push((broken, self.spaced));
+                self.spaced = spaced;
             }
             self.used = self
                 .line
@@ -186,8 +219,8 @@ impl<'a> Breaker<'a> {
         self.used += wide;
     }
 
-    fn finish(mut self) -> Vec<Vec<(&'a str, usize)>> {
-        self.lines.push(self.line);
+    fn finish(mut self) -> Vec<(Vec<(&'a str, usize)>, bool)> {
+        self.lines.push((self.line, self.spaced));
         self.lines
     }
 }

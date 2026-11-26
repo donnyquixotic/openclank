@@ -437,6 +437,7 @@ fn try_model(
         view: oclank_core::frontend::View::default(),
         tui: oclank_tui::settings::Screen::default(),
         network: false,
+        max_agents: oclank_core::session::DEFAULT_MAX_AGENTS,
         mcp_servers: BTreeMap::new(),
     };
     let catalog = cx

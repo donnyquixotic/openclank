@@ -93,6 +93,7 @@ fn an_approval_shows_its_diff_in_every_view_and_a_failed_edit_its_error() {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        call: 0,
     });
     assert_eq!(
         activity.record(&requested),
@@ -255,6 +256,7 @@ fn every_view_says_which_lookup_or_fetch_was_refused() {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                call: 0,
             });
             assert_eq!(activity.record(&requested), None, "{tool} in {view:?}");
             assert_eq!(

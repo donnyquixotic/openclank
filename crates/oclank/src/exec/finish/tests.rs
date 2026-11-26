@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn a_session_failure_is_returned_before_the_signal_that_stopped_the_run() {
-    let failure = SessionError::Write(std::io::Error::other("fixture").into());
+    let failure = SessionError::Write(io::Error::other("fixture").into());
     let error = run(Err(failure), Some(CANCELLED), &Output::default()).unwrap_err();
     assert!(matches!(error, ExecError::Session(SessionError::Write(_))));
 }

@@ -126,3 +126,35 @@ fn a_delegated_agents_session_names_its_parent_instead() {
     assert!(terminal.cooked());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn clear_opens_a_new_session_and_leaves_the_old_one_to_resume() {
+    let dir = scratch("clear");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("○ ask · echo · $0");
+    terminal.submit("before-the-clear");
+    until(
+        || {
+            records(&dir)
+                .iter()
+                .any(|record| record["type"] == "turn_finished")
+        },
+        "the turn to end",
+        || terminal.shown(),
+    );
+    terminal.submit("/clear");
+    until(
+        || {
+            records(&dir)
+                .iter()
+                .filter(|record| record["type"] == "header")
+                .count()
+                == 2
+        },
+        "a second session to start",
+        || terminal.shown(),
+    );
+    assert!(terminal.quit(), "the new session ends cleanly");
+}

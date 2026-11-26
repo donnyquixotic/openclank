@@ -56,12 +56,12 @@ fn ten_entries_show_at_a_time_around_the_selected_one() {
     let first = shown(&menu, "/");
     assert_eq!(
         first.len(),
-        10 + 2 + 1,
-        "ten entries, two headings, the keys"
+        10 + 1 + 1,
+        "ten entries, under their one heading, and the keys"
     );
     assert_eq!(
         first[1],
-        "❯ /plan <task>      explore read-only and propose a plan to accept"
+        "❯ /plan <task>       explore read-only and propose a plan to accept"
     );
     for _ in 0..30 {
         menu.key(KeyCode::Down, "/");
@@ -121,9 +121,12 @@ fn help_lists_the_menus_entries_then_the_keys() {
         "  /plan <task>         explore read-only and propose a plan to accept"
     );
     assert_eq!(
-        help[6],
+        help[8],
         "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)"
     );
+    assert!(help.contains(
+        &"  /clear               start a new conversation; this one stays for /resume".to_owned()
+    ));
     assert_eq!(help.len(), 1 + ENTRIES.len() + 1 + 16);
     assert_eq!(
         help.last().unwrap(),

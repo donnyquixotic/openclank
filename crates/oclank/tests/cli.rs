@@ -572,3 +572,83 @@ fn exec_continue_passes_over_a_delegated_agents_newer_session() {
         2
     );
 }
+
+/// A server on loopback whose every answer quotes the request's
+/// `Authorization` header back, as a careless server's error might.
+fn quoting_server() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = vec![0; 8192];
+            let read = std::io::Read::read(&mut stream, &mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]);
+            let quoted = request
+                .lines()
+                .find_map(|line| line.strip_prefix("authorization: "))
+                .unwrap_or_default()
+                .to_owned();
+            let body = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-32600,"message":"rejected {quoted}"}}}}"#
+            );
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).ok();
+        }
+    });
+    url
+}
+
+#[test]
+fn an_mcp_servers_token_quoted_back_is_redacted_in_doctor_and_an_echo_session() {
+    let token = "leak-token-0123456789";
+    let config = data_dir("mcp-token-config");
+    let data = data_dir("mcp-token-data");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        format!(
+            "[mcp_servers.leaky]\nurl = \"{}\"\nbearer_token_env_var = \"OCLANK_TEST_MCP_TOKEN\"\n",
+            quoting_server()
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+            .current_dir(worktree())
+            .args(args)
+            .env("OCLANK_CONFIG_DIR", &config)
+            .env("OCLANK_DATA_DIR", &data)
+            .env("OCLANK_NO_KEYCHAIN", "1")
+            .env("OCLANK_TEST_MCP_TOKEN", token)
+            .env_remove("OCLANK_MODEL")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr)
+    };
+    for said in [
+        run(&["doctor"]),
+        run(&["exec", "--model", "echo/echo", "hello"]),
+    ] {
+        assert!(said.contains("rejected Bearer [REDACTED"), "{said}");
+        assert!(!said.contains(token), "{said}");
+    }
+}
+
+#[test]
+fn exec_runs_a_goal_to_its_end_and_exits_one_when_it_isnt_met() {
+    let data = data_dir("exec-goal");
+    let output = exec(&data, &["/goal reply with done"], "");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("oclank: the goal wasn't met: the judge's answer was unclear"),
+        "{stderr}"
+    );
+    let kinds = kinds(&session_lines(&data));
+    assert!(kinds.contains(&"goal".to_owned()), "{kinds:?}");
+}

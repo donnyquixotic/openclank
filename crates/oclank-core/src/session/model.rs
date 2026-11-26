@@ -48,6 +48,8 @@ pub struct Roles {
     pub reviewer: Option<ModelRef>,
     /// For any agent without a model of its own.
     pub agents: Option<ModelRef>,
+    /// For a goal's judge; the session's model when unset.
+    pub judge: Option<ModelRef>,
 }
 
 /// The roles' models made usable; a role that could not be opened is
@@ -57,6 +59,7 @@ pub(super) struct RoleModels {
     pub(super) planner: Option<Active>,
     pub(super) reviewer: Option<Active>,
     pub(super) agents: Option<Active>,
+    pub(super) judge: Option<Active>,
 }
 
 /// The model a turn runs on, with its adapter and what it costs.
@@ -106,6 +109,7 @@ impl Session {
             planner: self.open_role("planner", roles.planner.as_ref())?,
             reviewer: self.open_role("reviewer", roles.reviewer.as_ref())?,
             agents: self.open_role("agents", roles.agents.as_ref())?,
+            judge: self.open_role("judge", roles.judge.as_ref())?,
         };
         Ok(())
     }

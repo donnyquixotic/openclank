@@ -176,6 +176,25 @@ fn a_finished_report_starts_a_turn_and_exec_ends_after_its_answer() {
 }
 
 #[test]
+fn the_limit_set_lets_that_many_run_and_the_next_fails_saying_so() {
+    let mut d = background(
+        vec![delegating_many(3), reply("Waiting.")],
+        (0..3).map(|_| vec![Scripted::Silent]).collect(),
+    );
+    d.session.max_agents = NonZeroUsize::new(2).unwrap();
+    d.say("Look everywhere.");
+    let records = d.parent_records();
+    let results: Vec<&ToolOutcome> = outcomes(&records);
+    assert_eq!(results[1].status, ToolStatus::Ok);
+    assert_eq!(
+        results[2].result,
+        "2 agents are running, the most at once; start this one after one of them reports."
+    );
+    d.session.stop_agents(None);
+    d.run_agents_until(0);
+}
+
+#[test]
 fn six_run_at_once_started_together_and_a_seventh_fails_saying_so() {
     let mut d = background(
         vec![delegating_many(7), reply("Waiting.")],
@@ -554,4 +573,138 @@ fn a_host_an_agent_saved_and_you_removed_stays_removed_when_the_next_turn_starts
         "docs.example.com",
     );
     assert!(!d.session.rules.allows_fetch("docs.example.com"));
+}
+
+#[test]
+fn a_paused_goal_ends_exec_and_stops_the_agent_still_running() {
+    use crate::provider::{ProviderError, UsageSeen};
+    use crate::record::{Goal, GoalStop};
+    let refused = ProviderError::Status {
+        code: 400,
+        retry_after: None,
+        body_excerpt: String::new(),
+        usage: UsageSeen::default(),
+    };
+    let d = background(
+        vec![
+            delegating("explorer", "Find where retries are configured."),
+            fake::failing(refused),
+            // What a report's turn would ask, were it started.
+            reply("Retries are in src/net.rs."),
+        ],
+        vec![vec![Scripted::Silent]],
+    );
+    let Delegation {
+        store,
+        provider,
+        session,
+        ..
+    } = d;
+    let (sender, commands) = mpsc::channel(8);
+    sender
+        .try_send(Command::SetGoal(Submission {
+            text: "Find where retries are configured.".to_owned(),
+            source: InputSource::ExecArg,
+        }))
+        .unwrap();
+    drop(sender);
+    let id = session.writer.session();
+    block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+    let records = crate::record::read(&store.0, id).unwrap();
+    assert!(records.iter().any(|record| matches!(
+        record.body,
+        RecordBody::Goal(Goal::Stopped {
+            why: GoalStop::Failed
+        })
+    )));
+    assert_eq!(provider.requests().len(), 2, "no turn after the pause");
+    assert!(
+        records
+            .iter()
+            .any(|record| matches!(record.body, RecordBody::Shutdown(_))),
+        "the run ended though the agent never finished"
+    );
+}
+
+#[test]
+fn a_paused_goal_holds_a_report_for_your_next_message_without_spinning() {
+    use crate::provider::{ProviderError, UsageSeen};
+    use crate::record::{Goal, UserInput};
+    let refused = ProviderError::Status {
+        code: 400,
+        retry_after: None,
+        body_excerpt: String::new(),
+        usage: UsageSeen::default(),
+    };
+    let gate = Arc::new(AtomicBool::new(false));
+    let mut agent = vec![Scripted::Gate(Arc::clone(&gate))];
+    agent.extend(reply("In src/net.rs."));
+    let d = background(
+        vec![
+            delegating("explorer", "Find where retries are configured."),
+            fake::failing(refused),
+            reply("Retries are in src/net.rs."),
+            reply("met: found"),
+        ],
+        vec![agent],
+    );
+    let Delegation {
+        store,
+        provider,
+        session,
+        ..
+    } = d;
+    let (sender, commands) = mpsc::channel(8);
+    sender
+        .try_send(Command::SetGoal(Submission {
+            text: "Find where retries are configured.".to_owned(),
+            source: InputSource::Tui,
+        }))
+        .unwrap();
+    // The report comes only once the goal has paused, and you write only
+    // once it has come.
+    let mut said = Some(sender);
+    *session.events.lock().unwrap() = Box::new(move |event: Event| {
+        let EventKind::Record(appended) = &event.kind else {
+            return;
+        };
+        match &appended.record.body {
+            RecordBody::Goal(Goal::Stopped { .. }) => gate.store(true, Ordering::SeqCst),
+            RecordBody::AgentReport(_) => {
+                if let Some(sender) = said.take() {
+                    let go_on = Command::Submit(Submission {
+                        text: "go on".to_owned(),
+                        source: InputSource::Tui,
+                    });
+                    sender.try_send(go_on).unwrap();
+                    sender.try_send(Command::Quit).unwrap();
+                }
+            }
+            _ => {}
+        }
+    });
+    let id = session.writer.session();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    let records = crate::record::read(&store.0, id).unwrap();
+    let reported = records
+        .iter()
+        .position(|record| matches!(record.body, RecordBody::AgentReport(_)))
+        .unwrap();
+    let wrote = records
+        .iter()
+        .position(|record| {
+            matches!(&record.body, RecordBody::UserInput(UserInput { text, .. }) if text == "go on")
+        })
+        .unwrap();
+    assert!(
+        !records[reported..wrote]
+            .iter()
+            .any(|record| matches!(record.body, RecordBody::TurnStarted(_))),
+        "the report waited for your message"
+    );
+    assert_eq!(
+        provider.requests().len(),
+        2,
+        "the run quit before another turn"
+    );
 }

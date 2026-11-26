@@ -108,6 +108,10 @@ impl Ended {
         let retry = retryable.then(|| error.retry_delay(next, jitter)).flatten();
         let class = match error {
             ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
+            ProviderError::Status {
+                code: 401 | 403 | 404,
+                ..
+            } => ErrorClass::Refused,
             _ if retryable => ErrorClass::Retryable,
             _ => ErrorClass::Final,
         };
@@ -278,6 +282,7 @@ impl Session {
         delay: Duration,
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
+        self.emit(EventKind::Retrying { delay });
         let pause = Arc::clone(&self.pause);
         let mut slept = pause.sleep(delay);
         let mut cancelled = pin!(cancel.cancelled());

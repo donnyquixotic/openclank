@@ -1,17 +1,23 @@
-//! `/config`'s panel: the nine settings with their values in your
+//! `/config`'s panel, in two tabs that Tab or the side arrows switch. The
+//! Config tab lists the ten settings with their values in your
 //! configuration file. Enter on one lists its choices, and picking one saves
-//! it at once; effort, the view, the network and the screen also apply to
-//! this session, and the rest at the next. Esc closes the choices, then the
-//! panel.
+//! it at once; effort, the output, the network and the screen also apply to
+//! this session, and the rest at the next. The Status tab shows the
+//! version, the model, the sandbox, and the files and endpoints in use. Esc
+//! closes the choices, then the panel.
 
 use std::iter;
+use std::num::NonZeroUsize;
+
+use oclank_core::session::MOST_AGENTS;
 
 use oclank_core::frontend::{Command, View};
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{Effort, PermissionMode};
 use oclank_core::tools::command::FullAuto;
 
-use super::{App, Picking};
+use super::{App, McpStart, Picking, SandboxCheck};
+use crate::mark;
 use crate::picker::Picker;
 use crate::settings::{Change, Screen, Setting, effort_name, mode_name, screen_name, view_name};
 
@@ -22,7 +28,8 @@ const MODES: [PermissionMode; 4] = [
     PermissionMode::FullAuto,
 ];
 
-const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::High, Effort::Max];
+/// The effort levels, lowest first.
+pub(super) const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::High, Effort::Max];
 
 const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
 
@@ -31,11 +38,18 @@ const SCREENS: [Screen; 2] = [Screen::Fullscreen, Screen::Scrollback];
 /// How wide a setting's name is on its line.
 const LABEL_WIDTH: usize = 17;
 
+/// The panel's tabs, in order.
+const TABS: [&str; 2] = ["Config", "Status"];
+
+/// How wide a name is on a Status line.
+const STATUS_WIDTH: usize = 9;
+
 impl App {
     /// Opens the panel on `selected`, from the file as it is now; a file
     /// that can't be read is reported, and nothing opens.
     pub(super) fn open_panel(&mut self, selected: Setting) {
         let Some(personal) = &self.personal else {
+            self.open_status();
             return;
         };
         match personal.read() {
@@ -52,12 +66,102 @@ impl App {
                     .collect();
                 let index = Setting::ALL.iter().position(|&setting| setting == selected);
                 self.picker = Picker::new("Settings:", items, index.unwrap_or(0))
-                    .map(|picker| (picker, Picking::Settings));
+                    .map(|picker| (picker.tabbed(&TABS, 0), Picking::Settings));
             }
             Err(error) => self.transcript.notice(&[&format!(
                 "The settings can't be changed until the file is fixed: {error}"
             )]),
         }
+    }
+
+    /// Whether the session's model takes an effort level.
+    fn model_reasons(&self) -> bool {
+        self.status
+            .model()
+            .and_then(|model| model.parse::<ModelRef>().ok())
+            .zip(self.reasoning.as_ref())
+            .is_some_and(|(model, reasons)| reasons(&model))
+    }
+
+    /// Lists the effort levels `/effort` sets for this session, the one in
+    /// force marked, or says the model takes none.
+    pub(super) fn pick_effort(&mut self) {
+        if !self.model_reasons() {
+            let model = self.status.model().unwrap_or("This model");
+            self.transcript
+                .notice(&[format!("{model} takes no effort level.")]);
+            return;
+        }
+        let levels: Vec<Option<Effort>> = iter::once(None).chain(EFFORTS.map(Some)).collect();
+        let current = levels
+            .iter()
+            .position(|level| *level == self.status.effort())
+            .unwrap_or(0);
+        let items = levels
+            .iter()
+            .map(|level| self.label(&Change::Effort(*level)))
+            .collect();
+        self.picker = Picker::new("Effort for this session:", items, current)
+            .map(|picker| (picker.with_current(current), Picking::Effort));
+    }
+
+    /// Opens the Status tab: the version, the session's model, what the
+    /// start found of the sandbox, then the files and endpoints in use.
+    pub(super) fn open_status(&mut self) {
+        let model = self.status.model().unwrap_or("none");
+        let sandbox = match self.sandbox {
+            SandboxCheck::NotChecked => "not checked; oclank doctor checks it",
+            SandboxCheck::Ready => "ready",
+            SandboxCheck::Off => "off, as --no-sandbox asked",
+        };
+        let network = if self.status.full_auto == FullAuto::SandboxedWithNetwork {
+            format!("{}network on", mark::separator())
+        } else {
+            String::new()
+        };
+        let lines = [
+            ("Version", env!("CARGO_PKG_VERSION").to_owned()),
+            ("Model", model.to_owned()),
+            ("Sandbox", format!("{sandbox}{network}")),
+        ]
+        .into_iter()
+        .map(|(name, value)| format!("{name:<STATUS_WIDTH$}{value}"))
+        .chain(self.details.iter().cloned())
+        .collect();
+        self.picker = Picker::new("", lines, 0)
+            .map(|picker| (picker.tabbed(&TABS, 1).read_only(), Picking::Status));
+    }
+
+    /// Lists the MCP servers in your configuration and what the start found
+    /// of each, or how to add one.
+    pub(super) fn list_mcp(&mut self) {
+        let width = self
+            .mcp
+            .iter()
+            .map(|(name, _)| name.len())
+            .max()
+            .unwrap_or(0)
+            + 2;
+        let lines: Vec<String> = if self.mcp.is_empty() {
+            vec!["None yet. Add one with: oclank mcp add <name> -- <command> [args...]".to_owned()]
+        } else {
+            self.mcp
+                .iter()
+                .map(|(name, found)| {
+                    let found = match found {
+                        McpStart::Started(1) => "started, 1 tool".to_owned(),
+                        McpStart::Started(tools) => format!("started, {tools} tools"),
+                        McpStart::NotHere => {
+                            "not started here: its folders leave this one out".to_owned()
+                        }
+                        McpStart::Failed(why) => format!("didn't start: {why}"),
+                    };
+                    format!("{name:<width$}{found}")
+                })
+                .collect()
+        };
+        self.picker =
+            Picker::new("MCP servers:", lines, 0).map(|picker| (picker.read_only(), Picking::Mcp));
     }
 
     /// Lists the choices for `setting`, or goes back to the panel when it
@@ -118,7 +222,8 @@ impl App {
             | Change::Mode(_)
             | Change::Planner(_)
             | Change::Reviewer(_)
-            | Change::Agents(_) => None,
+            | Change::Agents(_)
+            | Change::MaxAgents(_) => None,
         }
     }
 
@@ -131,12 +236,7 @@ impl App {
             Setting::Model => models().map(Change::Model).collect(),
             Setting::Mode => MODES.map(Change::Mode).to_vec(),
             Setting::Effort => {
-                let reasons = self
-                    .status
-                    .model()
-                    .and_then(|model| model.parse::<ModelRef>().ok())
-                    .zip(self.reasoning.as_ref())
-                    .is_some_and(|(model, reasons)| reasons(&model));
+                let reasons = self.model_reasons();
                 let levels = EFFORTS.into_iter().filter(|_| reasons).map(Some);
                 iter::once(None).chain(levels).map(Change::Effort).collect()
             }
@@ -146,6 +246,10 @@ impl App {
             Setting::Agents => roles().map(Change::Agents).collect(),
             Setting::Network => [false, true].map(Change::Network).to_vec(),
             Setting::Screen => SCREENS.map(Change::Screen).to_vec(),
+            Setting::MaxAgents => (1..=MOST_AGENTS)
+                .filter_map(NonZeroUsize::new)
+                .map(Change::MaxAgents)
+                .collect(),
         }
     }
 
@@ -163,6 +267,7 @@ impl App {
             Setting::Agents => Change::Agents(values.agents.clone()),
             Setting::Network => Change::Network(values.network),
             Setting::Screen => Change::Screen(values.screen),
+            Setting::MaxAgents => Change::MaxAgents(values.max_agents),
         })
     }
 
@@ -189,6 +294,7 @@ impl App {
             Change::Network(true) => "on".to_owned(),
             Change::Network(false) => "off".to_owned(),
             Change::Screen(screen) => screen_name(*screen).to_owned(),
+            Change::MaxAgents(count) => count.to_string(),
         }
     }
 }

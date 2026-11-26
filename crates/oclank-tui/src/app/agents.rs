@@ -6,9 +6,10 @@
 //! line says when it ends.
 
 use std::collections::HashMap;
+use std::mem;
 use std::time::{Duration, Instant};
 
-use oclank_core::frontend::{Event, EventKind};
+use oclank_core::frontend::{Command, Event, EventKind, PromptAnswer};
 use oclank_core::record::{
     AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent,
 };
@@ -156,6 +157,7 @@ impl App {
                 );
                 asked = Some(
                     Prompt::new(requested.op, kind)
+                        .for_call(requested.call)
                         .asked_by(event.session, agent.name.clone())
                         .showing(&requested.display),
                 );
@@ -401,6 +403,30 @@ impl App {
     fn open(&mut self, prompt: Prompt) {
         self.transcript.approval(prompt.display());
         self.prompt = Some(prompt);
+    }
+
+    /// Answers yes to each waiting request for the same call as the open
+    /// one, offering the same rules, as its "don't ask again" asks.
+    pub(super) fn settle_waiting(&mut self) {
+        let Some(open) = &self.prompt else {
+            return;
+        };
+        let (same, other) = mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|waiting| waiting.asks_as(open));
+        self.waiting = other;
+        self.settled
+            .extend(same.iter().map(|prompt: &Prompt| Command::Answer {
+                session: prompt.agent_session(),
+                op: prompt.op(),
+                answer: PromptAnswer::Yes,
+            }));
+    }
+
+    /// The answers "don't ask again" settled since the last call, to send
+    /// after its own.
+    pub fn take_settled(&mut self) -> Vec<Command> {
+        mem::take(&mut self.settled)
     }
 
     /// Closes the prompt for `op`, or every prompt for `None`, that the

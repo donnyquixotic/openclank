@@ -62,6 +62,7 @@ impl Personal for File {
             Change::Reviewer(model) => values.reviewer = model,
             Change::Agents(model) => values.agents = model,
             Change::Network(network) => values.network = network,
+            Change::MaxAgents(count) => values.max_agents = count,
             Change::Screen(screen) => values.screen = screen,
         }
         Ok(())
@@ -79,7 +80,7 @@ fn app(file: &File) -> App {
         .with_personal(Box::new(file.clone()))
         .with_models(vec![model(MODEL), model(NEXT)])
         .with_reasoning(|reasons| [model(MODEL), model(OTHER)].contains(reasons))
-        .with_settings(vec![
+        .with_details(vec![
             "configuration: ~/.config/oclank/config.toml".to_owned(),
         ]);
     app.apply(&record(header("vendor/model")));
@@ -120,7 +121,7 @@ fn notices(app: &mut App) -> Vec<String> {
 }
 
 #[test]
-fn config_opens_a_panel_of_the_nine_settings_under_the_files_it_read() {
+fn config_opens_its_config_tab_of_the_ten_settings_printing_nothing() {
     let file = File::holding(Values {
         model: Some(model(MODEL)),
         agents: Some(model(NEXT)),
@@ -128,11 +129,11 @@ fn config_opens_a_panel_of_the_nine_settings_under_the_files_it_read() {
     });
     let mut app = app(&file);
     open(&mut app);
-    assert!(notices(&mut app).contains(&"configuration: ~/.config/oclank/config.toml".into()));
+    assert_eq!(notices(&mut app), Vec::<String>::new(), "nothing printed");
     assert_eq!(
         list(&app),
         [
-            "Settings:",
+            " Config   Status ",
             "❯ Default model    openrouter/vendor/model",
             "  Default mode     ask",
             "  Effort           model default",
@@ -142,6 +143,7 @@ fn config_opens_a_panel_of_the_nine_settings_under_the_files_it_read() {
             "  Agents           openrouter/vendor/next",
             "  Sandbox network  off",
             "  Screen           fullscreen",
+            "  Agents at once   6",
             "↑↓ to move, Enter to pick, Esc to close",
         ]
     );
@@ -242,7 +244,8 @@ fn the_view_applies_at_once() {
         attempt: 1,
         text: "Checking the tests.".to_owned(),
     }));
-    assert_eq!(app.transcript.live()[0][1].text(), "Checking the tests.");
+    let live = app.transcript.live();
+    assert_eq!(live[0].last().unwrap().text(), "Checking the tests.");
 }
 
 #[test]
@@ -316,7 +319,7 @@ fn a_failed_save_changes_nothing_and_says_why() {
     assert_eq!(app.status.full_auto, FullAuto::Sandboxed);
     assert_eq!(
         notices(&mut app),
-        ["", "Not saved: config.toml: Permission denied"]
+        ["Not saved: config.toml: Permission denied"]
     );
     assert_eq!(list(&app)[8], "❯ Sandbox network  off");
     assert_eq!(pick(&mut app, 0), None);
@@ -364,4 +367,27 @@ fn a_file_that_cant_be_read_is_reported_and_nothing_opens() {
         &"The settings can't be changed until the file is fixed: config.toml, line 3: expected `=`"
             .to_owned()
     ));
+}
+
+#[test]
+fn tab_switches_to_the_status_tab_of_the_version_model_sandbox_and_files() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(press(&mut app, KeyCode::Tab), None);
+    let status = list(&app);
+    assert_eq!(status[0], " Config   Status ");
+    assert_eq!(
+        status[1],
+        format!("  Version  {}", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(status[2], "  Model    openrouter/vendor/model");
+    assert_eq!(status[3], "  Sandbox  not checked; oclank doctor checks it");
+    assert_eq!(status[4], "  configuration: ~/.config/oclank/config.toml");
+    assert_eq!(press(&mut app, KeyCode::Enter), None, "nothing to pick");
+    assert_eq!(press(&mut app, KeyCode::Left), None);
+    assert!(list(&app)[1].starts_with("❯ Default model"));
+    assert_eq!(press(&mut app, KeyCode::Right), None);
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert!(app.picker.is_none());
 }

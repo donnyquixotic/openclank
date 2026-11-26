@@ -21,6 +21,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::guarded::Guarded;
 use super::{Screen, Surface, fitted};
 use crate::app::App;
+use crate::row::Join;
+use crate::screen::Fitted;
 
 /// How many rows a notch of the wheel scrolls.
 const NOTCH: isize = 3;
@@ -30,7 +32,7 @@ pub(super) const JUMP: &str = "Jump to bottom";
 
 /// The finished units and where the view is among them.
 pub(super) struct Conversation {
-    units: Vec<Vec<Line<'static>>>,
+    units: Vec<Vec<Fitted>>,
     /// The width the units are wrapped to.
     width: u16,
     /// The unit and its row at the top of the view while scrolled up; a
@@ -78,7 +80,7 @@ pub(super) enum Used {
 
 impl Conversation {
     /// The view of `units`, wrapped to `width`, following.
-    pub(super) const fn new(units: Vec<Vec<Line<'static>>>, width: u16) -> Self {
+    pub(super) const fn new(units: Vec<Vec<Fitted>>, width: u16) -> Self {
         Self {
             units,
             width,
@@ -97,7 +99,7 @@ impl Conversation {
 
     /// Adds `units`, finished since the last call, counting them while
     /// scrolled up.
-    pub(super) fn extend(&mut self, units: Vec<Vec<Line<'static>>>) {
+    pub(super) fn extend(&mut self, units: Vec<Vec<Fitted>>) {
         if self.top.is_some() {
             self.unseen += units.len();
         }
@@ -107,7 +109,7 @@ impl Conversation {
     /// Replaces the units with every one wrapped to `width`, keeping the
     /// unit at the top of a scrolled view there; a selection doesn't
     /// survive the new rows.
-    pub(super) fn rewrap(&mut self, units: Vec<Vec<Line<'static>>>, width: u16) {
+    pub(super) fn rewrap(&mut self, units: Vec<Vec<Fitted>>, width: u16) {
         self.units = units;
         self.width = width;
         self.selection = None;
@@ -127,7 +129,7 @@ impl Conversation {
     /// ones and `overlay` saying whether a dialog, menu or search takes Esc
     /// first. Ctrl+C copies a selection; any key clears it. While scrolled
     /// up, Esc and End jump to the bottom, and End still reaches the input.
-    pub(super) fn key(&mut self, key: KeyEvent, reply: &[Line<'static>], overlay: bool) -> Used {
+    pub(super) fn key(&mut self, key: KeyEvent, reply: &[Fitted], overlay: bool) -> Used {
         let half = isize::try_from(self.area.height / 2).map_or(isize::MAX, |half| half.max(1));
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         self.notice = None;
@@ -160,7 +162,7 @@ impl Conversation {
     /// finished ones: the wheel scrolls, a click on the foot row jumps to
     /// the bottom, a drag selects and its release copies, and a
     /// right-click pastes.
-    pub(super) fn mouse(&mut self, mouse: MouseEvent, reply: &[Line<'static>]) -> Used {
+    pub(super) fn mouse(&mut self, mouse: MouseEvent, reply: &[Fitted]) -> Used {
         self.notice = None;
         let at = Position::new(mouse.column, mouse.row);
         match mouse.kind {
@@ -214,7 +216,7 @@ impl Conversation {
     /// Draws the rows in view into `area` of `frame`, with `reply` below
     /// the finished units, the selection reversed, and at its foot a
     /// notice, or the jump row while scrolled up.
-    pub(super) fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, reply: &[Line<'static>]) {
+    pub(super) fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, reply: &[Fitted]) {
         self.area = area;
         let room = usize::from(area.height);
         let top = self.top_row(reply.len());
@@ -225,7 +227,7 @@ impl Conversation {
             .chain(reply)
             .skip(top)
             .take(room)
-            .cloned()
+            .map(|(line, _)| line.clone())
             .collect();
         let foot = self
             .notice
@@ -281,24 +283,34 @@ impl Conversation {
         }
     }
 
-    /// The text `selection` covers, a line per row, without trailing
-    /// spaces.
-    fn text(&self, selection: Selection, reply: &[Line<'static>]) -> String {
+    /// The text `selection` covers, without trailing spaces: the rows a
+    /// line was wrapped into join back into it, leaving out the wrapped
+    /// rows' indent, and the lines go one to a line.
+    fn text(&self, selection: Selection, reply: &[Fitted]) -> String {
         let (start, end) = selection.ends();
-        let rows: Vec<String> = self
-            .units
-            .iter()
-            .flatten()
-            .chain(reply)
-            .enumerate()
-            .skip(start.row)
-            .take(end.row - start.row + 1)
-            .filter_map(|(row, line)| {
-                let (from, to) = selection.columns(row)?;
-                Some(cells(line, from, to).trim_end().to_owned())
-            })
-            .collect();
-        rows.join("\n")
+        let mut text = String::new();
+        let rows = self.units.iter().flatten().chain(reply).enumerate();
+        for (row, (line, join)) in rows.skip(start.row).take(end.row - start.row + 1) {
+            let Some((from, to)) = selection.columns(row) else {
+                continue;
+            };
+            let from = match *join {
+                Join::Wrapped { hang, space } if row > start.row => {
+                    if space {
+                        text.push(' ');
+                    }
+                    from.max(hang)
+                }
+                Join::New | Join::Wrapped { .. } => {
+                    if row > start.row {
+                        text.push('\n');
+                    }
+                    from
+                }
+            };
+            text.push_str(cells(line, from, to).trim_end());
+        }
+        text
     }
 
     /// The first row in view, with `reply` rows after the finished ones.

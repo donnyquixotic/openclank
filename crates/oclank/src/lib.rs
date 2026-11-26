@@ -17,6 +17,7 @@ mod mcp;
 mod models;
 mod paths;
 mod report;
+mod servers;
 mod setup;
 
 use std::io::{self, IsTerminal, Write};
@@ -69,6 +70,11 @@ enum Commands {
         #[command(subcommand)]
         action: models::Action,
     },
+    /// Adds, lists and removes the MCP servers in your configuration.
+    Mcp {
+        #[command(subcommand)]
+        action: servers::Action,
+    },
     /// Prints a shell's completion script for `oclank`.
     Completion {
         #[arg(value_enum, default_value_t = Shell::Bash)]
@@ -107,6 +113,7 @@ pub fn run() -> ExitCode {
         Some(Commands::Doctor) => doctor::main(),
         Some(Commands::Setup) => setup::main(setup::Then::Exit),
         Some(Commands::Models { action }) => models::main(&action),
+        Some(Commands::Mcp { action }) => servers::main(&action),
         Some(Commands::Completion { shell }) => completion(shell),
         None => match bare(Streams::now(), configured()) {
             Bare::Setup => first_run(cli.mode, sandboxing),
@@ -259,6 +266,26 @@ mod tests {
             assert!(Cli::try_parse_from(["oclank", "--resume", id, command]).is_err());
             assert!(Cli::try_parse_from(["oclank", "--continue", command]).is_err());
         }
+    }
+
+    #[test]
+    fn mcp_add_takes_its_command_after_a_double_dash() {
+        let words = [
+            "oclank",
+            "mcp",
+            "add",
+            "files",
+            "--env",
+            "ROOT=/tmp",
+            "--",
+            "npx",
+            "-y",
+            "server",
+        ];
+        assert!(Cli::try_parse_from(words).is_ok());
+        assert!(Cli::try_parse_from(["oclank", "mcp", "add", "files"]).is_err());
+        assert!(Cli::try_parse_from(["oclank", "mcp", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["oclank", "mcp", "remove", "files"]).is_ok());
     }
 
     #[test]
