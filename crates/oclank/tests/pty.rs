@@ -457,6 +457,27 @@ fn a_folder_you_do_not_trust_starts_no_session_and_is_asked_again() {
 }
 
 #[test]
+fn sigterm_while_the_trust_question_is_open_restores_the_terminal() {
+    let dir = scratch("trust-sigterm");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.wait_for("Trust");
+    let pid = terminal.child.process_id().unwrap().to_string();
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    terminal.wait_for("is not trusted; nothing was started");
+    assert_ne!(terminal.child.wait().unwrap().exit_code(), 0);
+    let written = terminal.written();
+    let asked = written.find("Folder").unwrap();
+    assert!(written[asked..].contains("\x1b[?1049l"), "the screen left");
+    assert!(terminal.cooked(), "raw mode left");
+    assert_eq!(records(&dir), Vec::<Value>::new());
+}
+
+#[test]
 fn a_trusted_folder_is_not_asked_again() {
     let dir = scratch("trusted");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();

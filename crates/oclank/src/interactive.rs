@@ -276,7 +276,9 @@ fn run(
         mode,
         sandboxing,
         events_sink,
-        launch::Interaction::Terminal,
+        launch::Interaction::Terminal {
+            quit: &signals.quit,
+        },
     )?;
     let mut app = app.with_start(&started.start);
     app.history(&started.history);

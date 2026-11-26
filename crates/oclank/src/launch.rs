@@ -394,7 +394,7 @@ pub(crate) fn start(
     mode: PermissionMode,
     sandboxing: Sandboxing,
     events: EventSink,
-    interaction: Interaction,
+    interaction: Interaction<'_>,
 ) -> Result<Started, LaunchError> {
     let Place {
         data,
@@ -546,14 +546,18 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
 
 /// Asks whether you trust `folder` unless it is listed already, and lists
 /// it on a yes; a headless start does not ask.
-fn check_trust(interaction: Interaction, data: &Path, folder: &Path) -> Result<(), LaunchError> {
+fn check_trust(
+    interaction: Interaction<'_>,
+    data: &Path,
+    folder: &Path,
+) -> Result<(), LaunchError> {
     match interaction {
         Interaction::Headless => Ok(()),
-        Interaction::Terminal => {
+        Interaction::Terminal { quit } => {
             if trust::trusted(data, folder).map_err(LaunchError::Trust)? {
                 return Ok(());
             }
-            if !interaction::trust(folder).map_err(LaunchError::Output)? {
+            if !interaction::trust(folder, quit).map_err(LaunchError::Output)? {
                 return Err(LaunchError::Untrusted(folder.to_owned()));
             }
             trust::trust(data, folder).map_err(LaunchError::Trust)

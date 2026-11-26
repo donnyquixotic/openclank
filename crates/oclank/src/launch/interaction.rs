@@ -5,18 +5,23 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use oclank_core::redact::Redactor;
+use tokio_util::sync::CancellationToken;
 
 /// Whether startup can ask: a headless run never reads input as an answer.
 #[derive(Clone, Copy)]
-pub(crate) enum Interaction {
-    Terminal,
+pub(crate) enum Interaction<'a> {
+    /// At a terminal, until `quit` says a signal asked the process to end.
+    Terminal {
+        quit: &'a CancellationToken,
+    },
     Headless,
 }
 
 /// Asks on the terminal whether you trust the files in `folder`, and
-/// returns whether the session may start.
-pub(super) fn trust(folder: &Path) -> io::Result<bool> {
-    oclank_tui::ask_trust(&folder.display().to_string())
+/// returns whether the session may start, which it may not once `quit` is
+/// cancelled.
+pub(super) fn trust(folder: &Path, quit: &CancellationToken) -> io::Result<bool> {
+    oclank_tui::ask_trust(&folder.display().to_string(), &|| quit.is_cancelled())
 }
 
 /// Shows each problem with a rules file, which makes every command ask.
