@@ -307,7 +307,7 @@ fn enter_submits_the_input_from_the_interface() {
 }
 
 #[test]
-fn ctrl_c_stops_a_turn_then_clears_the_input_then_quits() {
+fn ctrl_c_stops_a_turn_then_clears_the_input_then_quits_on_a_second_press() {
     let mut app = app();
     app.apply(&turn_started());
     app.paste("draft");
@@ -316,7 +316,22 @@ fn ctrl_c_stops_a_turn_then_clears_the_input_then_quits() {
     app.apply(&turn_finished(TurnEnd::Cancelled));
     assert_eq!(app.key(key(KeyCode::Esc)), None);
     assert_eq!(app.key(ctrl('d')), None);
-    assert_eq!(app.key(ctrl('c')), None);
+    assert_eq!(app.key(ctrl('c')), None, "it clears the draft");
+    let status = |app: &App| {
+        drawn(app, 60, 6)
+            .0
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>()
+    };
+    assert!(!status(&app).contains("Press Ctrl+C again to exit"));
+    assert_eq!(app.key(ctrl('c')), None, "it asks for a second press");
+    assert!(status(&app).contains("Press Ctrl+C again to exit"));
+    assert_eq!(app.key(key(KeyCode::Left)), None);
+    assert!(!status(&app).contains("Press Ctrl+C again to exit"));
+    assert_eq!(app.key(ctrl('c')), None, "another key started over");
     assert_eq!(app.key(ctrl('c')), Some(Command::Quit));
     assert_eq!(app.key(ctrl('d')), Some(Command::Quit));
 }

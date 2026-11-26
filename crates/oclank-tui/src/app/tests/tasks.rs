@@ -462,6 +462,7 @@ fn ctrl_t_opens_tasks_and_with_only_a_todo_list_tasks_shows_it() {
     assert!(app.tasks.is_none());
     // Ctrl+C still quits while it's open.
     app.key(ctrl(KeyCode::Char('t')));
+    assert_eq!(app.key(ctrl(KeyCode::Char('c'))), None);
     assert_eq!(app.key(ctrl(KeyCode::Char('c'))), Some(Command::Quit));
 }
 
