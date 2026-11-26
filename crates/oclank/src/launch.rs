@@ -182,10 +182,10 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// What `/config` shows for this place's configuration and rules; a
-    /// configuration that cannot be read shows as missing, since the
-    /// session's start reports it.
-    pub(crate) fn settings(&self) -> Vec<String> {
+    /// What `/config`'s Status tab shows of this place's configuration and
+    /// rules; a configuration that cannot be read shows as missing, since
+    /// the session's start reports it.
+    pub(crate) fn details(&self) -> Vec<String> {
         let rules = RuleFiles::new(&self.workspace, self.config.as_deref(), &self.data);
         let Some(dir) = &self.config else {
             return config::shown::lines(

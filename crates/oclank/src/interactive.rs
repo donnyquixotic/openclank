@@ -260,7 +260,7 @@ fn run(
         .with_listing(connection.models.listing())
         .with_view(connection.view)
         .with_screen(connection.tui)
-        .with_settings(place.settings())
+        .with_details(place.details())
         .with_git_root(place.git_root().map(Path::to_owned))
         .with_sessions(std::mem::take(&mut place.others));
     let (sink, events) = std_mpsc::channel();
