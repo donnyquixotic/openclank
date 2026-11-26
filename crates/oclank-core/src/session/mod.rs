@@ -268,8 +268,10 @@ pub struct Session {
     goal: Option<goal::Pursuit>,
     hooks: Arc<crate::hooks::Hooks>,
     hook_runner: Option<Arc<dyn crate::hooks::HookRunner>>,
-    /// The turns in a row a `Stop` hook started that called no tool.
-    stop_idle: u32,
+    /// The session's completed turns in a row that called no tool, since
+    /// your last message: the no-progress guard a goal and your `Stop` hooks
+    /// share.
+    idle_turns: u32,
     /// The agent this session runs, as a hook is told; `None` for yours.
     agent_type: Option<String>,
 
@@ -431,7 +433,7 @@ impl Session {
             goal: None,
             hooks: Arc::clone(&setup.hooks),
             hook_runner: setup.hook_runner.clone(),
-            stop_idle: 0,
+            idle_turns: 0,
             agent_type: None,
 
             diff_asked: false,

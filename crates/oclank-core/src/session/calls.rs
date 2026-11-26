@@ -371,22 +371,7 @@ impl Session {
             self.call = call;
             let op = self.writer.next_seq();
             let stopping = stopping || ran != Ran::Finished || cancel.is_cancelled();
-            let route = match route {
-                Route::Shell(..)
-                | Route::Read(..)
-                | Route::Write(..)
-                | Route::ReadOutput(_)
-                | Route::StopCommand(_)
-                | Route::Todo(_)
-                | Route::WebFetch(..)
-                | Route::Delegate(_)
-                | Route::Mcp(..)
-                    if stopping =>
-                {
-                    Route::Stopping
-                }
-                route => route,
-            };
+            let route = stopped_if(route, stopping);
             // Only a call your hooks may see keeps its arguments for them.
             let hooked = hooked_args(&route)
                 .filter(|_| !self.hooks.is_empty())
@@ -404,6 +389,8 @@ impl Session {
                 self.finish_call(op, ToolStatus::Denied, reason, None, 0, &refused)?;
                 continue;
             }
+            // A cancel while a hook ran stops the call too.
+            let route = stopped_if(route, cancel.is_cancelled());
             if let Some(next) = self.dispatch(op, route, cancel).await? {
                 ran = next;
             }
@@ -522,6 +509,26 @@ fn call_digest(name: &str, args: &JsonObject) -> u64 {
         .unwrap_or_default()
         .hash(&mut hasher);
     hasher.finish()
+}
+
+/// `route`, or [`Route::Stopping`] for a call that stops when `stopping`.
+fn stopped_if(route: Route, stopping: bool) -> Route {
+    match route {
+        Route::Shell(..)
+        | Route::Read(..)
+        | Route::Write(..)
+        | Route::ReadOutput(_)
+        | Route::StopCommand(_)
+        | Route::Todo(_)
+        | Route::WebFetch(..)
+        | Route::Delegate(_)
+        | Route::Mcp(..)
+            if stopping =>
+        {
+            Route::Stopping
+        }
+        route => route,
+    }
 }
 
 /// The arguments of a call your tool hooks see: a command, an edit or a

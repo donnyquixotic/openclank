@@ -63,6 +63,17 @@ pub(super) fn bound_results(messages: &mut [Message], max_context: u32) {
     }
 }
 
+/// `text` within a quarter of `max_context` tokens, as a tool result is
+/// sent: for a `Stop` hook's reason, which goes to the model as input.
+pub(super) fn within_window(text: String, max_context: u32) -> String {
+    let bound = result_bound(max_context);
+    if text.len() > bound {
+        cut(&text, bound)
+    } else {
+        text
+    }
+}
+
 /// What a model that takes no images reads where an image was attached.
 const IMAGE_LEFT_OUT: &str = "[The user attached an image here; this model takes no images.]";
 

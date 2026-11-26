@@ -63,24 +63,30 @@ pub(crate) fn spawn(command: Command) -> std::io::Result<(Process, Pipes)> {
     Ok((child, pipes))
 }
 
-/// Interrupts the program's group, kills it [`GRACE`] later and reaps it.
+/// Interrupts the program's group, kills it [`GRACE`] later and reaps it;
+/// once the program has exited, what it left in its group is killed at
+/// once.
 #[cfg(unix)]
 pub(crate) fn end(child: &mut Process) {
     use rustix::process::{Pid, Signal, kill_process_group};
     if let Some(group) = Pid::from_raw(i32::try_from(child.id()).unwrap_or(0)) {
-        kill_process_group(group, Signal::INT).ok();
-        thread::sleep(GRACE);
+        if matches!(child.try_wait(), Ok(None)) {
+            kill_process_group(group, Signal::INT).ok();
+            thread::sleep(GRACE);
+        }
         kill_process_group(group, Signal::KILL).ok();
     }
     child.wait().ok();
 }
 
 /// Ends everything in the program's job [`GRACE`] after its input closed,
-/// and waits for the program: waiting through the job could block on job
-/// notifications already taken.
+/// or at once when it has exited, and waits for the program: waiting
+/// through the job could block on job notifications already taken.
 #[cfg(windows)]
 pub(crate) fn end(child: &mut Process) {
-    thread::sleep(GRACE);
+    if matches!(child.try_wait(), Ok(None)) {
+        thread::sleep(GRACE);
+    }
     if child.start_kill().is_ok() {
         while matches!(child.try_wait(), Ok(None)) {
             thread::sleep(POLL);

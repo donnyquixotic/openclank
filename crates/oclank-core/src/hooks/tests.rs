@@ -114,3 +114,18 @@ fn a_matcher_picks_its_tools_and_none_takes_them_all() {
     assert_eq!(hooks.matching(Event::PostToolUse, Some("Bash")).len(), 1);
     assert_eq!(hooks.matching(Event::PreToolUse, Some("Bash")).len(), 0);
 }
+
+#[test]
+fn an_edits_path_is_the_peers_file_path_and_an_mcp_tools_arguments_pass_as_they_are() {
+    let hooks = Hooks::default();
+    let args = |text: &str| -> JsonObject { serde_json::from_str(text).unwrap() };
+    let (name, input) = hooks
+        .tool("edit", &args(r#"{"path":"a.rs","old_string":"x"}"#))
+        .unwrap();
+    assert_eq!(name, "Edit");
+    assert_eq!(input, json!({ "file_path": "a.rs", "old_string": "x" }));
+    let both = r#"{"path":"p","file_path":"f"}"#;
+    let (name, input) = hooks.tool("mcp__files__copy", &args(both)).unwrap();
+    assert_eq!(name, "mcp__files__copy");
+    assert_eq!(input, json!({ "path": "p", "file_path": "f" }));
+}

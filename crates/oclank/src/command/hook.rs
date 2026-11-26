@@ -79,10 +79,8 @@ impl HookRunner for Hooks {
             stopped(&mut child, stop)?;
             thread::sleep(POLL);
         };
-        // What it left running holding its output ends with it.
-        if !(stdout.is_finished() && stderr.is_finished()) {
-            process::end(&mut child);
-        }
+        // What it left running ends with it.
+        process::end(&mut child);
         while !(stdout.is_finished() && stderr.is_finished()) {
             stopped(&mut child, stop)?;
             thread::sleep(POLL);

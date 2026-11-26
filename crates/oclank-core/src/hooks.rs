@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::record::JsonObject;
 use crate::tools::Stop;
@@ -103,29 +103,23 @@ impl Hooks {
             .collect()
     }
 
-    /// The name a hook knows the tool `tool` by, and the input it gets,
-    /// with the peers' field names; `None` for a tool no hook sees.
+    /// The name a hook knows the tool `tool` by, and the input it gets: an
+    /// edit's or a write's `path` as the peers' `file_path`, and an MCP
+    /// tool's arguments as they are; `None` for a tool no hook sees.
     #[must_use]
     pub fn tool(&self, tool: &str, args: &JsonObject) -> Option<(String, Value)> {
-        let name = match tool {
-            "shell" if self.powershell => "PowerShell",
-            "shell" => "Bash",
-            "edit" => "Edit",
-            "write" => "Write",
-            _ if tool.starts_with(crate::tools::mcp::PREFIX) => tool,
+        let (name, of_a_file) = match tool {
+            "shell" if self.powershell => ("PowerShell", false),
+            "shell" => ("Bash", false),
+            "edit" => ("Edit", true),
+            "write" => ("Write", true),
+            _ if tool.starts_with(crate::tools::mcp::PREFIX) => (tool, false),
             _ => return None,
         };
-        let input: Map<String, Value> = args
-            .iter()
-            .map(|(field, value)| {
-                let field = if field == "path" {
-                    "file_path"
-                } else {
-                    field.as_str()
-                };
-                (field.to_owned(), value.clone())
-            })
-            .collect();
+        let mut input = args.clone();
+        if of_a_file && let Some(path) = input.remove("path") {
+            input.insert("file_path".to_owned(), path);
+        }
         Some((name.to_owned(), Value::Object(input)))
     }
 }

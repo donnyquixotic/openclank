@@ -270,3 +270,36 @@ fn every_view_says_which_lookup_or_fetch_was_refused() {
         }
     }
 }
+
+#[test]
+fn a_hook_shows_when_it_refuses_and_every_run_in_verbose() {
+    use crate::record::{HookRan, HookResult};
+    let ran = |result| HookRan {
+        op: Some(Seq(4)),
+        event: "PostToolUse".to_owned(),
+        command: "fmt.sh".to_owned(),
+        result,
+        duration_ms: 9,
+    };
+    let quiet = ran(HookResult::Nothing);
+    let added = ran(HookResult::Added {
+        text: "formatted".to_owned(),
+    });
+    let refused = ran(HookResult::Refused {
+        reason: "no".to_owned(),
+    });
+    assert_eq!(super::hook_line(&quiet, View::Normal), None);
+    assert_eq!(super::hook_line(&added, View::Normal), None);
+    assert_eq!(
+        super::hook_line(&refused, View::Normal).as_deref(),
+        Some("hook `fmt.sh` refused it: no")
+    );
+    assert_eq!(
+        super::hook_line(&quiet, View::Verbose).as_deref(),
+        Some("PostToolUse hook `fmt.sh` ran in 9 ms")
+    );
+    assert_eq!(
+        super::hook_line(&added, View::Verbose).as_deref(),
+        Some("PostToolUse hook `fmt.sh` added: formatted")
+    );
+}

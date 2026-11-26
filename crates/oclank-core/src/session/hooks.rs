@@ -9,16 +9,13 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use super::goal::IDLE_TURNS;
 use super::{Session, SessionError};
 use crate::hooks::{self, Answer, Event};
 use crate::record::{
     GoalStop, HookRan, HookResult, InputSource, InputState, JsonObject, Op, RecordBody,
 };
 use crate::tools::Stop;
-
-/// The turns in a row a `Stop` hook may start that call no tool, Claude
-/// Code's guard.
-const STOP_IDLE_TURNS: u32 = 8;
 
 /// What a call refused by a hook tells the model, as C3 has it.
 const REFUSED: &str = "One of the user's hooks refused this call. Don't try to get around the refusal with another tool or command; ask the user if it's needed.";
@@ -140,6 +137,10 @@ impl Session {
         let folder = PathBuf::from(&self.workspace);
         let mut answers = Vec::new();
         for hook in hooks.matching(event, tool) {
+            // Stopped, the hooks still to run don't start.
+            if cancel.is_cancelled() {
+                break;
+            }
             let stop = Stop::new(cancel.clone(), Instant::now() + hook.timeout);
             let (runner, command, input, folder) = (
                 Arc::clone(&runner),
@@ -173,9 +174,8 @@ impl Session {
 
     /// Runs the `Stop` hooks as the session's turn ends, still inside it
     /// so a cancel stops them and drops what they asked: a continuation
-    /// waits to start the next turn with its reason, and is held, pausing a
-    /// goal, after [`STOP_IDLE_TURNS`] in a row called no tool; an end
-    /// pauses a goal.
+    /// waits to start the next turn with its reason, unless the turns have
+    /// made no progress, which pauses a goal too; an end pauses a goal.
     pub(super) async fn at_turn_end(
         &mut self,
         cancel: &CancellationToken,
@@ -185,25 +185,22 @@ impl Session {
         }
         let continued = self.last_input_from_a_hook();
         let asked = self.hooks_at_stop(continued, cancel).await?;
-        // Stopped, the turn ends as a cancel, and nothing it asked holds.
         if cancel.is_cancelled() {
             return Ok(());
         }
         match asked {
             None => Ok(()),
             Some(AtStop::End) => self.pause_goal_for(GoalStop::Hook),
+            Some(AtStop::Continue(_)) if self.no_progress() => {
+                let text = format!(
+                    "The model went {IDLE_TURNS} turns in a row without calling a tool, so the Stop hook doesn't send it back again."
+                );
+                self.refuse(super::commands::Refusal::Hook, &text)?;
+                self.pause_goal_for(GoalStop::NoProgress)
+            }
             Some(AtStop::Continue(reason)) => {
-                let idle = continued && !self.last_turn_called_a_tool();
-                self.stop_idle = if idle { self.stop_idle + 1 } else { 0 };
-                if self.stop_idle >= STOP_IDLE_TURNS {
-                    self.stop_idle = 0;
-                    let text = format!(
-                        "A Stop hook sent the model back {STOP_IDLE_TURNS} times in a row with no tool called, so the turn ends here."
-                    );
-                    self.refuse(super::commands::Refusal::Hook, &text)?;
-                    return self.pause_goal_for(GoalStop::NoProgress);
-                }
-                // Asked inside the turn, it waits for the next one.
+                // Sent as input, so bounded here as a result is in a request.
+                let reason = super::bound::within_window(reason, self.capabilities().max_context);
                 self.record_input(reason, InputSource::Hook, InputState::Queued)
                     .map(drop)
             }

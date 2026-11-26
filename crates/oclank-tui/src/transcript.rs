@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use std::{iter, mem};
 
-use oclank_core::frontend::{Activity, Event, EventKind, View};
+use oclank_core::frontend::{Activity, Event, EventKind, View, hook_line};
 use oclank_core::provider::ContentBlock;
 use oclank_core::record::{
     Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op, Record, RecordBody, TurnEnd,
@@ -260,32 +260,16 @@ impl Transcript {
     /// Shows a hook's run: in the normal view only when it refused, failed,
     /// or sent the model back or ended the turn; in verbose, every run.
     fn hook(&mut self, ran: &HookRan) {
-        let command = &ran.command;
-        let (mark, said) = match &ran.result {
-            HookResult::Refused { reason } => (
-                Mark::NeedsYou,
-                format!("hook `{command}` refused it: {reason}"),
-            ),
-            HookResult::Failed { why } => (Mark::Failed, format!("Hook failed: `{command}` {why}")),
-            HookResult::Continued { reason } => {
-                (Mark::Step, format!("Stop hook `{command}`: {reason}"))
+        let Some(said) = hook_line(ran, self.activity.view()) else {
+            return;
+        };
+        let mark = match ran.result {
+            HookResult::Refused { .. } => Mark::NeedsYou,
+            HookResult::Failed { .. } => Mark::Failed,
+            HookResult::Ended => Mark::Stopped,
+            HookResult::Continued { .. } | HookResult::Added { .. } | HookResult::Nothing => {
+                Mark::Step
             }
-            HookResult::Ended => (
-                Mark::Stopped,
-                format!("Stop hook `{command}` ended the turn"),
-            ),
-            _ if self.activity.view() != View::Verbose => return,
-            HookResult::Added { text } => (
-                Mark::Step,
-                format!("{} hook `{command}` added: {text}", ran.event),
-            ),
-            HookResult::Nothing => (
-                Mark::Step,
-                format!(
-                    "{} hook `{command}` ran in {} ms",
-                    ran.event, ran.duration_ms
-                ),
-            ),
         };
         let mut row = Row::new(mark.lead(), vec![]);
         row.push(&said, Style::new());

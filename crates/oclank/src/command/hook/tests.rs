@@ -104,3 +104,27 @@ fn a_hook_doesnt_see_the_provider_keys_variables() {
     let exit = hooks.run(command, &dir, b"", &within(30)).unwrap();
     assert_eq!(String::from_utf8_lossy(&exit.stdout), "[][kept]");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_child_with_its_output_redirected_ends_when_the_hook_exits() {
+    let dir = Scratch::created("hook-redirected");
+    let command = "sleep 30 >/dev/null 2>&1 & echo $! > pid; exit 0";
+    let exit = hooks(&dir).run(command, &dir, b"", &within(20)).unwrap();
+    assert_eq!(exit.code, Some(0));
+    let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    // Killed, it may wait a moment to be reaped.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive());
+}

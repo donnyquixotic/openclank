@@ -24,9 +24,9 @@ use crate::record::{
 /// The most characters a condition holds, as in Claude Code.
 pub const MAX_CONDITION_CHARS: usize = 4000;
 
-/// The turns in a row with no tool call after which a goal pauses, Claude
-/// Code's guard.
-const IDLE_TURNS: u32 = 8;
+/// The turns in a row with no tool call after which a goal pauses and a
+/// `Stop` hook no longer sends the model back, Claude Code's guard.
+pub(super) const IDLE_TURNS: u32 = 8;
 
 /// What the judge is asked, after the conversation and before the
 /// condition.
@@ -37,8 +37,6 @@ pub(super) struct Pursuit {
     /// The record that set it, which a judge's answer must still match.
     set: Seq,
     condition: String,
-    /// The turns in a row that called no tool.
-    idle: u32,
     paused: bool,
 }
 
@@ -73,9 +71,9 @@ impl Session {
         self.goal = Some(Pursuit {
             set,
             condition: condition.clone(),
-            idle: 0,
             paused: false,
         });
+        self.idle_turns = 0;
         let state = if running {
             InputState::Queued
         } else {
@@ -95,10 +93,9 @@ impl Session {
     /// Continues a paused goal on your message, and lets a `Stop` hook
     /// send the model back again.
     pub(super) const fn heard_you(&mut self) {
-        self.stop_idle = 0;
+        self.idle_turns = 0;
         if let Some(goal) = &mut self.goal {
             goal.paused = false;
-            goal.idle = 0;
         }
     }
 
@@ -127,7 +124,7 @@ impl Session {
         if self.ready()? || !self.background.is_empty() {
             return Ok(());
         }
-        if self.idle_too_long() {
+        if self.no_progress() {
             return self.stop_goal(GoalStop::NoProgress);
         }
         // As before any request: the conversation compacts when full.
@@ -196,13 +193,19 @@ impl Session {
         }
     }
 
-    /// Whether eight turns in a row have called no tool, counting the last.
-    fn idle_too_long(&mut self) -> bool {
-        let called = self.last_turn_called_a_tool();
-        self.goal.as_mut().is_some_and(|goal| {
-            goal.idle = if called { 0 } else { goal.idle + 1 };
-            goal.idle >= IDLE_TURNS
-        })
+    /// Counts the session's turn that just completed toward the guard:
+    /// one that called a tool starts it over.
+    pub(super) fn count_idle_turn(&mut self) {
+        self.idle_turns = if self.last_turn_called_a_tool() {
+            0
+        } else {
+            self.idle_turns + 1
+        };
+    }
+
+    /// Whether [`IDLE_TURNS`] turns in a row have called no tool.
+    pub(super) const fn no_progress(&self) -> bool {
+        self.idle_turns >= IDLE_TURNS
     }
 
     /// Pauses a goal still running, for `why`, as a `Stop` hook asks.
@@ -241,7 +244,7 @@ impl Session {
     }
 
     /// Whether the last turn called a tool.
-    pub(super) fn last_turn_called_a_tool(&self) -> bool {
+    fn last_turn_called_a_tool(&self) -> bool {
         self.records
             .iter()
             .rev()
@@ -283,7 +286,6 @@ impl Session {
         self.goal = Some(Pursuit {
             set,
             condition,
-            idle: 0,
             paused: false,
         });
         self.stop_goal(GoalStop::Resumed)

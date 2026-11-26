@@ -73,18 +73,18 @@ fn ran(
         text: "Clean up.".to_owned(),
         source: InputSource::ExecArg,
     });
-    run_from(message, replies, hooks, runner)
+    run_from(message, FakeProvider::new(replies), hooks, runner)
 }
 
-/// Runs `replies` with `hooks` and `runner` from `first`, as `exec` would.
+/// Runs `provider` with `hooks` and `runner` from `first`, as `exec` would.
 fn run_from(
     first: Command,
-    replies: Vec<Vec<Scripted>>,
+    provider: FakeProvider,
     hooks: Hooks,
     runner: Runner,
 ) -> (Vec<RecordBody>, Arc<FakeProvider>, Arc<Runner>) {
     let store = Store::new();
-    let provider = Arc::new(FakeProvider::new(replies));
+    let provider = Arc::new(provider);
     let runner = Arc::new(runner);
     let root = Scratch::new();
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
@@ -203,7 +203,7 @@ fn a_stop_hook_sends_the_model_back_and_its_end_wins_over_another_continuing() {
 }
 
 #[test]
-fn a_stop_hook_that_always_continues_ends_after_eight_turns_without_a_tool() {
+fn a_stop_hook_that_always_continues_ends_after_eight_turns_without_a_tool_in_all() {
     let hooks = Hooks {
         stop: vec![hook()],
         ..Hooks::default()
@@ -213,12 +213,12 @@ fn a_stop_hook_that_always_continues_ends_after_eight_turns_without_a_tool() {
     let (bodies, provider, _) = ran(replies, hooks, exits);
     assert_eq!(
         provider.requests().len(),
-        9,
-        "the first turn and eight more"
+        8,
+        "the first turn and seven more"
     );
     assert!(bodies.iter().any(|body| matches!(
         body,
-        RecordBody::Error(error) if error.message.contains("8 times in a row")
+        RecordBody::Error(error) if error.message.contains("8 turns in a row")
     )));
 }
 
@@ -273,7 +273,7 @@ fn a_cancel_while_a_stop_hook_runs_ends_the_turn_and_drops_its_continuation() {
     });
     let (bodies, provider, _) = run_from(
         message,
-        vec![reply("Done."), reply("Again.")],
+        FakeProvider::new(vec![reply("Done."), reply("Again.")]),
         stop_hooks(),
         runner,
     );
@@ -296,8 +296,8 @@ fn with_a_goal_set_a_stop_hook_that_always_continues_pauses_it_and_the_judge_isn
         source: InputSource::Tui,
     });
     let replies = (0..10).map(|_| reply("Still nothing.")).collect();
-    let (bodies, provider, _) = run_from(goal, replies, stop_hooks(), runner);
-    assert_eq!(provider.requests().len(), 9, "no judge among them");
+    let (bodies, provider, _) = run_from(goal, FakeProvider::new(replies), stop_hooks(), runner);
+    assert_eq!(provider.requests().len(), 8, "no judge among them");
     assert!(
         bodies.iter().any(|body| matches!(
             body,
@@ -310,13 +310,93 @@ fn with_a_goal_set_a_stop_hook_that_always_continues_pauses_it_and_the_judge_isn
 }
 
 #[test]
-fn a_long_reason_from_a_hook_is_bounded_where_the_model_reads_it() {
-    let long = "x".repeat(1024 * 1024);
-    let (bodies, _, _) = ran(
-        vec![reply("Done."), reply("Again.")],
-        stop_hooks(),
-        vec![exit(2, "", &long), exit(0, "", "")],
+fn a_long_reason_from_a_stop_hook_fits_a_small_models_window_in_its_request() {
+    let runner = Runner {
+        exits: Mutex::new([exit(2, "", &"x".repeat(100_000)), exit(0, "", "")].into()),
+        ..Runner::default()
+    };
+    let message = Command::Submit(Submission {
+        text: "Clean up.".to_owned(),
+        source: InputSource::ExecArg,
+    });
+    let provider =
+        FakeProvider::new(vec![reply("Done."), reply("Again.")]).with_window(8_000, 1_000);
+    let (_, provider, _) = run_from(message, provider, stop_hooks(), runner);
+    let sent = &provider.requests()[1].messages;
+    let ContentBlock::Text { text } = &sent.last().unwrap().content[0] else {
+        panic!("{sent:?}");
+    };
+    // A quarter of 8,000 tokens, at three bytes each.
+    assert!(text.len() <= 6_000, "{}", text.len());
+    assert!(text.contains("cut here to fit the model's context window"));
+}
+
+#[test]
+fn a_cancel_while_a_pre_tool_use_hook_runs_stops_the_call_and_the_hooks_after_it() {
+    let hooks = Hooks {
+        pre_tool_use: vec![hook(), hook()],
+        ..Hooks::default()
+    };
+    let runner = Runner {
+        cancels: true,
+        ..Runner::default()
+    };
+    let call = serde_json::json!({ "command": "echo hi", "background": true }).to_string();
+    let message = Command::Submit(Submission {
+        text: "Clean up.".to_owned(),
+        source: InputSource::ExecArg,
+    });
+    let replies = FakeProvider::new(vec![calls(&[("c1", "shell", &call)]), reply("Done.")]);
+    let (bodies, _, runner) = run_from(message, replies, hooks, runner);
+    assert_eq!(
+        runner.inputs.lock().unwrap().len(),
+        1,
+        "the second didn't run"
     );
-    let reason = hook_inputs(&bodies)[0];
-    assert!(reason.len() < 200 * 1024, "{}", reason.len());
+    assert_ne!(outcomes(&bodies)[0].status, ToolStatus::Ok);
+    assert!(
+        !bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::CommandStarted(_)))
+    );
+}
+
+#[test]
+fn a_goal_judged_between_stop_hook_turns_shares_their_count_of_eight() {
+    // The hook sends the model back on every other turn, as one that reads
+    // `stop_hook_active` would; the judge answers the turns between.
+    let exits = (0..8).map(|turn| {
+        if turn % 2 == 0 {
+            exit(2, "", "go on")
+        } else {
+            exit(0, "", "")
+        }
+    });
+    let runner = Runner {
+        exits: Mutex::new(exits.collect()),
+        ..Runner::default()
+    };
+    let goal = Command::SetGoal(Submission {
+        text: "ship it".to_owned(),
+        source: InputSource::Tui,
+    });
+    let mut replies = Vec::new();
+    for turn in 1..=8 {
+        replies.push(reply("Still nothing."));
+        if turn % 2 == 0 && turn < 8 {
+            replies.push(reply("not met: nothing has changed"));
+        }
+    }
+    let (bodies, provider, _) = run_from(goal, FakeProvider::new(replies), stop_hooks(), runner);
+    assert_eq!(
+        provider.requests().len(),
+        11,
+        "eight turns and three judgements"
+    );
+    assert!(bodies.iter().any(|body| matches!(
+        body,
+        RecordBody::Goal(crate::record::Goal::Stopped {
+            why: GoalStop::NoProgress
+        })
+    )));
 }

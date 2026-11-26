@@ -471,7 +471,7 @@ fn a_hook_shows_when_it_refuses_or_fails_and_every_run_only_in_verbose() {
         said(&mut app),
         [
             "● hook `guard.sh` refused it: no force pushes",
-            "● Hook failed: `guard.sh` exited 127"
+            "● hook failed: `guard.sh` exited 127"
         ]
     );
     let mut verbose = App::new(Arc::default()).with_view(oclank_core::frontend::View::Verbose);
