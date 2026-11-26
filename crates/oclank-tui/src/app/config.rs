@@ -10,7 +10,7 @@ use std::iter;
 
 use oclank_core::frontend::{Command, View};
 use oclank_core::provider::ModelRef;
-use oclank_core::record::{Effort, PermissionMode};
+use oclank_core::record::{Effort, Money, PermissionMode};
 use oclank_core::tools::command::FullAuto;
 
 use super::{App, McpStart, Picking, SandboxCheck};
@@ -31,6 +31,9 @@ pub(super) const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::Hi
 const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
 
 const SCREENS: [Screen; 2] = [Screen::Fullscreen, Screen::Scrollback];
+
+/// The allowances the panel offers a goal, in dollars, after none.
+const BUDGETS: [u32; 5] = [1, 2, 5, 10, 20];
 
 /// How wide a setting's name is on its line.
 const LABEL_WIDTH: usize = 17;
@@ -215,6 +218,11 @@ impl App {
                 self.screen = screen;
                 None
             }
+            // `/goal` shows it now; the engine takes it at the next session.
+            Change::GoalBudget(budget) => {
+                self.goal_budget = budget;
+                None
+            }
             Change::Model(_)
             | Change::Mode(_)
             | Change::Planner(_)
@@ -242,6 +250,10 @@ impl App {
             Setting::Agents => roles().map(Change::Agents).collect(),
             Setting::Network => [false, true].map(Change::Network).to_vec(),
             Setting::Screen => SCREENS.map(Change::Screen).to_vec(),
+            Setting::GoalBudget => iter::once(None)
+                .chain(BUDGETS.map(|dollars| Some(Money::from(dollars))))
+                .map(Change::GoalBudget)
+                .collect(),
         }
     }
 
@@ -259,6 +271,7 @@ impl App {
             Setting::Agents => Change::Agents(values.agents.clone()),
             Setting::Network => Change::Network(values.network),
             Setting::Screen => Change::Screen(values.screen),
+            Setting::GoalBudget => Change::GoalBudget(values.goal_budget),
         })
     }
 
@@ -285,6 +298,8 @@ impl App {
             Change::Network(true) => "on".to_owned(),
             Change::Network(false) => "off".to_owned(),
             Change::Screen(screen) => screen_name(*screen).to_owned(),
+            Change::GoalBudget(None) => "no allowance".to_owned(),
+            Change::GoalBudget(Some(budget)) => format!("${budget}"),
         }
     }
 }

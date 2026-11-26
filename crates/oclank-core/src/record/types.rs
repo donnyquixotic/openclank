@@ -108,6 +108,14 @@ impl Money {
         let sum = self.0.checked_add(other.0)?;
         Self::in_range(sum).then_some(Self(sum))
     }
+
+    /// What is left of this amount once `other` is taken from it, or
+    /// `None` when that is below nothing.
+    #[must_use]
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        let left = self.0.checked_sub(other.0)?;
+        (left >= Decimal::ZERO).then_some(Self(left))
+    }
 }
 
 impl FromStr for Money {
@@ -132,6 +140,13 @@ impl TryFrom<String> for Money {
 
     fn try_from(text: String) -> Result<Self, InvalidMoney> {
         text.parse()
+    }
+}
+
+impl From<u32> for Money {
+    /// That many whole dollars.
+    fn from(dollars: u32) -> Self {
+        Self(Decimal::from(dollars))
     }
 }
 
@@ -210,6 +225,9 @@ pub enum ErrorClass {
     Final,
     /// The request needs something the adapter or model lacks.
     Unsupported,
+    /// The endpoint refused the key, or doesn't serve the model: an
+    /// answer only you can fix.
+    Refused,
 }
 
 /// A classified failure.

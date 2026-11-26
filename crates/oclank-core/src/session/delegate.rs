@@ -150,6 +150,7 @@ impl Session {
         child.end_commands().await?;
         let finished = finished?;
         self.take_answers()?;
+        self.count_agent(&child)?;
         let (status, text) = ending(&child, finished);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let shown = self.bounded(&text);

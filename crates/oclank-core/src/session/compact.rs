@@ -19,7 +19,7 @@ use crate::record::{
 const KEPT_TURNS: u32 = 2;
 
 /// Why a turn stops when compacting cannot free room.
-const STILL_FULL: &str = "The context is still full after two compactions; start a new session, or ask for less at once.";
+pub(super) const STILL_FULL: &str = "The context is still full after two compactions; start a new session, or ask for less at once.";
 
 /// The compactions that may follow one another, each refused or leaving the
 /// window as full, before the turn stops.
@@ -146,7 +146,7 @@ impl Session {
             // A cancel during the wait for another attempt.
             _ if !waited_out => Aside::cancelled(),
             (None, _, Some(error)) => Aside::Failed {
-                mendable: matches!(error.class, ErrorClass::Final | ErrorClass::Unsupported),
+                mendable: error.class == ErrorClass::Refused,
                 why: error.message,
             },
             (None, _, None) => Aside::Failed {

@@ -12,11 +12,12 @@ use std::mem;
 use tokio_util::sync::CancellationToken;
 
 use super::commands::Refusal;
-use super::compact::Aside;
+use super::compact::{Aside, STILL_FULL};
 use super::{Session, SessionError};
+use crate::frontend::Submission;
 use crate::provider::{ContentBlock, Message, MessageRole};
 use crate::record::{
-    ErrorClass, Goal, GoalStop, InputSource, InputState, Money, RecordBody, TurnEnd, Verdict,
+    ErrorClass, Goal, GoalStop, InputSource, InputState, Money, RecordBody, Seq, TurnEnd, Verdict,
 };
 
 /// The most characters a condition holds, as in Claude Code.
@@ -32,9 +33,11 @@ const JUDGE_PROMPT: &str = "Judge whether the conversation above has met the con
 
 /// The goal being pursued.
 pub(super) struct Pursuit {
+    /// The record that set it, which a judge's answer must still match.
+    set: Seq,
     condition: String,
-    /// What the session had spent when the goal was set or you last
-    /// wrote, from which `goal_budget` counts.
+    /// What the session and its agents had spent when the goal was set or
+    /// you last wrote, from which `goal_budget` counts.
     since: Money,
     /// The turns in a row that called no tool.
     idle: u32,
@@ -42,27 +45,37 @@ pub(super) struct Pursuit {
 }
 
 impl Session {
-    /// Sets `condition` as the goal, replacing any before it, and records
-    /// it as your message, queued while a turn runs.
+    /// Sets the goal `submitted` names, replacing any before it, and
+    /// records it as your message, from where it came, queued while a turn
+    /// runs.
     pub(super) fn set_goal(
         &mut self,
-        condition: String,
+        submitted: Submission,
         running: bool,
     ) -> Result<(), SessionError> {
+        let Submission {
+            text: condition,
+            source,
+        } = submitted;
         if condition.trim().is_empty() || condition.chars().count() > MAX_CONDITION_CHARS {
             let text =
                 format!("A goal is a condition of at most {MAX_CONDITION_CHARS} characters.");
             return self.refuse(Refusal::Goal, &text);
         }
+        if condition.starts_with('!') {
+            let text = "A goal is a condition for the model, not a !command.";
+            return self.refuse(Refusal::Goal, text);
+        }
         if self.goal.is_some() {
             self.stop_goal(GoalStop::Cleared)?;
         }
-        self.append(RecordBody::Goal(Goal::Set {
+        let set = self.append(RecordBody::Goal(Goal::Set {
             condition: condition.clone(),
         }))?;
         self.goal = Some(Pursuit {
+            set,
             condition: condition.clone(),
-            since: self.fold()?.spent.usd,
+            since: self.spent_with_agents()?,
             idle: 0,
             paused: false,
         });
@@ -71,8 +84,7 @@ impl Session {
         } else {
             InputState::Immediate
         };
-        self.record_input(condition, InputSource::Tui, state)
-            .map(drop)
+        self.record_input(condition, source, state).map(drop)
     }
 
     /// Clears the goal, or says there is none.
@@ -86,7 +98,7 @@ impl Session {
     /// Continues a paused goal on your message, with its allowance counted
     /// from now.
     pub(super) fn heard_you(&mut self) -> Result<(), SessionError> {
-        let spent = self.fold()?.spent.usd;
+        let spent = self.spent_with_agents()?;
         if let Some(goal) = &mut self.goal {
             goal.paused = false;
             goal.idle = 0;
@@ -110,7 +122,7 @@ impl Session {
             TurnEnd::Cancelled | TurnEnd::Interrupted => return self.stop_goal(GoalStop::Stopped),
             TurnEnd::Error => {
                 let why = self
-                    .last_request_error()
+                    .turn_failure_for_you()
                     .map_or(GoalStop::Failed, |message| GoalStop::Unusable { message });
                 return self.stop_goal(why);
             }
@@ -122,7 +134,11 @@ impl Session {
         if let Some(stop) = self.held()? {
             return self.stop_goal(stop);
         }
-        let Some(condition) = self.goal.as_ref().map(|goal| goal.condition.clone()) else {
+        let Some((set, condition)) = self
+            .goal
+            .as_ref()
+            .map(|goal| (goal.set, goal.condition.clone()))
+        else {
             return Ok(());
         };
         let mut messages = self.fold()?.messages;
@@ -141,14 +157,17 @@ impl Session {
         let asked = self.ask_aside(messages, cancel).await;
         self.active = session_model;
         let (op, answer) = asked?;
+        // Cleared or replaced while the judge thought: its answer is for no
+        // goal now.
+        if self.goal.as_ref().is_none_or(|goal| goal.set != set) {
+            return Ok(());
+        }
         let text = match answer {
             Aside::Text(text) => text,
             Aside::Failed {
                 why,
                 mendable: true,
-            } => {
-                return self.stop_goal(GoalStop::Unusable { message: why });
-            }
+            } => return self.stop_goal(GoalStop::Unusable { message: why }),
             Aside::Failed { .. } => return self.stop_goal(GoalStop::Failed),
         };
         let Some((verdict, reason)) = verdict_in(&text) else {
@@ -162,18 +181,18 @@ impl Session {
         match verdict {
             Verdict::Met => self.stop_goal(GoalStop::Met),
             Verdict::Impossible => self.stop_goal(GoalStop::Impossible),
+            // The judge's request may have spent what was left.
+            Verdict::NotMet if self.allowance_spent()? => self.stop_goal(GoalStop::Allowance),
             Verdict::NotMet => self
                 .record_input(reason, InputSource::Goal, InputState::Immediate)
                 .map(drop),
         }
     }
 
-    /// Why the goal holds before the judge is asked: its allowance spent, or
-    /// too many turns in a row without a tool call.
+    /// Why the goal holds before the judge is asked: too many turns in a
+    /// row without a tool call, or its allowance spent.
     fn held(&mut self) -> Result<Option<GoalStop>, SessionError> {
         let called = self.last_turn_called_a_tool();
-        let spent = self.fold()?.spent.usd;
-        let budget = self.goal_budget;
         let Some(goal) = &mut self.goal else {
             return Ok(None);
         };
@@ -181,26 +200,55 @@ impl Session {
         if goal.idle >= IDLE_TURNS {
             return Ok(Some(GoalStop::NoProgress));
         }
-        let spent_all = budget
-            .and_then(|budget| goal.since.checked_add(budget))
-            .is_some_and(|limit| spent >= limit);
-        Ok(spent_all.then_some(GoalStop::Allowance))
+        Ok(self.allowance_spent()?.then_some(GoalStop::Allowance))
     }
 
-    /// The last request's error, when it was one only you can fix: a
-    /// refused key, or a model that isn't there.
-    fn last_request_error(&self) -> Option<String> {
+    /// Whether what the session, its agents and the judge spent since the
+    /// goal was set or you last wrote has reached `goal_budget`.
+    fn allowance_spent(&self) -> Result<bool, SessionError> {
+        let (Some(budget), Some(goal)) = (self.goal_budget, &self.goal) else {
+            return Ok(false);
+        };
+        let spent = self.spent_with_agents()?;
+        Ok(goal
+            .since
+            .checked_add(budget)
+            .is_some_and(|limit| spent >= limit))
+    }
+
+    /// What the session and the agents that ended have spent.
+    fn spent_with_agents(&self) -> Result<Money, SessionError> {
+        let own = self.fold()?.spent.usd;
+        Ok(own.checked_add(self.agents_spent).unwrap_or(own))
+    }
+
+    /// Adds what the agent `child` spent to what a goal's allowance counts.
+    pub(super) fn count_agent(&mut self, child: &Self) -> Result<(), SessionError> {
+        let spent = child.fold()?.spent.usd;
+        self.agents_spent = self
+            .agents_spent
+            .checked_add(spent)
+            .unwrap_or(self.agents_spent);
+        Ok(())
+    }
+
+    /// Why the last turn failed, when only you can fix it: the endpoint
+    /// refused the key or doesn't serve the model, or compaction couldn't
+    /// make room.
+    fn turn_failure_for_you(&self) -> Option<String> {
         self.records
             .iter()
             .rev()
+            .take_while(|record| !matches!(record.body, RecordBody::TurnStarted(_)))
             .find_map(|record| match &record.body {
                 RecordBody::RequestOutcome(outcome) => outcome
                     .error
                     .as_ref()
-                    .filter(|error| {
-                        matches!(error.class, ErrorClass::Final | ErrorClass::Unsupported)
-                    })
+                    .filter(|error| error.class == ErrorClass::Refused)
                     .map(|error| error.message.clone()),
+                RecordBody::Error(error) if error.message == STILL_FULL => {
+                    Some(error.message.clone())
+                }
                 _ => None,
             })
     }
@@ -232,20 +280,23 @@ impl Session {
     /// Restores the goal the records leave set, paused, as a resume finds
     /// it: nothing starts until your next message.
     pub(super) fn resume_goal(&mut self) -> Result<(), SessionError> {
-        let mut condition = None;
+        let mut left = None;
         for record in &self.records {
             match &record.body {
-                RecordBody::Goal(Goal::Set { condition: set }) => condition = Some(set.clone()),
-                RecordBody::Goal(Goal::Stopped { why }) if !why.pauses() => condition = None,
+                RecordBody::Goal(Goal::Set { condition }) => {
+                    left = Some((record.seq, condition.clone()));
+                }
+                RecordBody::Goal(Goal::Stopped { why }) if !why.pauses() => left = None,
                 _ => {}
             }
         }
-        let Some(condition) = condition else {
+        let Some((set, condition)) = left else {
             return Ok(());
         };
         self.goal = Some(Pursuit {
+            set,
             condition,
-            since: self.fold()?.spent.usd,
+            since: self.spent_with_agents()?,
             idle: 0,
             paused: false,
         });

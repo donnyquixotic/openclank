@@ -452,7 +452,10 @@ fn goal_sets_clears_with_any_of_its_words_and_alone_shows_the_goal() {
     };
     assert_eq!(
         submit(&mut app, "/goal cargo test exits 0"),
-        Some(Command::SetGoal("cargo test exits 0".to_owned()))
+        Some(Command::SetGoal(Submission {
+            text: "cargo test exits 0".to_owned(),
+            source: InputSource::Tui,
+        }))
     );
     for word in ["clear", "STOP", "cancel"] {
         assert_eq!(
@@ -486,8 +489,12 @@ fn goal_sets_clears_with_any_of_its_words_and_alone_shows_the_goal() {
     assert_eq!(submit(&mut app, "/goal"), None);
     let shown = said(&mut app);
     assert_eq!(shown[0], "goal: cargo test exits 0");
-    assert!(shown[1].starts_with("paused for "), "{shown:?}");
-    assert_eq!(shown[2], "last verdict: two tests still fail");
+    assert!(
+        shown[1].starts_with("paused for ") && shown[1].ends_with(", 0 turns"),
+        "{shown:?}"
+    );
+    assert_eq!(shown[2], "$0 spent since you last wrote, no allowance");
+    assert_eq!(shown[3], "last verdict: two tests still fail");
 }
 
 #[test]

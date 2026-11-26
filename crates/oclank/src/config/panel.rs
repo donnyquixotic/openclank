@@ -38,6 +38,7 @@ impl Personal for PersonalFile {
             agents: config.roles.agents,
             network: config.network,
             screen: config.tui,
+            goal_budget: config.goal_budget,
         }))
     }
 
@@ -74,6 +75,13 @@ fn set(document: &mut DocumentMut, change: &Change) -> Result<(), &'static str> 
             Some((*network).into()),
         ),
         Change::Screen(screen) => put(root, "tui", Some(screen_name(*screen).into())),
+        Change::GoalBudget(budget) => put(
+            root,
+            "goal_budget",
+            budget
+                .and_then(|budget| budget.to_string().parse::<f64>().ok())
+                .map(Value::from),
+        ),
     }
     Ok(())
 }

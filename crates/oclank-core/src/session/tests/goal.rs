@@ -4,7 +4,7 @@
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::frontend::Command;
+use crate::frontend::{Command, Submission};
 use crate::provider::ToolChoice;
 use crate::record::{Goal, GoalStop, InputSource, Verdict};
 
@@ -15,15 +15,14 @@ fn pursued(replies: Vec<Vec<Scripted>>, options: &Options) -> (Vec<RecordBody>, 
     let provider = Arc::new(FakeProvider::new(replies));
     let (sender, commands) = mpsc::channel(8);
     sender
-        .try_send(Command::SetGoal("ship it".to_owned()))
+        .try_send(Command::SetGoal(Submission {
+            text: "ship it".to_owned(),
+            source: InputSource::Tui,
+        }))
         .unwrap();
     drop(sender);
-    let session = Session::start(
-        writer(&store),
-        setup(Arc::clone(&provider), options),
-        Box::new(|_| {}),
-    )
-    .unwrap();
+    let setup = setup(Arc::clone(&provider), options);
+    let session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
     block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
     (files::bodies_of(&store), provider)
 }
@@ -155,6 +154,67 @@ fn a_refused_key_ends_the_goal_with_its_cause() {
     let (bodies, _) = pursued(vec![refused], &PLAIN);
     assert!(matches!(
         goals(&bodies).last(),
-        Some(Goal::Stopped { why: GoalStop::Unusable { .. } })
+        Some(Goal::Stopped {
+            why: GoalStop::Unusable { .. }
+        })
     ));
+}
+
+#[test]
+fn the_allowance_is_checked_again_after_the_judge_spends_and_no_turn_follows() {
+    // A turn and a judge cost $0.0033 each; the allowance is spent between.
+    let options = Options {
+        goal_budget: Some("0.005".parse().unwrap()),
+        ..PLAIN
+    };
+    let (bodies, provider) = pursued(
+        vec![reply("Started."), reply("not met: keep going")],
+        &options,
+    );
+    assert!(matches!(
+        goals(&bodies).last(),
+        Some(Goal::Stopped {
+            why: GoalStop::Allowance
+        })
+    ));
+    assert_eq!(provider.requests().len(), 2, "no turn after the judge");
+}
+
+#[test]
+fn a_judges_reason_naming_a_skill_stays_plain_text() {
+    // A built-in skill is found by its name whatever skills were discovered.
+    let (bodies, _) = pursued(
+        vec![
+            reply("Started."),
+            reply("not met: /commit"),
+            reply("Done."),
+            reply("met: done"),
+        ],
+        &PLAIN,
+    );
+    assert!(
+        !bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::SkillLoaded(_))),
+        "a model's text invokes no skill"
+    );
+}
+
+#[test]
+fn a_condition_that_reads_as_a_command_is_refused() {
+    let mut h = harness(Vec::new());
+    h.session
+        .handle(
+            inbox::Inbound::Command(Command::SetGoal(Submission {
+                text: "!rm -rf build".to_owned(),
+                source: InputSource::Tui,
+            })),
+            None,
+        )
+        .unwrap();
+    assert!(goals(&h.bodies()).is_empty());
+    assert!(h.bodies().iter().any(|body| matches!(
+        body,
+        RecordBody::Error(error) if error.message.contains("not a !command")
+    )));
 }

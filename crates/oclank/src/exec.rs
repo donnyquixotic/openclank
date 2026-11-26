@@ -154,7 +154,10 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     // A fresh channel has room, and its receiver lives until the session
     // ends; dropping the sender ends the input.
     let command = match text.strip_prefix("/goal ") {
-        Some(condition) => Command::SetGoal(condition.trim().to_owned()),
+        Some(condition) => Command::SetGoal(Submission {
+            text: condition.trim().to_owned(),
+            source,
+        }),
         None => Command::Submit(Submission { text, source }),
     };
     let _ = sender.try_send(command);

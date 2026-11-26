@@ -129,6 +129,8 @@ impl Session {
                 last = Some(end);
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
+                // A report that came in starts the turn the goal waits for.
+                self.report_ended()?;
                 if !self.quitting && !self.ready()? {
                     self.pursue_goal(end, &quit.child_token()).await?;
                 }

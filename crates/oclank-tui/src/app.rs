@@ -12,7 +12,7 @@ use oclank_core::provider::ModelRef;
 use std::collections::{HashMap, VecDeque};
 
 use oclank_core::record::{
-    ApprovalRequested, Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record,
+    ApprovalRequested, Binding, ForSession, InputSource, Listed, Money, Op, PermissionMode, Record,
     RecordBody, SessionId, TurnEnd,
 };
 use oclank_core::redact::Redactor;
@@ -84,6 +84,9 @@ pub struct App {
     values: Values,
     /// Where the terminal draws, which the panel's Screen line switches.
     screen: Screen,
+    /// What a goal may spend before it pauses, as `/goal` shows it; `None`
+    /// for no allowance.
+    goal_budget: Option<Money>,
     /// Whether a model takes an effort level; `None` when none does.
     reasoning: Option<Reasons>,
     /// The session `/resume` picked, which the program opens once this one
@@ -283,6 +286,13 @@ impl App {
     #[must_use]
     pub const fn with_screen(mut self, screen: Screen) -> Self {
         self.screen = screen;
+        self
+    }
+
+    /// The interface showing a goal's spend against `goal_budget`.
+    #[must_use]
+    pub const fn with_goal_budget(mut self, goal_budget: Option<Money>) -> Self {
+        self.goal_budget = goal_budget;
         self
     }
 
@@ -761,6 +771,22 @@ impl App {
         }
     }
 
+    /// What `/goal` followed by `text` does: shows the goal, clears it,
+    /// or sets the condition.
+    fn goal_command(&mut self, text: String) -> Option<Command> {
+        if text.is_empty() {
+            self.show_goal();
+            return None;
+        }
+        if command::GOAL_CLEARS.contains(&text.to_lowercase().as_str()) {
+            return Some(Command::ClearGoal);
+        }
+        Some(Command::SetGoal(Submission {
+            text,
+            source: InputSource::Tui,
+        }))
+    }
+
     /// Shows what `/goal` alone shows: the condition, its time and state,
     /// and the judge's last reason; or how to set one.
     fn show_goal(&mut self) {
@@ -768,9 +794,19 @@ impl App {
             Some(goal) => {
                 let time = status::elapsed(Instant::now().saturating_duration_since(goal.since));
                 let state = if goal.paused { "paused" } else { "running" };
+                let spent = self
+                    .status
+                    .spent_with_agents()
+                    .checked_sub(goal.spent_from)
+                    .unwrap_or(Money::ZERO);
+                let allowance = self.goal_budget.map_or_else(
+                    || ", no allowance".to_owned(),
+                    |budget| format!(" of ${budget}"),
+                );
                 let mut lines = vec![
                     format!("goal: {}", goal.condition),
-                    format!("{state} for {time}"),
+                    format!("{state} for {time}, {} turns", goal.turns),
+                    format!("${spent} spent since you last wrote{allowance}"),
                 ];
                 lines.extend(
                     goal.reason
@@ -861,14 +897,7 @@ impl App {
                 self.open_tasks();
                 None
             }
-            Typed::Goal(text) if text.is_empty() => {
-                self.show_goal();
-                None
-            }
-            Typed::Goal(text) if command::GOAL_CLEARS.contains(&text.to_lowercase().as_str()) => {
-                Some(Command::ClearGoal)
-            }
-            Typed::Goal(text) => Some(Command::SetGoal(text)),
+            Typed::Goal(text) => self.goal_command(text),
             Typed::Plan(task) if task.is_empty() => {
                 self.transcript.notice(&[command::PLAN_USAGE]);
                 None

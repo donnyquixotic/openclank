@@ -86,8 +86,9 @@ pub enum Command {
     /// `clear` first replaces every turn so far with the plan.
     AcceptPlan { clear: bool },
     /// Sets the goal `/goal` names, replacing any goal before it; its
-    /// first turn starts with the condition as your message.
-    SetGoal(String),
+    /// first turn starts with the condition as your message, from where it
+    /// came.
+    SetGoal(Submission),
     /// Clears the goal, as `/goal clear` asks.
     ClearGoal,
     /// Ends the session cleanly.

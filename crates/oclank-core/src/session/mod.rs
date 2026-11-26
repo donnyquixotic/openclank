@@ -259,6 +259,8 @@ pub struct Session {
     /// The goal `/goal` set, while one is.
     goal: Option<goal::Pursuit>,
     goal_budget: Option<Money>,
+    /// What the agents that ended spent, which a goal's allowance counts.
+    agents_spent: Money,
     /// Set by accepting a plan, with whether to clear the context first:
     /// the work starts once no turn runs.
     plan_accepted: Option<bool>,
@@ -415,6 +417,7 @@ impl Session {
             plan_accepted: None,
             goal: None,
             goal_budget: setup.goal_budget,
+            agents_spent: Money::ZERO,
             diff_asked: false,
             compactions_in_a_row: 0,
             background: Vec::new(),
@@ -461,15 +464,17 @@ impl Session {
 
     /// Loads the skill each of `inputs` invokes as `/name`, under the rules
     /// the turn delivering them has just read, and records its text, or why
-    /// it was not loaded. A delegated agent's task invokes none: the model
-    /// wrote it, and only you invoke a skill.
+    /// it was not loaded. A delegated agent's task and a goal judge's
+    /// reason invoke none: a model wrote them, and only you invoke a skill.
     fn load_skills(&mut self, inputs: &[Seq]) -> Result<(), SessionError> {
         let texts: Vec<(Seq, String)> = self
             .records
             .iter()
             .filter(|record| inputs.contains(&record.seq))
             .filter_map(|record| match &record.body {
-                RecordBody::UserInput(input) if input.source != InputSource::Delegate => {
+                RecordBody::UserInput(input)
+                    if !matches!(input.source, InputSource::Delegate | InputSource::Goal) =>
+                {
                     Some((record.seq, input.text.clone()))
                 }
                 _ => None,

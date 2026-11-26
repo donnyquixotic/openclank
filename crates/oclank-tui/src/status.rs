@@ -129,16 +129,25 @@ impl Status {
             RecordBody::TurnStarted(started) => {
                 self.turn = true;
                 self.running = Some(started.model.to_string());
+                if let Some(goal) = &mut self.goal {
+                    goal.turns += 1;
+                }
             }
             RecordBody::TurnFinished(_) => {
                 self.turn = false;
                 self.running = None;
                 self.read_branch();
             }
-            RecordBody::Goal(goal) => self.take_goal(goal),
+            RecordBody::Goal(goal) => {
+                // The judge's request, outside a turn, has ended.
+                self.working = false;
+                self.take_goal(goal);
+            }
             RecordBody::UserInput(input) if input.source != InputSource::Goal => {
+                let spent = self.spent_with_agents();
                 if let Some(goal) = &mut self.goal {
                     goal.paused = false;
+                    goal.spent_from = spent;
                 }
             }
             // Outside a turn, a request is a compaction's summary, which a
@@ -385,6 +394,11 @@ pub(crate) struct Pursued {
     pub(crate) condition: String,
     /// When it was set.
     pub(crate) since: Instant,
+    /// The turns since it was set.
+    pub(crate) turns: u32,
+    /// What the session and its agents had spent when it was set or you
+    /// last wrote.
+    pub(crate) spent_from: Money,
     /// Kept for your next message.
     pub(crate) paused: bool,
     /// The judge's last reason.
@@ -399,6 +413,8 @@ impl Status {
                 self.goal = Some(Pursued {
                     condition: condition.clone(),
                     since: Instant::now(),
+                    turns: 0,
+                    spent_from: self.spent_with_agents(),
                     paused: false,
                     reason: None,
                 });
@@ -420,6 +436,14 @@ impl Status {
     /// The goal set, while one is.
     pub(crate) const fn goal(&self) -> Option<&Pursued> {
         self.goal.as_ref()
+    }
+
+    /// What the session and its agents have spent, as its allowance counts.
+    pub(crate) fn spent_with_agents(&self) -> Money {
+        self.spent
+            .usd
+            .checked_add(self.agents.usd)
+            .unwrap_or(self.spent.usd)
     }
 }
 
