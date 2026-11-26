@@ -13,6 +13,7 @@ Commands:
   setup       Picks an endpoint and a model and stores the endpoint's key
   models      Updates the model catalog
   mcp         Adds, lists and removes the MCP servers in your configuration
+  relay       Serves the relay a session and its phone's page connect through
   completion  Prints a shell's completion script for `oclank`
   help        Print this message or the help of the given subcommand(s)
 

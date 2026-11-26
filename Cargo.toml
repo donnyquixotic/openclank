@@ -50,6 +50,23 @@ clap_complete = "4.6.12"
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # The content hash of the session record.
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
+# The relay's HTTP: the page's requests and the WebSocket upgrades, already in
+# the tree under the HTTP client.
+hyper = { version = "1.11.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+http-body-util = "0.1.5"
+bytes = "1.12.1"
+# The relay's TLS, with the configuration its certificate's state hands it.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+# The relay's certificate from Let's Encrypt, renewed as it nears its end.
+rustls-acme = { version = "0.15.4", default-features = false, features = ["ring", "webpki-roots"] }
+# The relay's WebSocket framing over hyper's upgraded connection.
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# The relay's token.
+getrandom = "0.4.3"
+# The relay's one listener for IPv4 and IPv6, which Windows doesn't make by
+# default; already in the tree under the runtime.
+socket2 = "0.6.5"
 # Substring search whose cost does not grow with the needle.
 memchr = "2.8.3"
 # The line diff an edit's approval prompt and transcript show; its timeout needs
