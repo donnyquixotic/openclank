@@ -923,7 +923,7 @@ mod prompt {
     }
 
     #[test]
-    fn shell_capture_result_lines_are_displayed_separately() {
+    fn a_long_result_shows_its_first_lines_until_ctrl_o_expands_it() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("shell")));
@@ -939,10 +939,28 @@ mod prompt {
         })));
         let shown = finished_text(&mut app);
         assert!(
-            shown.contains("first\n") && shown.contains("second\n"),
+            shown.contains("stdout:\n") && shown.contains("first\n"),
             "{shown}"
         );
-        assert!(shown.contains("stderr:") && shown.contains("warning"));
+        assert!(shown.contains("… +3 lines (ctrl+o to expand)"), "{shown}");
+        assert!(!shown.contains("warning"), "{shown}");
+        app.key(ctrl('o'));
+        let whole = text_of(&app.take_all_finished(80));
+        assert!(
+            whole.contains("second\n") && whole.contains("warning"),
+            "{whole}"
+        );
+        assert!(!whole.contains("ctrl+o to expand"), "{whole}");
+        app.key(ctrl('o'));
+        assert!(text_of(&app.take_all_finished(80)).contains("ctrl+o to expand"));
+    }
+
+    fn text_of(lines: &[ratatui::text::Line<'static>]) -> String {
+        lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]

@@ -57,7 +57,7 @@ impl Personal for File {
             Change::Model(model) => values.model = Some(model),
             Change::Mode(mode) => values.mode = Some(mode),
             Change::Effort(effort) => values.effort = effort,
-            Change::View(view) => values.view = view,
+            Change::Output(view) => values.output = view,
             Change::Planner(model) => values.planner = model,
             Change::Reviewer(model) => values.reviewer = model,
             Change::Agents(model) => values.agents = model,
@@ -136,7 +136,7 @@ fn config_opens_a_panel_of_the_nine_settings_under_the_files_it_read() {
             "❯ Default model    openrouter/vendor/model",
             "  Default mode     ask",
             "  Effort           model default",
-            "  View             normal",
+            "  Output           normal",
             "  Planner          use fallback: session model",
             "  Reviewer         use fallback: agents model (openrouter/vendor/next)",
             "  Agents           openrouter/vendor/next",
@@ -236,7 +236,7 @@ fn the_view_applies_at_once() {
     open(&mut app);
     assert_eq!(pick(&mut app, 3), None);
     assert_eq!(pick(&mut app, 1), None);
-    assert_eq!(file.saved(), [Change::View(View::Verbose)]);
+    assert_eq!(file.saved(), [Change::Output(View::Verbose)]);
     app.apply(&event(EventKind::ReasoningDelta {
         op: OP,
         attempt: 1,
