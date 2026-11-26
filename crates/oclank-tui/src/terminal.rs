@@ -41,9 +41,11 @@ use crate::settings;
 mod activity;
 mod fullscreen;
 mod guarded;
+mod trust;
 
 use fullscreen::Conversation;
 use guarded::Guarded;
+pub use trust::ask_trust;
 
 /// How long the loop waits for a key before it looks for engine events.
 const TICK: Duration = Duration::from_millis(20);

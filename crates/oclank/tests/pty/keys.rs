@@ -37,8 +37,7 @@ fn shift_tab_switches_the_mode_in_turn_and_never_into_full_auto() {
     let (port, _server) = serve(Vec::<String>::new());
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
     let mut terminal = Terminal::arguments(&dir, &["--mode", "full-auto", "--no-sandbox"]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("· Small ·");
     let started = modes(&dir).len();
     // The status line redraws only the cells that change: after ask,
@@ -76,8 +75,7 @@ fn esc_twice_clears_a_draft_that_up_and_ctrl_r_bring_back() {
     let (port, _server) = serve(vec![reply("One."), reply("Two.")]);
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
     let mut terminal = Terminal::arguments(&dir, &[]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("· Small ·");
     terminal.send(b"a draft");
     // Two presses, as a person makes them, so the terminal sends each Esc
@@ -114,8 +112,7 @@ fn the_menu_lists_your_skills_completes_with_tab_and_waits_for_plans_task() {
     )
     .unwrap();
     let mut terminal = Terminal::arguments(&dir, &[]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("· Small ·");
     // Your skill shows with the first line of what it's for.
     terminal.send(b"/rel");

@@ -184,6 +184,13 @@ impl Terminal {
         self.master.take();
     }
 
+    /// Waits for the question whether to trust the folder, and trusts it.
+    fn trust(&self) {
+        // Its screen is drawn cell by cell, so its spaces aren't written.
+        self.wait_for("Trust");
+        self.send(b"1");
+    }
+
     /// Types `line` and Enter, as a line-reading prompt takes it.
     fn answer(&self, line: &str) {
         self.send(format!("{line}\r").as_bytes());
@@ -362,8 +369,7 @@ fn a_configured_session_answers_and_leaves_the_terminal_as_it_found_it() {
     let dir = scratch("configured");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     let mut terminal = Terminal::bare(&dir);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("○ ask · echo · $0");
     assert!(!terminal.cooked(), "the session runs in raw mode");
     terminal.submit("ping from the test");
@@ -408,8 +414,7 @@ fn the_first_oclank_sets_up_and_then_opens_the_session_it_set_up() {
     terminal.answer("y");
     terminal.wait_for("Saved ");
     assert!(dir.join("config/config.toml").exists());
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     until(
         || records(&dir).iter().any(|record| record["type"] == "mode"),
         "the session to start",
@@ -428,9 +433,19 @@ fn a_folder_you_do_not_trust_starts_no_session_and_is_asked_again() {
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     for _ in 0..2 {
         let mut terminal = Terminal::bare(&dir);
-        terminal.wait_for("Do you trust the files in");
-        terminal.answer("n");
+        terminal.wait_for("Trust");
+        terminal.send(b"2");
         terminal.wait_for("is not trusted; nothing was started");
+        let written = terminal.written();
+        let asked = written.find("Folder").unwrap();
+        assert!(
+            written[..asked].contains("\x1b[?1049h"),
+            "asked on a screen of its own"
+        );
+        assert!(
+            written[asked..].contains("\x1b[?1049l"),
+            "which is left once answered"
+        );
         assert_ne!(terminal.child.wait().unwrap().exit_code(), 0);
     }
     assert_eq!(records(&dir), Vec::<Value>::new());
@@ -441,8 +456,7 @@ fn a_trusted_folder_is_not_asked_again() {
     let dir = scratch("trusted");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     let mut first = Terminal::bare(&dir);
-    first.wait_for("Trust this folder? [y/N]");
-    first.answer("y");
+    first.trust();
     first.wait_for("○ ask · echo · $0");
     assert!(first.quit());
     let mut second = Terminal::bare(&dir);
