@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use oclank_core::hooks::{HookExit, HookRunner};
+use oclank_core::hooks::{HookError, HookExit, HookRunner};
 use oclank_core::tools::Stop;
 
 use super::environment::Environment;
@@ -53,13 +53,13 @@ impl HookRunner for Hooks {
         folder: &Path,
         input: &[u8],
         stop: &Stop,
-    ) -> Result<HookExit, String> {
+    ) -> Result<HookExit, HookError> {
         let mut launched = Launch::plain(&self.shell, command, folder, &self.environment).command;
         launched
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let (mut child, pipes) = process::spawn(launched).map_err(|error| error.to_string())?;
+        let (mut child, pipes) = process::spawn(launched).map_err(HookError::Start)?;
         let Pipes {
             input: stdin,
             output,
@@ -73,7 +73,7 @@ impl HookRunner for Hooks {
         }
         let (stdout, stderr) = (read(output), read(errors));
         let status = loop {
-            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            if let Some(status) = child.try_wait().map_err(HookError::Wait)? {
                 break status;
             }
             stopped(&mut child, stop)?;
@@ -94,15 +94,15 @@ impl HookRunner for Hooks {
 }
 
 /// Ends `child` and says why once `stop` fires.
-fn stopped(child: &mut Process, stop: &Stop) -> Result<(), String> {
+fn stopped(child: &mut Process, stop: &Stop) -> Result<(), HookError> {
     if stop.check().is_ok() {
         return Ok(());
     }
     process::end(child);
     Err(if stop.cancel().is_cancelled() {
-        "was stopped".to_owned()
+        HookError::Stopped
     } else {
-        "timed out".to_owned()
+        HookError::TimedOut
     })
 }
 

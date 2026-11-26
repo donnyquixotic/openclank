@@ -132,14 +132,32 @@ pub trait HookRunner: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns why it couldn't run or was stopped, in words for the user.
+    /// Returns [`HookError`] when it couldn't start or be waited for, or
+    /// was stopped.
     fn run(
         &self,
         command: &str,
         folder: &Path,
         input: &[u8],
         stop: &Stop,
-    ) -> Result<HookExit, String>;
+    ) -> Result<HookExit, HookError>;
+}
+
+/// Why a hook didn't run to its end, as its failed line says it.
+#[expect(
+    missing_docs,
+    reason = "plain data: each variant's message is its meaning"
+)]
+#[derive(Debug, thiserror::Error)]
+pub enum HookError {
+    #[error("couldn't start: {0}")]
+    Start(std::io::Error),
+    #[error("couldn't be waited for: {0}")]
+    Wait(std::io::Error),
+    #[error("was stopped")]
+    Stopped,
+    #[error("timed out")]
+    TimedOut,
 }
 
 /// How a hook's command ended.

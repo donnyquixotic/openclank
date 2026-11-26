@@ -153,7 +153,10 @@ impl Session {
                 .on_worker(cancel, move || runner.run(&command, &folder, &input, &stop))
                 .await?;
             // Bounded and redacted once, for its effect and its record alike.
-            let answer = match ran.map_or_else(Answer::Failed, |exit| hooks::answer(event, &exit)) {
+            let answer = match ran.map_or_else(
+                |error| Answer::Failed(error.to_string()),
+                |exit| hooks::answer(event, &exit),
+            ) {
                 Answer::Block(text) => Answer::Block(self.bounded(&text)),
                 Answer::Context(text) => Answer::Context(self.bounded(&text)),
                 Answer::Failed(why) => Answer::Failed(self.bounded(&why)),
@@ -183,7 +186,7 @@ impl Session {
         if self.hooks.stop.is_empty() {
             return Ok(());
         }
-        let continued = self.last_input_from_a_hook();
+        let continued = self.turn_started_by_a_hook();
         let asked = self.hooks_at_stop(continued, cancel).await?;
         if cancel.is_cancelled() {
             return Ok(());
@@ -198,25 +201,30 @@ impl Session {
                 self.refuse(super::commands::Refusal::Hook, &text)?;
                 self.pause_goal_for(GoalStop::NoProgress)
             }
-            Some(AtStop::Continue(reason)) => {
-                // Sent as input, so bounded here as a result is in a request.
-                let reason = super::bound::within_window(reason, self.capabilities().max_context);
-                self.record_input(reason, InputSource::Hook, InputState::Queued)
-                    .map(drop)
-            }
+            Some(AtStop::Continue(reason)) => self
+                .record_input(reason, InputSource::Hook, InputState::Queued)
+                .map(drop),
         }
     }
 
-    /// Whether the last input was a `Stop` hook's reason.
-    fn last_input_from_a_hook(&self) -> bool {
-        self.records
+    /// Whether a `Stop` hook's reason is among the inputs that started the
+    /// session's current turn.
+    pub(super) fn turn_started_by_a_hook(&self) -> bool {
+        let Some(started) = self
+            .records
             .iter()
             .rev()
             .find_map(|record| match &record.body {
-                RecordBody::UserInput(input) => Some(input.source == InputSource::Hook),
+                RecordBody::TurnStarted(started) => Some(started),
                 _ => None,
             })
-            .unwrap_or(false)
+        else {
+            return false;
+        };
+        self.records.iter().any(|record| {
+            started.inputs.contains(&record.seq)
+                && matches!(&record.body, RecordBody::UserInput(input) if input.source == InputSource::Hook)
+        })
     }
 
     /// The text of the model's last reply, for a `Stop` hook.

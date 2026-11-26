@@ -10,7 +10,7 @@ use super::*;
 use crate::frontend::{Command, Submission};
 use crate::hooks::{DEFAULT_TIMEOUT, Hook, HookExit, HookRunner, Hooks};
 use crate::record::{
-    DenyReason, GoalStop, HookResult, InputSource, ToolOutcome, ToolStatus, TurnEnd,
+    DenyReason, GoalStop, HookResult, InputSource, InputState, ToolOutcome, ToolStatus, TurnEnd,
 };
 use crate::workspace::Workspace;
 
@@ -31,7 +31,7 @@ impl HookRunner for Runner {
         folder: &std::path::Path,
         input: &[u8],
         stop: &crate::tools::Stop,
-    ) -> Result<HookExit, String> {
+    ) -> Result<HookExit, crate::hooks::HookError> {
         if self.cancels {
             stop.cancel().cancel();
         }
@@ -310,7 +310,7 @@ fn with_a_goal_set_a_stop_hook_that_always_continues_pauses_it_and_the_judge_isn
 }
 
 #[test]
-fn a_long_reason_from_a_stop_hook_fits_a_small_models_window_in_its_request() {
+fn a_long_reason_from_a_stop_hook_is_kept_whole_and_cut_to_each_requests_window() {
     let runner = Runner {
         exits: Mutex::new([exit(2, "", &"x".repeat(100_000)), exit(0, "", "")].into()),
         ..Runner::default()
@@ -321,14 +321,39 @@ fn a_long_reason_from_a_stop_hook_fits_a_small_models_window_in_its_request() {
     });
     let provider =
         FakeProvider::new(vec![reply("Done."), reply("Again.")]).with_window(8_000, 1_000);
-    let (_, provider, _) = run_from(message, provider, stop_hooks(), runner);
+    let (bodies, provider, _) = run_from(message, provider, stop_hooks(), runner);
+    // Bounded as a hook's output is, the record still holds more than this
+    // model's request does, so a larger model would get more of it.
+    let recorded = hook_inputs(&bodies)[0].len();
     let sent = &provider.requests()[1].messages;
-    let ContentBlock::Text { text } = &sent.last().unwrap().content[0] else {
+    let ContentBlock::HookReason { text } = &sent.last().unwrap().content[0] else {
         panic!("{sent:?}");
     };
     // A quarter of 8,000 tokens, at three bytes each.
     assert!(text.len() <= 6_000, "{}", text.len());
+    assert!(recorded > 6_000, "{recorded}");
     assert!(text.contains("cut here to fit the model's context window"));
+}
+
+#[test]
+fn stop_hook_active_says_whether_a_stop_hook_started_this_turn_not_an_earlier_one() {
+    let store = Store::new();
+    let provider = Arc::new(FakeProvider::new(Vec::new()));
+    let mut session =
+        Session::start(writer(&store), setup(provider, &PLAIN), Box::new(|_| {})).unwrap();
+    let reason = session
+        .record_input("go on".to_owned(), InputSource::Hook, InputState::Immediate)
+        .unwrap();
+    session.start_turn(1, vec![reason]).unwrap();
+    assert!(session.turn_started_by_a_hook());
+    let cancel = CancellationToken::new();
+    let totals = Totals::default();
+    session
+        .finish_turn(1, &totals, TurnEnd::Completed, &cancel)
+        .unwrap();
+    // A turn an agent's report starts delivers no input of its own.
+    session.start_turn(2, Vec::new()).unwrap();
+    assert!(!session.turn_started_by_a_hook());
 }
 
 #[test]

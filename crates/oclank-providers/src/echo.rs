@@ -69,6 +69,7 @@ fn input_tokens(request: &ModelRequest) -> u64 {
         .flat_map(|message| &message.content)
         .map(|block| match block {
             ContentBlock::Text { text }
+            | ContentBlock::HookReason { text }
             | ContentBlock::ReasoningSummary { text }
             | ContentBlock::ToolResult { text, .. } => text.len(),
             ContentBlock::ToolUse { .. }

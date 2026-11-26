@@ -1,6 +1,7 @@
 //! What a request carries of the conversation for its model: each tool
-//! result within about a quarter of the model's context window, so one
-//! result cannot crowd out the rest, and no image for a model that takes
+//! result, and each reason a `Stop` hook sent the model back with, within
+//! about a quarter of the model's context window, so one cannot crowd out
+//! the rest, and no image for a model that takes
 //! none. The records keep everything; a request built for another model is
 //! shaped for that model.
 
@@ -35,7 +36,9 @@ pub(super) fn tokens(messages: &[Message], max_context: u32) -> u64 {
         .flat_map(|message| &message.content)
         .map(|block| match block {
             ContentBlock::Text { text } => of_bytes(text.len()),
-            ContentBlock::ToolResult { text, .. } => of_bytes(text.len().min(bound)),
+            ContentBlock::ToolResult { text, .. } | ContentBlock::HookReason { text } => {
+                of_bytes(text.len().min(bound))
+            }
             ContentBlock::Image { .. } => IMAGE_TOKENS,
             // A stopped reply's finished calls are sent again.
             ContentBlock::ToolUse { args, .. } => of_bytes(json_len(args)),
@@ -50,27 +53,17 @@ fn json_len(value: &impl Serialize) -> usize {
     serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
 }
 
-/// Cuts the middle out of each tool result in `messages` longer than a
-/// quarter of `max_context` tokens, with a note saying how much.
+/// Cuts the middle out of each tool result and hook reason in `messages`
+/// longer than a quarter of `max_context` tokens, with a note saying how
+/// much.
 pub(super) fn bound_results(messages: &mut [Message], max_context: u32) {
     let bound = result_bound(max_context);
     for block in messages.iter_mut().flat_map(|message| &mut message.content) {
-        if let ContentBlock::ToolResult { text, .. } = block
+        if let ContentBlock::ToolResult { text, .. } | ContentBlock::HookReason { text } = block
             && text.len() > bound
         {
             *text = cut(text, bound);
         }
-    }
-}
-
-/// `text` within a quarter of `max_context` tokens, as a tool result is
-/// sent: for a `Stop` hook's reason, which goes to the model as input.
-pub(super) fn within_window(text: String, max_context: u32) -> String {
-    let bound = result_bound(max_context);
-    if text.len() > bound {
-        cut(&text, bound)
-    } else {
-        text
     }
 }
 

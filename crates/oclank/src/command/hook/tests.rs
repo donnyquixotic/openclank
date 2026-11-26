@@ -46,7 +46,7 @@ fn a_hook_past_its_time_is_stopped_and_says_so() {
     };
     let began = Instant::now();
     let stopped = hooks(&dir).run(command, &dir, b"", &within(1));
-    assert_eq!(stopped, Err("timed out".to_owned()));
+    assert!(matches!(stopped, Err(HookError::TimedOut)), "{stopped:?}");
     assert!(began.elapsed() < Duration::from_secs(10));
 }
 

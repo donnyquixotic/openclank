@@ -9,9 +9,9 @@ use std::iter;
 use std::mem;
 
 use super::{
-    AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, HookRan, HookResult, Op,
-    PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq, Spending, ToolStatus,
-    Undone, Usage, UserInput,
+    AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, HookRan, HookResult,
+    InputSource, Op, PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq,
+    Spending, ToolStatus, Undone, Usage, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -433,6 +433,9 @@ fn input_content(
         }
         _ => input.text.clone(),
     };
+    if input.source == InputSource::Hook {
+        return vec![ContentBlock::HookReason { text }];
+    }
     iter::once(text)
         .chain(skill.map(str::to_owned))
         .map(|text| ContentBlock::Text { text })
