@@ -106,9 +106,10 @@ pub struct App {
     /// `/tasks`, while it's open; an approval or another list open shows
     /// in its place and takes the keys.
     tasks: Option<tasks::Tasks>,
-    /// Whether the last key was an Esc on a draft that a second Esc
-    /// clears; an Esc that stopped a turn doesn't count.
-    esc_once: bool,
+    /// What a second press of the last key does: Esc on a draft clears
+    /// it, and Ctrl+C on an empty input exits. An Esc that stopped a turn
+    /// doesn't count.
+    again: Option<Again>,
     /// The tab title's folder and the bell.
     attention: attention::Attention,
     /// The `/` menu, open while a command's name is typed.
@@ -119,6 +120,16 @@ pub struct App {
     /// ask again", for the terminal to send.
     settled: Vec<Command>,
 }
+
+/// What a second press of the same key does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    ClearDraft,
+    Exit,
+}
+
+/// The status line's place after Ctrl+C on an empty input.
+const EXIT_AGAIN: &str = "Press Ctrl+C again to exit";
 
 /// A question the keys answer, which the terminal shows, and drains the
 /// input typed before it, before keys may answer it.
@@ -463,10 +474,10 @@ impl App {
 
     /// Applies one key, and returns the command it sends, if any. Esc stops
     /// the running turn; Ctrl+C stops it, or else clears the input, or else
-    /// quits; Ctrl+D quits when the input is empty. A submitted line is
+    /// quits on a second press; Ctrl+D quits when the input is empty. A submitted line is
     /// input for the model, except `/model`, `/permissions` and `/resume`.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
-        let esc_once = mem::take(&mut self.esc_once);
+        let again = self.again.take();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
         if self.answers_blocked && !interrupt {
@@ -544,11 +555,11 @@ impl App {
             self.complete();
             return None;
         }
-        self.prompt_key(key, ctrl, esc_once)
+        self.prompt_key(key, ctrl, again)
     }
 
     /// What `key` does at the prompt, with no picker or panel open.
-    fn prompt_key(&mut self, key: KeyEvent, ctrl: bool, esc_once: bool) -> Option<Command> {
+    fn prompt_key(&mut self, key: KeyEvent, ctrl: bool, again: Option<Again>) -> Option<Command> {
         if self.input.searching() && !(key.code == KeyCode::Esc && self.working()) {
             self.input.key(key);
             return None;
@@ -558,10 +569,10 @@ impl App {
             // Twice on a draft, with no turn running, clears it into the
             // history.
             KeyCode::Esc if !self.input.is_empty() => {
-                if esc_once {
+                if again == Some(Again::ClearDraft) {
                     self.input.clear_into_history();
                 } else {
-                    self.esc_once = true;
+                    self.again = Some(Again::ClearDraft);
                 }
                 None
             }
@@ -575,10 +586,13 @@ impl App {
             KeyCode::Char('c') if ctrl => {
                 if self.working() {
                     Some(Command::Cancel)
-                } else if self.input.is_empty() {
+                } else if !self.input.is_empty() {
+                    self.input.clear_into_history();
+                    None
+                } else if again == Some(Again::Exit) {
                     Some(Command::Quit)
                 } else {
-                    self.input.clear_into_history();
+                    self.again = Some(Again::Exit);
                     None
                 }
             }
@@ -938,7 +952,11 @@ impl App {
                 .collect(),
             input,
             cursor,
-            status: self.status.line(width, self.needs_you() > 0, now),
+            status: if self.again == Some(Again::Exit) {
+                Line::styled(EXIT_AGAIN, Style::new().add_modifier(Modifier::DIM))
+            } else {
+                self.status.line(width, self.needs_you() > 0, now)
+            },
         }
     }
 

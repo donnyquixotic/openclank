@@ -1,7 +1,8 @@
 //! Keys the terminal sends as escape sequences reach the interface: Shift+Tab
 //! switches the mode in turn and never into full-auto, and Esc twice clears
-//! a draft into the history, where Up and Ctrl+R find it, and the `/` menu
-//! completes and sends a command.
+//! a draft into the history, where Up and Ctrl+R find it, the `/` menu
+//! completes and sends a command, and Ctrl+Z leaves the screen and draws it
+//! again once continued.
 
 use super::*;
 use crate::endpoint::{fixture_config, serve};
@@ -140,5 +141,44 @@ fn the_menu_lists_your_skills_completes_with_tab_and_waits_for_plans_task() {
         "{init}"
     );
     assert!(plan.as_str().unwrap().ends_with("The task: look"), "{plan}");
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+#[test]
+fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
+    let dir = scratch("suspend");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.wait_for("Trust this folder? [y/N]");
+    terminal.answer("y");
+    terminal.wait_for("? for help");
+    let entered = |terminal: &Terminal| terminal.written().matches("\x1b[?1049h").count();
+    assert_eq!(entered(&terminal), 1);
+    terminal.send(b"\x1a");
+    until(
+        || terminal.written().contains("\x1b[?1049l"),
+        "the screen to be left",
+        || terminal.written(),
+    );
+    // This terminal's session leads its own process group, which Linux
+    // treats as orphaned and doesn't stop; where it is stopped, this is
+    // `fg`.
+    let pid = terminal.child.process_id().unwrap().to_string();
+    let continued = std::process::Command::new("kill")
+        .args(["-CONT", &pid])
+        .status()
+        .unwrap();
+    assert!(continued.success());
+    until(
+        || entered(&terminal) == 2,
+        "the screen to be drawn again",
+        || terminal.written(),
+    );
+    assert!(!terminal.cooked(), "raw mode again");
+    assert!(
+        !terminal.shown().contains("oclank --continue"),
+        "{}",
+        terminal.shown()
+    );
     assert!(terminal.quit(), "the session ends cleanly");
 }
