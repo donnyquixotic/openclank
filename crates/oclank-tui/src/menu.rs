@@ -54,7 +54,7 @@ impl Entry<'_> {
 }
 
 /// The interface's commands and the built-in skills, in the menu's order.
-pub(crate) const ENTRIES: [Entry<'static>; 19] = [
+pub(crate) const ENTRIES: [Entry<'static>; 21] = [
     entry(
         Group::Session,
         "plan",
@@ -112,6 +112,12 @@ pub(crate) const ENTRIES: [Entry<'static>; 19] = [
     ),
     entry(
         Group::Settings,
+        "effort",
+        "",
+        "pick how hard this session's model reasons",
+    ),
+    entry(
+        Group::Settings,
         "models",
         "",
         "the models you can switch to, with prices and context",
@@ -126,7 +132,13 @@ pub(crate) const ENTRIES: [Entry<'static>; 19] = [
         Group::Settings,
         "config",
         "",
-        "change your settings; lists the files they come from",
+        "change your settings, or see the version, model and files in use",
+    ),
+    entry(
+        Group::Settings,
+        "mcp",
+        "",
+        "the MCP servers and whether they started",
     ),
     entry(Group::Settings, "help", "", "the commands and keys"),
     entry(

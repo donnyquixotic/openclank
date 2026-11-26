@@ -148,6 +148,11 @@ pub(crate) fn connect_with(
         .get(&model.endpoint)
         .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.to_string()))?;
     let key = register_key(key(endpoint), redactor)?;
+    crate::mcp::register_tokens(
+        &config.mcp_servers,
+        |variable| env::var(variable).ok(),
+        redactor,
+    );
     let proxy = proxy()?;
     let redactor = Arc::new(redactor.clone());
     let excluded_variables = config.excluded_variables();
@@ -348,6 +353,15 @@ impl Connection {
         self.view = config.view;
         self.tui = config.tui;
         self.network = config.network;
+        // The echo's redactor holds no key, so it can take the servers' tokens.
+        let mut redactor = Redactor::new();
+        crate::mcp::register_tokens(
+            &config.mcp_servers,
+            |variable| env::var(variable).ok(),
+            &mut redactor,
+        );
+        self.redactor = Arc::new(redactor);
+        self.models.redactor = Arc::clone(&self.redactor);
         self.mcp_servers = config.mcp_servers;
         self
     }

@@ -189,6 +189,13 @@ impl Terminal {
         self.master.take();
     }
 
+    /// Waits for the question whether to trust the folder, and trusts it.
+    fn trust(&self) {
+        // Its screen is drawn cell by cell, so its spaces aren't written.
+        self.wait_for("Trust");
+        self.send(b"1");
+    }
+
     /// Types `line` and Enter, as a line-reading prompt takes it.
     fn answer(&self, line: &str) {
         self.send(format!("{line}\r").as_bytes());
@@ -367,8 +374,7 @@ fn a_configured_session_answers_and_leaves_the_terminal_as_it_found_it() {
     let dir = scratch("configured");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     let mut terminal = Terminal::bare(&dir);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("○ ask · echo · $0");
     assert!(!terminal.cooked(), "the session runs in raw mode");
     terminal.submit("ping from the test");
@@ -413,8 +419,7 @@ fn the_first_oclank_sets_up_and_then_opens_the_session_it_set_up() {
     terminal.answer("y");
     terminal.wait_for("Saved ");
     assert!(dir.join("config/config.toml").exists());
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     until(
         || records(&dir).iter().any(|record| record["type"] == "mode"),
         "the session to start",
@@ -433,12 +438,118 @@ fn a_folder_you_do_not_trust_starts_no_session_and_is_asked_again() {
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     for _ in 0..2 {
         let mut terminal = Terminal::bare(&dir);
-        terminal.wait_for("Do you trust the files in");
-        terminal.answer("n");
+        terminal.wait_for("Trust");
+        terminal.send(b"2");
         terminal.wait_for("is not trusted; nothing was started");
+        let written = terminal.written();
+        let asked = written.find("Folder").unwrap();
+        assert!(
+            written[..asked].contains("\x1b[?1049h"),
+            "asked on a screen of its own"
+        );
+        assert!(
+            written[asked..].contains("\x1b[?1049l"),
+            "which is left once answered"
+        );
         assert_ne!(terminal.child.wait().unwrap().exit_code(), 0);
     }
     assert_eq!(records(&dir), Vec::<Value>::new());
+}
+
+#[test]
+fn up_reaches_what_an_earlier_session_in_the_folder_sent() {
+    let dir = scratch("prompt-history");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut first = Terminal::bare(&dir);
+    first.trust();
+    first.wait_for("○ ask · echo · $0");
+    first.submit("remembered-across-sessions");
+    until(
+        || {
+            records(&dir)
+                .iter()
+                .any(|record| record["type"] == "turn_finished")
+        },
+        "the turn to end",
+        || first.shown(),
+    );
+    assert!(first.quit());
+    let mut second = Terminal::bare(&dir);
+    second.wait_for("○ ask · echo · $0");
+    let before = second.shown().matches("remembered-across-sessions").count();
+    second.send(b"\x1b[A");
+    until(
+        || second.shown().matches("remembered-across-sessions").count() > before,
+        "Up to bring it back",
+        || second.shown(),
+    );
+    assert!(second.quit());
+}
+
+#[test]
+fn sigterm_while_the_trust_question_is_open_restores_the_terminal() {
+    let dir = scratch("trust-sigterm");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.wait_for("Trust");
+    let pid = terminal.child.process_id().unwrap().to_string();
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    terminal.wait_for("is not trusted; nothing was started");
+    assert_ne!(terminal.child.wait().unwrap().exit_code(), 0);
+    let written = terminal.written();
+    let asked = written.find("Folder").unwrap();
+    assert!(written[asked..].contains("\x1b[?1049l"), "the screen left");
+    assert!(terminal.cooked(), "raw mode left");
+    assert_eq!(records(&dir), Vec::<Value>::new());
+}
+
+#[test]
+fn closing_the_terminal_while_the_trust_question_is_open_ends_the_process() {
+    let dir = scratch("trust-closed");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.wait_for("Trust");
+    terminal.hang_up();
+    let deadline = Instant::now() + PATIENCE;
+    while terminal.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the process did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(records(&dir), Vec::<Value>::new());
+}
+
+#[test]
+fn closing_the_terminal_while_a_server_starts_leaves_no_server_running() {
+    let dir = scratch("server-closed");
+    let pid = dir.join("server.pid");
+    fs::write(
+        dir.join("config/config.toml"),
+        format!(
+            "model = \"echo/echo\"\n[mcp_servers.slow]\ncommand = \"sh\"\nargs = [\"-c\", \"echo $$ > {}; exec sleep 60\"]\n",
+            pid.display()
+        ),
+    )
+    .unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    until(|| pid.exists(), "the server to start", || terminal.shown());
+    terminal.hang_up();
+    let deadline = Instant::now() + PATIENCE;
+    while terminal.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the process did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let server = fs::read_to_string(&pid).unwrap();
+    let alive = std::process::Command::new("kill")
+        .args(["-0", server.trim()])
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "the server {} outlived the session", server.trim());
 }
 
 #[test]
@@ -446,8 +557,7 @@ fn a_trusted_folder_is_not_asked_again() {
     let dir = scratch("trusted");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     let mut first = Terminal::bare(&dir);
-    first.wait_for("Trust this folder? [y/N]");
-    first.answer("y");
+    first.trust();
     first.wait_for("○ ask · echo · $0");
     assert!(first.quit());
     let mut second = Terminal::bare(&dir);

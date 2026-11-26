@@ -127,7 +127,7 @@ fn help_lists_the_menus_entries_then_the_keys() {
     assert!(help.contains(
         &"  /clear               start a new conversation; this one stays for /resume".to_owned()
     ));
-    assert_eq!(help.len(), 1 + ENTRIES.len() + 1 + 15);
+    assert_eq!(help.len(), 1 + ENTRIES.len() + 1 + 16);
     assert_eq!(
         help.last().unwrap(),
         "  ?                    this list, when the input is empty"

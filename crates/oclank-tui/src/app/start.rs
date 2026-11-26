@@ -29,16 +29,29 @@ pub struct Start {
     /// Your skills and the project's, beside the built-in ones: each name,
     /// and the first line of what it's for.
     pub skills: Vec<(String, String)>,
-    /// The MCP servers that started.
-    pub mcp_servers: usize,
+    /// The MCP servers in your configuration, by name, as the start found
+    /// them.
+    pub mcp: Vec<(String, McpStart)>,
     /// What the start found of the sandbox.
     pub sandbox: SandboxCheck,
 }
 
+/// What the start found of an MCP server in your configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum McpStart {
+    /// It started, offering this many tools.
+    Started(usize),
+    /// Its `folders` leave this one out.
+    NotHere,
+    /// It didn't start, for this reason.
+    Failed(String),
+}
+
 /// What a start knows of the sandbox.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SandboxCheck {
     /// A start outside full-auto doesn't probe it.
+    #[default]
     NotChecked,
     /// A full-auto start probed it, and it works.
     Ready,
@@ -52,6 +65,8 @@ impl App {
     #[must_use]
     pub fn with_start(mut self, start: &Start) -> Self {
         self.transcript.show(start_rows(start));
+        self.sandbox = start.sandbox;
+        self.mcp.clone_from(&start.mcp);
         self.name_folder(&start.folder);
         self.menu = Menu::new(start.skills.clone());
         self
@@ -70,7 +85,14 @@ fn start_rows(start: &Start) -> Vec<Row> {
     let project = [
         Some(guidance.to_owned()),
         counted(start.skills.len(), "skill"),
-        counted(start.mcp_servers, "MCP server"),
+        counted(
+            start
+                .mcp
+                .iter()
+                .filter(|(_, found)| matches!(found, McpStart::Started(_)))
+                .count(),
+            "MCP server",
+        ),
     ];
     let project = project.into_iter().flatten().collect::<Vec<_>>().join(sep);
     let model = start.model.to_string();
@@ -130,7 +152,10 @@ mod tests {
             skills: ["deploy", "release-notes", "triage", "upgrade"]
                 .map(|name| (name.to_owned(), format!("what {name} does")))
                 .into(),
-            mcp_servers: 2,
+            mcp: vec![
+                ("files".to_owned(), McpStart::Started(14)),
+                ("github".to_owned(), McpStart::Started(3)),
+            ],
             sandbox: SandboxCheck::NotChecked,
         }
     }
@@ -179,11 +204,56 @@ mod tests {
     }
 
     #[test]
+    fn mcp_lists_each_server_as_the_start_found_it_and_counts_only_those_that_started() {
+        let start = Start {
+            mcp: vec![
+                ("files".to_owned(), McpStart::Started(14)),
+                ("notes".to_owned(), McpStart::NotHere),
+                (
+                    "jira".to_owned(),
+                    McpStart::Failed("npx: not found".to_owned()),
+                ),
+            ],
+            ..a1()
+        };
+        assert!(texts(&start_rows(&start), 80)[2].ends_with("1 MCP server"));
+        let mut app = App::new(std::sync::Arc::default()).with_start(&start);
+        app.paste("/mcp");
+        let enter =
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Enter);
+        assert_eq!(app.key(enter), None);
+        let (picker, _) = app.picker.as_ref().unwrap();
+        let rows: Vec<String> = picker.rows().iter().map(Row::text).collect();
+        assert_eq!(
+            rows,
+            [
+                "MCP servers:",
+                "  files  started, 14 tools",
+                "  notes  not started here: its folders leave this one out",
+                "  jira   didn't start: npx: not found",
+                "Esc to close",
+            ]
+        );
+        let mut none = App::new(std::sync::Arc::default()).with_start(&Start {
+            mcp: Vec::new(),
+            ..a1()
+        });
+        none.paste("/mcp");
+        none.key(enter);
+        let (picker, _) = none.picker.as_ref().unwrap();
+        assert!(
+            picker.rows()[1]
+                .text()
+                .contains("oclank mcp add <name> -- <command>")
+        );
+    }
+
+    #[test]
     fn a_project_without_guidance_says_so_and_leaves_out_what_it_has_none_of() {
         let start = Start {
             guidance: false,
             skills: vec![("deploy".to_owned(), "ship it".to_owned())],
-            mcp_servers: 0,
+            mcp: Vec::new(),
             ..a1()
         };
         assert_eq!(

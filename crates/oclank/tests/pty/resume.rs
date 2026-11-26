@@ -28,8 +28,7 @@ fn continue_shows_the_newest_conversation_and_goes_on_with_it() {
     fs::write(dir.join("config/config.toml"), SCROLLBACK).unwrap();
     exec(&dir, "work", "the first question");
     let mut terminal = Terminal::arguments(&dir, &["--continue"]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("nothing that was interrupted runs again");
     // The echo model answered with the question, so the earlier
     // conversation shows it twice: as the input, and as the answer.
@@ -133,8 +132,7 @@ fn clear_opens_a_new_session_and_leaves_the_old_one_to_resume() {
     let dir = scratch("clear");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     let mut terminal = Terminal::bare(&dir);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("○ ask · echo · $0");
     terminal.submit("before-the-clear");
     until(
