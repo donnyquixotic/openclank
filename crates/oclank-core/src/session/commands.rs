@@ -64,6 +64,8 @@ pub(super) enum Refusal {
     Checkouts,
     /// A goal that couldn't be set or cleared.
     Goal,
+    /// A `Stop` hook that kept sending the model back.
+    Hook,
 }
 
 impl Refusal {
@@ -82,6 +84,7 @@ impl Refusal {
             Self::Apply => "apply",
             Self::Checkouts => "checkouts",
             Self::Goal => "goal",
+            Self::Hook => "hook",
         }
     }
 }

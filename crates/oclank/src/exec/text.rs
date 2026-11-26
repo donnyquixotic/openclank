@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::io::{self, Write};
 
-use oclank_core::frontend::{Activity, Event, EventKind, Shown, View, delegation_line};
+use oclank_core::frontend::{Activity, Event, EventKind, Shown, View, delegation_line, hook_line};
 use oclank_core::record::{Goal, RecordBody};
 use oclank_core::redact::Redactor;
 
@@ -87,6 +87,10 @@ impl Text {
             RecordBody::Error(error) => {
                 self.line(err, &redactor.redact(&format!("oclank: {}", error.message)))
             }
+            RecordBody::HookRan(ran) => match hook_line(ran, self.activity.view()) {
+                Some(line) => self.line(err, &redactor.redact(&format!("oclank: {line}"))),
+                None => Ok(()),
+            },
             // How it ended is said once the run ends.
             RecordBody::Goal(Goal::Verdict {
                 verdict, reason, ..

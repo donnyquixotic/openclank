@@ -495,3 +495,21 @@ fn max_agents_is_six_unless_the_file_sets_one_to_twenty() {
         );
     }
 }
+
+#[test]
+fn hooks_are_read_in_codexs_shape_with_their_matcher_and_timeout() {
+    let text = "[[hooks.PostToolUse]]\nmatcher = \"Edit|Write\"\n[[hooks.PostToolUse.hooks]]\ntype = \"command\"\ncommand = \"cargo fmt\"\ntimeout = 30\n\n[[hooks.PostToolUse.hooks]]\ntype = \"prompt\"\nprompt = \"Is this safe?\"\n";
+    let config = load_text(text, None).unwrap().unwrap();
+    let hooks = &config.hooks.post_tool_use;
+    assert_eq!(hooks.len(), 1);
+    assert_eq!(hooks[0].command, "cargo fmt");
+    assert_eq!(hooks[0].timeout, Duration::from_secs(30));
+    assert!(hooks[0].matcher.as_ref().unwrap().is_match("Write"));
+    assert_eq!(config.hooks_unsupported, ["PostToolUse: prompt"]);
+    let bad = "[[hooks.PreToolUse]]\nmatcher = \"(\"\n";
+    assert!(
+        problem(bad)
+            .to_string()
+            .starts_with("hook matcher `(` isn't a regular expression")
+    );
+}

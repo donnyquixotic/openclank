@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oclank_core::agents::{self, Agents};
+use oclank_core::hooks::HookRunner;
 use oclank_core::permissions::{RuleFiles, Rules};
 use oclank_core::provider::{Limits, ModelRefError};
 use oclank_core::record::{
@@ -471,7 +472,9 @@ pub(crate) fn start(
     let sessions = data.join("sessions");
     let redactor = Arc::clone(&connection.redactor);
     let fetcher = oclank_providers::WebFetcher::new(&connection.proxy)?;
+    let hooks = hook_runner(&connection, files.workspace().root())?;
     let mut setup = setup(connection, root, mode, rules);
+    setup.hook_runner = hooks;
     setup.rule_files = Some(rule_files);
     setup.files = Some(files);
     setup.shell = Some(shell);
@@ -574,6 +577,20 @@ pub(crate) fn trust_folder(
     trust::trust(&place.data, folder).map_err(LaunchError::Trust)
 }
 
+/// What runs your hooks, in the shell commands in `workspace` use, when
+/// you have any.
+fn hook_runner(
+    connection: &Connection,
+    workspace: &Path,
+) -> Result<Option<Arc<dyn HookRunner>>, LaunchError> {
+    if connection.hooks.is_empty() {
+        return Ok(None);
+    }
+    let runner = crate::command::Hooks::open(workspace, &connection.excluded_variables)
+        .map_err(LaunchError::Commands)?;
+    Ok(Some(Arc::new(runner)))
+}
+
 fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules: Rules) -> Setup {
     Setup {
         workspace,
@@ -598,6 +615,8 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         agents: Agents::default(),
         max_agents: connection.max_agents,
         roles: connection.roles,
+        hooks: Arc::new(connection.hooks),
+        hook_runner: None,
         pause: Arc::new(Clock),
     }
 }

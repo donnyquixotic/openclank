@@ -16,6 +16,7 @@ mod launch;
 mod mcp;
 mod models;
 mod paths;
+mod process;
 mod report;
 mod servers;
 mod setup;

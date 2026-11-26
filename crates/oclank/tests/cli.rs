@@ -652,3 +652,64 @@ fn exec_runs_a_goal_to_its_end_and_exits_one_when_it_isnt_met() {
     let kinds = kinds(&session_lines(&data));
     assert!(kinds.contains(&"goal".to_owned()), "{kinds:?}");
 }
+
+#[test]
+fn a_stop_hook_from_your_configuration_sends_the_model_back_once_and_doctor_lists_it() {
+    let config = data_dir("hooks-config");
+    let data = data_dir("hooks-data");
+    std::fs::create_dir_all(&config).unwrap();
+    let marker = config.join("asked-once");
+    let command = if cfg!(windows) {
+        format!(
+            "if (Test-Path '{0}') {{ exit 0 }}; New-Item '{0}' | Out-Null; [Console]::Error.Write('run the tests'); exit 2",
+            marker.display()
+        )
+    } else {
+        format!(
+            "if [ -e '{0}' ]; then exit 0; fi; touch '{0}'; printf 'run the tests' >&2; exit 2",
+            marker.display()
+        )
+    };
+    let text = format!(
+        "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = {}\n\n[[hooks.Notification]]\n[[hooks.Notification.hooks]]\ntype = \"command\"\ncommand = \"true\"\n",
+        toml_edit::Value::from(command).to_string().trim()
+    );
+    std::fs::write(config.join("config.toml"), text).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_oclank"))
+            .current_dir(worktree())
+            .args(args)
+            .env("OCLANK_CONFIG_DIR", &config)
+            .env("OCLANK_DATA_DIR", &data)
+            .env("OCLANK_NO_KEYCHAIN", "1")
+            .env("OCLANK_MODEL", "echo/echo")
+            .output()
+            .unwrap()
+    };
+    let doctor = String::from_utf8(run(&["doctor"]).stdout).unwrap();
+    assert!(doctor.contains("hook Stop"), "{doctor}");
+    assert!(
+        doctor.contains("Notification isn't run by this build"),
+        "{doctor}"
+    );
+    let exec = run(&["exec", "hello"]);
+    assert!(
+        exec.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exec.stderr)
+    );
+    let stderr = String::from_utf8(exec.stderr).unwrap();
+    assert!(stderr.contains("Stop hook"), "{stderr}");
+    let stdout = String::from_utf8(exec.stdout).unwrap();
+    assert!(
+        stdout.contains("run the tests"),
+        "the echo answers the reason: {stdout}"
+    );
+    let kinds = kinds(&session_lines(&data));
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "turn_started").count(),
+        2,
+        "{kinds:?}"
+    );
+    assert!(kinds.contains(&"hook_ran".to_owned()), "{kinds:?}");
+}

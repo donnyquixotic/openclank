@@ -76,6 +76,7 @@ pub(crate) fn main() -> ExitCode {
     );
     let report = with_file_tools(report);
     let report = with_mcp_servers(report, paths::config_dir().as_deref());
+    let report = with_hooks(report, paths::config_dir().as_deref());
     let failed = report
         .checks
         .iter()
@@ -85,6 +86,39 @@ pub(crate) fn main() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// `report` with a line for each hook the configuration in `dir` names,
+/// and a note for each this build doesn't run.
+fn with_hooks(mut report: Report, dir: Option<&Path>) -> Report {
+    let Some(config) = dir.and_then(|dir| config::load(dir, None).ok().flatten()) else {
+        return report;
+    };
+    let hooks = &config.hooks;
+    let listed = [
+        ("PreToolUse", &hooks.pre_tool_use),
+        ("PostToolUse", &hooks.post_tool_use),
+        ("Stop", &hooks.stop),
+    ];
+    for (event, hooks) in listed {
+        for hook in hooks {
+            let matcher = hook
+                .matcher
+                .as_ref()
+                .map_or_else(String::new, |matcher| format!(" for {}", matcher.as_str()));
+            let detail = format!("`{}`{matcher}", hook.command);
+            report
+                .checks
+                .push(Check::new(Status::Ok, format!("hook {event}"), detail));
+        }
+    }
+    for unsupported in &config.hooks_unsupported {
+        let detail = format!("{unsupported} isn't run by this build");
+        report
+            .checks
+            .push(Check::new(Status::Note, "hook".to_owned(), detail));
+    }
+    report
 }
 
 /// `report` with a line for each MCP server the configuration in `dir`

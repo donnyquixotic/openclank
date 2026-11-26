@@ -122,6 +122,8 @@ pub enum DenyReason {
     Rejected,
     /// The call named no tool the turn offered.
     NotOffered,
+    /// One of your `PreToolUse` hooks refused it.
+    Hook,
 }
 
 /// How a process ended.
@@ -159,4 +161,36 @@ pub struct ToolOutcome {
     pub result: String,
     /// Set for an edit or a write.
     pub edit: Option<EditClass>,
+}
+
+/// One of your hooks ran.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookRan {
+    /// The call it ran for; `None` at a turn's end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<Op>,
+    /// `PreToolUse`, `PostToolUse` or `Stop`.
+    pub event: String,
+    /// As your configuration has it.
+    pub command: String,
+    pub result: HookResult,
+    pub duration_ms: u64,
+}
+
+/// What a hook's run did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum HookResult {
+    /// Nothing changed.
+    Nothing,
+    /// It refused the call, with its reason, redacted.
+    Refused { reason: String },
+    /// This, redacted and bounded, joins the call's result.
+    Added { text: String },
+    /// It sent the model back to work, with its reason.
+    Continued { reason: String },
+    /// It ended the turn.
+    Ended,
+    /// It failed, and changed nothing.
+    Failed { why: String },
 }

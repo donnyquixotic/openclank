@@ -33,14 +33,12 @@ use tokio::runtime::{Handle, Runtime};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{HttpServer, McpServer, Transport};
+use crate::process::{self, Pipes, Process};
 
 mod content;
 
 /// How long a server has to start and list its tools (Codex's default).
 const STARTUP: Duration = Duration::from_secs(10);
-
-/// How long a stopped server has between its input closing and the kill.
-const GRACE: Duration = Duration::from_millis(50);
 
 /// How often a waiting request checks its stop.
 const POLL: Duration = Duration::from_millis(20);
@@ -508,7 +506,7 @@ impl Program {
     /// Starts `program` in its own group or job, with the threads that
     /// write its input and read its answers.
     fn start(name: &str, program: Command) -> std::io::Result<Self> {
-        let (child, input, output) = spawn(program)?;
+        let (child, Pipes { input, output, .. }) = process::spawn(program)?;
         let program = Self {
             child: Mutex::new(child),
             input: Mutex::new(input.map(|input| write(name, input))),
@@ -583,10 +581,10 @@ impl Program {
 }
 
 impl Drop for Program {
-    /// Closes the server's input, then ends it [`GRACE`] later.
+    /// Closes the server's input, then ends it a moment later.
     fn drop(&mut self) {
         lock(&self.input).take();
-        end(&mut lock(&self.child));
+        process::end(&mut lock(&self.child));
     }
 }
 
@@ -746,59 +744,6 @@ pub(crate) fn register_tokens(
                 // Refused, it stays out, and `headers` won't send it.
                 redactor.add_key(&value).ok();
             }
-        }
-    }
-}
-
-/// A started server's process.
-#[cfg(unix)]
-type Process = std::process::Child;
-
-/// A started server's process, in its own job.
-#[cfg(windows)]
-type Process = Box<dyn process_wrap::std::ChildWrapper>;
-
-/// Starts `command` in its own process group, with its input and output.
-#[cfg(unix)]
-fn spawn(
-    mut command: Command,
-) -> std::io::Result<(Process, Option<ChildStdin>, Option<ChildStdout>)> {
-    use std::os::unix::process::CommandExt as _;
-    let mut child = command.process_group(0).spawn()?;
-    let (input, output) = (child.stdin.take(), child.stdout.take());
-    Ok((child, input, output))
-}
-
-/// Starts `command` in its own job, with its input and output.
-#[cfg(windows)]
-fn spawn(command: Command) -> std::io::Result<(Process, Option<ChildStdin>, Option<ChildStdout>)> {
-    use process_wrap::std::{CommandWrap, JobObject};
-    let mut child = CommandWrap::from(command).wrap(JobObject).spawn()?;
-    let (input, output) = (child.stdin().take(), child.stdout().take());
-    Ok((child, input, output))
-}
-
-/// Interrupts the server's group, kills it [`GRACE`] later and reaps it.
-#[cfg(unix)]
-fn end(child: &mut Process) {
-    use rustix::process::{Pid, Signal, kill_process_group};
-    if let Some(group) = Pid::from_raw(i32::try_from(child.id()).unwrap_or(0)) {
-        kill_process_group(group, Signal::INT).ok();
-        thread::sleep(GRACE);
-        kill_process_group(group, Signal::KILL).ok();
-    }
-    child.wait().ok();
-}
-
-/// Ends everything in the server's job [`GRACE`] after its input closed,
-/// and waits for the server: waiting through the job could block on job
-/// notifications already taken.
-#[cfg(windows)]
-fn end(child: &mut Process) {
-    thread::sleep(GRACE);
-    if child.start_kill().is_ok() {
-        while matches!(child.try_wait(), Ok(None)) {
-            thread::sleep(POLL);
         }
     }
 }

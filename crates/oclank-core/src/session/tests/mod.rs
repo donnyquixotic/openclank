@@ -25,6 +25,7 @@ mod fake;
 mod files;
 mod full;
 mod goal;
+mod hooks;
 mod mcp;
 mod plan;
 mod resume;
@@ -173,6 +174,8 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         agents: Agents::default(),
         roles: Roles::default(),
         max_agents: DEFAULT_MAX_AGENTS,
+        hooks: Arc::default(),
+        hook_runner: None,
         pause: waits,
     }
 }

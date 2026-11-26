@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::record::{Exit, Op, RecordBody, RequestOutcome, ToolIntent, ToolOutcome, ToolStatus};
+use crate::record::{
+    Exit, HookRan, HookResult, Op, RecordBody, RequestOutcome, ToolIntent, ToolOutcome, ToolStatus,
+};
 use crate::tools::DelegateArgs;
 
 /// How much a front-end shows.
@@ -231,6 +233,22 @@ pub fn delegation_line(intent: &ToolIntent) -> Option<String> {
     }
     let task = argument(intent, "task").lines().next().unwrap_or_default();
     Some(format!("delegate {}: {task}", argument(intent, "agent")))
+}
+
+/// A hook run's line: a refusal, a failure, a continuation or an end, and
+/// in `view` verbose every other run too; `None` for one not shown.
+#[must_use]
+pub fn hook_line(ran: &HookRan, view: View) -> Option<String> {
+    let (event, command) = (&ran.event, &ran.command);
+    Some(match &ran.result {
+        HookResult::Refused { reason } => format!("hook `{command}` refused it: {reason}"),
+        HookResult::Failed { why } => format!("hook failed: `{command}` {why}"),
+        HookResult::Continued { reason } => format!("Stop hook `{command}`: {reason}"),
+        HookResult::Ended => format!("Stop hook `{command}` ended the turn"),
+        _ if view != View::Verbose => return None,
+        HookResult::Added { text } => format!("{event} hook `{command}` added: {text}"),
+        HookResult::Nothing => format!("{event} hook `{command}` ran in {} ms", ran.duration_ms),
+    })
 }
 
 fn argument<'a>(intent: &'a ToolIntent, key: &str) -> &'a str {

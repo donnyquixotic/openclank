@@ -50,6 +50,11 @@ impl Session {
                 break reason;
             }
         };
+        // Your `Stop` hooks run inside the turn, so a cancel stops them.
+        if reason == TurnEnd::Completed && self.parent.is_none() {
+            self.count_idle_turn();
+            self.at_turn_end(cancel).await?;
+        }
         self.finish_turn(turn, &totals, reason, cancel)
     }
 

@@ -115,6 +115,8 @@ pub enum InputSource {
     /// The judge's reason a goal's next turn starts with, which isn't
     /// your message.
     Goal,
+    /// A `Stop` hook's reason, which sends the model back to work.
+    Hook,
 }
 
 /// Whether input arrived between turns or during one.
@@ -521,7 +523,7 @@ impl fmt::Display for Verdict {
     }
 }
 
-/// Why a goal stopped: the first six pause it, kept for your next
+/// Why a goal stopped: the first seven pause it, kept for your next
 /// message; the rest end it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "why", rename_all = "snake_case")]
@@ -538,6 +540,8 @@ pub enum GoalStop {
     Unclear,
     /// The conversation is too big for `roles.judge`'s window.
     JudgeWindow,
+    /// A `Stop` hook ended the turn.
+    Hook,
     Met,
     Impossible,
     /// `/goal clear`, or another goal set in its place.
@@ -558,6 +562,7 @@ impl fmt::Display for GoalStop {
             Self::Failed => f.write_str("a request failed; reply to go on"),
             Self::Resumed => f.write_str("the session was opened again; reply to go on"),
             Self::Unclear => f.write_str("the judge's answer was unclear; reply to go on"),
+            Self::Hook => f.write_str("a Stop hook ended the turn; reply to go on"),
             Self::JudgeWindow => f.write_str(
                 "the conversation is too big for roles.judge's model; /compact, reply, or unset roles.judge",
             ),
@@ -581,6 +586,7 @@ impl GoalStop {
                 | Self::Resumed
                 | Self::Unclear
                 | Self::JudgeWindow
+                | Self::Hook
         )
     }
 }

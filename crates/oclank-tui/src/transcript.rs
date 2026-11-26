@@ -12,11 +12,11 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use std::{iter, mem};
 
-use oclank_core::frontend::{Activity, Event, EventKind, View};
+use oclank_core::frontend::{Activity, Event, EventKind, View, hook_line};
 use oclank_core::provider::ContentBlock;
 use oclank_core::record::{
-    Goal, GoalStop, InputSource, InputState, Op, Record, RecordBody, TurnEnd, TurnFinished, Undone,
-    UserInput, Verdict,
+    Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op, Record, RecordBody, TurnEnd,
+    TurnFinished, Undone, UserInput, Verdict,
 };
 use oclank_core::tools::TodoArgs;
 use ratatui::style::{Modifier, Style};
@@ -242,7 +242,8 @@ impl Transcript {
     /// turn starts with the judge's reason, which shows only on its
     /// verdict's line.
     fn user_input(&mut self, input: &UserInput) {
-        if input.source == InputSource::Goal {
+        // A goal's or a hook's reason shows on its own line already.
+        if matches!(input.source, InputSource::Goal | InputSource::Hook) {
             return;
         }
         match input.state {
@@ -255,6 +256,25 @@ impl Transcript {
                 sent: sent_rows(&input.text),
             }),
         }
+    }
+
+    /// Shows a hook's run: in the normal view only when it refused, failed,
+    /// or sent the model back or ended the turn; in verbose, every run.
+    fn hook(&mut self, ran: &HookRan) {
+        let Some(said) = hook_line(ran, self.activity.view()) else {
+            return;
+        };
+        let mark = match ran.result {
+            HookResult::Refused { .. } => Mark::NeedsYou,
+            HookResult::Failed { .. } => Mark::Failed,
+            HookResult::Ended => Mark::Stopped,
+            HookResult::Continued { .. } | HookResult::Added { .. } | HookResult::Nothing => {
+                Mark::Step
+            }
+        };
+        let mut row = Row::new(mark.lead(), vec![]);
+        row.push(&said, Style::new());
+        self.show(vec![row]);
     }
 
     /// Shows the line a goal's record says, if any.
@@ -288,6 +308,7 @@ impl Transcript {
                 self.show(rows);
             }
             RecordBody::Goal(goal) => self.goal(goal),
+            RecordBody::HookRan(ran) => self.hook(ran),
             RecordBody::Model(set) => {
                 self.notice(&[format!("switched to {}, from the next turn", set.model)]);
             }

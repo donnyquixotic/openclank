@@ -17,7 +17,7 @@ use crate::record::{
 
 mod view;
 
-pub use view::{Activity, Shown, View, delegation_line};
+pub use view::{Activity, Shown, View, delegation_line, hook_line};
 
 /// What a front-end asks the engine to do.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -22,6 +22,8 @@ keyring = { workspace = true }
 oclank-core = { workspace = true }
 oclank-providers = { workspace = true }
 oclank-tui = { workspace = true }
+# Your hooks' matchers.
+regex = { workspace = true }
 rpassword = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -13,8 +13,10 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use oclank_core::frontend::View;
+use oclank_core::hooks::{self, Hook, Hooks};
 use oclank_core::provider::{
     Capabilities, EndpointId, IdError, ModelRef, ModelRefError, Protocol, Provider,
 };
@@ -28,6 +30,7 @@ use oclank_providers::openai::{Dialect, OpenAiCompatible};
 use oclank_providers::{Echo, Proxy, anthropic, openai};
 use oclank_tui::settings::Screen;
 use oclank_tui::theme::{Overrides, Rgb, Role, Theme};
+use regex::Regex;
 use serde::Deserialize;
 use url::{Host, Url};
 
@@ -73,6 +76,11 @@ pub(crate) struct Config {
     pub(crate) max_agents: NonZeroUsize,
     /// The MCP servers a session starts, by name.
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
+    /// Your hooks, from this file alone.
+    pub(crate) hooks: Hooks,
+    /// The hooks this build doesn't run, as `Event` or `Event: type`, which
+    /// `doctor` names.
+    pub(crate) hooks_unsupported: Vec<String>,
 }
 
 /// An MCP server as `[mcp_servers.<name>]` describes it, with Codex's
@@ -303,6 +311,8 @@ pub(crate) enum Problem {
     McpTransport(String),
     #[error("MCP server `{0}`: `url` must use https, or http to this machine: {1}")]
     McpUrl(String, String),
+    #[error("hook matcher `{0}` isn't a regular expression: {1}")]
+    HookMatcher(String, String),
     #[error("`[colors]`: `{0}` isn't a colour written as #rrggbb")]
     Color(String),
 }
@@ -336,6 +346,28 @@ struct RawConfig {
     sandbox: RawSandbox,
     #[serde(default)]
     mcp_servers: BTreeMap<String, RawMcpServer>,
+    #[serde(default)]
+    hooks: BTreeMap<String, Vec<RawHookGroup>>,
+}
+
+/// `[[hooks.<Event>]]`: the tools it matches, and its commands.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHookGroup {
+    matcher: Option<String>,
+    #[serde(default)]
+    hooks: Vec<RawHook>,
+}
+
+/// `[[hooks.<Event>.hooks]]`. Other fields are left alone, so a hook of a
+/// type this build doesn't run is listed and skipped.
+#[derive(Deserialize)]
+struct RawHook {
+    #[serde(rename = "type")]
+    kind: String,
+    command: Option<String>,
+    /// In seconds.
+    timeout: Option<u64>,
 }
 
 /// The `[sandbox]` table.
@@ -568,7 +600,67 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         network: raw.sandbox.network,
         max_agents: max_agents(raw.max_agents)?,
         mcp_servers: check_servers(raw.mcp_servers)?,
+        hooks: read_hooks(&raw.hooks)?,
+        hooks_unsupported: unsupported_hooks(&raw.hooks),
     })
+}
+
+/// The hooks of the three events this build runs, as `raw` lists them,
+/// each `command` hook with its matcher read as a regular expression.
+fn read_hooks(raw: &BTreeMap<String, Vec<RawHookGroup>>) -> Result<Hooks, Problem> {
+    let mut hooks = Hooks {
+        powershell: cfg!(windows),
+        ..Hooks::default()
+    };
+    for (event, groups) in raw {
+        let list = match event.as_str() {
+            "PreToolUse" => &mut hooks.pre_tool_use,
+            "PostToolUse" => &mut hooks.post_tool_use,
+            "Stop" => &mut hooks.stop,
+            _ => continue,
+        };
+        for group in groups {
+            let matcher = group
+                .matcher
+                .as_deref()
+                .filter(|_| event != "Stop")
+                .map(|matcher| {
+                    Regex::new(matcher).map_err(|error| {
+                        Problem::HookMatcher(matcher.to_owned(), error.to_string())
+                    })
+                })
+                .transpose()?;
+            for hook in &group.hooks {
+                let (Some(command), "command") = (&hook.command, hook.kind.as_str()) else {
+                    continue;
+                };
+                list.push(Hook {
+                    matcher: matcher.clone(),
+                    command: command.clone(),
+                    timeout: hook
+                        .timeout
+                        .map_or(hooks::DEFAULT_TIMEOUT, Duration::from_secs),
+                });
+            }
+        }
+    }
+    Ok(hooks)
+}
+
+/// The events and hook types in `raw` this build doesn't run.
+fn unsupported_hooks(raw: &BTreeMap<String, Vec<RawHookGroup>>) -> Vec<String> {
+    raw.iter()
+        .flat_map(|(event, groups)| {
+            let supported = matches!(event.as_str(), "PreToolUse" | "PostToolUse" | "Stop");
+            let whole = (!supported).then(|| event.clone());
+            let kinds = groups
+                .iter()
+                .flat_map(|group| &group.hooks)
+                .filter(move |hook| supported && hook.kind != "command")
+                .map(move |hook| format!("{event}: {}", hook.kind));
+            whole.into_iter().chain(kinds)
+        })
+        .collect()
 }
 
 /// `servers`, once each one's name can't be read as part of another's

@@ -436,6 +436,8 @@ fn try_model(
         effort: None,
         view: oclank_core::frontend::View::default(),
         tui: oclank_tui::settings::Screen::default(),
+        hooks: oclank_core::hooks::Hooks::default(),
+        hooks_unsupported: Vec::new(),
         theme: oclank_tui::theme::Theme::default(),
         colors: oclank_tui::theme::Overrides::new(),
         network: false,

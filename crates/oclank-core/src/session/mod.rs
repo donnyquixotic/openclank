@@ -30,6 +30,7 @@ mod diff;
 mod edit;
 mod error;
 mod goal;
+mod hooks;
 mod inbox;
 mod mcp;
 mod model;
@@ -132,6 +133,10 @@ pub struct Setup {
     pub agents: Agents,
     /// The models for planning and for agents beside the session's own.
     pub roles: Roles,
+    /// Your hooks, from your own configuration.
+    pub hooks: Arc<crate::hooks::Hooks>,
+    /// Runs them; `None` where none can run.
+    pub hook_runner: Option<Arc<dyn crate::hooks::HookRunner>>,
     /// The most background agents that run at once.
     pub max_agents: NonZeroUsize,
     /// How a retry waits.
@@ -261,6 +266,14 @@ pub struct Session {
     planned_from: Option<PermissionMode>,
     /// The goal `/goal` set, while one is.
     goal: Option<goal::Pursuit>,
+    hooks: Arc<crate::hooks::Hooks>,
+    hook_runner: Option<Arc<dyn crate::hooks::HookRunner>>,
+    /// The session's completed turns in a row that called no tool, since
+    /// your last message: the no-progress guard a goal and your `Stop` hooks
+    /// share.
+    idle_turns: u32,
+    /// The agent this session runs, as a hook is told; `None` for yours.
+    agent_type: Option<String>,
 
     /// Set by accepting a plan, with whether to clear the context first:
     /// the work starts once no turn runs.
@@ -418,6 +431,10 @@ impl Session {
             planned_from: None,
             plan_accepted: None,
             goal: None,
+            hooks: Arc::clone(&setup.hooks),
+            hook_runner: setup.hook_runner.clone(),
+            idle_turns: 0,
+            agent_type: None,
 
             diff_asked: false,
             compactions_in_a_row: 0,
@@ -474,7 +491,10 @@ impl Session {
             .filter(|record| inputs.contains(&record.seq))
             .filter_map(|record| match &record.body {
                 RecordBody::UserInput(input)
-                    if !matches!(input.source, InputSource::Delegate | InputSource::Goal) =>
+                    if !matches!(
+                        input.source,
+                        InputSource::Delegate | InputSource::Goal | InputSource::Hook
+                    ) =>
                 {
                     Some((record.seq, input.text.clone()))
                 }

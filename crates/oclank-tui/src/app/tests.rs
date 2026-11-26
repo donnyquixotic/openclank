@@ -441,6 +441,48 @@ fn finished(app: &mut App) -> Vec<String> {
 }
 
 #[test]
+fn a_hook_shows_when_it_refuses_or_fails_and_every_run_only_in_verbose() {
+    use oclank_core::record::{HookRan, HookResult};
+    let ran = |result| {
+        record(RecordBody::HookRan(HookRan {
+            op: Some(Seq(4)),
+            event: "PreToolUse".to_owned(),
+            command: "guard.sh".to_owned(),
+            result,
+            duration_ms: 12,
+        }))
+    };
+    let said = |app: &mut App| -> Vec<String> {
+        finished(app)
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    let mut app = app();
+    app.apply(&ran(HookResult::Nothing));
+    assert_eq!(said(&mut app), Vec::<String>::new());
+    app.apply(&ran(HookResult::Refused {
+        reason: "no force pushes".to_owned(),
+    }));
+    app.apply(&ran(HookResult::Failed {
+        why: "exited 127".to_owned(),
+    }));
+    assert_eq!(
+        said(&mut app),
+        [
+            "● hook `guard.sh` refused it: no force pushes",
+            "● hook failed: `guard.sh` exited 127"
+        ]
+    );
+    let mut verbose = App::new(Arc::default()).with_view(oclank_core::frontend::View::Verbose);
+    verbose.apply(&ran(HookResult::Nothing));
+    assert_eq!(
+        said(&mut verbose),
+        ["● PreToolUse hook `guard.sh` ran in 12 ms"]
+    );
+}
+
+#[test]
 fn goal_sets_clears_with_any_of_its_words_and_alone_shows_the_goal() {
     use oclank_core::record::{Goal, GoalStop, Verdict};
     let mut app = app();
