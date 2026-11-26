@@ -24,6 +24,8 @@ pub(crate) enum Typed {
     Cost,
     /// `/models`: the models `/model` can switch to, described.
     Models,
+    /// `/clear`: start a new conversation, leaving this one to `/resume`.
+    Clear,
     /// `/config`: the settings, and the status of what's in use.
     Config,
     /// `/effort`: pick how hard this session's model reasons.
@@ -148,7 +150,8 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 15] = [
+pub const COMMANDS: [&str; 16] = [
+    "clear",
     "compact",
     "config",
     "cost",
@@ -176,6 +179,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("cost", _)) => Typed::Cost,
         Some(("models", _)) => Typed::Models,
         Some(("config", _)) => Typed::Config,
+        Some(("clear", _)) => Typed::Clear,
         Some(("effort", _)) => Typed::Effort,
         Some(("mcp", _)) => Typed::Mcp,
         Some(("compact", _)) => Typed::Compact,

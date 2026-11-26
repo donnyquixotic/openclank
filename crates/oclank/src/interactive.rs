@@ -15,10 +15,9 @@ use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread;
 
 use oclank_core::frontend::Command;
-use oclank_core::record::SessionId;
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
-use oclank_tui::App;
+use oclank_tui::{App, Next};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -106,8 +105,10 @@ fn sessions(
         match run(
             opening, mode, sandboxing, redactor, known, &runtime, &signals,
         )? {
-            Some(picked) if !signals.quit.is_cancelled() => opening = Opening::Resume(picked),
-            _ => return Ok(()),
+            Some(_) if signals.quit.is_cancelled() => return Ok(()),
+            Some(Next::Resume(picked)) => opening = Opening::Resume(picked),
+            Some(Next::New) => opening = Opening::New,
+            None => return Ok(()),
         }
     }
 }
@@ -237,7 +238,7 @@ fn run(
     known: &Known,
     runtime: &Runtime,
     signals: &Signals,
-) -> Result<Option<SessionId>, InteractiveError> {
+) -> Result<Option<Next>, InteractiveError> {
     let mut place = launch::place(opening)?;
     let connection = launch::connection_at(&place, None, redactor)?;
     let mode = launch::mode(mode, connection.mode);
@@ -320,7 +321,7 @@ fn run(
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
-    Ok(app.resume_picked())
+    Ok(app.next())
 }
 
 #[cfg(test)]

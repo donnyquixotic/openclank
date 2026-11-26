@@ -121,9 +121,12 @@ fn help_lists_the_menus_entries_then_the_keys() {
         "  /plan <task>         explore read-only and propose a plan to accept"
     );
     assert_eq!(
-        help[6],
+        help[7],
         "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)"
     );
+    assert!(help.contains(
+        &"  /clear               start a new conversation; this one stays for /resume".to_owned()
+    ));
     assert_eq!(help.len(), 1 + ENTRIES.len() + 1 + 16);
     assert_eq!(
         help.last().unwrap(),
