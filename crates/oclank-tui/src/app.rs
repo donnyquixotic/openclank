@@ -849,6 +849,35 @@ impl App {
         }
     }
 
+    /// Lists the sessions to resume, picks one, or says how.
+    fn resume_command(&mut self, resume: &ResumeCommand) -> Option<Command> {
+        match resume {
+            ResumeCommand::List => {
+                let listed = command::session_items(&self.sessions);
+                self.picker = Picker::new("Resume a session:", listed, 0)
+                    .map(|picker| (picker, Picking::Resume));
+                if self.picker.is_none() {
+                    self.transcript.notice(&["no other session in this folder"]);
+                }
+                None
+            }
+            ResumeCommand::Pick(number) => {
+                let newest_first = self.sessions.iter().rev();
+                if let Some(picked) = newest_first.map(|session| session.id).nth(*number - 1) {
+                    self.next = Some(Next::Resume(picked));
+                    Some(Command::Quit)
+                } else {
+                    self.transcript.notice(&[RESUME_USAGE]);
+                    None
+                }
+            }
+            ResumeCommand::Usage => {
+                self.transcript.notice(&[RESUME_USAGE]);
+                None
+            }
+        }
+    }
+
     fn submitted(&mut self, text: String) -> Option<Command> {
         self.keep(&text);
         match command::parse(text) {
@@ -914,29 +943,7 @@ impl App {
                 text,
                 source: InputSource::Tui,
             })),
-            Typed::Resume(ResumeCommand::List) => {
-                let listed = command::session_items(&self.sessions);
-                self.picker = Picker::new("Resume a session:", listed, 0)
-                    .map(|picker| (picker, Picking::Resume));
-                if self.picker.is_none() {
-                    self.transcript.notice(&["no other session in this folder"]);
-                }
-                None
-            }
-            Typed::Resume(ResumeCommand::Pick(number)) => {
-                let newest_first = self.sessions.iter().rev();
-                if let Some(picked) = newest_first.map(|session| session.id).nth(number - 1) {
-                    self.next = Some(Next::Resume(picked));
-                    Some(Command::Quit)
-                } else {
-                    self.transcript.notice(&[RESUME_USAGE]);
-                    None
-                }
-            }
-            Typed::Resume(ResumeCommand::Usage) => {
-                self.transcript.notice(&[RESUME_USAGE]);
-                None
-            }
+            Typed::Resume(resume) => self.resume_command(&resume),
             Typed::Model(ModelCommand::Switch(model)) => Some(Command::SetModel(Binding {
                 endpoint: model.endpoint.into(),
                 model: model.model.into(),
