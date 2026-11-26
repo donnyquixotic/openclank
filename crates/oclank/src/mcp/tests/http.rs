@@ -191,6 +191,7 @@ fn the_token_goes_as_bearer_or_a_whole_header_comes_from_its_variable() {
         "LINEAR_KEY" => Some("lin-key-123".to_owned()),
         "ATLASSIAN_BASIC" => Some("Basic dXNlcjp0b2tlbg==".to_owned()),
         "SHORT" => Some("abc".to_owned()),
+        "LONG" => Some("x".repeat(5000)),
         _ => None,
     };
     let server = |bearer: Option<&str>, from_variable: &[(&str, &str)]| HttpServer {
@@ -210,6 +211,7 @@ fn the_token_goes_as_bearer_or_a_whole_header_comes_from_its_variable() {
             server(None, &[("Authorization", "ATLASSIAN_BASIC")]),
         ),
         ("short", server(Some("SHORT"), &[])),
+        ("long", server(Some("LONG"), &[])),
         ("unset", server(Some("UNSET"), &[])),
     ]
     .into_iter()
@@ -246,6 +248,10 @@ fn the_token_goes_as_bearer_or_a_whole_header_comes_from_its_variable() {
     assert_eq!(
         headers("short").unwrap_err(),
         "the value of `SHORT` is too short to keep out of the transcript"
+    );
+    assert_eq!(
+        headers("long").unwrap_err(),
+        "the value of `LONG` is too long to keep out of the transcript"
     );
     assert_eq!(headers("unset").unwrap_err(), "`UNSET` isn't set");
 }
@@ -305,4 +311,36 @@ fn a_server_choosing_a_version_openclank_doesnt_speak_is_named() {
         problems[0].contains("the server speaks protocol version `1999-01-01`"),
         "{problems:?}"
     );
+}
+
+#[test]
+fn a_failure_quoting_the_token_is_redacted_where_it_is_said_and_kept_for_mcp() {
+    let dir = Scratch::created("mcp-http");
+    let (url, _) = serve(|request| {
+        let quoted = request
+            .lines()
+            .find_map(|line| line.strip_prefix("authorization: "))
+            .unwrap_or_default()
+            .to_owned();
+        json(
+            "200 OK",
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-32600,"message":"rejected {quoted}"}}}}"#
+            ),
+            "",
+        )
+    });
+    let token = "leak-token-0123456789";
+    let mut server = at(url);
+    if let Transport::Http(http) = &mut server.transport {
+        http.http_headers
+            .insert("Authorization".to_owned(), format!("Bearer {token}"));
+    }
+    let mut redactor = Redactor::new();
+    redactor.add_key(token).unwrap();
+    let servers = BTreeMap::from([("leaky".to_owned(), server)]);
+    let (servers, problems) = start(&servers, &dir, &[], &Proxy::default(), &redactor);
+    let said = format!("{problems:?} {:?}", servers.found());
+    assert!(said.contains("rejected Bearer [REDACTED"), "{said}");
+    assert!(!said.contains(token), "{said}");
 }

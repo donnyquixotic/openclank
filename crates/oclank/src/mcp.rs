@@ -23,7 +23,7 @@ use std::{env, fs, thread};
 
 use oclank_core::provider::ToolSpec;
 use oclank_core::record::JsonObject;
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{MIN_KEY_BYTES, Redactor};
 use oclank_core::tools::Stop;
 use oclank_core::tools::mcp::{McpError, McpResult, McpServers, PREFIX};
 use oclank_providers::Proxy;
@@ -113,6 +113,8 @@ pub(crate) fn start(
                 running.push((name.as_str(), Running { client, tools }));
             }
             Err(why) => {
+                // A server's error can quote what it was sent.
+                let why = redactor.redact(&why).into_owned();
                 problems.push(format!("MCP server `{name}` didn't start: {why}"));
                 found.insert(name, McpStart::Failed(why));
             }
@@ -702,8 +704,13 @@ fn headers(
     let value = |variable: &str| {
         let value = read(variable).ok_or_else(|| format!("`{variable}` isn't set"))?;
         if redactor.redact(&value) == value {
+            let length = if value.len() < MIN_KEY_BYTES {
+                "too short"
+            } else {
+                "too long"
+            };
             return Err(format!(
-                "the value of `{variable}` is too short to keep out of the transcript"
+                "the value of `{variable}` is {length} to keep out of the transcript"
             ));
         }
         Ok(value)
