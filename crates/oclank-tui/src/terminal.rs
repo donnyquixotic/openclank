@@ -626,10 +626,12 @@ impl<B: Surface> Screen<B> {
         let cursor = self.terminal.get_cursor_position()?;
         let backend = self.terminal.backend_mut();
         backend.set_cursor_position(Position::new(0, cursor.y.saturating_sub(above)))?;
-        backend.clear_region(ClearType::AfterCursor)?;
         self.height = fitted(usize::from(self.height), size.height);
+        // Opening a viewport asks where the cursor is. A terminal that
+        // doesn't hold a synchronized update would show a clear made before
+        // that question until the answer came back.
         self.terminal = viewport((self.fresh)(backend.inner()), size, self.height)?;
-        Ok(())
+        self.clear()
     }
 
     /// Clears the viewport and opens one of `height` rows where it began.
