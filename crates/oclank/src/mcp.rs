@@ -8,6 +8,7 @@
 //! a kill 50 ms later, as a stopped command does; on Windows its job ends
 //! 50 ms later.
 
+use oclank_tui::McpStart;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
@@ -45,12 +46,14 @@ const LEGACY: &str = "2025-11-25";
 /// The servers a session started, with the tools each offers.
 pub(crate) struct Servers {
     running: Vec<Running>,
+    /// What the start found of each server configured, by name.
+    found: Vec<(String, McpStart)>,
 }
 
 impl Servers {
-    /// How many started.
-    pub(crate) const fn started(&self) -> usize {
-        self.running.len()
+    /// What the start found of each server configured, by name.
+    pub(crate) fn found(&self) -> Vec<(String, McpStart)> {
+        self.found.clone()
     }
 }
 
@@ -84,17 +87,32 @@ pub(crate) fn start(
     });
     let mut problems = Vec::new();
     let mut running = Vec::new();
+    let mut found: BTreeMap<&str, McpStart> = servers
+        .keys()
+        .map(|name| (name.as_str(), McpStart::NotHere))
+        .collect();
     for (name, started) in started {
         match started {
             Ok((client, listed)) => {
                 let tools = offered(name, servers[name].enabled_tools.as_deref(), listed);
-                running.push(Running { client, tools });
+                running.push((name.as_str(), Running { client, tools }));
             }
-            Err(why) => problems.push(format!("MCP server `{name}` didn't start: {why}")),
+            Err(why) => {
+                problems.push(format!("MCP server `{name}` didn't start: {why}"));
+                found.insert(name, McpStart::Failed(why));
+            }
         }
     }
+    let (names, mut running): (Vec<&str>, Vec<Running>) = running.into_iter().unzip();
     problems.extend(leave_out_shared_names(&mut running));
-    (Servers { running }, problems)
+    for (name, server) in names.into_iter().zip(&running) {
+        found.insert(name, McpStart::Started(server.tools.len()));
+    }
+    let found = found
+        .into_iter()
+        .map(|(name, found)| (name.to_owned(), found))
+        .collect();
+    (Servers { running, found }, problems)
 }
 
 /// What `doctor` says of each server in `workspace`: the tools it offers,

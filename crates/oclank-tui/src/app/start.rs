@@ -66,6 +66,7 @@ impl App {
     pub fn with_start(mut self, start: &Start) -> Self {
         self.transcript.show(start_rows(start));
         self.sandbox = start.sandbox;
+        self.mcp.clone_from(&start.mcp);
         self.name_folder(&start.folder);
         self.menu = Menu::new(start.skills.clone());
         self
@@ -199,6 +200,51 @@ mod tests {
         assert_eq!(
             sandbox(SandboxCheck::Off),
             ("● sandbox  no sandbox".to_owned(), Color::Yellow)
+        );
+    }
+
+    #[test]
+    fn mcp_lists_each_server_as_the_start_found_it_and_counts_only_those_that_started() {
+        let start = Start {
+            mcp: vec![
+                ("files".to_owned(), McpStart::Started(14)),
+                ("notes".to_owned(), McpStart::NotHere),
+                (
+                    "jira".to_owned(),
+                    McpStart::Failed("npx: not found".to_owned()),
+                ),
+            ],
+            ..a1()
+        };
+        assert!(texts(&start_rows(&start), 80)[2].ends_with("1 MCP server"));
+        let mut app = App::new(std::sync::Arc::default()).with_start(&start);
+        app.paste("/mcp");
+        let enter =
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Enter);
+        assert_eq!(app.key(enter), None);
+        let (picker, _) = app.picker.as_ref().unwrap();
+        let rows: Vec<String> = picker.rows().iter().map(Row::text).collect();
+        assert_eq!(
+            rows,
+            [
+                "MCP servers:",
+                "  files  started, 14 tools",
+                "  notes  not started here: its folders leave this one out",
+                "  jira   didn't start: npx: not found",
+                "Esc to close",
+            ]
+        );
+        let mut none = App::new(std::sync::Arc::default()).with_start(&Start {
+            mcp: Vec::new(),
+            ..a1()
+        });
+        none.paste("/mcp");
+        none.key(enter);
+        let (picker, _) = none.picker.as_ref().unwrap();
+        assert!(
+            picker.rows()[1]
+                .text()
+                .contains("oclank mcp add <name> -- <command>")
         );
     }
 

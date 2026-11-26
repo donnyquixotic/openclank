@@ -269,6 +269,26 @@ mod tests {
     }
 
     #[test]
+    fn mcp_add_takes_its_command_after_a_double_dash() {
+        let words = [
+            "oclank",
+            "mcp",
+            "add",
+            "files",
+            "--env",
+            "ROOT=/tmp",
+            "--",
+            "npx",
+            "-y",
+            "server",
+        ];
+        assert!(Cli::try_parse_from(words).is_ok());
+        assert!(Cli::try_parse_from(["oclank", "mcp", "add", "files"]).is_err());
+        assert!(Cli::try_parse_from(["oclank", "mcp", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["oclank", "mcp", "remove", "files"]).is_ok());
+    }
+
+    #[test]
     fn a_bare_oclank_sets_up_first_then_opens_the_session_at_a_terminal() {
         assert_eq!(bare(streams(true, true), false), Bare::Setup);
         // Setup asks on standard input, so it runs even when output is piped.

@@ -444,7 +444,10 @@ pub(crate) fn start(
     {
         return Err(LaunchError::FullAuto(why));
     }
-    let (mcp, mcp_started) = mcp_servers(&connection, workspace.root())?;
+    let mcp = mcp_servers(&connection, workspace.root())?;
+    let mcp_found = mcp
+        .as_ref()
+        .map_or_else(Vec::new, crate::mcp::Servers::found);
     let personal = config.map(|dir| dir.join("AGENTS.md"));
     let files = Arc::new(FileTools::new(
         workspace,
@@ -457,7 +460,7 @@ pub(crate) fn start(
         model: connection.binding.clone(),
         guidance: !files.guidance().is_empty(),
         skills: menu_skills(&skills),
-        mcp_servers: mcp_started,
+        mcp: mcp_found,
         sandbox: sandbox_check(mode, sandboxing),
     };
     let sessions = data.join("sessions");
@@ -468,7 +471,7 @@ pub(crate) fn start(
     setup.files = Some(files);
     setup.shell = Some(shell);
     setup.fetcher = Some(Arc::new(fetcher));
-    setup.mcp = mcp;
+    setup.mcp = mcp.map(|servers| Arc::new(servers) as Arc<dyn McpServers>);
     setup.skills = skills;
     setup.agents = agents;
     let (session, history) = match resume {
@@ -589,14 +592,13 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
 }
 
 /// The MCP servers the configuration starts in `workspace`, with a line
-/// said for each problem, and how many started; none without a configured
-/// server.
+/// said for each problem; none without a configured server.
 fn mcp_servers(
     connection: &Connection,
     workspace: &Path,
-) -> Result<(Option<Arc<dyn McpServers>>, usize), LaunchError> {
+) -> Result<Option<crate::mcp::Servers>, LaunchError> {
     if connection.mcp_servers.is_empty() {
-        return Ok((None, 0));
+        return Ok(None);
     }
     let (servers, problems) = crate::mcp::start(
         &connection.mcp_servers,
@@ -604,8 +606,7 @@ fn mcp_servers(
         &connection.excluded_variables,
     );
     interaction::left_out(&problems, &connection.redactor).map_err(LaunchError::Output)?;
-    let started = servers.started();
-    Ok((Some(Arc::new(servers)), started))
+    Ok(Some(servers))
 }
 
 /// Waits on the runtime's clock.

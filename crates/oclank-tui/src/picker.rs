@@ -17,6 +17,8 @@ pub(crate) struct Picker {
     heading: Row,
     /// Whether an item can be picked; a read-only list has no selection.
     picking: bool,
+    /// Whether the heading is a row of tabs, which Tab switches.
+    tabbed: bool,
     /// Never empty.
     items: Vec<String>,
     selected: usize,
@@ -42,6 +44,7 @@ impl Picker {
         (!items.is_empty()).then(|| Self {
             heading: Row::plain(heading),
             picking: true,
+            tabbed: false,
             selected: selected.min(items.len() - 1),
             items,
             current: None,
@@ -73,7 +76,11 @@ impl Picker {
             }
             heading.push(&format!(" {tab} "), style);
         }
-        Self { heading, ..self }
+        Self {
+            heading,
+            tabbed: true,
+            ..self
+        }
     }
 
     /// The list as lines to read, none of which can be picked.
@@ -119,7 +126,11 @@ impl Picker {
                     .iter()
                     .map(|item| Row::plain(&format!("  {item}"))),
             );
-            rows.push(Row::plain("Tab switches, Esc to close"));
+            rows.push(Row::plain(if self.tabbed {
+                "Tab switches, Esc to close"
+            } else {
+                "Esc to close"
+            }));
             return rows;
         }
         for (index, item) in self.items.iter().enumerate().skip(first).take(SHOWN) {

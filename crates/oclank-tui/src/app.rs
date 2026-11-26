@@ -45,7 +45,7 @@ mod config;
 mod start;
 mod tasks;
 
-pub use start::{SandboxCheck, Start};
+pub use start::{McpStart, SandboxCheck, Start};
 
 /// Whether a model takes an effort level.
 type Reasons = Box<dyn Fn(&ModelRef) -> bool>;
@@ -72,6 +72,9 @@ pub struct App {
     details: Vec<String>,
     /// What the start found of the sandbox, which the Status tab shows.
     sandbox: SandboxCheck,
+    /// The MCP servers in your configuration, as the start found them,
+    /// which `/mcp` lists.
+    mcp: Vec<(String, McpStart)>,
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
@@ -155,6 +158,8 @@ enum Picking {
     Settings,
     /// `/config`'s Status tab.
     Status,
+    /// `/mcp`'s list of servers.
+    Mcp,
     /// The confirmation before discarding this writer's checkout.
     Discard(SessionId),
     /// The choices for one of the panel's settings.
@@ -686,7 +691,7 @@ impl App {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
-            Picking::Plan | Picking::Status => None,
+            Picking::Plan | Picking::Status | Picking::Mcp => None,
             Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
@@ -763,6 +768,10 @@ impl App {
             Typed::Compact => Some(Command::Compact),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(Command::ShowDiff),
+            Typed::Mcp => {
+                self.list_mcp();
+                None
+            }
             Typed::Config => {
                 self.open_panel(Setting::Model);
                 None
