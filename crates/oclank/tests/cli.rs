@@ -700,6 +700,11 @@ fn a_stop_hook_from_your_configuration_sends_the_model_back_once_and_doctor_list
     );
     let stderr = String::from_utf8(exec.stderr).unwrap();
     assert!(stderr.contains("Stop hook"), "{stderr}");
+    let stdout = String::from_utf8(exec.stdout).unwrap();
+    assert!(
+        stdout.contains("run the tests"),
+        "the echo answers the reason: {stdout}"
+    );
     let kinds = kinds(&session_lines(&data));
     assert_eq!(
         kinds.iter().filter(|kind| *kind == "turn_started").count(),

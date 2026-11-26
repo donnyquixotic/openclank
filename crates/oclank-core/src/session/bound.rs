@@ -170,6 +170,26 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_reason_is_cut_to_each_models_window_and_counted_within_it() {
+        let reason = || Message {
+            role: MessageRole::User,
+            content: vec![ContentBlock::HookReason {
+                text: "x".repeat(30_000),
+            }],
+        };
+        // The same recorded reason, shaped for a small model and a large one.
+        for (window, kept) in [(4_000, 3_000), (128_000, 30_000)] {
+            let mut messages = vec![reason()];
+            assert_eq!(tokens(&messages, window), u64::try_from(kept / 3).unwrap());
+            bound_results(&mut messages, window);
+            let [ContentBlock::HookReason { text }] = &messages[0].content[..] else {
+                panic!("{messages:?}");
+            };
+            assert!(text.len() <= kept, "{window}: {}", text.len());
+        }
+    }
+
+    #[test]
     fn a_result_counts_at_most_its_bound_and_an_image_as_5000_tokens() {
         // 4,000 tokens: a result keeps at most 3,000 bytes, 1,000 tokens.
         let mut messages = vec![result(&"r".repeat(9_000)), result(&"r".repeat(300))];

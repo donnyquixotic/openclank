@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use oclank_core::hooks::{HookError, HookExit, HookRunner};
-use oclank_core::tools::Stop;
+use oclank_core::tools::{Stop, Stopped};
 
 use super::environment::Environment;
 use super::runner::Launch;
@@ -54,6 +54,8 @@ impl HookRunner for Hooks {
         input: &[u8],
         stop: &Stop,
     ) -> Result<HookExit, HookError> {
+        // Stopped before its worker ran it, it doesn't start.
+        stopped_already(stop)?;
         let mut launched = Launch::plain(&self.shell, command, folder, &self.environment).command;
         launched
             .stdin(Stdio::piped())
@@ -95,14 +97,14 @@ impl HookRunner for Hooks {
 
 /// Ends `child` and says why once `stop` fires.
 fn stopped(child: &mut Process, stop: &Stop) -> Result<(), HookError> {
-    if stop.check().is_ok() {
-        return Ok(());
-    }
-    process::end(child);
-    Err(if stop.cancel().is_cancelled() {
-        HookError::Stopped
-    } else {
-        HookError::TimedOut
+    stopped_already(stop).inspect_err(|_| process::end(child))
+}
+
+/// Why `stop` has fired, if it has.
+fn stopped_already(stop: &Stop) -> Result<(), HookError> {
+    stop.check().map_err(|stopped| match stopped {
+        Stopped::Cancelled => HookError::Stopped,
+        Stopped::TimedOut => HookError::TimedOut,
     })
 }
 

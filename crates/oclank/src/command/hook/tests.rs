@@ -128,3 +128,20 @@ fn a_child_with_its_output_redirected_ends_when_the_hook_exits() {
     }
     assert!(!alive());
 }
+
+#[test]
+fn a_hook_stopped_or_past_its_time_before_it_starts_starts_nothing() {
+    let dir = Scratch::created("hook-unstarted");
+    // A shell that can't start tells a start apart from none.
+    let hooks = Hooks {
+        shell: dir.join("no-shell"),
+        environment: Environment::new(std::env::vars_os(), &[]),
+    };
+    let cancelled = within(30);
+    cancelled.cancel().cancel();
+    let ran = hooks.run("true", &dir, b"", &cancelled);
+    assert!(matches!(ran, Err(HookError::Stopped)), "{ran:?}");
+    let expired = Stop::new(CancellationToken::new(), Instant::now());
+    let ran = hooks.run("true", &dir, b"", &expired);
+    assert!(matches!(ran, Err(HookError::TimedOut)), "{ran:?}");
+}
