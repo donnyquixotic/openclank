@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use oclank_core::redact::Redactor;
 use oclank_core::tools::mcp::{McpError, McpServers};
 use oclank_core::tools::{Stop, Stopped};
 use oclank_providers::Proxy;
@@ -96,7 +97,7 @@ fn started(dir: &Path, servers: &[(&str, McpServer)]) -> (Servers, Vec<String>) 
         .iter()
         .map(|(name, server)| ((*name).to_owned(), server.clone()))
         .collect();
-    start(&servers, dir, &[], &Proxy::default())
+    start(&servers, dir, &[], &Proxy::default(), &Redactor::new())
 }
 
 fn names(servers: &Servers) -> Vec<String> {
@@ -212,16 +213,16 @@ fn a_server_starts_only_in_a_folder_it_lists_or_one_inside_it() {
     let mut listed = server(&dir, "current");
     listed.folders = Some(vec![dir.join("shop").display().to_string()]);
     let servers = BTreeMap::from([("srv".to_owned(), listed)]);
-    let (here, _) = start(&servers, &inside, &[], &Proxy::default());
+    let (here, _) = start(&servers, &inside, &[], &Proxy::default(), &Redactor::new());
     assert_eq!(names(&here).len(), 2);
-    let (elsewhere, problems) = start(&servers, &sibling, &[], &Proxy::default());
+    let (elsewhere, problems) = start(&servers, &sibling, &[], &Proxy::default(), &Redactor::new());
     assert_eq!(names(&elsewhere), Vec::<String>::new());
     assert_eq!(problems, Vec::<String>::new());
     #[cfg(unix)]
     {
         let link = dir.join("link");
         std::os::unix::fs::symlink(dir.join("shop"), &link).unwrap();
-        let (through, _) = start(&servers, &link, &[], &Proxy::default());
+        let (through, _) = start(&servers, &link, &[], &Proxy::default(), &Redactor::new());
         assert_eq!(names(&through).len(), 2);
     }
 }

@@ -28,10 +28,13 @@ fn serve(answer: fn(&str) -> String) -> (Url, Taken) {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let request = read_request(&mut stream);
-            let reply = answer(&request);
-            log.lock().unwrap().push(request);
-            stream.write_all(reply.as_bytes()).ok();
+            let log = Arc::clone(&log);
+            // One thread a request, so one left unanswered holds up no other.
+            thread::spawn(move || {
+                let request = read_request(&mut stream);
+                log.lock().unwrap().push(request.clone());
+                stream.write_all(answer(&request).as_bytes()).ok();
+            });
         }
     });
     (url, taken)
@@ -63,9 +66,14 @@ fn json(status: &str, body: &str, extra: &str) -> String {
     )
 }
 
-/// The earlier protocol: no discovery, a session from the handshake, the
-/// tools listed as an event stream.
+/// The earlier protocol at 2025-06-18: no discovery, a session from the
+/// handshake, the tools listed as an event stream.
 fn earlier(request: &str) -> String {
+    answer_at("2025-06-18", request)
+}
+
+/// As [`earlier`], with the handshake choosing `version`.
+fn answer_at(version: &str, request: &str) -> String {
     let method = request
         .lines()
         .find_map(|line| line.strip_prefix("mcp-method: "))
@@ -83,9 +91,7 @@ fn earlier(request: &str) -> String {
         ),
         "initialize" => json(
             "200 OK",
-            &format!(
-                r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2025-11-25"}}}}"#
-            ),
+            &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"{version}"}}}}"#),
             "mcp-session-id: s-7\r\n",
         ),
         "tools/list" => {
@@ -147,7 +153,8 @@ fn a_server_on_loopback_over_http_takes_the_handshake_and_its_session_and_answer
     for header in [
         "POST /mcp?project_ref=abc ",
         "mcp-session-id: s-7",
-        "mcp-protocol-version: 2025-11-25",
+        // The version the server chose, not the one asked for.
+        "mcp-protocol-version: 2025-06-18",
         "mcp-name: echo",
         "x-gitlab-enabled-mcp-server-toolsets: issues",
     ] {
@@ -183,6 +190,7 @@ fn the_token_goes_as_bearer_or_a_whole_header_comes_from_its_variable() {
     let read = |variable: &str| match variable {
         "LINEAR_KEY" => Some("lin-key-123".to_owned()),
         "ATLASSIAN_BASIC" => Some("Basic dXNlcjp0b2tlbg==".to_owned()),
+        "SHORT" => Some("abc".to_owned()),
         _ => None,
     };
     let server = |bearer: Option<&str>, from_variable: &[(&str, &str)]| HttpServer {
@@ -194,27 +202,58 @@ fn the_token_goes_as_bearer_or_a_whole_header_comes_from_its_variable() {
             .map(|(header, variable)| ((*header).to_owned(), (*variable).to_owned()))
             .collect(),
     };
+    let servers: BTreeMap<String, McpServer> = [
+        ("linear", server(Some("LINEAR_KEY"), &[])),
+        // Atlassian's personal token is Basic, so the variable holds it whole.
+        (
+            "atlassian",
+            server(None, &[("Authorization", "ATLASSIAN_BASIC")]),
+        ),
+        ("short", server(Some("SHORT"), &[])),
+        ("unset", server(Some("UNSET"), &[])),
+    ]
+    .into_iter()
+    .map(|(name, http)| {
+        let server = McpServer {
+            transport: Transport::Http(http),
+            enabled_tools: None,
+            folders: None,
+        };
+        (name.to_owned(), server)
+    })
+    .collect();
+    let mut redactor = Redactor::new();
+    super::super::register_tokens(&servers, read, &mut redactor);
+    assert_eq!(
+        redactor.redact("Bearer lin-key-123"),
+        "Bearer [REDACTED:credential]"
+    );
+    let headers = |name: &str| {
+        let Transport::Http(http) = &servers[name].transport else {
+            unreachable!()
+        };
+        super::super::headers(http, read, &redactor)
+    };
     let header = |name: &str, value: &str| vec![(name.to_owned(), value.to_owned())];
     assert_eq!(
-        super::super::headers(&server(Some("LINEAR_KEY"), &[]), read).unwrap(),
+        headers("linear").unwrap(),
         header("Authorization", "Bearer lin-key-123")
     );
-    // Atlassian's personal token is Basic, so the variable holds it whole.
     assert_eq!(
-        super::super::headers(&server(None, &[("Authorization", "ATLASSIAN_BASIC")]), read)
-            .unwrap(),
+        headers("atlassian").unwrap(),
         header("Authorization", "Basic dXNlcjp0b2tlbg==")
     );
     assert_eq!(
-        super::super::headers(&server(Some("UNSET"), &[]), read).unwrap_err(),
-        "`UNSET` isn't set"
+        headers("short").unwrap_err(),
+        "the value of `SHORT` is too short to keep out of the transcript"
     );
+    assert_eq!(headers("unset").unwrap_err(), "`UNSET` isn't set");
 }
 
 #[test]
-fn a_stop_closes_a_request_the_server_hasnt_answered() {
+fn a_stop_or_the_calls_deadline_ends_a_request_and_tells_the_server() {
     let dir = Scratch::created("mcp-http");
-    let (url, _) = serve(|request| {
+    let (url, taken) = serve(|request| {
         if request.contains("mcp-method: tools/call") {
             thread::sleep(Duration::from_secs(30));
         }
@@ -232,4 +271,38 @@ fn a_stop_closes_a_request_the_server_hasnt_answered() {
     assert!(matches!(called, Err(McpError::Stopped(_))), "{called:?}");
     assert!(began.elapsed() < Duration::from_secs(5));
     stopping.join().unwrap();
+    let deadline = Stop::new(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_millis(200),
+    );
+    let timed_out = servers.call("mcp__remote__echo", &serde_json::Map::new(), &deadline);
+    assert!(
+        matches!(timed_out, Err(McpError::Stopped(_))),
+        "{timed_out:?}"
+    );
+    let told = Instant::now() + Duration::from_secs(5);
+    let cancelled = || {
+        taken
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.contains("notifications/cancelled"))
+            .count()
+    };
+    while cancelled() < 2 {
+        assert!(Instant::now() < told, "the server wasn't told");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_server_choosing_a_version_openclank_doesnt_speak_is_named() {
+    let dir = Scratch::created("mcp-http");
+    let (url, _) = serve(|request| answer_at("1999-01-01", request));
+    let (servers, problems) = started(&dir, &[("remote", at(url))]);
+    assert_eq!(names(&servers), Vec::<String>::new());
+    assert!(
+        problems[0].contains("the server speaks protocol version `1999-01-01`"),
+        "{problems:?}"
+    );
 }

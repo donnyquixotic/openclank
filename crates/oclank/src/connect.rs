@@ -18,7 +18,7 @@ use oclank_providers::http::EndpointError;
 use oclank_providers::{Echo, Proxy, ProxyError};
 use oclank_tui::settings::Screen;
 
-use crate::config::{Config, EndpointConfig, McpServer, Transport};
+use crate::config::{Config, EndpointConfig, McpServer};
 use crate::keys::{Key, KeyError, KeyStore};
 use crate::setup;
 
@@ -72,8 +72,6 @@ pub(crate) enum ConnectError {
     Endpoint(EndpointError),
     #[error("the key cannot be redacted: {0}")]
     Redact(#[from] RedactError),
-    #[error("MCP server `{0}`: the value of `{1}` cannot be redacted: {2}")]
-    McpToken(String, String, RedactError),
     #[error(transparent)]
     Proxy(#[from] ProxyError),
 }
@@ -150,11 +148,11 @@ pub(crate) fn connect_with(
         .get(&model.endpoint)
         .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.to_string()))?;
     let key = register_key(key(endpoint), redactor)?;
-    register_mcp_tokens(
+    crate::mcp::register_tokens(
         &config.mcp_servers,
         |variable| env::var(variable).ok(),
         redactor,
-    )?;
+    );
     let proxy = proxy()?;
     let redactor = Arc::new(redactor.clone());
     let excluded_variables = config.excluded_variables();
@@ -200,29 +198,6 @@ pub(crate) fn connect_with(
         network,
         mcp_servers,
     })
-}
-
-/// Registers with `redactor` the value `read` gives of each variable an
-/// MCP server at an address sends; one that isn't set leaves its server
-/// unstarted, and nothing to replace.
-fn register_mcp_tokens(
-    servers: &BTreeMap<String, McpServer>,
-    read: impl Fn(&str) -> Option<String>,
-    redactor: &mut Redactor,
-) -> Result<(), ConnectError> {
-    for (name, server) in servers {
-        let Transport::Http(server) = &server.transport else {
-            continue;
-        };
-        for variable in server.variables() {
-            if let Some(value) = read(variable) {
-                redactor.add_key(&value).map_err(|error| {
-                    ConnectError::McpToken(name.clone(), variable.to_owned(), error)
-                })?;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Registers the selected key, if any, with `redactor`.
@@ -378,6 +353,15 @@ impl Connection {
         self.view = config.view;
         self.tui = config.tui;
         self.network = config.network;
+        // The echo's redactor holds no key, so it can take the servers' tokens.
+        let mut redactor = Redactor::new();
+        crate::mcp::register_tokens(
+            &config.mcp_servers,
+            |variable| env::var(variable).ok(),
+            &mut redactor,
+        );
+        self.redactor = Arc::new(redactor);
+        self.models.redactor = Arc::clone(&self.redactor);
         self.mcp_servers = config.mcp_servers;
         self
     }

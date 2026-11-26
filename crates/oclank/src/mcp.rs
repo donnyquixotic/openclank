@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ use std::{env, fs, thread};
 
 use oclank_core::provider::ToolSpec;
 use oclank_core::record::JsonObject;
+use oclank_core::redact::Redactor;
 use oclank_core::tools::Stop;
 use oclank_core::tools::mcp::{McpError, McpResult, McpServers, PREFIX};
 use oclank_providers::Proxy;
@@ -44,9 +45,11 @@ const GRACE: Duration = Duration::from_millis(50);
 /// How often a waiting request checks its stop.
 const POLL: Duration = Duration::from_millis(20);
 
-/// The protocol version asked for first, and the one the handshake names.
+/// The protocol version asked for first.
 const CURRENT: &str = "2026-07-28";
-const LEGACY: &str = "2025-11-25";
+
+/// The earlier versions the handshake takes, the one it asks for first.
+const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// The servers a session started, with the tools each offers.
 pub(crate) struct Servers {
@@ -77,6 +80,7 @@ pub(crate) fn start(
     workspace: &Path,
     excluded: &[String],
     proxy: &Proxy,
+    redactor: &Redactor,
 ) -> (Servers, Vec<String>) {
     let started: Vec<_> = thread::scope(|scope| {
         let handles: Vec<_> = servers
@@ -86,7 +90,7 @@ pub(crate) fn start(
                 scope.spawn(move || {
                     (
                         name,
-                        Client::start(name, server, workspace, excluded, proxy),
+                        Client::start(name, server, workspace, excluded, (proxy, redactor)),
                     )
                 })
             })
@@ -132,18 +136,22 @@ pub(crate) fn status(
     servers: &BTreeMap<String, McpServer>,
     workspace: &Path,
     proxy: &Proxy,
+    redactor: &Redactor,
 ) -> Vec<(String, Result<String, String>)> {
     servers
         .iter()
         .map(|(name, server)| {
             let said = if starts_in(server, workspace) {
-                Client::start(name, server, workspace, &[], proxy).map(|(_client, listed)| {
-                    let tools: Vec<String> = offered(name, server.enabled_tools.as_deref(), listed)
-                        .into_iter()
-                        .map(|(tool, _)| tool.name)
-                        .collect();
-                    format!("{} tools: {}", tools.len(), tools.join(", "))
-                })
+                Client::start(name, server, workspace, &[], (proxy, redactor)).map(
+                    |(_client, listed)| {
+                        let tools: Vec<String> =
+                            offered(name, server.enabled_tools.as_deref(), listed)
+                                .into_iter()
+                                .map(|(tool, _)| tool.name)
+                                .collect();
+                        format!("{} tools: {}", tools.len(), tools.join(", "))
+                    },
+                )
             } else {
                 Ok("not started here: outside its folders".to_owned())
             };
@@ -263,8 +271,8 @@ impl McpServers for Servers {
 struct Client {
     link: Link,
     next_id: AtomicU64,
-    /// Whether requests carry the current protocol's version.
-    current: AtomicBool,
+    /// The protocol version agreed on; requests carry it.
+    version: Mutex<&'static str>,
 }
 
 /// How a started server's messages travel.
@@ -299,13 +307,14 @@ type Answer = Result<Value, String>;
 
 impl Client {
     /// Starts `server`, agrees on a protocol and lists its tools, all within
-    /// [`STARTUP`].
+    /// [`STARTUP`]; a server at an address is reached through the proxy,
+    /// with only the tokens the redactor holds.
     fn start(
         name: &str,
         server: &McpServer,
         workspace: &Path,
         excluded: &[String],
-        proxy: &Proxy,
+        (proxy, redactor): (&Proxy, &Redactor),
     ) -> Result<(Self, Vec<ToolSpec>), String> {
         let link = match &server.transport {
             Transport::Stdio {
@@ -332,12 +341,12 @@ impl Client {
                         .map_err(|error| format!("`{command}`: {error}"))?,
                 )
             }
-            Transport::Http(server) => Link::Http(Http::new(name, server, proxy)?),
+            Transport::Http(server) => Link::Http(Http::new(name, server, proxy, redactor)?),
         };
         let client = Self {
             link,
             next_id: AtomicU64::new(1),
-            current: AtomicBool::new(true),
+            version: Mutex::new(CURRENT),
         };
         let stop = Stop::new(CancellationToken::new(), Instant::now() + STARTUP);
         let failed = |error: McpError| match error {
@@ -360,16 +369,25 @@ impl Client {
             return Ok(());
         }
         stop.check().map_err(McpError::Stopped)?;
-        self.current.store(false, Ordering::Relaxed);
-        self.request(
+        *lock(&self.version) = LEGACY[0];
+        let agreed = self.request(
             "initialize",
             json!({
-                "protocolVersion": LEGACY,
+                "protocolVersion": LEGACY[0],
                 "capabilities": {},
                 "clientInfo": client_info(),
             }),
             stop,
         )?;
+        let chosen = agreed["protocolVersion"].as_str().unwrap_or_default();
+        *lock(&self.version) = LEGACY
+            .into_iter()
+            .find(|version| *version == chosen)
+            .ok_or_else(|| {
+                McpError::Failed(format!(
+                    "the server speaks protocol version `{chosen}`, which OpenClank doesn't"
+                ))
+            })?;
         self.link.notify(
             &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
             self.version(),
@@ -405,18 +423,14 @@ impl Client {
 
     /// The protocol version requests name.
     fn version(&self) -> &'static str {
-        if self.current.load(Ordering::Relaxed) {
-            CURRENT
-        } else {
-            LEGACY
-        }
+        *lock(&self.version)
     }
 
     /// Sends `method` with `params` and waits for its answer until `stop`
     /// fires, when the server is told the request is cancelled.
     fn request(&self, method: &str, mut params: Value, stop: &Stop) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        if self.current.load(Ordering::Relaxed)
+        if self.version() == CURRENT
             && let Some(params) = params.as_object_mut()
         {
             params.insert(
@@ -576,8 +590,13 @@ impl Drop for Program {
 
 impl Http {
     /// A client for `server`, its headers read from your environment.
-    fn new(name: &str, server: &HttpServer, proxy: &Proxy) -> Result<Self, String> {
-        let headers = headers(server, |variable| env::var(variable).ok())?;
+    fn new(
+        name: &str,
+        server: &HttpServer,
+        proxy: &Proxy,
+        redactor: &Redactor,
+    ) -> Result<Self, String> {
+        let headers = headers(server, |variable| env::var(variable).ok(), redactor)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name(format!("mcp-{name}"))
@@ -673,12 +692,22 @@ impl Drop for Http {
 
 /// The headers every request to `server` carries, each variable's value
 /// as `read` gives it: the fixed ones, the token as `Authorization:
-/// Bearer`, then those read whole from a variable.
+/// Bearer`, then those read whole from a variable. A value `redactor`
+/// doesn't hold, which [`register_tokens`] couldn't give it, isn't sent.
 fn headers(
     server: &HttpServer,
     read: impl Fn(&str) -> Option<String>,
+    redactor: &Redactor,
 ) -> Result<Vec<(String, String)>, String> {
-    let value = |variable: &str| read(variable).ok_or_else(|| format!("`{variable}` isn't set"));
+    let value = |variable: &str| {
+        let value = read(variable).ok_or_else(|| format!("`{variable}` isn't set"))?;
+        if redactor.redact(&value) == value {
+            return Err(format!(
+                "the value of `{variable}` is too short to keep out of the transcript"
+            ));
+        }
+        Ok(value)
+    };
     let mut headers: Vec<(String, String)> = server
         .http_headers
         .iter()
@@ -694,6 +723,24 @@ fn headers(
         headers.push((header.clone(), value(variable)?));
     }
     Ok(headers)
+}
+
+/// Gives `redactor` the value `read` gives of each variable a server at an
+/// address sends, so no output shows it; one it can't hold, such as a
+/// value too short, is left out, and its server doesn't start.
+pub(crate) fn register_tokens(
+    servers: &BTreeMap<String, McpServer>,
+    read: impl Fn(&str) -> Option<String>,
+    redactor: &mut Redactor,
+) {
+    for server in servers.values() {
+        if let Transport::Http(server) = &server.transport {
+            for value in server.variables().filter_map(&read) {
+                // Refused, it stays out, and `headers` won't send it.
+                redactor.add_key(&value).ok();
+            }
+        }
+    }
 }
 
 /// A started server's process.

@@ -396,35 +396,3 @@ fn the_configured_effort_binds_the_session_model() {
         Some(oclank_core::record::Effort::High)
     );
 }
-
-#[test]
-fn an_mcp_servers_token_is_redacted_and_one_too_short_to_redact_is_named() {
-    let server = McpServer {
-        transport: Transport::Http(config::HttpServer {
-            url: url::Url::parse("https://mcp.linear.app/mcp").unwrap(),
-            bearer_token_env_var: Some("LINEAR_KEY".to_owned()),
-            http_headers: BTreeMap::new(),
-            env_http_headers: BTreeMap::new(),
-        }),
-        enabled_tools: None,
-        folders: None,
-    };
-    let servers = BTreeMap::from([("linear".to_owned(), server)]);
-    let token = "lin_api_0123456789abcdef";
-    let mut redactor = Redactor::new();
-    register_mcp_tokens(
-        &servers,
-        |variable| (variable == "LINEAR_KEY").then(|| token.to_owned()),
-        &mut redactor,
-    )
-    .unwrap();
-    assert_eq!(
-        redactor.redact(&format!("Bearer {token}")),
-        "Bearer [REDACTED:credential]"
-    );
-    let short = register_mcp_tokens(&servers, |_| Some("abc".to_owned()), &mut redactor);
-    assert_eq!(
-        short.unwrap_err().to_string(),
-        "MCP server `linear`: the value of `LINEAR_KEY` cannot be redacted: a key must be at least 8 bytes"
-    );
-}

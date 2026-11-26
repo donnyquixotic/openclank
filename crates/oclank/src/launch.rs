@@ -615,6 +615,7 @@ fn mcp_servers(
         workspace,
         &connection.excluded_variables,
         &connection.proxy,
+        &connection.redactor,
     );
     interaction::left_out(&problems, &connection.redactor).map_err(LaunchError::Output)?;
     Ok(Some(servers))
