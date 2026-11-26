@@ -324,6 +324,14 @@ fn an_edit_outside_asks_every_time_even_in_auto_edit() {
         vec![PromptAnswer::Yes, PromptAnswer::No],
     );
     assert_eq!(prompts(&bodies), [None, None]);
+    let calls: Vec<u64> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::ApprovalRequested(requested) => Some(requested.call),
+            _ => None,
+        })
+        .collect();
+    assert!(calls[0] != calls[1] && !calls.contains(&0), "{calls:?}");
     assert!(outside.join("a.txt").exists());
     assert!(!outside.join("b.txt").exists());
 }

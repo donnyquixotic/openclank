@@ -308,6 +308,7 @@ fn an_approval_is_whole_and_answers_while_scrolled_up_and_across_a_resize() {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        call: 0,
     })));
     screen.terminal.backend_mut().inner_mut().resize(50, 14);
     screen.draw(&mut app, *START).unwrap();

@@ -122,6 +122,9 @@ fn drive(
             }
             Step::Finished => return Ok(()),
         }
+        for command in app.take_settled() {
+            send(command);
+        }
         #[cfg(feature = "test-support")]
         {
             crate::test_support::displayed(app);
