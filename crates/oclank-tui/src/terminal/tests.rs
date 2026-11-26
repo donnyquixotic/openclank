@@ -174,6 +174,9 @@ enum Sent {
     Purge,
     Fullscreen,
     Main,
+    /// A request for where the cursor is, which the terminal answers as
+    /// input.
+    Query,
     /// Anything that changes what the screen shows.
     Output,
 }
@@ -230,6 +233,7 @@ impl Backend for Scripted {
     }
 
     fn get_cursor_position(&mut self) -> io::Result<Position> {
+        self.sent(Sent::Query);
         self.inner
             .get_cursor_position()
             .map_err(|never| match never {})
@@ -577,7 +581,7 @@ fn every_draw_is_one_synchronized_update() {
                 assert!(open, "{log:?}");
                 open = false;
             }
-            Sent::Purge | Sent::Fullscreen | Sent::Main | Sent::Output => {
+            Sent::Purge | Sent::Fullscreen | Sent::Main | Sent::Query | Sent::Output => {
                 assert!(open, "{log:?}");
             }
         }
