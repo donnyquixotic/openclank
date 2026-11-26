@@ -246,7 +246,7 @@ pub(crate) enum ConfigError {
     ModelVariable(ModelRefError),
     #[error("OCLANK_MODEL is not text")]
     ModelVariableNotText,
-    #[error("{}: setup cannot change it: {reason}", path.display())]
+    #[error("{}: can't be changed: {reason}", path.display())]
     Edit { path: PathBuf, reason: &'static str },
     #[error("writing {}: {source}", path.display())]
     Write { path: PathBuf, source: io::Error },

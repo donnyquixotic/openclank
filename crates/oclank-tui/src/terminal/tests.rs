@@ -628,6 +628,7 @@ fn an_approval_open_across_a_rewrite_is_shown_whole_and_still_answers() {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        call: 0,
     })));
     screen.draw(&mut app, *START).unwrap();
     let question = app.question();
@@ -637,7 +638,7 @@ fn an_approval_open_across_a_rewrite_is_shown_whole_and_still_answers() {
     screen.draw(&mut app, after(100)).unwrap();
     assert_eq!(screen.written, 30);
     let shown = everything(&screen, &[]).join("\n");
-    for line in ["● needs you · Make this", "❯ Yes (y)", "No (n)"] {
+    for line in ["$ cargo test", "Make this change?", "❯ Yes (y)", "No (n)"] {
         assert!(shown.contains(line), "{shown}");
     }
     assert_eq!(app.question(), question);
@@ -684,6 +685,7 @@ fn approving() -> (Screen<TestBackend>, App) {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        call: 0,
     })));
     screen.draw(&mut app, *START).unwrap();
     (screen, app)

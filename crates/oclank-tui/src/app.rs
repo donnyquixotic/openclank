@@ -45,7 +45,7 @@ mod config;
 mod start;
 mod tasks;
 
-pub use start::{SandboxCheck, Start};
+pub use start::{McpStart, SandboxCheck, Start};
 
 /// Whether a model takes an effort level.
 type Reasons = Box<dyn Fn(&ModelRef) -> bool>;
@@ -67,8 +67,14 @@ pub struct App {
     /// The other sessions in this folder, oldest first, which `/resume`
     /// lists newest first.
     sessions: Vec<Listed>,
-    /// What `/config` shows, one line each.
-    settings: Vec<String>,
+    /// What `/config`'s Status tab shows of the files and endpoints, one
+    /// line each.
+    details: Vec<String>,
+    /// What the start found of the sandbox, which the Status tab shows.
+    sandbox: SandboxCheck,
+    /// The MCP servers in your configuration, as the start found them,
+    /// which `/mcp` lists.
+    mcp: Vec<(String, McpStart)>,
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
@@ -87,6 +93,9 @@ pub struct App {
     prompt: Option<Prompt>,
     /// The approvals asked while one was open, oldest first.
     waiting: VecDeque<Prompt>,
+    /// Answers to waiting requests that "don't ask again" settled, sent
+    /// after its own.
+    settled: Vec<Command>,
     /// The list `/model`, `/resume`, `/config` or a proposed plan opened,
     /// while no approval is open.
     picker: Option<(Picker, Picking)>,
@@ -150,8 +159,14 @@ enum Picking {
     /// The confirmation about this turn.
     Undo(u32),
     Plan,
-    /// `/config`'s panel.
+    /// `/config`'s Config tab.
     Settings,
+    /// `/effort`'s levels: the model's default, then lowest first.
+    Effort,
+    /// `/config`'s Status tab.
+    Status,
+    /// `/mcp`'s list of servers.
+    Mcp,
     /// The confirmation before discarding this writer's checkout.
     Discard(SessionId),
     /// The choices for one of the panel's settings.
@@ -296,10 +311,11 @@ impl App {
         self
     }
 
-    /// The interface with `settings` as what `/config` shows.
+    /// The interface with `details` as what `/config`'s Status tab shows of
+    /// the files and endpoints.
     #[must_use]
-    pub fn with_settings(mut self, settings: Vec<String>) -> Self {
-        self.settings = settings;
+    pub fn with_details(mut self, details: Vec<String>) -> Self {
+        self.details = details;
         self
     }
 
@@ -398,7 +414,11 @@ impl App {
                         self.transcript.fetch_prompt(op),
                         self.transcript.mcp_prompt(op),
                     );
-                    self.ask(Prompt::new(op, kind).showing(&requested.display));
+                    self.ask(
+                        Prompt::new(op, kind)
+                            .for_call(requested.call)
+                            .showing(&requested.display),
+                    );
                 }
                 RecordBody::ApprovalAnswered(answered) => {
                     self.close_prompt(None, Some(answered.op));
@@ -512,6 +532,9 @@ impl App {
         {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
+            if matches!(answer, Some(Command::AnswerAlways { .. })) {
+                self.settle_waiting();
+            }
             if answer.is_some() {
                 self.open_next();
             }
@@ -533,6 +556,20 @@ impl App {
                 KeyCode::Char('c') if ctrl => Some(task.stop()),
                 _ => None,
             };
+        }
+        if let Some((_, tab @ (Picking::Settings | Picking::Status))) = &self.picker
+            && !ctrl
+            && matches!(
+                key.code,
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
+            )
+        {
+            if matches!(tab, Picking::Settings) {
+                self.open_status();
+            } else {
+                self.open_panel(Setting::Model);
+            }
+            return None;
         }
         if let Some((picker, picking)) = &mut self.picker
             && !ctrl
@@ -689,8 +726,13 @@ impl App {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
-            Picking::Plan => None,
+            Picking::Plan | Picking::Status | Picking::Mcp => None,
             Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
+            Picking::Effort => Some(Command::SetEffort(
+                index
+                    .checked_sub(1)
+                    .and_then(|level| config::EFFORTS.get(level).copied()),
+            )),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None
@@ -767,8 +809,15 @@ impl App {
             Typed::Compact => Some(Command::Compact),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(Command::ShowDiff),
+            Typed::Effort => {
+                self.pick_effort();
+                None
+            }
+            Typed::Mcp => {
+                self.list_mcp();
+                None
+            }
             Typed::Config => {
-                self.transcript.notice(&self.settings);
                 self.open_panel(Setting::Model);
                 None
             }
@@ -859,13 +908,8 @@ impl App {
 
     /// Inserts pasted text into the input.
     pub fn paste(&mut self, text: &str) {
-        match &mut self.prompt {
-            Some(prompt) if prompt.editing() => prompt.paste(text),
-            _ => {
-                self.input.paste(text);
-                self.menu.edited(self.input.text().0);
-            }
-        }
+        self.input.paste(text);
+        self.menu.edited(self.input.text().0);
     }
 
     /// The transcript lines finished since the last call, wrapped to
