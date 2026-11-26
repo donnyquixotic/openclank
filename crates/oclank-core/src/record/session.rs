@@ -526,8 +526,6 @@ impl fmt::Display for Verdict {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "why", rename_all = "snake_case")]
 pub enum GoalStop {
-    /// `goal_budget` was spent since the goal was set or you last wrote.
-    Allowance,
     /// Eight turns in a row called no tool.
     NoProgress,
     /// You stopped a turn.
@@ -555,7 +553,6 @@ impl fmt::Display for GoalStop {
     /// Why, as a goal's line says it after "paused:" or "ended:".
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Allowance => f.write_str("its goal_budget is spent; reply to go on"),
             Self::NoProgress => f.write_str("no tool was called in 8 turns; say what to do next"),
             Self::Stopped => f.write_str("you stopped the turn; reply to go on"),
             Self::Failed => f.write_str("a request failed; reply to go on"),
@@ -578,8 +575,7 @@ impl GoalStop {
     pub const fn pauses(&self) -> bool {
         matches!(
             self,
-            Self::Allowance
-                | Self::NoProgress
+            Self::NoProgress
                 | Self::Stopped
                 | Self::Failed
                 | Self::Resumed

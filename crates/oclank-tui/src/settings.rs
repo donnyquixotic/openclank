@@ -1,11 +1,11 @@
-//! What `/config`'s panel changes: ten of your personal settings, read
+//! What `/config`'s panel changes: nine of your personal settings, read
 //! from your configuration file and saved to it by the program, through
 //! [`Personal`]; and the prompts you sent, kept for later sessions through
 //! [`Prompts`].
 
 use oclank_core::frontend::View;
 use oclank_core::provider::ModelRef;
-use oclank_core::record::{Effort, Money, PermissionMode};
+use oclank_core::record::{Effort, PermissionMode};
 
 /// A line of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,12 +19,11 @@ pub enum Setting {
     Agents,
     Network,
     Screen,
-    GoalBudget,
 }
 
 impl Setting {
     /// Every line, in the panel's order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::Model,
         Self::Mode,
         Self::Effort,
@@ -34,7 +33,6 @@ impl Setting {
         Self::Agents,
         Self::Network,
         Self::Screen,
-        Self::GoalBudget,
     ];
 
     /// The setting's name on its line.
@@ -49,7 +47,6 @@ impl Setting {
             Self::Agents => "Agents",
             Self::Network => "Sandbox network",
             Self::Screen => "Screen",
-            Self::GoalBudget => "Goal budget",
         }
     }
 }
@@ -72,8 +69,6 @@ pub struct Values {
     pub agents: Option<ModelRef>,
     pub network: bool,
     pub screen: Screen,
-    /// `None` for no allowance.
-    pub goal_budget: Option<Money>,
 }
 
 /// Where the interface draws: on the terminal's alternate screen,
@@ -99,7 +94,6 @@ pub enum Change {
     Agents(Option<ModelRef>),
     Network(bool),
     Screen(Screen),
-    GoalBudget(Option<Money>),
 }
 
 /// Your personal configuration file, which `/config` reads and saves.

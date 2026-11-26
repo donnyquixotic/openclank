@@ -2,10 +2,11 @@
 //! each turn a judge, the session's model or `roles.judge`, answers
 //! whether the conversation has met it. Not met, its reason starts the
 //! next turn; met or impossible, the goal ends. The goal pauses, kept for
-//! your next message, when `goal_budget` is spent, when eight turns in a row
-//! call no tool, when you stop a turn, when a request fails or the judge
-//! answers unclearly, and when the session is opened again. A failure
-//! only you can fix ends it. Approvals and modes stay as they are.
+//! your next message, when eight turns in a row call no tool, when you stop
+//! a turn, when a request fails or the judge answers unclearly or can't
+//! read the conversation, and when the session is opened again; while it's
+//! paused, no turn starts without you. A failure only you can fix ends it.
+//! Approvals and modes stay as they are.
 
 use std::mem;
 
@@ -17,7 +18,7 @@ use super::{Session, SessionError};
 use crate::frontend::Submission;
 use crate::provider::{ContentBlock, Message, MessageRole};
 use crate::record::{
-    ErrorClass, Goal, GoalStop, InputSource, InputState, Money, RecordBody, Seq, TurnEnd, Verdict,
+    ErrorClass, Goal, GoalStop, InputSource, InputState, RecordBody, Seq, TurnEnd, Verdict,
 };
 
 /// The most characters a condition holds, as in Claude Code.
@@ -36,9 +37,6 @@ pub(super) struct Pursuit {
     /// The record that set it, which a judge's answer must still match.
     set: Seq,
     condition: String,
-    /// What the session and its agents had spent when the goal was set or
-    /// you last wrote, from which `goal_budget` counts.
-    since: Money,
     /// The turns in a row that called no tool.
     idle: u32,
     paused: bool,
@@ -75,7 +73,6 @@ impl Session {
         self.goal = Some(Pursuit {
             set,
             condition: condition.clone(),
-            since: self.spent_with_agents()?,
             idle: 0,
             paused: false,
         });
@@ -95,16 +92,12 @@ impl Session {
         self.stop_goal(GoalStop::Cleared)
     }
 
-    /// Continues a paused goal on your message, with its allowance counted
-    /// from now.
-    pub(super) fn heard_you(&mut self) -> Result<(), SessionError> {
-        let spent = self.spent_with_agents()?;
+    /// Continues a paused goal on your message.
+    pub(super) const fn heard_you(&mut self) {
         if let Some(goal) = &mut self.goal {
             goal.paused = false;
             goal.idle = 0;
-            goal.since = spent;
         }
-        Ok(())
     }
 
     /// After a turn that ended as `end`, with nothing waiting for it:
@@ -134,9 +127,6 @@ impl Session {
         }
         if self.idle_too_long() {
             return self.stop_goal(GoalStop::NoProgress);
-        }
-        if self.goal_holds_turns()? {
-            return Ok(());
         }
         // As before any request: the conversation compacts when full.
         if !self.compact_if_full(cancel).await? {
@@ -198,8 +188,6 @@ impl Session {
         match verdict {
             Verdict::Met => self.stop_goal(GoalStop::Met),
             Verdict::Impossible => self.stop_goal(GoalStop::Impossible),
-            // The judge's request may have spent what was left.
-            Verdict::NotMet if self.goal_holds_turns()? => Ok(()),
             Verdict::NotMet => self
                 .record_input(reason, InputSource::Goal, InputState::Immediate)
                 .map(drop),
@@ -215,50 +203,10 @@ impl Session {
         })
     }
 
-    /// Whether the goal holds the turns that start without you, the
-    /// judge's included: it's paused, or its allowance is spent, which
-    /// pauses it now.
-    pub(super) fn goal_holds_turns(&mut self) -> Result<bool, SessionError> {
-        let Some(goal) = &self.goal else {
-            return Ok(false);
-        };
-        if goal.paused {
-            return Ok(true);
-        }
-        let spent = self.allowance_spent()?;
-        if spent {
-            self.stop_goal(GoalStop::Allowance)?;
-        }
-        Ok(spent)
-    }
-
-    /// Whether what the session, its agents and the judge spent since the
-    /// goal was set or you last wrote has reached `goal_budget`.
-    fn allowance_spent(&self) -> Result<bool, SessionError> {
-        let (Some(budget), Some(goal)) = (self.goal_budget, &self.goal) else {
-            return Ok(false);
-        };
-        let spent = self.spent_with_agents()?;
-        Ok(goal
-            .since
-            .checked_add(budget)
-            .is_some_and(|limit| spent >= limit))
-    }
-
-    /// What the session and the agents that ended have spent.
-    fn spent_with_agents(&self) -> Result<Money, SessionError> {
-        let own = self.fold()?.spent.usd;
-        Ok(own.checked_add(self.agents_spent).unwrap_or(own))
-    }
-
-    /// Adds what the agent `child` spent to what a goal's allowance counts.
-    pub(super) fn count_agent(&mut self, child: &Self) -> Result<(), SessionError> {
-        let spent = child.fold()?.spent.usd;
-        self.agents_spent = self
-            .agents_spent
-            .checked_add(spent)
-            .unwrap_or(self.agents_spent);
-        Ok(())
+    /// Whether a goal is paused, which holds the turns that start without
+    /// you: a report's turn waits for your next message.
+    pub(super) fn goal_paused(&self) -> bool {
+        self.goal.as_ref().is_some_and(|goal| goal.paused)
     }
 
     /// Why the last turn failed, when only you can fix it: the endpoint
@@ -325,7 +273,6 @@ impl Session {
         self.goal = Some(Pursuit {
             set,
             condition,
-            since: self.spent_with_agents()?,
             idle: 0,
             paused: false,
         });

@@ -493,8 +493,7 @@ fn goal_sets_clears_with_any_of_its_words_and_alone_shows_the_goal() {
         shown[1].starts_with("paused for ") && shown[1].ends_with(", 0 turns"),
         "{shown:?}"
     );
-    assert_eq!(shown[2], "$0 spent since you last wrote, no allowance");
-    assert_eq!(shown[3], "last verdict: two tests still fail");
+    assert_eq!(shown[2], "last verdict: two tests still fail");
 }
 
 #[test]

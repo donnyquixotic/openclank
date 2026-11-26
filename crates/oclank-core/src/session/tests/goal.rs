@@ -97,22 +97,6 @@ fn not_met_starts_the_next_turn_on_its_reason_and_met_ends_the_goal() {
 }
 
 #[test]
-fn a_spent_allowance_pauses_the_goal_before_the_judge_is_asked() {
-    let options = Options {
-        goal_budget: Some("0.001".parse().unwrap()),
-        ..PLAIN
-    };
-    let (bodies, provider) = pursued(vec![reply("Started.")], &options);
-    assert!(matches!(
-        goals(&bodies).last(),
-        Some(Goal::Stopped {
-            why: GoalStop::Allowance
-        })
-    ));
-    assert_eq!(provider.requests().len(), 1, "no judge");
-}
-
-#[test]
 fn an_unclear_answer_pauses_the_goal_and_no_turn_follows() {
     let (bodies, provider) = pursued(vec![reply("Started."), reply("Probably fine.")], &PLAIN);
     assert!(matches!(
@@ -158,26 +142,6 @@ fn a_refused_key_ends_the_goal_with_its_cause() {
             why: GoalStop::Unusable { .. }
         })
     ));
-}
-
-#[test]
-fn the_allowance_is_checked_again_after_the_judge_spends_and_no_turn_follows() {
-    // A turn and a judge cost $0.0033 each; the allowance is spent between.
-    let options = Options {
-        goal_budget: Some("0.005".parse().unwrap()),
-        ..PLAIN
-    };
-    let (bodies, provider) = pursued(
-        vec![reply("Started."), reply("not met: keep going")],
-        &options,
-    );
-    assert!(matches!(
-        goals(&bodies).last(),
-        Some(Goal::Stopped {
-            why: GoalStop::Allowance
-        })
-    ));
-    assert_eq!(provider.requests().len(), 2, "no turn after the judge");
 }
 
 #[test]

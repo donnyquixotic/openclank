@@ -597,7 +597,6 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         skills: Skills::default(),
         agents: Agents::default(),
         roles: connection.roles,
-        goal_budget: connection.goal_budget,
         pause: Arc::new(Clock),
     }
 }

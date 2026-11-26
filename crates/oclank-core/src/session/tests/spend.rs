@@ -40,10 +40,7 @@ fn a_completed_request_is_charged_its_reported_usage() {
 
 #[test]
 fn a_model_without_a_price_records_its_usage_and_a_price_unknown() {
-    let options = Options {
-        unpriced: true,
-        ..PLAIN
-    };
+    let options = Options { unpriced: true };
     let mut h = harness_with(vec![reply("Done.")], &options);
     let finished = h.say("Go.");
     assert_eq!(finished.reason, TurnEnd::Completed);

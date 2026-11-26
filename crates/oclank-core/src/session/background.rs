@@ -129,10 +129,7 @@ impl Session {
     pub(super) fn report_ended(&mut self) -> Result<(), SessionError> {
         for ended in mem::take(&mut self.ended) {
             let (ending, text) = match ended.finished {
-                Ok(finished) => {
-                    self.count_agent(&ended.child)?;
-                    report(&ended.child, finished, ended.stopped, self.quitting)
-                }
+                Ok(finished) => report(&ended.child, finished, ended.stopped, self.quitting),
                 Err(error) => (
                     AgentEnding::Failed,
                     format!("The agent failed: {error}. Any changes it made remain."),

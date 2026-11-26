@@ -141,7 +141,11 @@ impl Session {
                 self.show_diff_if_asked(&quit).await?;
                 self.run_user_commands(&quit).await?;
             }
-            if self.quitting || (self.inbox.is_none() && self.background.is_empty()) {
+            // With no input to come, a paused goal ends the run: its agents
+            // are stopped, as at any end.
+            if self.quitting
+                || (self.inbox.is_none() && (self.background.is_empty() || self.goal_paused()))
+            {
                 break;
             }
             if self.turn_waiting()? {
@@ -176,14 +180,10 @@ impl Session {
     }
 
     /// Whether a turn starts now: for a message, or for a report unless a
-    /// goal holds the turns that start without you, paused or with its
-    /// allowance spent, which pauses it.
-    fn turn_waiting(&mut self) -> Result<bool, SessionError> {
+    /// paused goal holds it for your next message.
+    fn turn_waiting(&self) -> Result<bool, SessionError> {
         let conversation = self.fold()?;
-        if conversation.message_waiting {
-            return Ok(true);
-        }
-        Ok(conversation.report_waiting && !self.goal_holds_turns()?)
+        Ok(conversation.message_waiting || (conversation.report_waiting && !self.goal_paused()))
     }
 
     /// The next command or the end of the channel, or a background agent
@@ -250,7 +250,8 @@ impl Session {
                     InputState::Immediate
                 };
                 self.record_input(submission.text, submission.source, state)?;
-                self.heard_you()
+                self.heard_you();
+                Ok(())
             }
             Command::SetGoal(condition) => self.set_goal(condition, turn.is_some()),
             Command::ClearGoal => self.clear_goal(),

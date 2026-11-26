@@ -150,7 +150,6 @@ impl Session {
         child.end_commands().await?;
         let finished = finished?;
         self.take_answers()?;
-        self.count_agent(&child)?;
         let (status, text) = ending(&child, finished);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let shown = self.bounded(&text);
@@ -327,8 +326,6 @@ impl Session {
             skills: self.skills.clone(),
             agents: Agents::default(),
             roles: Roles::default(),
-            // Only you set a goal, so an agent has none to spend on.
-            goal_budget: None,
             pause: Arc::clone(&self.pause),
         };
         let mut child = Self::new(writer, Vec::new(), setup, Arc::clone(&self.events))?;
