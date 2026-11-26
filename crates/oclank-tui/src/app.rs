@@ -90,6 +90,9 @@ pub struct App {
     prompt: Option<Prompt>,
     /// The approvals asked while one was open, oldest first.
     waiting: VecDeque<Prompt>,
+    /// Answers to waiting requests that "don't ask again" settled, sent
+    /// after its own.
+    settled: Vec<Command>,
     /// The list `/model`, `/resume`, `/config` or a proposed plan opened,
     /// while no approval is open.
     picker: Option<(Picker, Picking)>,
@@ -406,7 +409,11 @@ impl App {
                         self.transcript.fetch_prompt(op),
                         self.transcript.mcp_prompt(op),
                     );
-                    self.ask(Prompt::new(op, kind).showing(&requested.display));
+                    self.ask(
+                        Prompt::new(op, kind)
+                            .for_call(requested.call)
+                            .showing(&requested.display),
+                    );
                 }
                 RecordBody::ApprovalAnswered(answered) => {
                     self.close_prompt(None, Some(answered.op));
@@ -520,6 +527,9 @@ impl App {
         {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
+            if matches!(answer, Some(Command::AnswerAlways { .. })) {
+                self.settle_waiting();
+            }
             if answer.is_some() {
                 self.open_next();
             }
