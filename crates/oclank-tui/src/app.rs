@@ -921,13 +921,12 @@ impl App {
     /// which `/tasks` and a thread stand in for.
     fn view(&self, width: u16, now: Instant) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
-        let blocked = self.answers_blocked && self.question().is_some();
-        let prompt = if blocked && self.prompt.is_none() {
+        let prompt = if self.answers_blocked && self.question().is_some() {
             Some(vec![Row::plain("Review the display above.")])
         } else {
             self.prompt
                 .as_ref()
-                .map(|prompt| prompt.rows(!blocked))
+                .map(|prompt| prompt.rows(width))
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
                 .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
                 .or_else(|| self.tasks_rows(width, now))

@@ -1,12 +1,12 @@
 //! The approval menu the keys answer while a prompt is open: yes, no, and
 //! what else the prompt offers, "yes for this session" for edits and reads
 //! outside the workspace, or "don't ask again" for a command, a fetch or a
-//! server's tool, which saves the rules the engine offered. A request of one
-//! line is shown in the question itself; a longer one, such as an edit's
-//! diff, or one the terminal is too short for, is shown above it.
+//! server's tool, which saves at once the rules the engine offered. The
+//! request is shown above the question, once.
 
 use crate::mark;
 use crate::row::Row;
+use crate::screen;
 use oclank_core::frontend::{Command, PromptAnswer};
 use oclank_core::record::{Op, SessionId};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -49,11 +49,8 @@ pub(crate) struct Prompt {
     /// The delegated agent that asks, with its session; `None` for the
     /// session's own prompt.
     agent: Option<(SessionId, String)>,
-    /// What the call will do, as the approval shows it: in the heading
-    /// until it's shown above the question.
+    /// What the call will do, as the approval shows it above the question.
     display: String,
-    /// Whether the display was written above the question.
-    above: bool,
     /// Choices in the order shown, each with its key and label.
     choices: Vec<(Choice, char, String)>,
     selected: usize,
@@ -72,10 +69,14 @@ impl Prompt {
                 "Yes, and allow reads in this directory for the rest of this session".to_owned(),
             )),
             Kind::Command { always, .. } if !always.is_empty() => {
-                Some((Choice::Always, ALWAYS.to_owned()))
+                let rules: Vec<String> = always.iter().map(|rule| format!("`{rule}`")).collect();
+                Some((Choice::Always, format!("{ALWAYS} for {}", rules.join(", "))))
             }
-            Kind::Fetch { host: Some(_) } | Kind::Tool { rule: Some(_) } => {
-                Some((Choice::Always, ALWAYS.to_owned()))
+            Kind::Fetch { host: Some(host) } => {
+                Some((Choice::Always, format!("{ALWAYS} for {host}")))
+            }
+            Kind::Tool { rule: Some(rule) } => {
+                Some((Choice::Always, format!("{ALWAYS} for `{rule}`")))
             }
             Kind::Outside { read: false }
             | Kind::Command { .. }
@@ -92,7 +93,6 @@ impl Prompt {
             choices,
             selected: 0,
             display: String::new(),
-            above: false,
         }
     }
 
@@ -105,8 +105,17 @@ impl Prompt {
     }
 
     /// The prompt showing `display`, what the call will do, above its
-    /// question.
-    pub(crate) fn showing(self, display: &str) -> Self {
+    /// question; "don't ask again" names what it saves only when that isn't
+    /// the display itself.
+    pub(crate) fn showing(mut self, display: &str) -> Self {
+        let command = display.strip_prefix("$ ").unwrap_or(display);
+        if self.saved().as_deref() == Some(command) {
+            for (choice, _, label) in &mut self.choices {
+                if *choice == Choice::Always {
+                    ALWAYS.clone_into(label);
+                }
+            }
+        }
         Self {
             display: display.to_owned(),
             ..self
@@ -116,17 +125,6 @@ impl Prompt {
     /// What the call will do, as the approval shows it.
     pub(crate) fn display(&self) -> &str {
         &self.display
-    }
-
-    /// Whether the display was written above the question, instead of
-    /// being shown in it.
-    pub(crate) const fn shown_above(&self) -> bool {
-        self.above
-    }
-
-    /// Leaves the display out of the question, once it's written above.
-    pub(crate) const fn show_above(&mut self) {
-        self.above = true;
     }
 
     /// The session of the agent that asks; `None` for the session's own.
@@ -191,11 +189,9 @@ impl Prompt {
         }
     }
 
-    /// The question, naming who asks and holding a one-line display, then
-    /// unless `choices` is false the answers with the selected one marked.
-    /// After "don't ask again", on its row, dim text names what it saves
-    /// when that isn't the display itself.
-    pub(crate) fn rows(&self, choices: bool) -> Vec<Row> {
+    /// The question, naming who asks, cut to `width` cells, then the
+    /// answers with the selected one marked.
+    pub(crate) fn rows(&self, width: u16) -> Vec<Row> {
         let (heading, wants) = match self.kind {
             Kind::Edit | Kind::Outside { read: false } => ("Make this change?", "make this change"),
             Kind::Outside { read: true } => {
@@ -209,25 +205,15 @@ impl Prompt {
             Kind::Fetch { .. } => ("Fetch this page?", "fetch this page"),
             Kind::Tool { .. } => ("Use this tool?", "use this tool"),
         };
-        let mut question = match &self.agent {
+        let question = match &self.agent {
             Some((_, name)) => format!("{name} wants to {wants}"),
             None => heading.to_owned(),
         };
-        if !self.above {
-            let joiner = if self.agent.is_some() { ": " } else { " " };
-            question = format!("{question}{joiner}{}", self.display);
-        }
-        let mut rows = vec![Row::plain(question.trim_end())];
-        if !choices {
-            return rows;
-        }
+        let mut rows = vec![Row::plain(&screen::cut(&question, width))];
         if let Some((_, name)) = &self.agent {
             rows.push(Row::plain(&format!("o opens {name}'s thread")));
         }
-        let saves = self
-            .saved()
-            .filter(|saved| self.display.strip_prefix("$ ").unwrap_or(&self.display) != saved);
-        for (index, (choice, key, text)) in self.choices.iter().enumerate() {
+        for (index, (_, key, text)) in self.choices.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {
                 row.push(
@@ -236,12 +222,6 @@ impl Prompt {
                 );
             } else {
                 row.push(&format!("  {text} ({key})"), Style::new());
-            }
-            if let (Choice::Always, Some(saves)) = (choice, &saves) {
-                row.push(
-                    &format!("{}saves {saves}", mark::separator()),
-                    Style::new().add_modifier(Modifier::DIM),
-                );
             }
             rows.push(row);
         }
@@ -283,7 +263,7 @@ mod tests {
     }
 
     fn labels(prompt: &Prompt) -> Vec<String> {
-        prompt.rows(true).iter().map(Row::text).collect()
+        prompt.rows(80).iter().map(Row::text).collect()
     }
 
     fn command_prompt(always: &[&str], display: &str) -> Prompt {
@@ -298,30 +278,14 @@ mod tests {
     }
 
     #[test]
-    fn a_short_one_line_request_is_shown_whole_in_the_question_once() {
-        let long = format!("$ touch {}", "字".repeat(60));
-        let prompt = command_prompt(&[], &long);
-        let rows = labels(&prompt);
-        assert_eq!(rows[0], format!("Run this command? {long}"));
-        assert_eq!(rows.iter().filter(|row| row.contains("touch")).count(), 1);
-        let tabbed = labels(&command_prompt(&[], "$ printf 'a\tb'"));
-        assert!(!tabbed[0].contains('\t'), "{tabbed:?}");
-    }
-
-    #[test]
-    fn a_display_shown_above_is_left_out_of_the_question() {
-        let mut prompt = command_prompt(&[], "$ make");
-        prompt.show_above();
+    fn the_question_names_who_asks_cut_to_the_width_without_the_request() {
+        let prompt = command_prompt(&[], "$ make");
         assert_eq!(labels(&prompt)[0], "Run this command?");
-    }
-
-    #[test]
-    fn without_its_choices_a_prompt_is_its_question() {
-        let prompt = command_prompt(&["make"], "$ make");
-        assert_eq!(
-            prompt.rows(false).iter().map(Row::text).collect::<Vec<_>>(),
-            ["Run this command? $ make"]
-        );
+        let agent = command_prompt(&[], "$ make").asked_by(SessionId::generate(), "字".repeat(30));
+        let question = agent.rows(40)[0].text();
+        assert!(question.ends_with('…'), "{question}");
+        assert_eq!(screen::fitting_prefix(&question, 40), question);
+        assert!(!question.contains("make"), "{question}");
     }
 
     #[test]
@@ -359,7 +323,7 @@ mod tests {
     fn outside_reads_offer_the_directory_for_the_session_and_outside_edits_do_not() {
         let mut read = Prompt::new(Seq(7), Kind::Outside { read: true }).showing("read /etc/hosts");
         let rows = labels(&read);
-        assert_eq!(rows[0], "Read outside the workspace? read /etc/hosts");
+        assert_eq!(rows[0], "Read outside the workspace?");
         assert!(
             rows[2].contains("allow reads in this directory"),
             "{rows:?}"
@@ -382,9 +346,9 @@ mod tests {
         assert_eq!(
             labels(&prompt),
             [
-                "Run this command? $ oclank doctor 2>&1; echo \"exit=$?\"",
+                "Run this command?",
                 "❯ Yes (y)",
-                "  Yes, and don't ask again (a) · saves oclank doctor; echo 'exit=$?'",
+                "  Yes, and don't ask again for `oclank doctor`, `echo 'exit=$?'` (a)",
                 "  No (n)",
             ]
         );
@@ -397,7 +361,7 @@ mod tests {
             })
         );
         let same = command_prompt(&["npm test"], "$ npm test");
-        assert!(!labels(&same).iter().any(|row| row.contains("saves")));
+        assert_eq!(labels(&same)[2], "  Yes, and don't ask again (a)");
         let mut plain = command_prompt(&[], "$ rm -rf build");
         assert_eq!(labels(&plain).len(), 3);
         assert_eq!(answer(&mut plain, KeyCode::Char('a')), None);
@@ -411,9 +375,9 @@ mod tests {
         assert_eq!(
             labels(&prompt),
             [
-                "Fetch this page? fetch https://example.com/a",
+                "Fetch this page?",
                 "❯ Yes (y)",
-                "  Yes, and don't ask again (a) · saves example.com",
+                "  Yes, and don't ask again for example.com (a)",
                 "  No (n)",
             ]
         );
@@ -439,6 +403,6 @@ mod tests {
             },
         )
         .showing("$ git push");
-        assert_eq!(labels(&prompt)[0], "Run outside the sandbox? $ git push");
+        assert_eq!(labels(&prompt)[0], "Run outside the sandbox?");
     }
 }

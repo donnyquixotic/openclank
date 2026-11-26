@@ -389,47 +389,18 @@ impl App {
         }
     }
 
-    /// Closes the open approval, keeping a request its question showed in
-    /// the transcript, and opens the next one
-    /// waiting, if any.
+    /// Opens the next approval waiting, if any.
     pub(super) fn open_next(&mut self) {
-        if let Some(closed) = self.prompt.take()
-            && !closed.shown_above()
-        {
-            self.transcript.approval(closed.display());
-        }
+        self.prompt = None;
         if let Some(next) = self.waiting.pop_front() {
             self.open(next);
         }
     }
 
-    /// Opens `prompt`, showing a display of more than one line, such as an
-    /// edit's diff, above its question.
-    fn open(&mut self, mut prompt: Prompt) {
-        if prompt.display().contains('\n') {
-            self.show_above(&mut prompt);
-        }
-        self.prompt = Some(prompt);
-    }
-
-    /// Moves the open question's request above it when the viewport at
-    /// `width` would be taller than the terminal's `rows`, so its start
-    /// can't be cut while it's answered.
-    pub(crate) fn fit_prompt(&mut self, width: u16, rows: u16) {
-        if self.height(width) > usize::from(rows)
-            && let Some(mut prompt) = self.prompt.take()
-        {
-            if !prompt.shown_above() {
-                self.show_above(&mut prompt);
-            }
-            self.prompt = Some(prompt);
-        }
-    }
-
-    /// Writes `prompt`'s display to the transcript, above its question.
-    fn show_above(&mut self, prompt: &mut Prompt) {
+    /// Shows what `prompt`'s call will do, then its question.
+    fn open(&mut self, prompt: Prompt) {
         self.transcript.approval(prompt.display());
-        prompt.show_above();
+        self.prompt = Some(prompt);
     }
 
     /// Closes the prompt for `op`, or every prompt for `None`, that the

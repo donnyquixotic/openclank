@@ -784,15 +784,14 @@ mod prompt {
         app.apply(&turn_started());
         app.apply(&record(call("shell")));
         app.apply(&record(command_requested(&["cargo test"])));
-        assert!(!finished_text(&mut app).contains("cargo test"));
+        assert!(finished_text(&mut app).contains("$ cargo test --release"));
         let menu = screen(&app);
-        assert_eq!(menu.matches("$ cargo test --release").count(), 1, "{menu}");
+        assert!(menu.contains("Run this command?"), "{menu}");
+        assert!(!menu.contains("--release"), "shown once, above: {menu}");
         assert!(
-            menu.contains("Run this command? $ cargo test --release"),
+            menu.contains("Yes, and don't ask again for `cargo test` (a)"),
             "{menu}"
         );
-        assert!(menu.contains("Yes, and don't ask again (a)"), "{menu}");
-        assert!(menu.contains("saves cargo test"), "{menu}");
         assert!(!menu.contains("needs you 1"), "{menu}");
         assert_eq!(
             app.key(key(KeyCode::Char('a'))),
@@ -803,60 +802,6 @@ mod prompt {
             })
         );
         assert!(!screen(&app).contains("Run this command?"), "answered once");
-        assert!(
-            finished_text(&mut app).contains("$ cargo test --release"),
-            "kept in the transcript once answered"
-        );
-    }
-
-    #[test]
-    fn a_request_the_terminal_is_too_short_for_moves_above_its_question() {
-        let mut app = app();
-        app.apply(&turn_started());
-        app.apply(&record(call("shell")));
-        let files: Vec<String> = (1..=150).map(|n| format!("src/file{n}.rs")).collect();
-        let command = format!("$ git add {}", files.join(" "));
-        app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
-            op: Seq(5),
-            display: command,
-            for_session: None,
-            always: Vec::new(),
-            outside_sandbox: false,
-        })));
-        assert_eq!(app.take_finished(80), [], "in its question first");
-        app.fit_prompt(80, 24);
-        let written = app.take_finished(80);
-        let written: String = written.iter().map(ToString::to_string).collect();
-        assert!(written.contains("src/file1.rs") && written.contains("src/file150.rs"));
-        let (backend, _) = drawn(&app, 80, 24);
-        let menu = format!("{backend:?}");
-        assert!(menu.contains("Run this command?"), "{menu}");
-        assert!(
-            menu.contains("❯ Yes (y)") && menu.contains("No (n)"),
-            "{menu}"
-        );
-        assert!(!menu.contains("src/file"), "{menu}");
-        app.key(key(KeyCode::Char('n')));
-        let written: String = app
-            .take_finished(80)
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert!(!written.contains("src/file1.rs"), "written once");
-        app.apply(&record(call("shell")));
-        app.apply(&record(command_requested(&[])));
-        app.fit_prompt(80, 40);
-        assert_eq!(app.take_finished(80), [], "a question that fits keeps it");
-        app.fit_prompt(80, 5);
-        let written: String = app
-            .take_finished(80)
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert!(
-            written.contains("$ cargo test --release"),
-            "after a resize too"
-        );
     }
 
     #[test]
@@ -977,8 +922,10 @@ mod prompt {
         })));
         let menu = screen(&app);
         assert!(menu.contains("Use this tool?"), "{menu}");
-        assert!(menu.contains("Yes, and don't ask again (a)"), "{menu}");
-        assert!(menu.contains("saves mcp__github__search"), "{menu}");
+        assert!(
+            menu.contains("Yes, and don't ask again for `mcp__github__search`"),
+            "{menu}"
+        );
         assert_eq!(
             app.key(key(KeyCode::Char('a'))),
             Some(Command::AnswerAlways {
@@ -1792,11 +1739,11 @@ mod delegation {
                 outside_sandbox: false,
             }),
         ));
-        // The command shows in its question alone until it's answered.
-        assert!(!finished(&mut app).join("\n").contains("$ make build"));
+        // The command shows once, above its question, as it opens.
+        assert!(finished(&mut app).join("\n").contains("$ make build"));
         let menu = screen(&app);
         assert!(
-            menu.contains("explorer wants to run this command: $ make build"),
+            menu.contains("explorer wants to run this command"),
             "{menu}"
         );
         assert_eq!(
@@ -1919,10 +1866,9 @@ mod delegation {
         let (backend, _) = drawn(&app, 80, 24);
         let menu = format!("{backend:?}");
         assert!(
-            menu.contains("explorer-1 wants to run this command "),
+            menu.contains("explorer-1 wants to run this command"),
             "{menu}"
         );
-        assert!(!menu.contains("echo step 1 "), "{menu}");
     }
 
     #[test]
@@ -1938,10 +1884,9 @@ mod delegation {
             app.apply(&event);
         }
         let shown = finished(&mut app).join("\n");
-        assert!(!shown.contains("git push origin"), "{shown}");
-        assert!(
-            screen(&app).contains("explorer-1 wants to run this command: $ git push origin --all")
-        );
+        assert!(shown.contains("$ git push origin --all"), "{shown}");
+        assert!(!shown.contains("git push origin feature"), "{shown}");
+        assert!(screen(&app).contains("explorer-1 wants to run this command"));
         assert_eq!(
             app.key(key(KeyCode::Char('y'))),
             Some(Command::Answer {
@@ -1951,12 +1896,8 @@ mod delegation {
             })
         );
         let shown = finished(&mut app).join("\n");
-        assert!(shown.contains("$ git push origin --all"), "{shown}");
-        assert!(!shown.contains("git push origin feature"), "{shown}");
-        assert!(
-            screen(&app)
-                .contains("explorer-2 wants to run this command: $ git push origin feature")
-        );
+        assert!(shown.contains("$ git push origin feature"), "{shown}");
+        assert!(screen(&app).contains("explorer-2 wants to run this command"));
     }
 
     #[test]
@@ -1971,16 +1912,15 @@ mod delegation {
             app.apply(&event);
         }
         let shown = finished(&mut app).join("\n");
-        assert!(!shown.contains("git push origin"), "{shown}");
+        assert!(!shown.contains("git push origin main"), "{shown}");
         app.key(key(KeyCode::Char('n')));
         let shown = finished(&mut app).join("\n");
-        assert!(shown.contains("$ git push origin --all"), "{shown}");
-        assert!(!shown.contains("git push origin main"), "{shown}");
-        assert!(screen(&app).contains("Run this command? $ git push origin main"));
+        assert!(shown.contains("$ git push origin main"), "{shown}");
+        assert!(screen(&app).contains("Run this command?"));
     }
 
     #[test]
-    fn output_streamed_while_a_question_is_open_leaves_its_heading_naming_its_command() {
+    fn output_streamed_while_a_question_is_open_leaves_its_question_and_answers() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&in_background(CHILD, "explorer-1"));
@@ -1992,7 +1932,7 @@ mod delegation {
         }
         let menu = screen(&app);
         assert!(
-            menu.contains("explorer-1 wants to run this command: $ git push origin --all"),
+            menu.contains("explorer-1 wants to run this command"),
             "{menu}"
         );
     }
@@ -2350,7 +2290,7 @@ mod delegation {
         let thread = screen(&app);
         assert!(thread.contains("explorer-1 · Build it."), "{thread}");
         assert!(
-            thread.contains("explorer-1 wants to run this command: $ make build"),
+            thread.contains("explorer-1 wants to run this command"),
             "{thread}"
         );
         assert_eq!(
