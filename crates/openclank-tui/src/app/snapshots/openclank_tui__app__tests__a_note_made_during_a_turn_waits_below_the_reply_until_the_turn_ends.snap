@@ -1,0 +1,16 @@
+---
+source: crates/openclank-tui/src/app/tests.rs
+expression: backend
+---
+"Still going                                                 "
+"                                                            "
+"switch with /model endpoint/model                           "
+"                                                            "
+"switched to openrouter/vendor/other, from the next turn     "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"────────────────────────────────────────────────────────────"
+"❯                                                           "
+"● 0s · esc to stop · vendor/model · $0                      "

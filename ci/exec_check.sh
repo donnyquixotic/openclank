@@ -1,33 +1,33 @@
 #!/usr/bin/env bash
-# Runs `oclank exec` against Claude Haiku 5.5 in a throwaway repository and
+# Runs `openclank exec` against Claude Haiku 5.5 in a throwaway repository and
 # checks how each run exits.
 #
 # Makes a git repository with two commits in a new temporary directory,
-# configures the given oclank binary for Anthropic with the key from
+# configures the given openclank binary for Anthropic with the key from
 # ANTHROPIC_API_KEY, and runs three tasks there: a summary of the last
 # commit, a review of its diff piped in, and an edit that ask mode refuses.
 # Each run's output is printed unless it holds the key, which must appear in
 # none of it nor in the session files.
 #
-# Usage: ANTHROPIC_API_KEY=... ci/exec_check.sh <oclank>
+# Usage: ANTHROPIC_API_KEY=... ci/exec_check.sh <openclank>
 # Exit status: 0 when the three runs exit 0, README.md is unchanged, the
 # edit's JSON shows a refused call and the key appears nowhere; 1 otherwise.
 # Each run makes a paid request.
 set -euo pipefail
 if [[ $# -ne 1 ]]; then
-    echo "usage: ci/exec_check.sh <oclank>" >&2
+    echo "usage: ci/exec_check.sh <openclank>" >&2
     exit 1
 fi
-oclank=$(realpath "$1")
+openclank=$(realpath "$1")
 if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
     echo "ANTHROPIC_API_KEY is not set" >&2
     exit 1
 fi
-root=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/oclank-exec.XXXXXX")
+root=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/openclank-exec.XXXXXX")
 trap 'rm -rf "$root"' EXIT
-export OCLANK_NO_KEYCHAIN=1 OCLANK_CONFIG_DIR="$root/config" OCLANK_DATA_DIR="$root/data"
-mkdir -p "$OCLANK_CONFIG_DIR" "$OCLANK_DATA_DIR" "$root/work" "$root/out"
-cat > "$OCLANK_CONFIG_DIR/config.toml" <<'TOML'
+export OPENCLANK_NO_KEYCHAIN=1 OPENCLANK_CONFIG_DIR="$root/config" OPENCLANK_DATA_DIR="$root/data"
+mkdir -p "$OPENCLANK_CONFIG_DIR" "$OPENCLANK_DATA_DIR" "$root/work" "$root/out"
+cat > "$OPENCLANK_CONFIG_DIR/config.toml" <<'TOML'
 model = "anthropic/claude-haiku-5-5"
 
 [endpoints.anthropic]
@@ -63,8 +63,8 @@ holds_key() {
 run() {
     local name=$1 want=$2 input=$3 got=0
     shift 3
-    # --model wins over an OCLANK_MODEL the caller may have exported.
-    "$oclank" exec --model anthropic/claude-haiku-5-5 "$@" < "$input" > "$root/out/$name.out" 2> "$root/out/$name.err" || got=$?
+    # --model wins over an OPENCLANK_MODEL the caller may have exported.
+    "$openclank" exec --model anthropic/claude-haiku-5-5 "$@" < "$input" > "$root/out/$name.out" 2> "$root/out/$name.err" || got=$?
     echo "== $name: exit $got, expected $want"
     if holds_key "$root/out/$name.out" "$root/out/$name.err"; then
         echo "(output withheld: it holds the key)"
@@ -92,7 +92,7 @@ else
     echo "== the edit's JSON shows no refused call"
     failed=1
 fi
-if holds_key "$root/out" "$OCLANK_DATA_DIR"; then
+if holds_key "$root/out" "$OPENCLANK_DATA_DIR"; then
     echo "== the key appears in the output or the session files"
     failed=1
 else

@@ -1939,7 +1939,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "oclank"
+name = "once_cell"
+version = "1.21.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "once_cell_polyfill"
+version = "1.70.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "openclank"
 version = "0.1.0"
 dependencies = [
  "clap",
@@ -1949,9 +1961,9 @@ dependencies = [
  "libc",
  "mxc-sdk",
  "nix 0.28.0",
- "oclank-core",
- "oclank-providers",
- "oclank-tui",
+ "openclank-core",
+ "openclank-providers",
+ "openclank-tui",
  "portable-pty",
  "process-wrap",
  "ratatui",
@@ -1971,7 +1983,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oclank-core"
+name = "openclank-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
@@ -1997,7 +2009,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oclank-providers"
+name = "openclank-providers"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
@@ -2005,7 +2017,7 @@ dependencies = [
  "futures-util",
  "html2text",
  "memchr",
- "oclank-core",
+ "openclank-core",
  "proptest",
  "reqwest",
  "rustls",
@@ -2018,12 +2030,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "oclank-tui"
+name = "openclank-tui"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "insta",
- "oclank-core",
+ "openclank-core",
  "parking_lot 0.13.0",
  "pulldown-cmark",
  "ratatui",
@@ -2032,18 +2044,6 @@ dependencies = [
  "serde_json",
  "unicode-segmentation",
 ]
-
-[[package]]
-name = "once_cell"
-version = "1.21.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "once_cell_polyfill"
-version = "1.70.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openssl"

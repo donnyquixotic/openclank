@@ -70,7 +70,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           ./ci/install_test.ps1 -Shell powershell
           if ($LASTEXITCODE) { exit 1 }
-      - name: The unrouted check finds a routed binary's group and passes oclank
+      - name: The unrouted check finds a routed binary's group and passes openclank
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -86,8 +86,8 @@ jobs:
           [IO.File]::WriteAllBytes($bytes, [byte[]] (0, 1, 2) + $group.ToByteArray() + [byte[]] (3, 4))
           if (-not (Refused $component.FullName)) { throw 'the check passed a file that holds the group as text' }
           if (-not (Refused $bytes)) { throw 'the check passed a file that holds the group as bytes' }
-          cargo build -p oclank --bin oclank --locked
-          ./ci/unrouted.ps1 target\debug\oclank.exe
+          cargo build -p openclank --bin openclank --locked
+          ./ci/unrouted.ps1 target\debug\openclank.exe
       - name: Speed budgets
         if: github.event_name == 'schedule' && runner.os == 'Linux'
         run: cargo nextest run --workspace --locked --release --run-ignored only -E 'test(/budget_/)'
@@ -98,13 +98,13 @@ jobs:
         if: runner.os == 'Windows' && github.event_name == 'pull_request'
         shell: pwsh
         run: |
-          $built = cargo test -p oclank --lib --no-run --locked --message-format=json |
+          $built = cargo test -p openclank --lib --no-run --locked --message-format=json |
             ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
             Select-Object -Last 1
           New-Item -ItemType Directory -Force escape\deps | Out-Null
-          Copy-Item $built.executable escape\deps\oclank-tests.exe
-          cargo build -p oclank --bin oclank --locked
-          Copy-Item target\debug\oclank.exe escape\
+          Copy-Item $built.executable escape\deps\openclank-tests.exe
+          cargo build -p openclank --bin openclank --locked
+          Copy-Item target\debug\openclank.exe escape\
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Windows' && github.event_name == 'pull_request'
         with:
@@ -163,7 +163,7 @@ jobs:
           $touched = $true
           if ($env:BASE) {
             $changed = git diff --name-only $env:BASE HEAD
-            $touched = [bool]($changed | Where-Object { $_ -like 'crates/oclank/src/command/*' -or $_ -eq 'Cargo.lock' -or $_ -eq '.github/workflows/ci.yml' })
+            $touched = [bool]($changed | Where-Object { $_ -like 'crates/openclank/src/command/*' -or $_ -eq 'Cargo.lock' -or $_ -eq '.github/workflows/ci.yml' })
           }
           "run=$($touched.ToString().ToLower())" >> $env:GITHUB_OUTPUT
       - name: Install rustup where the image has none
@@ -184,8 +184,8 @@ jobs:
       - name: The escape tests
         if: steps.touched.outputs.run == 'true'
         run: |
-          cargo build -p oclank --bin oclank --locked
-          cargo nextest run -p oclank --locked --no-fail-fast --no-capture --run-ignored only -E 'test(/mxc::tests::escape::/)'
+          cargo build -p openclank --bin openclank --locked
+          cargo nextest run -p openclank --locked --no-fail-fast --no-capture --run-ignored only -E 'test(/mxc::tests::escape::/)'
       - name: A build outside the repository keeps MXC's events local or fails
         if: steps.touched.outputs.run == 'true'
         working-directory: ${{ runner.temp }}
@@ -194,11 +194,11 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}\target
         run: |
           $toolchain = (Select-String -Path "$env:GITHUB_WORKSPACE\rust-toolchain.toml" -Pattern 'channel = "(.+)"').Matches[0].Groups[1].Value
-          $unset = cargo "+$toolchain" check -p oclank --locked --manifest-path $env:MANIFEST 2>&1 | Out-String
+          $unset = cargo "+$toolchain" check -p openclank --locked --manifest-path $env:MANIFEST 2>&1 | Out-String
           if ($LASTEXITCODE -eq 0 -or $unset -notmatch 'must be set to empty') { $unset; throw 'an unset switch built' }
           $env:MXC_TELEMETRY_COMPONENT_PATH = 'C:\nowhere\component.dll'
-          cargo "+$toolchain" check -p oclank --locked --manifest-path $env:MANIFEST 2>&1 | Out-Null
+          cargo "+$toolchain" check -p openclank --locked --manifest-path $env:MANIFEST 2>&1 | Out-Null
           if ($LASTEXITCODE -eq 0) { throw 'a routed build built' }
           Remove-Item Env:MXC_TELEMETRY_COMPONENT_PATH
-          cargo "+$toolchain" check -p oclank --locked --manifest-path $env:MANIFEST --config "env.MXC_TELEMETRY_COMPONENT_PATH=''"
+          cargo "+$toolchain" check -p openclank --locked --manifest-path $env:MANIFEST --config "env.MXC_TELEMETRY_COMPONENT_PATH=''"
           if ($LASTEXITCODE -ne 0) { throw 'an unrouted build failed' }

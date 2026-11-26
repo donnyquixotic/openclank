@@ -1,0 +1,457 @@
+use std::ffi::OsString;
+use std::fs;
+use std::time::{Duration, Instant};
+
+use openclank_core::record::Exit;
+use openclank_core::tools::Stopped;
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+
+/// A backend for `shell` in `work`, given a provider key it must not pass,
+/// with full-auto run as `runs` says.
+fn sandboxed(shell: &Path, work: &Path, runs: FullAuto) -> Backend {
+    Backend {
+        shell: shell.to_owned(),
+        runs_in: Shell::Posix,
+        workspace: work.to_owned(),
+        environment: Environment::new(
+            [
+                ("PATH", "/usr/bin:/bin".into()),
+                ("OPENROUTER_API_KEY", "must-never-pass".into()),
+                ("CI", "adapter-fixture".into()),
+            ]
+            .map(|(name, value): (&str, OsString)| (name.into(), value)),
+            &["OPENROUTER_API_KEY".to_owned()],
+        ),
+        unsandboxed: runs == FullAuto::Unsandboxed,
+        network: (runs == FullAuto::SandboxedWithNetwork).into(),
+        #[cfg(unix)]
+        own: Vec::new(),
+        #[cfg(unix)]
+        temp: TempDir::create().unwrap(),
+        full_auto: OnceLock::new(),
+    }
+}
+
+fn backend(shell: &Path, work: &Path) -> Backend {
+    sandboxed(shell, work, FullAuto::Sandboxed)
+}
+
+fn run(backend: &Backend, command: &str, seconds: u64) -> (Result<Exit, CommandError>, String) {
+    let call = ShellCall::new(command.to_owned(), seconds);
+    let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+    let mut printed = Vec::new();
+    let ended = backend.run(&call, Sandbox::Outside, &stop, &mut |bytes| {
+        printed.extend_from_slice(bytes);
+    });
+    (ended, String::from_utf8(printed).unwrap())
+}
+
+#[test]
+fn a_command_runs_in_the_workspace_without_provider_keys_and_reports_how_it_ended() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let shell = backend(Path::new("/bin/sh"), &work);
+    let (ended, printed) = run(
+        &shell,
+        "printf '%s:%s:' \"$CI\" \"${OPENROUTER_API_KEY-unset}\"; pwd; printf err >&2; exit 7",
+        5,
+    );
+    assert_eq!(ended.unwrap(), Exit::Code(7));
+    let work = fs::canonicalize(&work).unwrap();
+    assert_eq!(
+        printed,
+        format!("adapter-fixture:unset:{}\nerr", work.display())
+    );
+    let began = Instant::now();
+    let (ended, _) = run(&shell, "sleep 30", 1);
+    assert!(
+        matches!(ended, Err(CommandError::Stopped(Stopped::TimedOut))),
+        "{ended:?}"
+    );
+    assert!(began.elapsed() < Duration::from_secs(10));
+    let missing = backend(&work.join("no-shell"), &work);
+    assert!(matches!(
+        run(&missing, "true", 5).0,
+        Err(CommandError::Start(_))
+    ));
+}
+
+#[test]
+fn a_program_is_located_in_the_first_path_directory_holding_it_as_an_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::fixture::Scratch::created("locate");
+    let (work, one, two) = (root.join("work"), root.join("one"), root.join("two"));
+    for (dir, name, mode) in [
+        (&one, "plain", 0o644),
+        (&two, "plain", 0o755),
+        (&one, "tool", 0o755),
+        (&two, "tool", 0o755),
+        (&work.join("bin"), "local", 0o755),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(name), "").unwrap();
+        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let mut backend = backend(Path::new("/bin/sh"), &work);
+    let path = std::env::join_paths([Path::new("bin"), &one, &two]).unwrap();
+    backend.environment = Environment::new([(OsString::from("PATH"), path)], &[]);
+    assert_eq!(backend.locate("tool"), Some(one.join("tool")));
+    assert_eq!(backend.locate("plain"), Some(two.join("plain")));
+    assert_eq!(
+        backend.locate("local"),
+        Some(work.join("bin").join("local"))
+    );
+    assert_eq!(backend.locate("missing"), None);
+}
+
+#[test]
+fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_supplies() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use openclank_core::permissions::{Context, Decision, Rules, decide};
+    use openclank_core::record::PermissionMode;
+    use openclank_core::workspace::Workspace;
+
+    let root = crate::fixture::Scratch::created("version");
+    let (work, installed) = (root.join("work"), root.join("installed"));
+    for program in [
+        work.join("bin/tool"),
+        work.join("payload/cargo"),
+        work.join("bin/--version"),
+        work.join("0/cargo"),
+        installed.join("cargo"),
+        installed.join("time"),
+    ] {
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // A link outside the workspace that leads back into it.
+    symlink(&work, root.join("alias")).unwrap();
+    let mut backend = backend(Path::new("/bin/sh"), &work);
+    // `stage` is empty until a command copies a program into it.
+    let path =
+        std::env::join_paths([Path::new("stage"), &root.join("alias/bin"), &installed]).unwrap();
+    backend.environment = Environment::new([(OsString::from("PATH"), path)], &[]);
+    let workspace = Workspace::open(&work, &[]).unwrap();
+    let rules = Rules::default();
+    let locate = |program: &str| backend.locate(program);
+    let mut context = Context {
+        mode: PermissionMode::Ask,
+        rules: &rules,
+        workspace: &workspace,
+        project_rules: Path::new(""),
+        locate: &locate,
+        created: &std::collections::HashMap::new(),
+        shell: Shell::Posix,
+    };
+    assert_eq!(
+        decide("cargo --version", &context).decision,
+        Decision::Allow
+    );
+    assert_eq!(decide("tool --version", &context).decision, Decision::Ask);
+    // The shell runs the project's `--version` here, not the installed `time`.
+    assert_eq!(decide("time --version", &context).decision, Decision::Ask);
+    assert_eq!(
+        decide("time --version cargo --version", &context).decision,
+        Decision::Ask
+    );
+    // The assignment sets PATH to the project's `0` before `cargo` is found.
+    assert_eq!(
+        decide("CI=$((PATH=0)) cargo --version", &context).decision,
+        Decision::Ask
+    );
+    context.mode = PermissionMode::AutoEdit;
+    let staged = "mkdir stage && cp payload/cargo stage/cargo && cargo --version";
+    assert_eq!(decide(staged, &context).decision, Decision::Ask);
+}
+
+/// Runs `command` where `sandbox` says, returning how it exited.
+fn placed(backend: &Backend, command: &str, sandbox: Sandbox) -> Result<Exit, CommandError> {
+    let call = ShellCall::new(command.to_owned(), 20);
+    let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+    backend.run(&call, sandbox, &stop, &mut |_| {})
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_sandboxed_command_writes_to_tmpdir_is_inside_the_workspace_the_file_tools_use() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut workspace = Workspace::open(&work, &[]).unwrap();
+    let backend = open(&mut workspace, &[], FullAuto::Sandboxed, &[]).unwrap();
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    let call = ShellCall::new(
+        "echo x > \"$TMPDIR/made\" && printf %s \"$TMPDIR\"".to_owned(),
+        20,
+    );
+    let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+    let mut printed = Vec::new();
+    let ended = backend.run(&call, Sandbox::Sandboxed, &stop, &mut |bytes| {
+        printed.extend_from_slice(bytes);
+    });
+    assert_eq!(ended.unwrap(), Exit::Code(0));
+    let made = Path::new(std::str::from_utf8(&printed).unwrap()).join("made");
+    let located = workspace.locate(made.to_str().unwrap()).unwrap();
+    assert!(located.inside());
+    assert_eq!(fs::read_to_string(located.path()).unwrap(), "x\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn full_auto_with_the_network_on_reaches_the_network_from_the_sandbox() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut backend = sandboxed(
+        Path::new("/bin/bash"),
+        &work,
+        FullAuto::SandboxedWithNetwork,
+    );
+    backend.environment =
+        Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::SandboxedWithNetwork));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let connect = format!(
+        "exec 3<>/dev/tcp/127.0.0.1/{}",
+        listener.local_addr().unwrap().port()
+    );
+    assert_eq!(
+        placed(&backend, &connect, Sandbox::SandboxedWithNetwork).unwrap(),
+        Exit::Code(0)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_network_turned_on_or_off_mid_session_reaches_the_next_sandboxed_command() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut backend = sandboxed(Path::new("/bin/bash"), &work, FullAuto::Sandboxed);
+    backend.environment =
+        Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let connect = format!(
+        "exec 3<>/dev/tcp/127.0.0.1/{}",
+        listener.local_addr().unwrap().port()
+    );
+    let reaches = |sandbox| placed(&backend, &connect, sandbox).unwrap() == Exit::Code(0);
+    assert!(!reaches(Sandbox::Sandboxed));
+    backend.set_network(true);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::SandboxedWithNetwork));
+    assert!(reaches(Sandbox::SandboxedWithNetwork));
+    backend.set_network(false);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    assert!(!reaches(Sandbox::Sandboxed));
+}
+
+#[test]
+fn the_network_setting_leaves_full_auto_without_the_sandbox_as_you() {
+    let backend = sandboxed(Path::new("/bin/sh"), Path::new("."), FullAuto::Unsandboxed);
+    backend.set_network(true);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Unsandboxed));
+}
+
+#[cfg(unix)]
+#[test]
+fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_included() {
+    let root = crate::fixture::Scratch::created("backend");
+    let root = fs::canonicalize(&root).unwrap();
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut backend = backend(Path::new("/bin/sh"), &work);
+    backend.environment =
+        Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    let outside = root.join("outside");
+    let write = format!("echo x > {}", outside.display());
+    assert_ne!(
+        placed(&backend, &write, Sandbox::Sandboxed).unwrap(),
+        Exit::Code(0)
+    );
+    assert!(!outside.exists());
+    assert_eq!(
+        placed(&backend, &write, Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
+    assert!(outside.exists());
+    let init = "git init --quiet && echo one > file";
+    assert_eq!(
+        placed(&backend, init, Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
+    assert_ne!(
+        placed(&backend, "git add file", Sandbox::Sandboxed).unwrap(),
+        Exit::Code(0)
+    );
+    let commit =
+        "git add file && git -c user.name=a -c user.email=a@example.com commit --quiet -m one";
+    assert_eq!(
+        placed(&backend, commit, Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_protected_folder_reached_through_a_link_inside_stops_full_auto_and_its_commands_alone() {
+    use std::os::unix::fs::symlink;
+
+    let root = crate::fixture::Scratch::created("backend");
+    let root = fs::canonicalize(&root).unwrap();
+    let (work, elsewhere) = (root.join("work"), root.join("elsewhere"));
+    for folder in [&work, &elsewhere] {
+        fs::create_dir(folder).unwrap();
+    }
+    let path = || Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
+    let link = work.join(".openclank");
+    let message = format!(
+        "Not run: the sandbox can't protect `{0}`, because `{0}` is a link a command could change. Replace the link with what it points to, or use another mode or `--no-sandbox`.",
+        link.display()
+    );
+    let mut entered = backend(Path::new("/bin/sh"), &work);
+    entered.environment = path();
+    symlink(&elsewhere, &link).unwrap();
+    assert_eq!(entered.full_auto(), Err(message.clone()));
+    // Once the link is replaced as the message says, the next try enters.
+    fs::remove_file(&link).unwrap();
+    assert_eq!(entered.full_auto(), Ok(FullAuto::Sandboxed));
+    symlink(&elsewhere, &link).unwrap();
+    assert!(matches!(
+        placed(&entered, "true", Sandbox::Sandboxed),
+        Err(CommandError::NotRun(why)) if why == message
+    ));
+    assert_eq!(
+        placed(&entered, "true", Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn full_auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
+    let root = crate::fixture::Scratch::created("backend");
+    let mut backend = backend(Path::new("/bin/sh"), &root);
+    backend.environment = Environment::new([("PATH".into(), "/nonexistent".into())], &[]);
+    assert_eq!(
+        backend.full_auto(),
+        Err("sandbox unavailable: bubblewrap isn't installed (sudo apt install bubblewrap). Full-auto needs --no-sandbox".to_owned())
+    );
+    assert!(matches!(
+        placed(&backend, "true", Sandbox::Sandboxed),
+        Err(CommandError::Start(_))
+    ));
+}
+
+#[test]
+fn full_auto_with_the_sandbox_off_runs_as_you() {
+    let root = crate::fixture::Scratch::created("backend");
+    let backend = sandboxed(Path::new("/bin/sh"), &root, FullAuto::Unsandboxed);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Unsandboxed));
+    assert_eq!(
+        placed(&backend, "true", Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
+}
+
+/// Copies the sample `name` to `to`, outside the sandbox.
+#[cfg(unix)]
+fn place(name: &str, to: &Path) {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/samples")
+        .join(name);
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .args([&sample, to])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn full_auto_builds_and_tests_the_rust_and_node_samples_with_dependencies_put_in_place_outside() {
+    let root = crate::fixture::Scratch::created("backend");
+    let root = fs::canonicalize(&root).unwrap();
+    let (work, deps, home) = (root.join("work"), root.join("deps"), root.join("home"));
+    for directory in [&work, &deps, &home] {
+        fs::create_dir(directory).unwrap();
+    }
+    place("rust", &work);
+    place("node", &work);
+    // Cargo reads its dependency outside the workspace, as from its cache;
+    // npm's sits in `node_modules`, where an install outside puts it.
+    place("greeting-rs", &deps.join("greeting"));
+    fs::create_dir(work.join("node/node_modules")).unwrap();
+    place("greeting-js", &work.join("node/node_modules/greeting"));
+    let mut backend = backend(Path::new("/bin/sh"), &work);
+    // Rustup's proxies find the toolchain through these.
+    let passed = ["PATH", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"]
+        .into_iter()
+        .filter_map(|name| Some((name.into(), std::env::var_os(name)?)));
+    backend.environment = Environment::new(passed.chain([("HOME".into(), home.into())]), &[]);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    for build in [
+        "cd rust && cargo build && cargo test",
+        "cd node && npm test",
+    ] {
+        let call = ShellCall::new(build.to_owned(), 300);
+        let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+        let mut printed = Vec::new();
+        let ended = backend.run(&call, Sandbox::Sandboxed, &stop, &mut |bytes| {
+            printed.extend_from_slice(bytes);
+        });
+        let printed = String::from_utf8_lossy(&printed);
+        assert_eq!(ended.unwrap(), Exit::Code(0), "{build}: {printed}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_writers_sandboxed_commands_write_its_checkout_and_neither_your_folder_nor_git() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = fs::canonicalize(&root).unwrap().join("work");
+    fs::create_dir(&work).unwrap();
+    let mut workspace = Workspace::open(&work, &[]).unwrap();
+    let backend = open(&mut workspace, &[], FullAuto::Sandboxed, &[]).unwrap();
+    // Nothing of yours, such as signing or hooks, runs for the fixture.
+    let commit = "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 && git init --quiet && echo one > file && git add file && git -c user.name=a -c user.email=a@example.com commit --quiet -m one";
+    assert_eq!(
+        placed_dyn(&*backend, commit, Sandbox::Outside),
+        Exit::Code(0)
+    );
+    let tree = openclank_core::workspace::worktree::Worktree::make(&work, "worker-1-abcd")
+        .unwrap()
+        .unwrap();
+    let mut theirs = workspace.elsewhere(&tree.path).unwrap();
+    let writer = backend.in_workspace(&mut theirs).unwrap();
+    assert_eq!(writer.full_auto(), Ok(FullAuto::Sandboxed));
+    assert_eq!(
+        placed_dyn(&*writer, "echo two > file", Sandbox::Sandboxed),
+        Exit::Code(0)
+    );
+    assert_eq!(fs::read_to_string(tree.path.join("file")).unwrap(), "two\n");
+    let yours = format!("echo x > {}", work.join("yours").display());
+    assert_ne!(
+        placed_dyn(&*writer, &yours, Sandbox::Sandboxed),
+        Exit::Code(0)
+    );
+    assert!(!work.join("yours").exists());
+    assert_ne!(
+        placed_dyn(&*writer, "git add file", Sandbox::Sandboxed),
+        Exit::Code(0)
+    );
+}
+
+#[cfg(unix)]
+fn placed_dyn(backend: &dyn CommandBackend, command: &str, sandbox: Sandbox) -> Exit {
+    let call = ShellCall::new(command.to_owned(), 20);
+    let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+    backend.run(&call, sandbox, &stop, &mut |_| {}).unwrap()
+}

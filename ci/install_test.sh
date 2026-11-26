@@ -22,13 +22,13 @@ check() {
 }
 
 # A release of version $1 for target $2 in folder $3: an archive holding a
-# stand-in oclank that prints its version, and SHA256SUMS.
+# stand-in openclank that prints its version, and SHA256SUMS.
 release() {
 	mkdir -p "$3/staging"
-	printf '#!/bin/sh\necho "oclank %s"\n' "$1" >"$3/staging/oclank"
-	chmod 755 "$3/staging/oclank"
-	archive=oclank-$1-$2.tar.gz
-	tar -czf "$3/$archive" -C "$3/staging" oclank
+	printf '#!/bin/sh\necho "openclank %s"\n' "$1" >"$3/staging/openclank"
+	chmod 755 "$3/staging/openclank"
+	archive=openclank-$1-$2.tar.gz
+	tar -czf "$3/$archive" -C "$3/staging" openclank
 	rm -r "$3/staging"
 	(cd "$3" && sha256sum "$archive" >SHA256SUMS)
 }
@@ -43,7 +43,7 @@ pretend() {
 # Runs install.sh from release folder $1 into $2, with PATH $3.
 install() {
 	env HOME="$work/home" SHELL=/bin/bash PATH="$3" \
-		OCLANK_DOWNLOAD_URL="file://$1" OCLANK_INSTALL_DIR="$2" \
+		OPENCLANK_DOWNLOAD_URL="file://$1" OPENCLANK_INSTALL_DIR="$2" \
 		sh "$root/install.sh" 2>&1
 }
 
@@ -59,7 +59,7 @@ for platform in \
 	pretend "$1" "$2"
 	release 1.0.0 "$3" "$work/$3"
 	out=$(install "$work/$3" "$work/bin-$3" "$system_path") || true
-	check "$1 $2 installs $3" "$("$work/bin-$3/oclank")" "oclank 1.0.0"
+	check "$1 $2 installs $3" "$("$work/bin-$3/openclank")" "openclank 1.0.0"
 done
 
 pretend Linux x86_64
@@ -68,21 +68,21 @@ bin=$work/bin
 release 1.0.0 $target "$work/one"
 release 2.0.0 $target "$work/two"
 out=$(install "$work/one" "$bin" "$system_path")
-check "a first install says what it installed" "$(echo "$out" | head -n 1)" "Installed oclank 1.0.0 in $bin"
+check "a first install says what it installed" "$(echo "$out" | head -n 1)" "Installed openclank 1.0.0 in $bin"
 check "a folder off PATH gets the line to add it" "$(echo "$out" | sed -n 3p)" \
 	"  echo 'export PATH=\"$bin:\$PATH\"' >> ~/.bashrc"
 out=$(install "$work/two" "$bin" "$bin:$system_path")
-check "a newer release replaces the install" "$("$bin/oclank")" "oclank 2.0.0"
+check "a newer release replaces the install" "$("$bin/openclank")" "openclank 2.0.0"
 check "a folder on PATH gets no line" "$(echo "$out" | wc -l | tr -d ' ')" "1"
 
 mkdir "$work/bad"
 release 3.0.0 $target "$work/bad"
 # The archive changes after it was summed.
-printf x >>"$work/bad/oclank-3.0.0-$target.tar.gz"
+printf x >>"$work/bad/openclank-3.0.0-$target.tar.gz"
 status=0
 out=$(install "$work/bad" "$bin" "$system_path") || status=$?
 check "a mismatched sum fails" "$status" "1"
-check "a mismatched sum keeps the install as it was" "$("$bin/oclank")" "oclank 2.0.0"
+check "a mismatched sum keeps the install as it was" "$("$bin/openclank")" "openclank 2.0.0"
 status=0
 install "$work/bad" "$work/fresh" "$system_path" >/dev/null || status=$?
 check "a mismatched sum installs nothing" "$status $(ls -A "$work/fresh" 2>/dev/null | wc -l | tr -d ' ')" "1 0"

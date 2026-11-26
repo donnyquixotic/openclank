@@ -1,0 +1,807 @@
+//! The transcript: what the session's events say, as rows. Finished rows go
+//! to the terminal's scrollback once and never change; the reply still
+//! streaming, and input and notes queued behind it, stay live until their
+//! turn ends.
+//!
+//! A streaming reply is cut where a block ends: after a blank line, outside
+//! a fenced code block, before a line that starts in its first column. Each
+//! piece is rendered on its own, so the rows a reply ends with depend only on
+//! its text, never on how the text was split into deltas.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+use std::{iter, mem};
+
+use openclank_core::frontend::{Activity, Event, EventKind, View, hook_line};
+use openclank_core::provider::ContentBlock;
+use openclank_core::record::{
+    Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op, Record, RecordBody, TurnEnd,
+    TurnFinished, Undone, UserInput, Verdict,
+};
+use openclank_core::tools::TodoArgs;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
+
+use crate::mark::{self, Mark};
+use crate::markdown;
+use crate::row::{self, Row};
+use crate::status;
+use crate::theme::{self, Role};
+
+/// The transcript of one session, fed its events in order.
+#[derive(Default)]
+pub(crate) struct Transcript {
+    /// Units finished, oldest first: each entry, or each piece of a reply,
+    /// with the blank row before it. All are kept, so the scrollback can be
+    /// written again at a new width.
+    finished: Vec<Vec<Row>>,
+    /// How many of `finished` the scrollback has been given.
+    given: usize,
+    /// The whole rows of each unit `finished` holds collapsed, by its index
+    /// there.
+    whole: BTreeMap<usize, Vec<Row>>,
+    /// Whether collapsed units are shown whole.
+    expanded: bool,
+    /// Whether any row was finished, so the next entry starts after a blank
+    /// row.
+    started: bool,
+    reply: Option<Reply>,
+    /// Input that arrived while a turn ran, and notes made then, shown live
+    /// until the turn takes the input or ends.
+    queued: Vec<Held>,
+    running: bool,
+    /// The tool calls under way, as the view shows them.
+    activity: Activity,
+    /// The reasoning summary streaming, which the verbose view shows until
+    /// anything else is finished.
+    reasoning: Option<Reasoning>,
+    /// The `delegate` calls running, shown live with their agents'
+    /// progress.
+    delegations: BTreeMap<Op, changes::Delegation>,
+    /// The model's todo list, as the latest `todo` call the tool accepted
+    /// set it; `None` for an empty one.
+    todo: Option<TodoArgs>,
+    /// When the turn running started, in milliseconds since 1970, as its
+    /// record says.
+    turn_began: Option<u64>,
+    /// How many files the turn ending changed with `edit` or `write`.
+    turn_files: usize,
+}
+
+/// The reasoning summary of one attempt, as it streams.
+struct Reasoning {
+    op: Op,
+    attempt: u32,
+    text: String,
+}
+
+/// The text of one attempt's reply, and how much of it is finished.
+struct Reply {
+    op: Op,
+    attempt: u32,
+    source: String,
+    /// The byte offset in `source` up to which rows are finished.
+    finished: usize,
+    cuts: Cuts,
+}
+
+impl Transcript {
+    /// The transcript as `view` shows it.
+    pub(crate) fn new(view: View) -> Self {
+        Self {
+            activity: Activity::new(view),
+            ..Self::default()
+        }
+    }
+
+    /// Shows as much as `view` does from now on.
+    pub(crate) const fn set_view(&mut self, view: View) {
+        self.activity.set_view(view);
+    }
+
+    /// An empty transcript showing as much as this one does.
+    pub(crate) fn alike(&self) -> Self {
+        Self::new(self.activity.view())
+    }
+
+    /// The model's todo list, once a `todo` call has set one.
+    pub(crate) const fn todo(&self) -> Option<&TodoArgs> {
+        self.todo.as_ref()
+    }
+
+    /// Every unit, finished and still changing, oldest first.
+    pub(crate) fn units(&self) -> Vec<Vec<Row>> {
+        (0..self.finished.len())
+            .map(|unit| self.unit(unit).to_vec())
+            .chain(self.live())
+            .collect()
+    }
+
+    /// Shows collapsed units whole, or collapsed again.
+    pub(crate) const fn toggle_expanded(&mut self) {
+        self.expanded = !self.expanded;
+    }
+
+    /// Whether collapsed units are shown whole.
+    pub(crate) const fn expanded(&self) -> bool {
+        self.expanded
+    }
+
+    /// The finished unit at `index`, as shown now.
+    fn unit(&self, index: usize) -> &[Row] {
+        match self.whole.get(&index) {
+            Some(whole) if self.expanded => whole,
+            _ => &self.finished[index],
+        }
+    }
+
+    /// Takes in one event.
+    pub(crate) fn apply(&mut self, event: &Event) {
+        match &event.kind {
+            EventKind::TextDelta { op, attempt, text } => self.stream(*op, *attempt, text),
+            // An approval's display is shown when its question opens, which
+            // may be after other approvals are answered.
+            EventKind::Record(appended) => match &appended.record.body {
+                body @ RecordBody::ApprovalRequested(_) => {
+                    self.activity.record(body);
+                }
+                _ => self.record(&appended.record),
+            },
+            EventKind::Change { op, display } => self.change(*op, display),
+            EventKind::Permissions(permissions) => self.permissions(permissions),
+            EventKind::UndoAsks { text, .. } => self.notice(&text.lines().collect::<Vec<_>>()),
+            EventKind::Diff(text) => self.diff(text),
+            EventKind::ReasoningDelta { op, attempt, text } => {
+                self.reason(*op, *attempt, text);
+            }
+            // A background command's output shows in its own view.
+            EventKind::Meter(_)
+            | EventKind::Context(_)
+            | EventKind::CommandOutput { .. }
+            | EventKind::Retrying { .. } => {}
+        }
+    }
+
+    /// The units finished since the last call, for the scrollback.
+    pub(crate) fn take_finished(
+        &mut self,
+    ) -> impl DoubleEndedIterator<Item = &[Row]> + ExactSizeIterator {
+        let given = mem::replace(&mut self.given, self.finished.len());
+        let this = &*self;
+        (given..this.finished.len()).map(|unit| this.unit(unit))
+    }
+
+    /// Every unit finished, for the scrollback written again; those not yet
+    /// taken are taken.
+    pub(crate) fn take_all_finished(
+        &mut self,
+    ) -> impl DoubleEndedIterator<Item = &[Row]> + ExactSizeIterator {
+        self.given = self.finished.len();
+        let this = &*self;
+        (0..this.finished.len()).map(|unit| this.unit(unit))
+    }
+
+    /// The units still changing: the unfinished end of the reply, then the
+    /// input queued behind it, each with the blank row before it.
+    #[must_use]
+    pub(crate) fn live(&self) -> Vec<Vec<Row>> {
+        let mut units = Vec::new();
+        let mut started = self.started;
+        let reasoning = self
+            .reasoning
+            .as_ref()
+            .map(|reasoning| reasoning_rows(&reasoning.text))
+            .unwrap_or_default();
+        let tail = self
+            .reply
+            .as_ref()
+            .map(|reply| markdown::render(&reply.source[reply.finished..]))
+            .unwrap_or_default();
+        let delegations: Vec<Vec<Row>> = self
+            .delegations
+            .values()
+            .map(changes::Delegation::rows)
+            .collect();
+        for entry in iter::once(&reasoning)
+            .chain(iter::once(&tail))
+            .chain(&delegations)
+            .chain(self.queued.iter().map(Held::rows))
+        {
+            if entry.is_empty() {
+                continue;
+            }
+            let mut unit = Vec::with_capacity(entry.len() + 1);
+            if started {
+                unit.push(Row::default());
+            }
+            unit.extend(entry.iter().cloned());
+            units.push(unit);
+            started = true;
+        }
+        units
+    }
+
+    /// Takes in one record of a resumed session's history, whose replies
+    /// were never streamed: a reply is shown from its recorded text.
+    pub(crate) fn history(&mut self, record: &Record) {
+        if let RecordBody::ModelOutput(output) = &record.body {
+            for block in &output.content {
+                match block {
+                    ContentBlock::Text { text } => self.stream(output.op, output.attempt, text),
+                    ContentBlock::ReasoningSummary { text } => {
+                        self.reason(output.op, output.attempt, text);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.record(record);
+    }
+
+    /// Shows your message, or holds it while it's queued; a goal's next
+    /// turn starts with the judge's reason, which shows only on its
+    /// verdict's line.
+    fn user_input(&mut self, input: &UserInput) {
+        // A goal's or a hook's reason shows on its own line already.
+        if matches!(input.source, InputSource::Goal | InputSource::Hook) {
+            return;
+        }
+        match input.state {
+            InputState::Immediate => {
+                self.end_reply();
+                self.finish(sent_rows(&input.text));
+            }
+            InputState::Queued => self.queued.push(Held::Input {
+                waiting: waiting_rows(&input.text),
+                sent: sent_rows(&input.text),
+            }),
+        }
+    }
+
+    /// Shows a hook's run: in the normal view only when it refused, failed,
+    /// or sent the model back or ended the turn; in verbose, every run.
+    fn hook(&mut self, ran: &HookRan) {
+        let Some(said) = hook_line(ran, self.activity.view()) else {
+            return;
+        };
+        let mark = match ran.result {
+            HookResult::Refused { .. } => Mark::NeedsYou,
+            HookResult::Failed { .. } => Mark::Failed,
+            HookResult::Ended => Mark::Stopped,
+            HookResult::Continued { .. } | HookResult::Added { .. } | HookResult::Nothing => {
+                Mark::Step
+            }
+        };
+        let mut row = Row::new(mark.lead(), vec![]);
+        row.push(&said, Style::new());
+        self.show(vec![row]);
+    }
+
+    /// Shows the line a goal's record says, if any.
+    fn goal(&mut self, goal: &Goal) {
+        if let Some((mark, said)) = goal_line(goal) {
+            let mut row = Row::new(mark.lead(), vec![]);
+            row.push(&said, Style::new());
+            self.show(vec![row]);
+        }
+    }
+
+    /// Takes in one record.
+    fn record(&mut self, record: &Record) {
+        let body = &record.body;
+        match body {
+            RecordBody::UserInput(input) => self.user_input(input),
+            RecordBody::ModelOutput(output) => {
+                self.end_reply_of(output.op, output.attempt);
+            }
+            RecordBody::RequestOutcome(outcome) => {
+                self.end_reply_of(outcome.op, outcome.attempt);
+                if let Some(error) = &outcome.error {
+                    self.error(&error.message);
+                }
+                self.show_activity(body);
+            }
+            // An engine error names a command it refused, or a step that
+            // ends the turn; either way the reply is left whole.
+            RecordBody::Error(error) => {
+                let rows = vec![error_row(&error.message)];
+                self.show(rows);
+            }
+            RecordBody::Goal(goal) => self.goal(goal),
+            RecordBody::HookRan(ran) => self.hook(ran),
+            RecordBody::Model(set) => {
+                self.notice(&[format!("switched to {}, from the next turn", set.model)]);
+            }
+            RecordBody::Resumed => self.note("resumed; nothing that was interrupted runs again"),
+            // Taken back while a turn runs; otherwise given back on resume.
+            RecordBody::InputReturned(_) => {
+                self.queued.retain(|held| matches!(held, Held::Note(_)));
+                if !self.running {
+                    self.note(
+                        "input queued before the session ended is back in the input box, unsent",
+                    );
+                }
+            }
+            RecordBody::InputDelivered(delivered) => self.delivered(delivered.inputs.len()),
+            RecordBody::FileAttached(attached) => self.note(&format!("attached {}", attached.path)),
+            RecordBody::ImageAttached(attached) => {
+                self.note(&format!("attached image {}", attached.path));
+            }
+            RecordBody::SkillLoaded(loaded) => match &loaded.path {
+                Some(path) => self.note(&format!("skill {} loaded from {path}", loaded.name)),
+                None => self.note(&format!("built-in skill {} loaded", loaded.name)),
+            },
+            RecordBody::CommandRan(ran) => {
+                self.running = false;
+                let ok = ran.exit == Some(openclank_core::record::Exit::Code(0));
+                let rows = ran
+                    .text
+                    .split('\n')
+                    .map(|line| if ok { note_row(line) } else { error_row(line) })
+                    .collect();
+                self.end_reply();
+                self.finish(rows);
+                self.release_held();
+            }
+            RecordBody::Repair(_) => self.note("a torn last record was cut off"),
+            RecordBody::Compacted(compacted) => self.note(&format!(
+                "compacted: turns 1 to {} are now a summary",
+                compacted.kept_from - 1
+            )),
+            RecordBody::Undone(undone) => self.notice(&undone_lines(undone)),
+            RecordBody::ToolCall(_) | RecordBody::ApprovalRequested(_) => self.show_activity(body),
+            RecordBody::ToolIntent(intent) => {
+                self.show_activity(body);
+                self.delegation(intent);
+                // A call the tool rejects leaves the list it last accepted.
+                if intent.tool == TodoArgs::NAME
+                    && let Ok(list) = TodoArgs::validate(&intent.args)
+                {
+                    self.todo = (!list.steps().is_empty()).then_some(list);
+                }
+            }
+            RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome.op, body),
+            // A command holds what is queued behind it, as a turn does.
+            RecordBody::CommandStarted(_) => self.running = true,
+            RecordBody::TurnStarted(_) => {
+                self.running = true;
+                self.turn_began = record.millis();
+                self.turn_files = 0;
+            }
+            RecordBody::TurnFiles(files) => self.turn_files = files.files.len(),
+            RecordBody::TurnFinished(finished) => self.turn_finished(finished, record.millis()),
+            RecordBody::Header(_)
+            | RecordBody::Shutdown(_)
+            | RecordBody::Mode(_)
+            | RecordBody::RequestStarted(_)
+            | RecordBody::ApprovalAnswered(_)
+            | RecordBody::FileBefore(_)
+            | RecordBody::Delegated(_)
+            | RecordBody::AgentReport(_)
+            | RecordBody::BackgroundCommandEnded(_)
+            | RecordBody::Applied(_)
+            | RecordBody::ApplyStarted(_)
+            | RecordBody::ApplyFailed(_)
+            | RecordBody::Discarded(_)
+            | RecordBody::ChildOf(_) => {}
+        }
+    }
+
+    /// Streams reasoning summary text, which only the verbose view shows.
+    fn reason(&mut self, op: Op, attempt: u32, text: &str) {
+        if self.activity.view() != View::Verbose {
+            return;
+        }
+        match &mut self.reasoning {
+            Some(reasoning) if (reasoning.op, reasoning.attempt) == (op, attempt) => {
+                reasoning.text.push_str(text);
+            }
+            _ => {
+                self.end_reasoning();
+                self.reasoning = Some(Reasoning {
+                    op,
+                    attempt,
+                    text: text.to_owned(),
+                });
+            }
+        }
+    }
+
+    fn end_reasoning(&mut self) {
+        if let Some(reasoning) = self.reasoning.take() {
+            self.finish(reasoning_rows(&reasoning.text));
+        }
+    }
+
+    fn stream(&mut self, op: Op, attempt: u32, text: &str) {
+        let mut reply = match self.reply.take() {
+            Some(reply) if (reply.op, reply.attempt) == (op, attempt) => reply,
+            other => {
+                if let Some(earlier) = other {
+                    self.close(&earlier);
+                }
+                Reply {
+                    op,
+                    attempt,
+                    source: String::new(),
+                    finished: 0,
+                    cuts: Cuts::default(),
+                }
+            }
+        };
+        reply.source.push_str(text);
+        while let Some(cut) = reply.cuts.next(&reply.source) {
+            let rows = markdown::render(&reply.source[reply.finished..cut]);
+            self.finish(rows);
+            reply.finished = cut;
+        }
+        self.reply = Some(reply);
+    }
+
+    fn end_reply_of(&mut self, op: Op, attempt: u32) {
+        if self
+            .reply
+            .as_ref()
+            .is_some_and(|reply| (reply.op, reply.attempt) == (op, attempt))
+        {
+            self.end_reply();
+        }
+    }
+
+    /// Finishes the reply streaming now, if one is.
+    pub(super) fn end_reply(&mut self) {
+        if let Some(reply) = self.reply.take() {
+            self.close(&reply);
+        }
+    }
+
+    fn close(&mut self, reply: &Reply) {
+        let rows = markdown::render(&reply.source[reply.finished..]);
+        self.finish(rows);
+    }
+
+    fn error(&mut self, message: &str) {
+        let rows = vec![error_row(message)];
+        self.finish(rows);
+    }
+
+    /// Ends the turn `finished`, written at `written`, with its line, and
+    /// shows what waited for it.
+    fn turn_finished(&mut self, finished: &TurnFinished, written: Option<u64>) {
+        self.running = false;
+        self.end_reply();
+        let took = status::between(self.turn_began.take(), written);
+        let row = turn_end(finished, took, self.turn_files);
+        self.finish(vec![row]);
+        self.release_held();
+    }
+
+    fn note(&mut self, note: &str) {
+        let rows = vec![note_row(note)];
+        self.finish(rows);
+    }
+
+    /// Whether input waits for the running turn.
+    pub(crate) fn holds_input(&self) -> bool {
+        self.queued
+            .iter()
+            .any(|held| matches!(held, Held::Input { .. }))
+    }
+
+    /// Moves the first `count` inputs held into the transcript, which the
+    /// running turn has just taken; notes made meanwhile wait for its end.
+    fn delivered(&mut self, count: usize) {
+        let mut taken = 0;
+        let mut kept = Vec::with_capacity(self.queued.len());
+        for held in mem::take(&mut self.queued) {
+            match held {
+                Held::Input { sent, .. } if taken < count => {
+                    taken += 1;
+                    self.end_reply();
+                    self.finish(sent);
+                }
+                held => kept.push(held),
+            }
+        }
+        self.queued = kept;
+    }
+
+    /// Shows everything held, in order, once nothing runs.
+    fn release_held(&mut self) {
+        for held in mem::take(&mut self.queued) {
+            self.finish(held.into_rows());
+        }
+    }
+
+    /// Shows a note of `lines` made outside a turn's own course, placed as
+    /// [`Self::show`] places it, so a reply is never split by it.
+    pub(crate) fn notice(&mut self, lines: &[impl AsRef<str>]) {
+        let rows: Vec<Row> = lines.iter().map(|line| note_row(line.as_ref())).collect();
+        self.show(rows);
+    }
+
+    /// Shows `rows` at once between turns, and after the running turn's
+    /// rows while one runs.
+    pub(crate) fn show(&mut self, rows: Vec<Row>) {
+        if self.running {
+            self.queued.push(Held::Note(rows));
+        } else {
+            self.end_reply();
+            self.finish(rows);
+        }
+    }
+
+    /// Adds one entry's rows to the finished ones as a unit, after a blank
+    /// row when an entry came before.
+    pub(super) fn finish(&mut self, rows: Vec<Row>) {
+        // Reasoning comes before whatever follows it.
+        self.end_reasoning();
+        if rows.is_empty() {
+            return;
+        }
+        let mut unit = Vec::with_capacity(rows.len() + 1);
+        if self.started {
+            unit.push(Row::default());
+        }
+        unit.extend(rows);
+        self.finished.push(unit);
+        self.started = true;
+    }
+
+    /// Finishes `rows`, shown as `collapsed` until expanded.
+    pub(super) fn finish_collapsed(&mut self, rows: Vec<Row>, collapsed: Vec<Row>) {
+        let count = rows.len();
+        self.finish(rows);
+        let index = self.finished.len() - 1;
+        // The blank row `finish` may have put before the rows.
+        let blank = (self.finished[index].len() > count).then(Row::default);
+        let shown = blank.into_iter().chain(collapsed).collect();
+        let whole = mem::replace(&mut self.finished[index], shown);
+        self.whole.insert(index, whole);
+    }
+}
+
+pub(super) fn error_row(message: &str) -> Row {
+    let mut row = Row::default();
+    row.push(&format!("error: {message}"), theme::style(Role::Failed));
+    row
+}
+
+fn reasoning_rows(text: &str) -> Vec<Row> {
+    text.trim().lines().map(note_row).collect()
+}
+
+pub(super) fn note_row(text: &str) -> Row {
+    let mut row = Row::default();
+    row.push(text, note_style());
+    row
+}
+
+/// How a note is drawn: dim and italic.
+pub(super) const fn note_style() -> Style {
+    Style::new()
+        .add_modifier(Modifier::DIM)
+        .add_modifier(Modifier::ITALIC)
+}
+
+/// What the transcript says of an undo: what it put back, what it left
+/// and, when the turn ran commands, that their changes may remain.
+fn undone_lines(undone: &Undone) -> Vec<String> {
+    let count = |count: usize, one: &str| match count {
+        1 => format!("1 {one}"),
+        count => format!("{count} {one}s"),
+    };
+    let done = if undone.failed.is_empty() {
+        "Undid"
+    } else {
+        "Partly undid"
+    };
+    let mut lines = vec![format!(
+        "{done} turn {} (\"{}\"): restored {}, deleted {}.",
+        undone.turn,
+        undone.input,
+        count(undone.restored.len(), "file"),
+        undone.deleted.len()
+    )];
+    lines.extend(
+        undone
+            .skipped
+            .iter()
+            .map(|skipped| format!("  left as it is: {skipped}")),
+    );
+    if !undone.failed.is_empty() {
+        lines.push(format!(
+            "Could not change {}. Fix the cause and run /undo again.",
+            undone.failed.join(", ")
+        ));
+    }
+    let ran = (undone.commands > 0).then(|| {
+        let commands = count(
+            usize::try_from(undone.commands).unwrap_or(usize::MAX),
+            "command",
+        );
+        format!("ran {commands}")
+    });
+    let delegated =
+        (!undone.agents.is_empty()).then(|| format!("delegated to {}", undone.agents.join(", ")));
+    let also: Vec<String> = ran.into_iter().chain(delegated).collect();
+    if !also.is_empty() {
+        lines.push(format!(
+            "It also {}. Changes they made to other files may remain; see /diff.",
+            also.join(" and ")
+        ));
+    }
+    lines
+}
+
+/// What waits below the running turn: input it hasn't taken, drawn as
+/// waiting until it is taken and then as sent, or a note.
+enum Held {
+    Input { waiting: Vec<Row>, sent: Vec<Row> },
+    Note(Vec<Row>),
+}
+
+impl Held {
+    /// The rows shown while it waits.
+    const fn rows(&self) -> &Vec<Row> {
+        match self {
+            Self::Input { waiting: rows, .. } | Self::Note(rows) => rows,
+        }
+    }
+
+    /// The rows the transcript keeps once nothing holds it.
+    fn into_rows(self) -> Vec<Row> {
+        match self {
+            Self::Input { sent: rows, .. } | Self::Note(rows) => rows,
+        }
+    }
+}
+
+/// A message as sent: the selector, then its lines.
+fn sent_rows(text: &str) -> Vec<Row> {
+    let lead = vec![Span::styled(mark::selector(), row::PROMPT_STYLE)];
+    message_rows(text, &lead, Style::new())
+}
+
+/// A message waiting for the running turn: ○, and its lines, dim.
+fn waiting_rows(text: &str) -> Vec<Row> {
+    message_rows(text, &Mark::Waiting.lead(), Mark::Waiting.style())
+}
+
+/// `text`'s lines in `style`, the first after `lead` and the rest hung
+/// under it.
+fn message_rows(text: &str, lead: &[Span<'static>], style: Style) -> Vec<Row> {
+    let hang = || vec![Span::raw(row::HANG)];
+    text.lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let first = if index == 0 { lead.to_vec() } else { hang() };
+            let mut row = Row::new(first, hang());
+            row.push(line, style);
+            row
+        })
+        .collect()
+}
+
+/// The line a turn ends with: how it ended, its time when its records give
+/// one, the files it changed and its cost.
+fn turn_end(finished: &TurnFinished, took: Option<Duration>, files: usize) -> Row {
+    let (mark, how) = match finished.reason {
+        TurnEnd::Completed => (Mark::Finished, "done"),
+        TurnEnd::Cancelled => (Mark::Stopped, "cancelled"),
+        TurnEnd::Error => (Mark::Failed, "failed"),
+        // Written on resume, so its time would count the time between.
+        TurnEnd::Interrupted => return note_row("interrupted"),
+    };
+    let parts = [
+        Some(how.to_owned()),
+        took.map(status::elapsed),
+        (files > 0).then(|| status::files_changed(files)),
+        Some(status::spent(finished.cost_usd)),
+    ];
+    let text = parts
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(mark::separator());
+    let style = if mark == Mark::Failed {
+        mark.style()
+    } else {
+        Style::new()
+    };
+    let mut row = Row::new(mark.lead(), vec![Span::raw("  ")]);
+    row.push(&text, style);
+    row
+}
+
+/// Finds the cuts in a reply as its text grows, resuming where the last
+/// search stopped.
+#[derive(Default)]
+struct Cuts {
+    /// The start of the first line not yet complete.
+    line: usize,
+    /// Whether the line at `line` was already judged as a cut.
+    judged: bool,
+    /// The fence character and length of the open fenced code block.
+    fence: Option<(char, usize)>,
+    after_blank: bool,
+}
+
+impl Cuts {
+    /// The next cut in `source`, which only ever grows.
+    fn next(&mut self, source: &str) -> Option<usize> {
+        loop {
+            let rest = source.get(self.line..).filter(|rest| !rest.is_empty())?;
+            if !self.judged {
+                self.judged = true;
+                if self.after_blank
+                    && self.fence.is_none()
+                    && !rest.starts_with(char::is_whitespace)
+                {
+                    return Some(self.line);
+                }
+            }
+            let end = rest.find('\n')?;
+            let line = &rest[..end];
+            self.fence = fence_after(line, self.fence);
+            self.after_blank = line.trim().is_empty();
+            self.line += end + 1;
+            self.judged = false;
+        }
+    }
+}
+
+/// The open fence after `line`, given the one open before it.
+fn fence_after(line: &str, open: Option<(char, usize)>) -> Option<(char, usize)> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    let marker = &line[indent..];
+    let Some(c) = marker.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+        return open;
+    };
+    let length = marker.len() - marker.trim_start_matches(c).len();
+    if indent > 3 || length < 3 {
+        return open;
+    }
+    match open {
+        None => Some((c, length)),
+        Some((open_c, open_length))
+            if c == open_c && length >= open_length && marker[length..].trim().is_empty() =>
+        {
+            None
+        }
+        Some(_) => open,
+    }
+}
+
+mod changes;
+
+pub(crate) use changes::todo_step;
+
+/// The line a goal's record shows, with its mark; `None` for the setting,
+/// whose condition shows as your message, and for an end the verdict's
+/// line already said.
+fn goal_line(goal: &Goal) -> Option<(Mark, String)> {
+    match goal {
+        Goal::Set { .. }
+        | Goal::Stopped {
+            why: GoalStop::Met | GoalStop::Impossible,
+        } => None,
+        Goal::Verdict {
+            verdict, reason, ..
+        } => {
+            let mark = match verdict {
+                Verdict::NotMet => Mark::Step,
+                Verdict::Met => Mark::Finished,
+                Verdict::Impossible => Mark::Failed,
+            };
+            Some((mark, format!("goal {verdict}: {reason}")))
+        }
+        Goal::Stopped { why } if why.pauses() => {
+            Some((Mark::NeedsYou, format!("goal paused: {why}")))
+        }
+        Goal::Stopped { why } => Some((Mark::Stopped, format!("goal ended: {why}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests;

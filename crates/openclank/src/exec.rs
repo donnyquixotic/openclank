@@ -1,0 +1,346 @@
+//! `openclank exec`: one task without the interface, in a new session or, with
+//! `--continue`, the newest one of this directory. The prompt is the
+//! argument; piped standard input is read to its end and attached to it, or
+//! is the prompt when there is no argument. With `--json` every record is
+//! printed as the session file holds it, `--stream` adding the transient
+//! events; otherwise the answer streams as text, and standard error shows
+//! the errors and what the configured view shows of the rest. Anything that
+//! would ask is refused, since nobody can answer, and the run goes on; the
+//! exit code says whether it completed.
+
+use std::collections::HashSet;
+use std::io::{self, IsTerminal, Read, Write};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::{Mutex, OnceLock};
+
+use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission, View};
+use openclank_core::record::{Goal, GoalStop, InputSource, PermissionMode, RecordBody};
+use openclank_core::redact::Redactor;
+use openclank_core::session::{Ending, EventSink, SessionError};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::launch::{self, LaunchError, Mode, Opening, Sandboxing};
+use crate::report;
+use text::{Terminals, Text};
+
+mod finish;
+mod text;
+
+/// Headless mode's exit code for a failure, and for a turn that was
+/// interrupted.
+const ERROR: u8 = 1;
+
+/// What `exec` says when a resumed session sets input queued before it ended
+/// aside.
+const SET_ASIDE: &str =
+    "openclank: input queued before the session ended was set aside and does not run";
+
+/// Headless mode's exit code when the turn was cancelled, as a shell
+/// reports an interrupt.
+const CANCELLED: u8 = 130;
+
+/// Headless mode's exit code when SIGTERM stopped the run, as a shell
+/// reports one.
+#[cfg(unix)]
+const TERMINATED: u8 = 143;
+
+/// Runs a prompt without the interface and prints what happens.
+#[derive(Debug, clap::Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent command-line flag"
+)]
+pub(crate) struct Args {
+    /// The prompt; piped standard input is attached to it, or is the prompt
+    /// when this is absent.
+    prompt: Option<String>,
+    /// Continues the newest session of this directory.
+    #[arg(long = "continue")]
+    continue_session: bool,
+    /// Print every record as a JSON line, exactly as the session file holds
+    /// it.
+    #[arg(long)]
+    json: bool,
+    /// With --json, also print text, reasoning and spending as they stream.
+    #[arg(long, requires = "json")]
+    stream: bool,
+    /// The model, as endpoint/model; it wins over the model variable and the
+    /// configured model.
+    #[arg(long, value_name = "ENDPOINT/MODEL")]
+    model: Option<String>,
+    /// How calls are decided, over the configured `mode`: in `ask`, the
+    /// default, anything that would ask is refused, since nobody can answer
+    /// here; `auto-edit` also allows edits.
+    #[arg(long, value_enum)]
+    mode: Option<Mode>,
+    /// Runs full-auto's commands as you, without the sandbox.
+    #[arg(long)]
+    no_sandbox: bool,
+}
+
+/// Why `exec` could not run its session.
+#[derive(Debug, thiserror::Error)]
+enum ExecError {
+    #[error(transparent)]
+    Launch(#[from] LaunchError),
+    #[error("no prompt: give one, or pipe it on standard input")]
+    NoPrompt,
+    #[error("starting the runtime: {0}")]
+    Runtime(io::Error),
+    #[error("reading standard input: {0}")]
+    Stdin(io::Error),
+    #[error("listening for Ctrl-C and SIGTERM: {0}")]
+    Signal(io::Error),
+    #[error("writing the output: {0}")]
+    Output(io::Error),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+}
+
+/// Runs `exec` and returns its exit code.
+pub(crate) fn main(args: &Args) -> ExitCode {
+    // Every key read joins this redactor, so a failure is redacted with what
+    // was known when it happened.
+    let mut redactor = Redactor::new();
+    match run(args, &mut redactor) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            report::failure(&error, &redactor);
+            ExitCode::from(ERROR)
+        }
+    }
+}
+
+fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
+    let piped = if io::stdin().is_terminal() {
+        None
+    } else {
+        let mut text = String::new();
+        io::stdin()
+            .lock()
+            .read_to_string(&mut text)
+            .map_err(ExecError::Stdin)?;
+        Some(text)
+    };
+    let (text, source) = prompt(args.prompt.as_deref(), piped).ok_or(ExecError::NoPrompt)?;
+    let opening = if args.continue_session {
+        Opening::Continue
+    } else {
+        Opening::New
+    };
+    let place = launch::place(opening)?;
+    let connection = launch::connection_at(&place, args.model.as_deref(), redactor)?;
+    let mode = launch::mode(args.mode, connection.mode);
+    let output = Output::default();
+    let lines = Arc::clone(&connection.redactor);
+    let view = connection.view;
+    let sandboxing = Sandboxing::from_flag(args.no_sandbox);
+    if mode == PermissionMode::FullAuto && sandboxing == Sandboxing::Off {
+        writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
+    }
+    let started = launch::start(
+        place,
+        connection,
+        mode,
+        sandboxing,
+        printer(args, view, output.clone(), lines),
+    )?;
+    // The signal listener runs on the worker, so a session that never
+    // yields cannot keep Ctrl-C or SIGTERM from being seen.
+    let runtime = launch::runtime().map_err(ExecError::Runtime)?;
+    let (sender, commands) = mpsc::channel(1);
+    // A fresh channel has room, and its receiver lives until the session
+    // ends; dropping the sender ends the input.
+    let command = match text.strip_prefix("/goal ") {
+        Some(condition) => Command::SetGoal(Submission {
+            text: condition.trim().to_owned(),
+            source,
+        }),
+        None => Command::Submit(Submission { text, source }),
+    };
+    let _ = sender.try_send(command);
+    drop(sender);
+    let quit = CancellationToken::new();
+    let stopped = Arc::new(OnceLock::new());
+    let stop = {
+        let _context = runtime.enter();
+        stop().map_err(ExecError::Signal)?
+    };
+    let (signal, code) = (quit.clone(), Arc::clone(&stopped));
+    runtime.spawn(async move {
+        let _ = code.set(stop.await);
+        signal.cancel();
+    });
+    let completion = runtime.block_on(started.session.run(commands, Ending::Exec, quit));
+    finish::run(completion, stopped.get().copied(), &output)
+}
+
+/// The task's text and where it came from: the argument, with piped input
+/// attached after a blank line, or the piped input alone; `None` when
+/// neither holds anything.
+fn prompt(argument: Option<&str>, piped: Option<String>) -> Option<(String, InputSource)> {
+    let piped = piped.filter(|text| !text.trim().is_empty());
+    match (argument, piped) {
+        (Some(argument), Some(piped)) => {
+            Some((format!("{argument}\n\n{piped}"), InputSource::ExecArg))
+        }
+        (Some(argument), None) => Some((argument.to_owned(), InputSource::ExecArg)),
+        (None, Some(piped)) => Some((piped, InputSource::Stdin)),
+        (None, None) => None,
+    }
+}
+
+/// Resolves to the exit code of the first stop signal: Ctrl-C's, or
+/// SIGTERM's. The handlers are installed before this returns, so no signal
+/// between here and the first poll is lost.
+#[cfg(unix)]
+fn stop() -> io::Result<impl Future<Output = u8> + Send> {
+    use std::task::Poll;
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupts = signal(SignalKind::interrupt())?;
+    let mut terminations = signal(SignalKind::terminate())?;
+    Ok(std::future::poll_fn(move |context| {
+        if interrupts.poll_recv(context).is_ready() {
+            Poll::Ready(CANCELLED)
+        } else if terminations.poll_recv(context).is_ready() {
+            Poll::Ready(TERMINATED)
+        } else {
+            Poll::Pending
+        }
+    }))
+}
+
+/// Resolves to Ctrl-C's exit code on Ctrl-C or Ctrl-Break. The handlers
+/// are installed before this returns, so no interrupt between here and the
+/// first poll is lost.
+#[cfg(windows)]
+fn stop() -> io::Result<impl Future<Output = u8> + Send> {
+    use std::task::Poll;
+    use tokio::signal::windows::{ctrl_break, ctrl_c};
+    let mut interrupts = ctrl_c()?;
+    let mut breaks = ctrl_break()?;
+    Ok(std::future::poll_fn(move |context| {
+        if interrupts.poll_recv(context).is_ready() || breaks.poll_recv(context).is_ready() {
+            Poll::Ready(CANCELLED)
+        } else {
+            Poll::Pending
+        }
+    }))
+}
+
+/// The first failure to print, kept so `exec` can report it once the
+/// session has finished recording, and how a goal it ran ended, which its
+/// exit code follows.
+#[derive(Clone, Default)]
+struct Output {
+    failure: Arc<Mutex<Option<io::Error>>>,
+    goal: Arc<Mutex<GoalRun>>,
+}
+
+/// Where the session's goal stands, as its records say.
+#[derive(Clone, Debug, Default)]
+enum GoalRun {
+    #[default]
+    NotSet,
+    Running,
+    Stopped(GoalStop),
+}
+
+impl Output {
+    fn fail(&self, error: io::Error) {
+        if let Ok(mut failure) = self.failure.lock() {
+            failure.get_or_insert(error);
+        }
+    }
+
+    fn first_failure(&self) -> Option<io::Error> {
+        self.failure.lock().ok()?.take()
+    }
+
+    /// Notes what `goal`, a record of the session's own, says of its goal.
+    fn goal(&self, goal: &Goal) {
+        if let Ok(mut last) = self.goal.lock() {
+            match goal {
+                Goal::Set { .. } => *last = GoalRun::Running,
+                Goal::Stopped { why } => *last = GoalRun::Stopped(why.clone()),
+                Goal::Verdict { .. } => {}
+            }
+        }
+    }
+
+    /// Where the session's goal stands.
+    fn goal_run(&self) -> GoalRun {
+        self.goal.lock().map_or(GoalRun::NotSet, |run| run.clone())
+    }
+}
+
+/// Prints what the session emits: every record, and the transient events
+/// with `--stream`, as JSON lines, exactly as the session file holds them;
+/// otherwise the answers as text, and on standard error the errors, each
+/// line redacted by `redactor`, the session's, and what `view` shows, but
+/// nothing of a delegated agent's, whose answer the session's model gets.
+/// Either way, input a resumed session sets aside is said on standard
+/// error, since there is no input box to give it back to.
+fn printer(args: &Args, view: View, output: Output, redactor: Arc<Redactor>) -> EventSink {
+    let (json, stream) = (args.json, args.stream);
+    // The delegated agents' sessions, whose text isn't the answer.
+    let mut agents = HashSet::new();
+    let mut text = Text::new(
+        view,
+        Terminals {
+            out: io::stdout().is_terminal(),
+            err: io::stderr().is_terminal(),
+        },
+    );
+    Box::new(move |event: Event| {
+        if let EventKind::Record(appended) = &event.kind
+            && let RecordBody::Delegated(delegated) = &appended.record.body
+        {
+            agents.insert(delegated.child);
+        }
+        if agents.contains(&event.session) {
+            if !json {
+                return;
+            }
+        } else if let EventKind::Record(appended) = &event.kind
+            && let RecordBody::Goal(goal) = &appended.record.body
+        {
+            output.goal(goal);
+        }
+        // The screen is a view of the session file: a failed print stops no
+        // record, and `exec` reports it once the session ends.
+        let printed = if let EventKind::Record(appended) = &event.kind
+            && matches!(appended.record.body, RecordBody::InputReturned(_))
+        {
+            writeln!(io::stderr().lock(), "{SET_ASIDE}").and_then(|()| {
+                if json {
+                    print_json(&event, stream)
+                } else {
+                    Ok(())
+                }
+            })
+        } else if json {
+            print_json(&event, stream)
+        } else {
+            text.print(
+                &event,
+                &redactor,
+                &mut io::stdout().lock(),
+                &mut io::stderr().lock(),
+            )
+        };
+        if let Err(error) = printed {
+            output.fail(error);
+        }
+    })
+}
+
+fn print_json(event: &Event, stream: bool) -> io::Result<()> {
+    if !event.is_record() && !stream {
+        return Ok(());
+    }
+    let line = event.json_line().map_err(io::Error::other)?;
+    writeln!(io::stdout().lock(), "{line}")
+}
