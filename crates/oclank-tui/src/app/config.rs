@@ -218,12 +218,10 @@ impl App {
                 self.screen = screen;
                 None
             }
-            // `/goal` shows it now; the engine takes it at the next session.
-            Change::GoalBudget(budget) => {
-                self.goal_budget = budget;
-                None
-            }
-            Change::Model(_)
+            // The goal budget applies from the next session, as the rest
+            // do; this one keeps the allowance it began with.
+            Change::GoalBudget(_)
+            | Change::Model(_)
             | Change::Mode(_)
             | Change::Planner(_)
             | Change::Reviewer(_)

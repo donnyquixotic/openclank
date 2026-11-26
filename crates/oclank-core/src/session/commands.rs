@@ -124,14 +124,14 @@ impl Session {
             self.accept_plan_if_asked()?;
             self.show_diff_if_asked(&quit).await?;
             self.run_user_commands(&quit).await?;
-            while !self.quitting && self.ready()? {
+            while !self.quitting && self.turn_waiting()? {
                 let end = self.run_turn(&quit.child_token()).await?.reason;
                 last = Some(end);
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
                 // A report that came in starts the turn the goal waits for.
                 self.report_ended()?;
-                if !self.quitting && !self.ready()? {
+                if !self.quitting {
                     self.pursue_goal(end, &quit.child_token()).await?;
                 }
                 self.report_ended()?;
@@ -144,7 +144,7 @@ impl Session {
             if self.quitting || (self.inbox.is_none() && self.background.is_empty()) {
                 break;
             }
-            if self.ready()? {
+            if self.turn_waiting()? {
                 continue;
             }
             match self.next_command(&quit).await {
@@ -170,9 +170,20 @@ impl Session {
     /// Whether a message, or a report that starts a turn, is waiting for
     /// one; a `!command` that ran waits for the next message instead of
     /// starting one.
-    fn ready(&self) -> Result<bool, SessionError> {
+    pub(super) fn ready(&self) -> Result<bool, SessionError> {
         let conversation = self.fold()?;
         Ok(conversation.message_waiting || conversation.report_waiting)
+    }
+
+    /// Whether a turn starts now: for a message, or for a report unless a
+    /// goal holds the turns that start without you, paused or with its
+    /// allowance spent, which pauses it.
+    fn turn_waiting(&mut self) -> Result<bool, SessionError> {
+        let conversation = self.fold()?;
+        if conversation.message_waiting {
+            return Ok(true);
+        }
+        Ok(conversation.report_waiting && !self.goal_holds_turns()?)
     }
 
     /// The next command or the end of the channel, or a background agent

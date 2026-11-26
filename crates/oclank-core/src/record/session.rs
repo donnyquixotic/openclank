@@ -538,6 +538,8 @@ pub enum GoalStop {
     Resumed,
     /// The judge's answer was none of the three.
     Unclear,
+    /// The conversation is too big for `roles.judge`'s window.
+    JudgeWindow,
     Met,
     Impossible,
     /// `/goal clear`, or another goal set in its place.
@@ -559,6 +561,9 @@ impl fmt::Display for GoalStop {
             Self::Failed => f.write_str("a request failed; reply to go on"),
             Self::Resumed => f.write_str("the session was opened again; reply to go on"),
             Self::Unclear => f.write_str("the judge's answer was unclear; reply to go on"),
+            Self::JudgeWindow => f.write_str(
+                "the conversation is too big for roles.judge's model; /compact, reply, or unset roles.judge",
+            ),
             Self::Met => f.write_str("met"),
             Self::Impossible => f.write_str("impossible"),
             Self::Cleared => f.write_str("cleared"),
@@ -579,6 +584,7 @@ impl GoalStop {
                 | Self::Failed
                 | Self::Resumed
                 | Self::Unclear
+                | Self::JudgeWindow
         )
     }
 }

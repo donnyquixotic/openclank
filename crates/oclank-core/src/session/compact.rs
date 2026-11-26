@@ -10,7 +10,7 @@ use super::SessionError;
 use super::commands::Refusal;
 use super::step::Ended;
 use crate::frontend::EventKind;
-use crate::provider::{ContentBlock, Message, MessageRole, ToolChoice};
+use crate::provider::{Capabilities, ContentBlock, Message, MessageRole, ToolChoice};
 use crate::record::{
     Compacted, ErrorClass, Op, RecordBody, RequestOutcome, RequestStarted, RequestStatus,
 };
@@ -157,6 +157,23 @@ impl Session {
         Ok((op, asked))
     }
 
+    /// What the next request needs of a window like `caps`'s: the context
+    /// the last completed request held, what the conversation gained since,
+    /// and the reply it asks for; `None` when nothing is known since the
+    /// last compaction.
+    pub(super) fn context_needed(&self, caps: &Capabilities) -> Result<Option<u64>, SessionError> {
+        let folded = self.fold()?;
+        if folded.context == 0 {
+            return Ok(None);
+        }
+        Ok(Some(
+            folded
+                .context
+                .saturating_add(super::bound::tokens(folded.gained(), caps.max_context))
+                .saturating_add(u64::from(self.reply_limit(caps))),
+        ))
+    }
+
     /// Compacts before a request that wouldn't fit the window: the context
     /// the last completed request held, what the conversation gained since,
     /// and the reply the request asks for. Returns `false` when the turn
@@ -167,17 +184,12 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
         let caps = self.capabilities();
-        let folded = self.fold()?;
-        if folded.context == 0 {
-            // Nothing is known since the last compaction: the next request
-            // says whether it freed enough.
-            return Ok(true);
-        }
-        let needed = folded
-            .context
-            .saturating_add(super::bound::tokens(folded.gained(), caps.max_context))
-            .saturating_add(u64::from(self.reply_limit(&caps)));
-        if needed <= u64::from(caps.max_context) {
+        // Nothing known since the last compaction: the next request says
+        // whether it freed enough.
+        if self
+            .context_needed(&caps)?
+            .is_none_or(|needed| needed <= u64::from(caps.max_context))
+        {
             self.compactions_in_a_row = 0;
             return Ok(true);
         }

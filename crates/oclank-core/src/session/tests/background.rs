@@ -555,3 +555,48 @@ fn a_host_an_agent_saved_and_you_removed_stays_removed_when_the_next_turn_starts
     );
     assert!(!d.session.rules.allows_fetch("docs.example.com"));
 }
+
+#[test]
+fn a_report_starts_no_turn_once_a_goals_allowance_is_spent_and_exec_ends() {
+    use crate::record::{Goal, GoalStop};
+    let d = background(
+        vec![
+            delegating("explorer", "Find where retries are configured."),
+            reply("I'll wait for the explorer."),
+            // What a report's turn would ask, were it started.
+            reply("Retries are in src/net.rs."),
+        ],
+        vec![reply("In src/net.rs.")],
+    );
+    let Delegation {
+        store,
+        provider,
+        mut session,
+        ..
+    } = d;
+    // Each reply costs $0.0033, so the first turn spends it all.
+    session.goal_budget = Some("0.001".parse().unwrap());
+    let (sender, commands) = mpsc::channel(8);
+    sender
+        .try_send(Command::SetGoal(Submission {
+            text: "Find where retries are configured.".to_owned(),
+            source: InputSource::ExecArg,
+        }))
+        .unwrap();
+    drop(sender);
+    let id = session.writer.session();
+    block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+    let records = crate::record::read(&store.0, id).unwrap();
+    assert_eq!(reports(&records).len(), 1, "the report is kept");
+    assert!(records.iter().any(|record| matches!(
+        record.body,
+        RecordBody::Goal(Goal::Stopped {
+            why: GoalStop::Allowance
+        })
+    )));
+    assert_eq!(
+        provider.requests().len(),
+        2,
+        "no turn for the report, and no judge"
+    );
+}

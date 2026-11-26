@@ -127,12 +127,21 @@ impl Session {
                 return self.stop_goal(why);
             }
         }
-        // The turn an agent's report starts is judged instead.
-        if !self.background.is_empty() {
+        // Your message goes first; the turn an agent's report starts, or the
+        // agent still running, is judged instead.
+        if self.ready()? || !self.background.is_empty() {
             return Ok(());
         }
-        if let Some(stop) = self.held()? {
-            return self.stop_goal(stop);
+        if self.idle_too_long() {
+            return self.stop_goal(GoalStop::NoProgress);
+        }
+        if self.goal_holds_turns()? {
+            return Ok(());
+        }
+        // As before any request: the conversation compacts when full.
+        if !self.compact_if_full(cancel).await? {
+            let message = STILL_FULL.to_owned();
+            return self.stop_goal(GoalStop::Unusable { message });
         }
         let Some((set, condition)) = self
             .goal
@@ -154,6 +163,14 @@ impl Session {
             .clone()
             .unwrap_or_else(|| self.active.clone());
         let session_model = mem::replace(&mut self.active, judge);
+        let caps = self.capabilities();
+        if self
+            .context_needed(&caps)?
+            .is_some_and(|needed| needed > u64::from(caps.max_context))
+        {
+            self.active = session_model;
+            return self.stop_goal(GoalStop::JudgeWindow);
+        }
         let asked = self.ask_aside(messages, cancel).await;
         self.active = session_model;
         let (op, answer) = asked?;
@@ -182,25 +199,37 @@ impl Session {
             Verdict::Met => self.stop_goal(GoalStop::Met),
             Verdict::Impossible => self.stop_goal(GoalStop::Impossible),
             // The judge's request may have spent what was left.
-            Verdict::NotMet if self.allowance_spent()? => self.stop_goal(GoalStop::Allowance),
+            Verdict::NotMet if self.goal_holds_turns()? => Ok(()),
             Verdict::NotMet => self
                 .record_input(reason, InputSource::Goal, InputState::Immediate)
                 .map(drop),
         }
     }
 
-    /// Why the goal holds before the judge is asked: too many turns in a
-    /// row without a tool call, or its allowance spent.
-    fn held(&mut self) -> Result<Option<GoalStop>, SessionError> {
+    /// Whether eight turns in a row have called no tool, counting the last.
+    fn idle_too_long(&mut self) -> bool {
         let called = self.last_turn_called_a_tool();
-        let Some(goal) = &mut self.goal else {
-            return Ok(None);
+        self.goal.as_mut().is_some_and(|goal| {
+            goal.idle = if called { 0 } else { goal.idle + 1 };
+            goal.idle >= IDLE_TURNS
+        })
+    }
+
+    /// Whether the goal holds the turns that start without you, the
+    /// judge's included: it's paused, or its allowance is spent, which
+    /// pauses it now.
+    pub(super) fn goal_holds_turns(&mut self) -> Result<bool, SessionError> {
+        let Some(goal) = &self.goal else {
+            return Ok(false);
         };
-        goal.idle = if called { 0 } else { goal.idle + 1 };
-        if goal.idle >= IDLE_TURNS {
-            return Ok(Some(GoalStop::NoProgress));
+        if goal.paused {
+            return Ok(true);
         }
-        Ok(self.allowance_spent()?.then_some(GoalStop::Allowance))
+        let spent = self.allowance_spent()?;
+        if spent {
+            self.stop_goal(GoalStop::Allowance)?;
+        }
+        Ok(spent)
     }
 
     /// Whether what the session, its agents and the judge spent since the
