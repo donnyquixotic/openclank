@@ -1,7 +1,8 @@
 # The catalog's built-in seed: the endpoints setup offers and a curated
 # shortlist of models on each, one of them recommended. Prices are US dollars
-# per million tokens, as each endpoint listed them on 3 November 2026; a
-# missing cache price charges those tokens at the input price.
+# per million tokens, as each endpoint listed them on 3 November 2026, and
+# for Google and DeepSeek as models.dev listed them on 25 November; a missing
+# cache price charges those tokens at the input price.
 
 [[presets]]
 id = "openrouter"
@@ -49,12 +50,51 @@ key = "optional"
 confirm_base_url = true
 dialect = { usage_include = true, reasoning_delta_field = "reasoning" }
 
+# LM Studio listens here by default and, with its "separate reasoning"
+# setting, streams thinking as `reasoning_content`.
+[[presets]]
+id = "lmstudio"
+name = "LM Studio"
+protocol = "openai_compatible"
+base_url = "http://127.0.0.1:1234/v1"
+key = "optional"
+confirm_base_url = true
+dialect = { usage_include = true, reasoning_delta_field = "reasoning_content" }
+
+# Google's OpenAI-compatible address, which takes `reasoning_effort`.
+[[presets]]
+id = "google"
+name = "Google Gemini"
+protocol = "openai_compatible"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+key = "required"
+key_env = "GEMINI_API_KEY"
+dialect = { reasoning_param = "reasoning_effort", usage_include = true }
+
+# DeepSeek thinks by default and streams it as `reasoning_content`.
+[[presets]]
+id = "deepseek"
+name = "DeepSeek"
+protocol = "openai_compatible"
+base_url = "https://api.deepseek.com"
+key = "required"
+key_env = "DEEPSEEK_API_KEY"
+dialect = { reasoning_param = "reasoning_effort", usage_include = true, reasoning_delta_field = "reasoning_content" }
+
 [[presets]]
 id = "custom"
 name = "Another OpenAI-compatible endpoint"
 protocol = "openai_compatible"
 key = "required"
 dialect = { usage_include = true }
+
+# Anthropic's Messages protocol at an address you give, as DeepSeek, MiniMax
+# and Kimi offer for Claude Code.
+[[presets]]
+id = "custom-anthropic"
+name = "Another Anthropic-compatible endpoint"
+protocol = "anthropic_messages"
+key = "required"
 
 [[models]]
 endpoint = "openrouter"
@@ -217,3 +257,62 @@ prices = { input = "0.1", output = "0.5", cache_read = "0.01", cache_write = "0.
 images = true
 tools = true
 reasoning = "effort"
+
+[[models]]
+endpoint = "google"
+model = "gemini-4-argon"
+name = "Gemini 4 Argon"
+context = 1048576
+max_output = 32768
+prices = { input = "2", output = "10", cache_read = "0.1" }
+images = true
+tools = true
+reasoning = "effort"
+recommended = true
+
+[[models]]
+endpoint = "google"
+model = "gemini-4-hydrogen"
+name = "Gemini 4 Hydrogen"
+context = 1048576
+max_output = 65536
+prices = { input = "1.5", output = "7.5", cache_read = "0.075" }
+images = true
+tools = true
+reasoning = "effort"
+
+[[models]]
+endpoint = "google"
+model = "gemini-3.8-flash"
+name = "Gemini 3.8 Flash"
+context = 1048576
+max_output = 65536
+prices = { input = "0.75", output = "3.75", cache_read = "0.075" }
+images = true
+tools = true
+reasoning = "effort"
+
+[[models]]
+endpoint = "deepseek"
+model = "deepseek-v4-pro"
+name = "DeepSeek V4 Pro"
+context = 1048576
+max_output = 393216
+prices = { input = "0.66", output = "1.98", cache_read = "0.022" }
+images = false
+tools = true
+reasoning = "effort"
+open_weight = true
+
+[[models]]
+endpoint = "deepseek"
+model = "deepseek-flash"
+name = "DeepSeek V4.1 Flash 1017"
+context = 1048576
+max_output = 393216
+prices = { input = "0.15", output = "0.6", cache_read = "0.003" }
+images = true
+tools = true
+reasoning = "effort"
+open_weight = true
+recommended = true
