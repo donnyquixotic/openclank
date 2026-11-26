@@ -365,6 +365,22 @@ fn starting_leaves_the_main_screen_as_it_was() {
 }
 
 #[test]
+fn starting_and_resizing_never_ask_where_the_cursor_is() {
+    let backend = Scripted::new(40, 8);
+    let size = backend.size().unwrap();
+    let mut app = App::new(Arc::default());
+    app.apply(&delta(1, &paragraphs(3)));
+    let mut screen = Screen::start(&mut app, backend, size, 3, Scripted::clone).unwrap();
+    screen.draw(&mut app, *START).unwrap();
+    Scripted::report(&screen, &[Size::new(30, 6)]);
+    screen.draw(&mut app, *START).unwrap();
+    let log = screen.terminal.backend().inner().log.borrow().clone();
+    assert!(log.contains(&Sent::Fullscreen), "{log:?}");
+    assert!(log.contains(&Sent::Output), "{log:?}");
+    assert!(!log.contains(&Sent::Query), "{log:?}");
+}
+
+#[test]
 fn leaving_the_fullscreen_view_brings_back_the_main_screen_and_says_how_to_continue() {
     let (mut screen, _) = fullscreen(60, 8, &paragraphs(3));
     screen.leave(Some(CONTINUE)).unwrap();
