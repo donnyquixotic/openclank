@@ -13,7 +13,7 @@ use oclank_core::provider::ModelRef;
 use oclank_core::record::{Effort, PermissionMode};
 use oclank_core::tools::command::FullAuto;
 
-use super::{App, Picking, SandboxCheck};
+use super::{App, McpStart, Picking, SandboxCheck};
 use crate::mark;
 use crate::picker::Picker;
 use crate::settings::{Change, Screen, Setting, effort_name, mode_name, screen_name, view_name};
@@ -127,6 +127,38 @@ impl App {
         .collect();
         self.picker = Picker::new("", lines, 0)
             .map(|picker| (picker.tabbed(&TABS, 1).read_only(), Picking::Status));
+    }
+
+    /// Lists the MCP servers in your configuration and what the start found
+    /// of each, or how to add one.
+    pub(super) fn list_mcp(&mut self) {
+        let width = self
+            .mcp
+            .iter()
+            .map(|(name, _)| name.len())
+            .max()
+            .unwrap_or(0)
+            + 2;
+        let lines: Vec<String> = if self.mcp.is_empty() {
+            vec!["None yet. Add one with: oclank mcp add <name> -- <command> [args...]".to_owned()]
+        } else {
+            self.mcp
+                .iter()
+                .map(|(name, found)| {
+                    let found = match found {
+                        McpStart::Started(1) => "started, 1 tool".to_owned(),
+                        McpStart::Started(tools) => format!("started, {tools} tools"),
+                        McpStart::NotHere => {
+                            "not started here: its folders leave this one out".to_owned()
+                        }
+                        McpStart::Failed(why) => format!("didn't start: {why}"),
+                    };
+                    format!("{name:<width$}{found}")
+                })
+                .collect()
+        };
+        self.picker =
+            Picker::new("MCP servers:", lines, 0).map(|picker| (picker.read_only(), Picking::Mcp));
     }
 
     /// Lists the choices for `setting`, or goes back to the panel when it

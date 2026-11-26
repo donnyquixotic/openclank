@@ -28,6 +28,8 @@ pub(crate) enum Typed {
     Config,
     /// `/effort`: pick how hard this session's model reasons.
     Effort,
+    /// `/mcp`: the MCP servers and what the start found of them.
+    Mcp,
     /// `/compact`: summarize the earlier turns.
     Compact,
     /// `/undo`: put back the last turn's file changes.
@@ -146,7 +148,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 14] = [
+pub const COMMANDS: [&str; 15] = [
     "compact",
     "config",
     "cost",
@@ -154,6 +156,7 @@ pub const COMMANDS: [&str; 14] = [
     "effort",
     "help",
     "init",
+    "mcp",
     "model",
     "models",
     "permissions",
@@ -174,6 +177,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("models", _)) => Typed::Models,
         Some(("config", _)) => Typed::Config,
         Some(("effort", _)) => Typed::Effort,
+        Some(("mcp", _)) => Typed::Mcp,
         Some(("compact", _)) => Typed::Compact,
         Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,
