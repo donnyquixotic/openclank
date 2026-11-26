@@ -20,8 +20,9 @@ use crate::row::Row;
 
 /// What trusting a folder allows.
 const WHAT: &str = "Trust this folder? OpenClank and the models you use can read, edit and run \
-                    files here, as your permission settings allow. A command that runs Git here \
-                    also runs what this folder's Git configuration sets up.";
+                    files here, as your permission settings allow. This folder's Git \
+                    configuration can run programs whenever Git runs here, even without a \
+                    model's request.";
 
 /// The guides, by their names on the screen.
 const LINKS: [(&str, &str); 3] = [
