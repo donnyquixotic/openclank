@@ -1,8 +1,10 @@
-//! `/config`'s panel: the nine settings with their values in your
+//! `/config`'s panel, in two tabs that Tab or the side arrows switch. The
+//! Config tab lists the nine settings with their values in your
 //! configuration file. Enter on one lists its choices, and picking one saves
-//! it at once; effort, the view, the network and the screen also apply to
-//! this session, and the rest at the next. Esc closes the choices, then the
-//! panel.
+//! it at once; effort, the output, the network and the screen also apply to
+//! this session, and the rest at the next. The Status tab shows the
+//! version, the model, the sandbox, and the files and endpoints in use. Esc
+//! closes the choices, then the panel.
 
 use std::iter;
 
@@ -11,7 +13,8 @@ use oclank_core::provider::ModelRef;
 use oclank_core::record::{Effort, PermissionMode};
 use oclank_core::tools::command::FullAuto;
 
-use super::{App, Picking};
+use super::{App, Picking, SandboxCheck};
+use crate::mark;
 use crate::picker::Picker;
 use crate::settings::{Change, Screen, Setting, effort_name, mode_name, screen_name, view_name};
 
@@ -31,11 +34,18 @@ const SCREENS: [Screen; 2] = [Screen::Fullscreen, Screen::Scrollback];
 /// How wide a setting's name is on its line.
 const LABEL_WIDTH: usize = 17;
 
+/// The panel's tabs, in order.
+const TABS: [&str; 2] = ["Config", "Status"];
+
+/// How wide a name is on a Status line.
+const STATUS_WIDTH: usize = 9;
+
 impl App {
     /// Opens the panel on `selected`, from the file as it is now; a file
     /// that can't be read is reported, and nothing opens.
     pub(super) fn open_panel(&mut self, selected: Setting) {
         let Some(personal) = &self.personal else {
+            self.open_status();
             return;
         };
         match personal.read() {
@@ -52,12 +62,39 @@ impl App {
                     .collect();
                 let index = Setting::ALL.iter().position(|&setting| setting == selected);
                 self.picker = Picker::new("Settings:", items, index.unwrap_or(0))
-                    .map(|picker| (picker, Picking::Settings));
+                    .map(|picker| (picker.tabbed(&TABS, 0), Picking::Settings));
             }
             Err(error) => self.transcript.notice(&[&format!(
                 "The settings can't be changed until the file is fixed: {error}"
             )]),
         }
+    }
+
+    /// Opens the Status tab: the version, the session's model, what the
+    /// start found of the sandbox, then the files and endpoints in use.
+    pub(super) fn open_status(&mut self) {
+        let model = self.status.model().unwrap_or("none");
+        let sandbox = match self.sandbox {
+            SandboxCheck::NotChecked => "not checked; oclank doctor checks it",
+            SandboxCheck::Ready => "ready",
+            SandboxCheck::Off => "off, as --no-sandbox asked",
+        };
+        let network = if self.status.full_auto == FullAuto::SandboxedWithNetwork {
+            format!("{}network on", mark::separator())
+        } else {
+            String::new()
+        };
+        let lines = [
+            ("Version", env!("CARGO_PKG_VERSION").to_owned()),
+            ("Model", model.to_owned()),
+            ("Sandbox", format!("{sandbox}{network}")),
+        ]
+        .into_iter()
+        .map(|(name, value)| format!("{name:<STATUS_WIDTH$}{value}"))
+        .chain(self.details.iter().cloned())
+        .collect();
+        self.picker = Picker::new("", lines, 0)
+            .map(|picker| (picker.tabbed(&TABS, 1).read_only(), Picking::Status));
     }
 
     /// Lists the choices for `setting`, or goes back to the panel when it

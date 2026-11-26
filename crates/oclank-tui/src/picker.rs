@@ -1,6 +1,7 @@
 //! A list to pick one item from: the arrows move the selection, Enter
 //! picks it, and Esc closes the list. A long list shows the part around
-//! the selection.
+//! the selection. A list may head one of several tabs, and a read-only one
+//! only shows its lines.
 
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
@@ -13,7 +14,9 @@ const SHOWN: usize = 10;
 
 /// One open list.
 pub(crate) struct Picker {
-    heading: String,
+    heading: Row,
+    /// Whether an item can be picked; a read-only list has no selection.
+    picking: bool,
     /// Never empty.
     items: Vec<String>,
     selected: usize,
@@ -37,7 +40,8 @@ impl Picker {
     /// `None` when there is nothing to pick.
     pub(crate) fn new(heading: &str, items: Vec<String>, selected: usize) -> Option<Self> {
         (!items.is_empty()).then(|| Self {
-            heading: heading.to_owned(),
+            heading: Row::plain(heading),
+            picking: true,
             selected: selected.min(items.len() - 1),
             items,
             current: None,
@@ -54,8 +58,41 @@ impl Picker {
         }
     }
 
+    /// The list headed by `tabs`, the one at `active` marked, in place of
+    /// its heading.
+    pub(crate) fn tabbed(self, tabs: &[&str], active: usize) -> Self {
+        let mut heading = Row::default();
+        for (index, tab) in tabs.iter().enumerate() {
+            let style = if index == active {
+                Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            } else {
+                Style::new().add_modifier(Modifier::DIM)
+            };
+            if index > 0 {
+                heading.push(" ", Style::new());
+            }
+            heading.push(&format!(" {tab} "), style);
+        }
+        Self { heading, ..self }
+    }
+
+    /// The list as lines to read, none of which can be picked.
+    pub(crate) fn read_only(self) -> Self {
+        Self {
+            picking: false,
+            ..self
+        }
+    }
+
     /// Moves, picks or closes; any other key leaves the list as it is.
     pub(crate) fn key(&mut self, code: KeyCode) -> Picked {
+        if !self.picking {
+            return if code == KeyCode::Esc {
+                Picked::Closed
+            } else {
+                Picked::Open
+            };
+        }
         match code {
             KeyCode::Up => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down => self.selected = (self.selected + 1).min(self.items.len() - 1),
@@ -75,7 +112,16 @@ impl Picker {
             .selected
             .saturating_sub(SHOWN / 2)
             .min(self.items.len().saturating_sub(SHOWN));
-        let mut rows = vec![Row::plain(&self.heading)];
+        let mut rows = vec![self.heading.clone()];
+        if !self.picking {
+            rows.extend(
+                self.items
+                    .iter()
+                    .map(|item| Row::plain(&format!("  {item}"))),
+            );
+            rows.push(Row::plain("Tab switches, Esc to close"));
+            return rows;
+        }
         for (index, item) in self.items.iter().enumerate().skip(first).take(SHOWN) {
             let mut row = Row::default();
             let (selector, style) = if index == self.selected {
