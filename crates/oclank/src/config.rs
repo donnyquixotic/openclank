@@ -343,6 +343,7 @@ struct RawRoles {
     planner: Option<String>,
     reviewer: Option<String>,
     agents: Option<String>,
+    judge: Option<String>,
 }
 
 impl RawRoles {
@@ -357,6 +358,7 @@ impl RawRoles {
             planner: parse("planner", self.planner)?,
             reviewer: parse("reviewer", self.reviewer)?,
             agents: parse("agents", self.agents)?,
+            judge: parse("judge", self.judge)?,
         })
     }
 }

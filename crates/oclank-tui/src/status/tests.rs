@@ -619,3 +619,30 @@ fn the_sessions_effort_shows_beside_its_model() {
     status.apply(&record(crate::testing::switched("vendor/other")));
     assert_eq!(shown(&status), "○ vendor/other · $0 · ? for help");
 }
+
+#[test]
+fn a_judges_request_after_a_turn_ends_with_its_verdict_or_its_stop() {
+    use oclank_core::record::{Goal, GoalStop, RequestStarted, Verdict};
+    let judged = |status: &mut Status| {
+        status.record(&RecordBody::RequestStarted(RequestStarted {
+            op: Seq(9),
+            attempt: 1,
+            endpoint: "openrouter".to_owned(),
+            model: "vendor/model".to_owned(),
+        }));
+        assert!(status.working(), "the judge is asked");
+    };
+    let mut status = Status::default();
+    judged(&mut status);
+    status.record(&RecordBody::Goal(Goal::Verdict {
+        op: Seq(9),
+        verdict: Verdict::Met,
+        reason: "done".to_owned(),
+    }));
+    assert!(!status.working());
+    judged(&mut status);
+    status.record(&RecordBody::Goal(Goal::Stopped {
+        why: GoalStop::Unclear,
+    }));
+    assert!(!status.working());
+}
