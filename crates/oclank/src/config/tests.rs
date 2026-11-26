@@ -446,6 +446,17 @@ fn an_mcp_servers_name_is_letters_digits_hyphens_and_single_underscores_not_endi
 }
 
 #[test]
+fn the_judge_is_a_role_beside_the_others() {
+    let config = load_text("[roles]\njudge = \"openrouter/vendor/small\"\n", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        config.roles.judge.unwrap().to_string(),
+        "openrouter/vendor/small"
+    );
+}
+
+#[test]
 fn max_agents_is_six_unless_the_file_sets_one_to_twenty() {
     assert_eq!(load_text("", None).unwrap().unwrap().max_agents.get(), 6);
     let three = load_text("max_agents = 3\n", None).unwrap().unwrap();

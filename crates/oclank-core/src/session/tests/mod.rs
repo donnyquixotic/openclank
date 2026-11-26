@@ -24,6 +24,7 @@ mod diff;
 mod fake;
 mod files;
 mod full;
+mod goal;
 mod mcp;
 mod plan;
 mod resume;

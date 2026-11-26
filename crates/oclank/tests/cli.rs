@@ -638,3 +638,17 @@ fn an_mcp_servers_token_quoted_back_is_redacted_in_doctor_and_an_echo_session() 
         assert!(!said.contains(token), "{said}");
     }
 }
+
+#[test]
+fn exec_runs_a_goal_to_its_end_and_exits_one_when_it_isnt_met() {
+    let data = data_dir("exec-goal");
+    let output = exec(&data, &["/goal reply with done"], "");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("oclank: the goal wasn't met: the judge's answer was unclear"),
+        "{stderr}"
+    );
+    let kinds = kinds(&session_lines(&data));
+    assert!(kinds.contains(&"goal".to_owned()), "{kinds:?}");
+}

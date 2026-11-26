@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use oclank_core::frontend::{ContextUse, Event, EventKind};
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{
-    Effort, Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage,
+    Effort, Goal, InputSource, Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage,
 };
 use oclank_core::tools::command::FullAuto;
 use ratatui::style::{Modifier, Style};
@@ -32,6 +32,8 @@ pub(crate) struct Status {
     model: Option<String>,
     /// When a failed request is retried, while it waits.
     retry_at: Option<Instant>,
+    /// The goal `/goal` set, while one is.
+    goal: Option<Pursued>,
     /// The session model's effort, from the same record; `None` for the
     /// model's own default.
     effort: Option<Effort>,
@@ -127,11 +129,24 @@ impl Status {
             RecordBody::TurnStarted(started) => {
                 self.turn = true;
                 self.running = Some(started.model.to_string());
+                if let Some(goal) = &mut self.goal {
+                    goal.turns += 1;
+                }
             }
             RecordBody::TurnFinished(_) => {
                 self.turn = false;
                 self.running = None;
                 self.read_branch();
+            }
+            RecordBody::Goal(goal) => {
+                // The judge's request, outside a turn, has ended.
+                self.working = false;
+                self.take_goal(goal);
+            }
+            RecordBody::UserInput(input) if input.source != InputSource::Goal => {
+                if let Some(goal) = &mut self.goal {
+                    goal.paused = false;
+                }
             }
             // Outside a turn, a request is a compaction's summary, which a
             // cancel stops as it stops a turn.
@@ -318,6 +333,19 @@ impl Status {
                 running.filter(|_| !needs_you).map(|_| dim("esc to stop")),
             ),
             (
+                Place::Goal,
+                self.goal.as_ref().map(|goal| {
+                    if goal.paused {
+                        dim("goal paused")
+                    } else {
+                        dim(&format!(
+                            "goal {}",
+                            elapsed(now.saturating_duration_since(goal.since))
+                        ))
+                    }
+                }),
+            ),
+            (
                 Place::Context,
                 self.context.map(|context| dim(&context_part(context))),
             ),
@@ -358,11 +386,59 @@ impl Status {
     }
 }
 
+/// The goal `/goal` set, as `/goal` alone shows it.
+#[derive(Clone, Debug)]
+pub(crate) struct Pursued {
+    pub(crate) condition: String,
+    /// When it was set.
+    pub(crate) since: Instant,
+    /// The turns since it was set.
+    pub(crate) turns: u32,
+    /// Kept for your next message.
+    pub(crate) paused: bool,
+    /// The judge's last reason.
+    pub(crate) reason: Option<String>,
+}
+
+impl Status {
+    /// Takes in what a goal's record says of it.
+    fn take_goal(&mut self, goal: &Goal) {
+        match goal {
+            Goal::Set { condition } => {
+                self.goal = Some(Pursued {
+                    condition: condition.clone(),
+                    since: Instant::now(),
+                    turns: 0,
+                    paused: false,
+                    reason: None,
+                });
+            }
+            Goal::Verdict { reason, .. } => {
+                if let Some(goal) = &mut self.goal {
+                    goal.reason = Some(reason.clone());
+                }
+            }
+            Goal::Stopped { why } if why.pauses() => {
+                if let Some(goal) = &mut self.goal {
+                    goal.paused = true;
+                }
+            }
+            Goal::Stopped { .. } => self.goal = None,
+        }
+    }
+
+    /// The goal set, while one is.
+    pub(crate) const fn goal(&self) -> Option<&Pursued> {
+        self.goal.as_ref()
+    }
+}
+
 /// Where a part goes on the line, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
     Retry,
     Esc,
+    Goal,
     Mode,
     Model,
     Cost,

@@ -108,6 +108,10 @@ impl Ended {
         let retry = retryable.then(|| error.retry_delay(next, jitter)).flatten();
         let class = match error {
             ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
+            ProviderError::Status {
+                code: 401 | 403 | 404,
+                ..
+            } => ErrorClass::Refused,
             _ if retryable => ErrorClass::Retryable,
             _ => ErrorClass::Final,
         };

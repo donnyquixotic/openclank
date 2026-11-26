@@ -29,6 +29,7 @@ mod delegate;
 mod diff;
 mod edit;
 mod error;
+mod goal;
 mod inbox;
 mod mcp;
 mod model;
@@ -71,6 +72,7 @@ use crate::tools::FileTools;
 use calls::{Offering, Registry, registry};
 pub use commands::Ending;
 use error::error_message;
+pub use goal::MAX_CONDITION_CHARS;
 use model::{Active, RoleModels};
 pub use model::{ModelUnavailable, Models, Opened, Roles};
 pub use plan::IMPLEMENT;
@@ -257,6 +259,9 @@ pub struct Session {
     compact_asked: bool,
     /// The mode before `/plan`, while planning.
     planned_from: Option<PermissionMode>,
+    /// The goal `/goal` set, while one is.
+    goal: Option<goal::Pursuit>,
+
     /// Set by accepting a plan, with whether to clear the context first:
     /// the work starts once no turn runs.
     plan_accepted: Option<bool>,
@@ -412,6 +417,8 @@ impl Session {
             compact_asked: false,
             planned_from: None,
             plan_accepted: None,
+            goal: None,
+
             diff_asked: false,
             compactions_in_a_row: 0,
             background: Vec::new(),
@@ -458,15 +465,17 @@ impl Session {
 
     /// Loads the skill each of `inputs` invokes as `/name`, under the rules
     /// the turn delivering them has just read, and records its text, or why
-    /// it was not loaded. A delegated agent's task invokes none: the model
-    /// wrote it, and only you invoke a skill.
+    /// it was not loaded. A delegated agent's task and a goal judge's
+    /// reason invoke none: a model wrote them, and only you invoke a skill.
     fn load_skills(&mut self, inputs: &[Seq]) -> Result<(), SessionError> {
         let texts: Vec<(Seq, String)> = self
             .records
             .iter()
             .filter(|record| inputs.contains(&record.seq))
             .filter_map(|record| match &record.body {
-                RecordBody::UserInput(input) if input.source != InputSource::Delegate => {
+                RecordBody::UserInput(input)
+                    if !matches!(input.source, InputSource::Delegate | InputSource::Goal) =>
+                {
                     Some((record.seq, input.text.clone()))
                 }
                 _ => None,

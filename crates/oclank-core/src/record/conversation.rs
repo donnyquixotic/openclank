@@ -185,7 +185,8 @@ impl Conversation {
                 | RecordBody::RequestStarted(_)
                 | RecordBody::Error(_)
                 | RecordBody::ApprovalRequested(_)
-                | RecordBody::ApprovalAnswered(_) => {}
+                | RecordBody::ApprovalAnswered(_)
+                | RecordBody::Goal(_) => {}
             }
         }
         state.waiting(&inputs, &ran, &started, &reports);
