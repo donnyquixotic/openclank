@@ -212,7 +212,7 @@ fn a_condition_that_reads_as_a_command_is_refused() {
             None,
         )
         .unwrap();
-    assert!(goals(&h.bodies()).is_empty());
+    assert_eq!(goals(&h.bodies()), Vec::<Goal>::new());
     assert!(h.bodies().iter().any(|body| matches!(
         body,
         RecordBody::Error(error) if error.message.contains("not a !command")
