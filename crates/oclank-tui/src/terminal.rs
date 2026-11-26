@@ -17,6 +17,7 @@
 //! [`restore`], which the program's panic hook calls.
 
 use std::io::{self, Stdout, Write};
+use std::iter;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -209,7 +210,12 @@ fn tick(
     if terminal_event::poll(TICK)? {
         *changed = true;
         if let Some(command) = input(app, screen, terminal_event::read()?) {
-            return Ok(Step::Send(command));
+            let settled = app.take_settled();
+            if settled.is_empty() {
+                return Ok(Step::Send(command));
+            }
+            // The answer that saved the rules goes first.
+            return Ok(Step::Buffered(iter::once(command).chain(settled).collect()));
         }
     }
     Ok(Step::Continue)
@@ -246,6 +252,7 @@ fn drain_buffered<B: Surface>(
         }
         if let Some(command) = input(app, screen, terminal_event::read()?) {
             commands.push(command);
+            commands.extend(app.take_settled());
         }
     }
     Ok((commands, terminal_event::poll(Duration::ZERO)?))

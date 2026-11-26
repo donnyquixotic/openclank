@@ -403,6 +403,14 @@ fn the_activity_line_leads_with_what_needs_you_and_never_leaves_it_out_as_a3_dra
     }
     assert_eq!(
         activity(&app, 80).unwrap(),
+        "● todo 4/5 · 2 agents                                               ctrl+t tasks",
+        "the approval open is on screen already"
+    );
+    for event in asking(CHILD, "cargo test") {
+        app.apply(&event);
+    }
+    assert_eq!(
+        activity(&app, 80).unwrap(),
         "● needs you 1 · todo 4/5 · 2 agents                                 ctrl+t tasks"
     );
     assert_eq!(activity(&app, 30).unwrap(), "● needs you 1 · todo 4/5");

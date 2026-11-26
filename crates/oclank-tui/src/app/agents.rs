@@ -5,10 +5,11 @@
 //! it made and what it spent. A background agent goes by its label, and a
 //! line says when it ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::mem;
 use std::time::{Duration, Instant};
 
-use oclank_core::frontend::{Event, EventKind};
+use oclank_core::frontend::{Command, Event, EventKind, PromptAnswer};
 use oclank_core::record::{
     AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent,
 };
@@ -389,18 +390,45 @@ impl App {
         }
     }
 
-    /// Opens the next approval waiting, if any.
+    /// Closes the open approval, keeping a one-line request in the
+    /// transcript, which its question showed, and opens the next one
+    /// waiting, if any.
     pub(super) fn open_next(&mut self) {
-        self.prompt = None;
+        if let Some(closed) = self.prompt.take()
+            && closed.one_line()
+        {
+            self.transcript.approval(closed.display());
+        }
         if let Some(next) = self.waiting.pop_front() {
             self.open(next);
         }
     }
 
-    /// Shows what `prompt`'s call will do, then its question.
+    /// Opens `prompt`, showing a display of more than one line, such as an
+    /// edit's diff, above its question.
     fn open(&mut self, prompt: Prompt) {
-        self.transcript.approval(prompt.display());
+        if !prompt.one_line() {
+            self.transcript.approval(prompt.display());
+        }
         self.prompt = Some(prompt);
+    }
+
+    /// Answers yes to each waiting request the same as the open one, which
+    /// was just answered "don't ask again", as the rules it saved would.
+    pub(super) fn settle_same_requests(&mut self) {
+        let Some(open) = &self.prompt else {
+            return;
+        };
+        let (same, other): (VecDeque<Prompt>, VecDeque<Prompt>) = mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|waiting| open.same_request(waiting));
+        self.waiting = other;
+        self.settled
+            .extend(same.iter().map(|prompt| Command::Answer {
+                session: prompt.agent_session(),
+                op: prompt.op(),
+                answer: PromptAnswer::Yes,
+            }));
     }
 
     /// Closes the prompt for `op`, or every prompt for `None`, that the

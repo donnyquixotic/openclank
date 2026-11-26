@@ -115,6 +115,9 @@ pub struct App {
     menu: Menu,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
+    /// Yes to each waiting request the same as one just answered "don't
+    /// ask again", for the terminal to send.
+    settled: Vec<Command>,
 }
 
 /// A question the keys answer, which the terminal shows, and drains the
@@ -442,6 +445,12 @@ impl App {
         }
     }
 
+    /// The answers given for requests the same as one answered "don't ask
+    /// again", which the terminal sends after that answer.
+    pub(crate) fn take_settled(&mut self) -> Vec<Command> {
+        mem::take(&mut self.settled)
+    }
+
     /// Keeps new answer choices unavailable while the terminal drains pre-display input.
     pub(crate) const fn block_answers(&mut self, blocked: bool) {
         self.answers_blocked = blocked;
@@ -483,6 +492,9 @@ impl App {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
             if answer.is_some() {
+                if matches!(answer, Some(Command::AnswerAlways { .. })) {
+                    self.settle_same_requests();
+                }
                 self.open_next();
             }
             return answer;
@@ -807,13 +819,8 @@ impl App {
 
     /// Inserts pasted text into the input.
     pub fn paste(&mut self, text: &str) {
-        match &mut self.prompt {
-            Some(prompt) if prompt.editing() => prompt.paste(text),
-            _ => {
-                self.input.paste(text);
-                self.menu.edited(self.input.text().0);
-            }
-        }
+        self.input.paste(text);
+        self.menu.edited(self.input.text().0);
     }
 
     /// The transcript lines finished since the last call, wrapped to
@@ -902,12 +909,13 @@ impl App {
     /// which `/tasks` and a thread stand in for.
     fn view(&self, width: u16, now: Instant) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
-        let prompt = if self.answers_blocked && self.question().is_some() {
+        let blocked = self.answers_blocked && self.question().is_some();
+        let prompt = if blocked && self.prompt.is_none() {
             Some(vec![Row::plain("Review the display above.")])
         } else {
             self.prompt
                 .as_ref()
-                .map(|prompt| prompt.rows(width))
+                .map(|prompt| prompt.rows(!blocked))
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
                 .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
                 .or_else(|| self.tasks_rows(width, now))

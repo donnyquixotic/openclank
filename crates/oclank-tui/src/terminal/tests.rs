@@ -611,7 +611,7 @@ fn an_approval_open_across_a_rewrite_is_shown_whole_and_still_answers() {
     screen.draw(&mut app, after(100)).unwrap();
     assert_eq!(screen.written, 30);
     let shown = everything(&screen, &[]).join("\n");
-    for line in ["● needs you · Make this", "❯ Yes (y)", "No (n)"] {
+    for line in ["Make this change? $ cargo test", "❯ Yes (y)", "No (n)"] {
         assert!(shown.contains(line), "{shown}");
     }
     assert_eq!(app.question(), question);

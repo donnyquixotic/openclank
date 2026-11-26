@@ -764,26 +764,34 @@ mod prompt {
     }
 
     #[test]
-    fn a_command_prompt_shows_the_command_and_offers_always_with_its_rules() {
+    fn a_command_prompt_shows_the_command_once_and_dont_ask_again_saves_its_rules() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("shell")));
         app.apply(&record(command_requested(&["cargo test"])));
-        assert!(finished_text(&mut app).contains("$ cargo test --release"));
+        assert!(!finished_text(&mut app).contains("cargo test"));
         let menu = screen(&app);
-        assert!(menu.contains("Run this command?"), "{menu}");
-        assert!(menu.contains("don't ask again for `cargo test`"), "{menu}");
-        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-        assert!(screen(&app).contains("Save these rules?"));
+        assert_eq!(menu.matches("$ cargo test --release").count(), 1, "{menu}");
+        assert!(
+            menu.contains("Run this command? $ cargo test --release"),
+            "{menu}"
+        );
+        assert!(menu.contains("Yes, and don't ask again (a)"), "{menu}");
+        assert!(menu.contains("saves cargo test"), "{menu}");
+        assert!(!menu.contains("needs you 1"), "{menu}");
         assert_eq!(
-            app.key(key(KeyCode::Enter)),
+            app.key(key(KeyCode::Char('a'))),
             Some(Command::AnswerAlways {
                 session: None,
                 op: Seq(5),
                 rules: "cargo test".to_owned(),
             })
         );
-        assert!(!screen(&app).contains("Save these rules?"), "answered once");
+        assert!(!screen(&app).contains("Run this command?"), "answered once");
+        assert!(
+            finished_text(&mut app).contains("$ cargo test --release"),
+            "kept in the transcript once answered"
+        );
     }
 
     #[test]
@@ -806,24 +814,6 @@ mod prompt {
                 session: None,
                 op: Seq(5),
                 rules: "example.com".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn paste_goes_to_the_rules_being_edited() {
-        let mut app = app();
-        app.apply(&turn_started());
-        app.apply(&record(call("shell")));
-        app.apply(&record(command_requested(&["cargo test"])));
-        app.key(key(KeyCode::Char('a')));
-        app.paste(" --release");
-        assert_eq!(
-            app.key(key(KeyCode::Enter)),
-            Some(Command::AnswerAlways {
-                session: None,
-                op: Seq(5),
-                rules: "cargo test --release".to_owned(),
             })
         );
     }
@@ -904,10 +894,8 @@ mod prompt {
         })));
         let menu = screen(&app);
         assert!(menu.contains("Use this tool?"), "{menu}");
-        assert!(
-            menu.contains("Yes, and don't ask again for `mcp__github__search`"),
-            "{menu}"
-        );
+        assert!(menu.contains("Yes, and don't ask again (a)"), "{menu}");
+        assert!(menu.contains("saves mcp__github__search"), "{menu}");
         assert_eq!(
             app.key(key(KeyCode::Char('a'))),
             Some(Command::AnswerAlways {
@@ -1721,8 +1709,8 @@ mod delegation {
                 outside_sandbox: false,
             }),
         ));
-        // The command shows as its question opens, and the heading repeats it.
-        assert!(finished(&mut app).join("\n").contains("$ make build"));
+        // The command shows in its question alone until it's answered.
+        assert!(!finished(&mut app).join("\n").contains("$ make build"));
         let menu = screen(&app);
         assert!(
             menu.contains("explorer wants to run this command: $ make build"),
@@ -1744,6 +1732,7 @@ mod delegation {
     }
 
     pub(super) const SECOND: &str = "019a6d0e-7c00-7000-8000-0000000000c2";
+    pub(super) const THIRD: &str = "019a6d0e-7c00-7000-8000-0000000000c3";
 
     /// The session starting `child` in the background as `label`.
     pub(super) fn in_background(child: &str, label: &str) -> Event {
@@ -1848,9 +1837,10 @@ mod delegation {
         let (backend, _) = drawn(&app, 80, 24);
         let menu = format!("{backend:?}");
         assert!(
-            menu.contains("explorer-1 wants to run this command: $ echo step 1"),
+            menu.contains("explorer-1 wants to run this command "),
             "{menu}"
         );
+        assert!(!menu.contains("echo step 1 "), "{menu}");
     }
 
     #[test]
@@ -1866,8 +1856,7 @@ mod delegation {
             app.apply(&event);
         }
         let shown = finished(&mut app).join("\n");
-        assert!(shown.contains("$ git push origin --all"), "{shown}");
-        assert!(!shown.contains("git push origin feature"), "{shown}");
+        assert!(!shown.contains("git push origin"), "{shown}");
         assert!(
             screen(&app).contains("explorer-1 wants to run this command: $ git push origin --all")
         );
@@ -1880,10 +1869,64 @@ mod delegation {
             })
         );
         let shown = finished(&mut app).join("\n");
-        assert!(shown.contains("$ git push origin feature"), "{shown}");
+        assert!(shown.contains("$ git push origin --all"), "{shown}");
+        assert!(!shown.contains("git push origin feature"), "{shown}");
         assert!(
             screen(&app)
                 .contains("explorer-2 wants to run this command: $ git push origin feature")
+        );
+    }
+
+    #[test]
+    fn dont_ask_again_settles_the_same_request_waiting_from_another_agent() {
+        let mut app = app();
+        app.apply(&turn_started());
+        for (child, name) in [
+            (CHILD, "explorer-1"),
+            (SECOND, "explorer-2"),
+            (THIRD, "explorer-3"),
+        ] {
+            app.apply(&in_background(child, name));
+        }
+        for (child, command) in [
+            (CHILD, "sleep 120"),
+            (SECOND, "sleep 120"),
+            (THIRD, "sleep 60"),
+        ] {
+            let [call, asked] = asking(child, command);
+            app.apply(&call);
+            let EventKind::Record(mut appended) = asked.kind else {
+                unreachable!()
+            };
+            if let RecordBody::ApprovalRequested(requested) = &mut appended.record.body {
+                requested.always = vec![command.to_owned()];
+            }
+            app.apply(&Event {
+                kind: EventKind::Record(appended),
+                ..asked
+            });
+        }
+        assert!(screen(&app).contains("needs you 2"), "the two waiting");
+        assert_eq!(
+            app.key(key(KeyCode::Char('a'))),
+            Some(Command::AnswerAlways {
+                session: Some(id(CHILD)),
+                op: Seq(7),
+                rules: "sleep 120".to_owned(),
+            })
+        );
+        assert_eq!(
+            app.take_settled(),
+            [Command::Answer {
+                session: Some(id(SECOND)),
+                op: Seq(7),
+                answer: PromptAnswer::Yes,
+            }]
+        );
+        assert_eq!(app.take_settled(), []);
+        assert!(
+            screen(&app).contains("explorer-3 wants to run this command: $ sleep 60"),
+            "a different request still asks"
         );
     }
 
@@ -1899,10 +1942,11 @@ mod delegation {
             app.apply(&event);
         }
         let shown = finished(&mut app).join("\n");
-        assert!(!shown.contains("git push origin main"), "{shown}");
+        assert!(!shown.contains("git push origin"), "{shown}");
         app.key(key(KeyCode::Char('n')));
         let shown = finished(&mut app).join("\n");
-        assert!(shown.contains("$ git push origin main"), "{shown}");
+        assert!(shown.contains("$ git push origin --all"), "{shown}");
+        assert!(!shown.contains("git push origin main"), "{shown}");
         assert!(screen(&app).contains("Run this command? $ git push origin main"));
     }
 
