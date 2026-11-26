@@ -227,7 +227,8 @@ fn depth(Rgb(red, green, blue): Rgb, truecolor: bool) -> Color {
 }
 
 /// The background an OSC 11 `reply` names, `rgb:` with one to four hex
-/// digits a part, ended by BEL or ST.
+/// digits a part, ended by BEL or ST. Windows consoles aren't asked.
+#[cfg(any(unix, test))]
 pub(crate) fn background_in(reply: &str) -> Option<Rgb> {
     let rest = &reply[reply.find("]11;")? + 4..];
     let body = rest.split(['\u{7}', '\u{1b}']).next()?;

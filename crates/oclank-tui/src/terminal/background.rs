@@ -3,12 +3,11 @@
 //! straight from standard input's descriptor, so no buffer holds keys
 //! typed meanwhile from the interface's own reader.
 
-use std::time::Duration;
-
 use crate::theme::Rgb;
 
 /// How long the terminal has to answer.
-const WAIT: Duration = Duration::from_millis(250);
+#[cfg(unix)]
+const WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The terminal's background, or `None` when it doesn't answer in time.
 #[cfg(unix)]
@@ -46,7 +45,6 @@ pub(super) fn background() -> Option<Rgb> {
 
 /// The console isn't asked; `auto` draws in its own colours.
 #[cfg(windows)]
-pub(super) fn background() -> Option<Rgb> {
-    let _ = WAIT;
+pub(super) const fn background() -> Option<Rgb> {
     None
 }
