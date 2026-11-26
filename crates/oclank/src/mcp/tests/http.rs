@@ -166,7 +166,7 @@ fn a_refused_token_says_so_and_names_mcp_remote() {
     let dir = Scratch::created("mcp-http");
     let (url, _) = serve(|_| json("401 Unauthorized", "", "www-authenticate: Bearer\r\n"));
     let (servers, problems) = started(&dir, &[("remote", at(url))]);
-    assert_eq!(servers.started(), 0);
+    assert_eq!(names(&servers), Vec::<String>::new());
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].contains("refused the token (HTTP 401)"),

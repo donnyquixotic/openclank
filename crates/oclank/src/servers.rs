@@ -1,6 +1,6 @@
-//! `oclank mcp`: adds a local MCP server to your configuration, lists the
-//! ones there, and removes one, as `claude mcp` and `codex mcp` do. A server
-//! added starts with the next session.
+//! `oclank mcp`: adds an MCP server to your configuration, a program or an
+//! address, lists the ones there, and removes one, as `claude mcp` and
+//! `codex mcp` do. A server added starts with the next session.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -10,23 +10,32 @@ use std::process::ExitCode;
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table};
 
-use crate::config::{self, ConfigError};
+use crate::config::{self, ConfigError, Transport};
 use crate::paths;
 
 /// What `oclank mcp` does.
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum Action {
-    /// Adds a server that each session starts:
-    /// `oclank mcp add <name> -- <command> [args...]`.
+    /// Adds a server that each session starts,
+    /// `oclank mcp add <name> -- <command> [args...]`, or reaches,
+    /// `oclank mcp add <name> --url <url>`.
     Add {
         /// Its name: letters, digits, `-` and `_`.
         name: String,
         /// A variable set for the server, as `KEY=VALUE`; repeat it for
         /// more. A `${VAR}` in a value is read from your environment.
-        #[arg(long = "env", value_name = "KEY=VALUE")]
+        #[arg(long = "env", value_name = "KEY=VALUE", conflicts_with = "url")]
         env: Vec<String>,
+        /// The address of a server reached over streamable HTTP: https, or
+        /// http to this machine.
+        #[arg(long, conflicts_with = "command")]
+        url: Option<String>,
+        /// The variable holding the token sent to the address as
+        /// `Authorization: Bearer`.
+        #[arg(long, value_name = "VAR", requires = "url")]
+        bearer_token_env_var: Option<String>,
         /// The command that starts it, and its arguments, after `--`.
-        #[arg(last = true, required = true)]
+        #[arg(last = true, required_unless_present = "url")]
         command: Vec<String>,
     },
     /// Lists the servers in your configuration.
@@ -63,8 +72,24 @@ pub(crate) fn main(action: &Action) -> ExitCode {
 fn run(action: &Action, out: &mut impl Write) -> Result<(), ServersError> {
     let dir = paths::config_dir().ok_or(ServersError::NoConfigDir)?;
     let said = match action {
-        Action::Add { name, env, command } => {
-            let path = add(&dir, name, command, &variables(env)?)?;
+        Action::Add {
+            name,
+            env,
+            url,
+            bearer_token_env_var,
+            command,
+        } => {
+            let server = match url {
+                Some(url) => Added::Address {
+                    url,
+                    bearer: bearer_token_env_var.as_deref(),
+                },
+                None => Added::Program {
+                    command,
+                    env: variables(env)?,
+                },
+            };
+            let path = add(&dir, name, &server)?;
             format!(
                 "Added MCP server `{name}` to {}; it starts with your next session.",
                 path.display()
@@ -89,32 +114,53 @@ fn variables(env: &[String]) -> Result<BTreeMap<&str, &str>, ServersError> {
         .collect()
 }
 
-/// Adds the server `name`, started by `command`'s first word with the rest
-/// as its arguments and `env` set, to the configuration in `dir`, and
-/// returns the file's path. A server of that name already there is left as
-/// it is, and the addition refused.
-fn add(
-    dir: &Path,
-    name: &str,
-    command: &[String],
-    env: &BTreeMap<&str, &str>,
-) -> Result<std::path::PathBuf, ConfigError> {
+/// A server as `oclank mcp add` describes it.
+enum Added<'a> {
+    /// Started by `command`'s first word with the rest as its arguments,
+    /// and `env` set.
+    Program {
+        command: &'a [String],
+        env: BTreeMap<&'a str, &'a str>,
+    },
+    /// Reached at `url`, with the token in the variable `bearer`.
+    Address {
+        url: &'a str,
+        bearer: Option<&'a str>,
+    },
+}
+
+/// Adds `server` as `name` to the configuration in `dir`, and returns the
+/// file's path. A server of that name already there is left as it is, and
+/// the addition refused.
+fn add(dir: &Path, name: &str, server: &Added<'_>) -> Result<std::path::PathBuf, ConfigError> {
     config::rewrite(dir, |document| {
         let servers = servers(document)?;
         if servers.contains_key(name) {
             return Err("an MCP server of that name is configured; remove it first");
         }
-        let (program, args) = command.split_first().ok_or("the server needs a command")?;
-        let mut server = Table::new();
-        server["command"] = toml_edit::value(program.as_str());
-        if !args.is_empty() {
-            server["args"] = toml_edit::value(args.iter().map(String::as_str).collect::<Array>());
+        let mut table = Table::new();
+        match server {
+            Added::Program { command, env } => {
+                let (program, args) = command.split_first().ok_or("the server needs a command")?;
+                table["command"] = toml_edit::value(program.as_str());
+                if !args.is_empty() {
+                    table["args"] =
+                        toml_edit::value(args.iter().map(String::as_str).collect::<Array>());
+                }
+                if !env.is_empty() {
+                    let variables: InlineTable =
+                        env.iter().map(|(key, value)| (*key, *value)).collect();
+                    table["env"] = toml_edit::value(variables);
+                }
+            }
+            Added::Address { url, bearer } => {
+                table["url"] = toml_edit::value(*url);
+                if let Some(bearer) = bearer {
+                    table["bearer_token_env_var"] = toml_edit::value(*bearer);
+                }
+            }
         }
-        if !env.is_empty() {
-            let variables: InlineTable = env.iter().map(|(key, value)| (*key, *value)).collect();
-            server["env"] = toml_edit::value(variables);
-        }
-        servers.insert(name, Item::Table(server));
+        servers.insert(name, Item::Table(table));
         Ok(())
     })
 }
@@ -148,31 +194,41 @@ fn servers(document: &mut DocumentMut) -> Result<&mut Table, &'static str> {
     Ok(servers)
 }
 
-/// Each server in the configuration in `dir`: its name, its command line,
-/// and the names of the variables set for it, never their values.
+/// Each server in the configuration in `dir`: its name, its command line
+/// or address, and the names of the variables it reads, never their
+/// values.
 fn list(dir: &Path) -> Result<String, ConfigError> {
     let servers = config::load(dir, None)?
         .map(|config| config.mcp_servers)
         .unwrap_or_default();
     if servers.is_empty() {
         return Ok(
-            "No MCP servers. Add one with `oclank mcp add <name> -- <command> [args...]`."
+            "No MCP servers. Add one with `oclank mcp add <name> -- <command> [args...]` or `oclank mcp add <name> --url <url>`."
                 .to_owned(),
         );
     }
     let lines: Vec<String> = servers
         .iter()
         .map(|(name, server)| {
-            let words: Vec<&str> = iter::once(server.command.as_str())
-                .chain(server.args.iter().map(String::as_str))
-                .collect();
-            let env = if server.env.is_empty() {
+            let (reached, variables): (String, Vec<&str>) = match &server.transport {
+                Transport::Stdio {
+                    command, args, env, ..
+                } => (
+                    iter::once(command)
+                        .chain(args)
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    env.keys().map(String::as_str).collect(),
+                ),
+                Transport::Http(server) => (server.url.to_string(), server.variables().collect()),
+            };
+            let variables = if variables.is_empty() {
                 String::new()
             } else {
-                let names: Vec<&str> = server.env.keys().map(String::as_str).collect();
-                format!(" (env: {})", names.join(", "))
+                format!(" (env: {})", variables.join(", "))
             };
-            format!("{name}: {}{env}", words.join(" "))
+            format!("{name}: {reached}{variables}")
         })
         .collect();
     Ok(lines.join("\n"))
@@ -201,7 +257,8 @@ mod tests {
             "@modelcontextprotocol/server-filesystem",
             "/tmp/try",
         ]);
-        add(&dir, "files", &command, &env).unwrap();
+        let program = |command, env| Added::Program { command, env };
+        add(&dir, "files", &program(&command, env)).unwrap();
         assert_eq!(
             list(&dir).unwrap(),
             "files: npx -y @modelcontextprotocol/server-filesystem /tmp/try (env: ROOT, TOKEN)"
@@ -212,7 +269,7 @@ mod tests {
             "{text}"
         );
         assert!(matches!(
-            add(&dir, "files", &args(&["other"]), &BTreeMap::new()),
+            add(&dir, "files", &program(&args(&["other"]), BTreeMap::new())),
             Err(ConfigError::Edit { .. })
         ));
         remove(&dir, "files").unwrap();
@@ -230,7 +287,12 @@ mod tests {
     #[test]
     fn a_name_the_configuration_refuses_and_a_variable_without_a_key_change_nothing() {
         let dir = Scratch::created("servers-refused");
-        assert!(add(&dir, "two__parts", &args(&["run"]), &BTreeMap::new()).is_err());
+        let run = args(&["run"]);
+        let program = Added::Program {
+            command: &run,
+            env: BTreeMap::new(),
+        };
+        assert!(add(&dir, "two__parts", &program).is_err());
         assert!(!dir.join(config::FILE).exists());
         assert!(matches!(
             variables(&args(&["=value"])),
@@ -240,5 +302,31 @@ mod tests {
             variables(&args(&["NOVALUE"])),
             Err(ServersError::Variable(_))
         ));
+    }
+
+    #[test]
+    fn an_address_is_added_with_its_token_variable_and_plain_http_only_to_this_machine() {
+        let dir = Scratch::created("servers-url");
+        let linear = Added::Address {
+            url: "https://mcp.linear.app/mcp",
+            bearer: Some("LINEAR_API_KEY"),
+        };
+        add(&dir, "linear", &linear).unwrap();
+        let figma = Added::Address {
+            url: "http://127.0.0.1:3845/mcp",
+            bearer: None,
+        };
+        add(&dir, "figma", &figma).unwrap();
+        assert_eq!(
+            list(&dir).unwrap(),
+            "figma: http://127.0.0.1:3845/mcp\nlinear: https://mcp.linear.app/mcp (env: LINEAR_API_KEY)"
+        );
+        let plain = Added::Address {
+            url: "http://mcp.example.com/mcp",
+            bearer: None,
+        };
+        let refused = add(&dir, "plain", &plain).unwrap_err().to_string();
+        assert!(refused.contains("must use https"), "{refused}");
+        assert!(!list(&dir).unwrap().contains("plain"));
     }
 }
