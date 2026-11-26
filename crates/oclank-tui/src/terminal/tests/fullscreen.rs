@@ -220,10 +220,11 @@ fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
         "it copied instead of quitting"
     );
     assert_eq!(clipboard(), "graph 2\n\nparagraph");
+    assert_eq!(input(&mut app, &mut screen, ctrl_c.clone()), None);
     assert_eq!(
         input(&mut app, &mut screen, ctrl_c),
         Some(Command::Quit),
-        "the selection went with the copy"
+        "the selection went with the copy, so Ctrl+C on an empty input asked and quit"
     );
 }
 
@@ -382,7 +383,7 @@ fn starting_and_resizing_never_ask_where_the_cursor_is() {
 #[test]
 fn leaving_the_fullscreen_view_brings_back_the_main_screen_and_says_how_to_continue() {
     let (mut screen, _) = fullscreen(60, 8, &paragraphs(3));
-    screen.leave().unwrap();
+    screen.leave(Some(CONTINUE)).unwrap();
     assert_eq!(shown(&screen)[..2], ["$ ls -la", CONTINUE]);
 }
 
