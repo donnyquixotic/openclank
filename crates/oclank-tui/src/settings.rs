@@ -1,11 +1,14 @@
-//! What `/config`'s panel changes: nine of your personal settings, read
+//! What `/config`'s panel changes: ten of your personal settings, read
 //! from your configuration file and saved to it by the program, through
 //! [`Personal`]; and the prompts you sent, kept for later sessions through
 //! [`Prompts`].
 
+use std::num::NonZeroUsize;
+
 use oclank_core::frontend::View;
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{Effort, PermissionMode};
+use oclank_core::session::DEFAULT_MAX_AGENTS;
 
 /// A line of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,11 +22,12 @@ pub enum Setting {
     Agents,
     Network,
     Screen,
+    MaxAgents,
 }
 
 impl Setting {
     /// Every line, in the panel's order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Model,
         Self::Mode,
         Self::Effort,
@@ -33,6 +37,7 @@ impl Setting {
         Self::Agents,
         Self::Network,
         Self::Screen,
+        Self::MaxAgents,
     ];
 
     /// The setting's name on its line.
@@ -47,12 +52,13 @@ impl Setting {
             Self::Agents => "Agents",
             Self::Network => "Sandbox network",
             Self::Screen => "Screen",
+            Self::MaxAgents => "Agents at once",
         }
     }
 }
 
 /// The settings as your configuration file states them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Values {
     /// `None` until setup picks one.
     pub model: Option<ModelRef>,
@@ -69,6 +75,25 @@ pub struct Values {
     pub agents: Option<ModelRef>,
     pub network: bool,
     pub screen: Screen,
+    /// The most background agents that run at once.
+    pub max_agents: NonZeroUsize,
+}
+
+impl Default for Values {
+    fn default() -> Self {
+        Self {
+            model: None,
+            mode: None,
+            effort: None,
+            output: View::default(),
+            planner: None,
+            reviewer: None,
+            agents: None,
+            network: false,
+            screen: Screen::default(),
+            max_agents: DEFAULT_MAX_AGENTS,
+        }
+    }
 }
 
 /// Where the interface draws: on the terminal's alternate screen,
@@ -94,6 +119,7 @@ pub enum Change {
     Agents(Option<ModelRef>),
     Network(bool),
     Screen(Screen),
+    MaxAgents(NonZeroUsize),
 }
 
 /// Your personal configuration file, which `/config` reads and saves.

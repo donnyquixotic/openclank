@@ -22,7 +22,6 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::background::MAX_RUNNING;
 use super::commands::{DRAIN_LIMIT, Refusal};
 use super::compact::text_of;
 use super::inbox::{Inbound, Woke};
@@ -88,9 +87,10 @@ impl Session {
             .as_ref()
             .and_then(|files| files.workspace().git_root().map(Path::to_owned));
         let background = !agent.writes() || repository.is_some();
-        if background && self.running() == MAX_RUNNING {
+        if background && self.running() >= self.max_agents.get() {
             let text = format!(
-                "{MAX_RUNNING} agents are running, the most at once; start this one after one of them reports."
+                "{} agents are running, the most at once; start this one after one of them reports.",
+                self.max_agents
             );
             return self.not_delegated(op, &text);
         }
@@ -326,6 +326,7 @@ impl Session {
             skills: self.skills.clone(),
             agents: Agents::default(),
             roles: Roles::default(),
+            max_agents: self.max_agents,
             pause: Arc::clone(&self.pause),
         };
         let mut child = Self::new(writer, Vec::new(), setup, Arc::clone(&self.events))?;

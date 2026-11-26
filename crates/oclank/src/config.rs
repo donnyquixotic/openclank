@@ -9,6 +9,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read};
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use oclank_core::provider::{
 use oclank_core::record::{Effort, PermissionMode};
 use oclank_core::redact::Redactor;
 use oclank_core::session::Roles;
+use oclank_core::session::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
 use oclank_providers::catalog::{CatalogEntry, CatalogError};
 use oclank_providers::http::{Credential, EndpointError};
 use oclank_providers::openai::{Dialect, OpenAiCompatible};
@@ -63,6 +65,8 @@ pub(crate) struct Config {
     pub(crate) tui: Screen,
     /// Whether sandboxed commands get your network: `[sandbox] network`.
     pub(crate) network: bool,
+    /// The most background agents that run at once: `max_agents`.
+    pub(crate) max_agents: NonZeroUsize,
     /// The MCP servers a session starts, by name.
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
 }
@@ -287,6 +291,8 @@ pub(crate) enum Problem {
     McpName(String),
     #[error("MCP server `{0}`: `{1}` in `folders` is neither an absolute path nor under `~/`")]
     McpFolder(String, String),
+    #[error("`max_agents` is {0}; it is from 1 to {MOST_AGENTS}")]
+    MaxAgents(usize),
     #[error(
         "MCP server `{0}`: give either `command`, with `args`, `env` and `cwd`, or `url`, with its headers"
     )]
@@ -307,6 +313,7 @@ struct RawConfig {
     view: Option<View>,
     #[serde(default)]
     tui: Screen,
+    max_agents: Option<usize>,
     #[serde(default)]
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
@@ -537,11 +544,24 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         view: raw.output.or(raw.view).unwrap_or_default(),
         tui: raw.tui,
         network: raw.sandbox.network,
+        max_agents: max_agents(raw.max_agents)?,
         mcp_servers: check_servers(raw.mcp_servers)?,
     })
 }
 
 /// `servers`, once each one's name can't be read as part of another's
+/// tool names, and each folder they list is absolute or under `~/`.
+/// The `max_agents` the file sets, from 1 to [`MOST_AGENTS`], or six.
+fn max_agents(set: Option<usize>) -> Result<NonZeroUsize, Problem> {
+    match set {
+        None => Ok(DEFAULT_MAX_AGENTS),
+        Some(count) if count <= MOST_AGENTS => {
+            NonZeroUsize::new(count).ok_or(Problem::MaxAgents(count))
+        }
+        Some(count) => Err(Problem::MaxAgents(count)),
+    }
+}
+
 /// tool names, each is a program or an address but not both, and each
 /// folder they list is absolute or under `~/`.
 fn check_servers(
