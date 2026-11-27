@@ -172,7 +172,7 @@ impl Rule {
     }
 
     /// Whether `words` start with the rule's words.
-    pub fn starts<'w>(&self, words: impl ExactSizeIterator<Item = &'w str>) -> bool {
+    fn starts<'w>(&self, words: impl ExactSizeIterator<Item = &'w str>) -> bool {
         words.len() >= self.prefix.len()
             && self
                 .prefix
@@ -206,7 +206,7 @@ impl Rules {
 
     /// The first rule with `decision` that `words` start with.
     #[must_use]
-    pub fn matching_words(&self, decision: Decision, words: &[&str]) -> Option<&Rule> {
+    pub(super) fn matching_words(&self, decision: Decision, words: &[&str]) -> Option<&Rule> {
         self.entries
             .iter()
             .find(|rule| rule.decision == decision && rule.starts(words.iter().copied()))

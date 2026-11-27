@@ -4,6 +4,9 @@
 use super::*;
 use crate::permissions::Autonomy;
 
+/// Every shell commands are read in.
+const SHELLS: [Shell; 3] = [Shell::Posix, Shell::PowerShell, Shell::WindowsPowerShell];
+
 /// A fixture with no rules of its own and `switches` turned on.
 fn switched(switches: &[Autonomy]) -> Fixture {
     let fixture = fixture("", None);
@@ -71,11 +74,10 @@ fn the_push_switch_covers_options_written_before_origin_but_not_others() {
         "git push --delete origin other",
     ] {
         assert_eq!(outside(&fixture, command), Allow, "{command}");
-        assert_eq!(
-            fixture.verdict(AskMode, command).decision,
-            Allow,
-            "{command}"
-        );
+        for shell in SHELLS {
+            let verdict = fixture.verdict_in(shell, AskMode, command, false);
+            assert_eq!(verdict.decision, Allow, "{shell:?}: {command}");
+        }
     }
     for command in [
         "git push -u upstream main",
@@ -88,18 +90,28 @@ fn the_push_switch_covers_options_written_before_origin_but_not_others() {
         "git push --mirror origin",
         "git push -- origin main",
     ] {
-        assert_eq!(fixture.verdict(AskMode, command).decision, Ask, "{command}");
+        for shell in SHELLS {
+            let verdict = fixture.verdict_in(shell, AskMode, command, false);
+            assert_eq!(verdict.decision, Ask, "{shell:?}: {command}");
+        }
     }
 }
 
 #[test]
-fn a_deny_rule_for_a_push_to_origin_refuses_it_with_options_before_origin_too() {
-    let fixture = fixture("deny = [\"git push origin\"]\n", None);
-
-    assert_eq!(
-        fixture.verdict(AskMode, "git push -f origin main").decision,
-        Deny
+fn deny_and_ask_rules_for_a_push_to_origin_cover_options_before_origin_too() {
+    let denied = fixture("deny = [\"git push origin\"]\n", None);
+    let asked = fixture(
+        "ask = [\"git push origin\"]\nallow = [\"git push\"]\n",
+        None,
     );
+
+    for shell in SHELLS {
+        let verdict = |fixture: &Fixture| {
+            fixture.verdict_in(shell, AskMode, "git push -f origin main", false)
+        };
+        assert_eq!(verdict(&denied).decision, Deny, "{shell:?}");
+        assert_eq!(verdict(&asked).decision, Ask, "{shell:?}");
+    }
 }
 
 #[test]
