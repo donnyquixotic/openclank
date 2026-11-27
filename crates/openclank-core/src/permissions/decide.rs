@@ -124,12 +124,12 @@ pub const BUILT_IN_RULES: [(Decision, &str); 6] = [
     (Decision::Deny, "dd onto a device"),
     (
         Decision::Deny,
-        "git push --force, -f, --force-with-lease or +ref",
+        "git push --force, -f, --force-with-lease, --mirror or +ref",
     ),
     (Decision::Ask, "git push"),
     (
         Decision::Ask,
-        "git naming a program for it to run, whatever your rules allow: -c, --config-env, --exec-path, --git-dir, --work-tree, a <transport>:: address, --upload-pack or -u, --receive-pack or --exec, -s or --strategy",
+        "git naming a program for it to run, whatever your rules allow: any global option but -C and the pager, pathspec, lock and replace options; a <transport>:: address; --upload-pack or -u, --receive-pack or --exec, -s or --strategy",
     ),
 ];
 
@@ -412,6 +412,7 @@ pub(super) fn force_push(arguments: &[Word]) -> bool {
         text == "-f"
             || spells(text, "--force")
             || spells(text, "--force-with-lease")
+            || spells(text, "--mirror")
             || text.starts_with('+')
             || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
     })
@@ -427,7 +428,36 @@ fn spells(text: &str, option: &str) -> bool {
 
 /// The options Git reads before its subcommand that take the next word as
 /// their value.
-const GLOBAL_VALUES: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
+const GLOBAL_VALUES: [&str; 7] = [
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--attr-source",
+    "--config-env",
+];
+
+/// The options before Git's subcommand known not to change what it runs:
+/// its folder, the pager, how pathspecs read, locks and replace objects,
+/// and asking its version or help. Any other asks.
+const HARMLESS_GLOBALS: [&str; 15] = [
+    "-C",
+    "-p",
+    "--paginate",
+    "-P",
+    "--no-pager",
+    "--no-optional-locks",
+    "--no-replace-objects",
+    "--literal-pathspecs",
+    "--glob-pathspecs",
+    "--noglob-pathspecs",
+    "--icase-pathspecs",
+    "--version",
+    "-v",
+    "--help",
+    "-h",
+];
 
 /// Whether `git` is told to run a program of the caller's naming: by a
 /// global option before the subcommand that sets configuration or where Git
@@ -437,39 +467,40 @@ const GLOBAL_VALUES: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree", "--nam
 /// strategy's. Git's documentation names these; a version that adds
 /// another isn't followed.
 pub(super) fn runs_a_program(arguments: &[Word]) -> bool {
+    // Before the subcommand, only what's known to be harmless is read past.
     let mut index = 0;
     while let Some(text) = arguments.get(index).map(Word::text) {
         if !text.starts_with('-') {
             break;
         }
-        let names_a_program = text == "-c"
-            || ["--config-env", "--exec-path", "--git-dir", "--work-tree"]
-                .iter()
-                .any(|option| text == *option || text.starts_with(&format!("{option}=")));
-        if names_a_program {
+        if !HARMLESS_GLOBALS.contains(&text) {
             return true;
         }
-        index += if GLOBAL_VALUES.contains(&text) { 2 } else { 1 };
+        index += if text == "-C" { 2 } else { 1 };
     }
     let Some((subcommand, rest)) = git_subcommand(arguments) else {
         return false;
     };
-    rest.iter().map(Word::text).any(|text| match subcommand {
-        "fetch" | "pull" | "clone" | "ls-remote" | "push"
-            if helper_address(text.split_once('=').map_or(text, |(_, value)| value)) =>
-        {
-            true
+    // After it, every word is read every way Git could read it, so a word
+    // is read for more than it is, never for less.
+    rest.iter().map(Word::text).any(|text| {
+        let short = text.starts_with('-') && !text.starts_with("--");
+        let address = helper_address(text)
+            || (text.starts_with('-')
+                && text
+                    .split_once('=')
+                    .is_some_and(|(_, value)| helper_address(value)));
+        match subcommand {
+            "fetch" | "pull" | "clone" | "ls-remote" | "push" if address => true,
+            "fetch" | "pull" | "clone" | "ls-remote"
+                if spells(text, "--upload-pack") || (short && text.contains('u')) =>
+            {
+                true
+            }
+            "push" => spells(text, "--receive-pack") || spells(text, "--exec"),
+            "merge" | "pull" => spells(text, "--strategy") || (short && text.contains('s')),
+            _ => false,
         }
-        "fetch" | "pull" | "clone" | "ls-remote"
-            if spells(text, "--upload-pack") || text == "-u" =>
-        {
-            true
-        }
-        "push" => spells(text, "--receive-pack") || spells(text, "--exec"),
-        "merge" | "pull" => {
-            spells(text, "--strategy") || (text.starts_with("-s") && !text.starts_with("--"))
-        }
-        _ => false,
     })
 }
 

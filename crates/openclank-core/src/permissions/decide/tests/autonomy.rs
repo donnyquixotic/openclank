@@ -219,3 +219,42 @@ fn an_abbreviated_force_push_is_refused_with_the_push_switch_on() {
         Allow
     );
 }
+
+#[test]
+fn bundled_options_addresses_with_an_equals_and_unknown_globals_ask_and_everyday_forms_run() {
+    let switched = switched(&[Autonomy::Git, Autonomy::PushOrigin]);
+    for command in [
+        "git merge -qsreview main",
+        "git fetch 'ext::/usr/bin/printf probe=1'",
+        "git pull -qu origin",
+    ] {
+        assert_eq!(outside(&switched, command), Ask, "{command}");
+    }
+    for command in [
+        "git merge -X ours main",
+        "git push origin --delete old",
+        "git push origin :old",
+    ] {
+        assert_eq!(outside(&switched, command), Allow, "{command}");
+    }
+    let all_git = fixture("allow = [\"git\"]\n", None);
+    for command in [
+        "git --attr-source HEAD -c core.fsmonitor=./helper status",
+        "git --bare status",
+    ] {
+        assert_eq!(outside(&all_git, command), Ask, "{command}");
+    }
+    assert_eq!(outside(&all_git, "git -C . --no-pager log"), Allow);
+}
+
+#[test]
+fn a_mirror_push_is_a_force_push_and_is_refused() {
+    let switched = switched(&[Autonomy::PushOrigin]);
+    for command in [
+        "git push origin --mirror",
+        "git push origin --mirr",
+        "git --attr-source HEAD push --force origin main",
+    ] {
+        assert_eq!(outside(&switched, command), Deny, "{command}");
+    }
+}

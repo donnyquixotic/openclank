@@ -43,7 +43,7 @@ impl Autonomy {
                 "These run as your own user account, with the repository's hooks, including ones a command could plant in the project. A Git option that names a program still asks; Git may add others."
             }
             Self::PushOrigin => {
-                "Your commits leave this computer for origin unasked. Another address still asks, and force pushes stay refused."
+                "Your commits leave this computer for origin unasked, and a push can delete a branch or tag there. Another address still asks, and force pushes, `--mirror` included, stay refused."
             }
             Self::FetchAny => {
                 "A page can steer the model, and a fetch's address can carry data out."
