@@ -556,3 +556,107 @@ fn a_variable_named_at_the_key_prompt_is_not_itself_withheld() {
 }
 
 mod commit;
+
+/// What [`offer_context7`] says and leaves in `dir` on `answers`, with
+/// Context7's key variable set when `keyed`.
+fn offered(dir: &Scratch, answers: &[&str], keyed: bool) -> (Result<(), SetupError>, Script) {
+    let catalog = Catalog::seed().unwrap();
+    let variable =
+        |name: &str| (keyed && name == CONTEXT7_KEY).then(|| OsString::from("ctx7sk-test"));
+    let keychain = FakeKeychain::default();
+    let mut script = Script::new(answers);
+    let mut context = Context {
+        console: &mut script,
+        catalog: &catalog,
+        dir,
+        keychain: &keychain,
+        variable: &variable,
+        probe: &|_: &ModelRef, _: &Connection| Ok(()),
+        redactor: Redactor::new(),
+    };
+    let result = offer_context7(&mut context);
+    (result, script)
+}
+
+#[test]
+fn setup_offers_context7_once_says_where_questions_go_and_adds_it_with_its_tools_allowed() {
+    let dir = scratch();
+    let (result, script) = offered(&dir, &[""], false);
+    result.unwrap();
+    assert!(
+        script.asked[0].contains("sent to Context7 (Upstash): https://upstash.com/privacy"),
+        "{:?}",
+        script.asked
+    );
+    let config = fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert!(config.contains("[mcp_servers.context7]"), "{config}");
+    assert!(
+        config.contains("url = \"https://mcp.context7.com/mcp\""),
+        "{config}"
+    );
+    assert!(
+        !config.contains("bearer_token_env_var"),
+        "no key, no variable: {config}"
+    );
+    let rules = fs::read_to_string(dir.join("rules.toml")).unwrap();
+    assert!(rules.contains("\"mcp__context7\""), "{rules}");
+    assert!(
+        script.transcript().contains("For higher limits"),
+        "{}",
+        script.transcript()
+    );
+    // Configured, it isn't offered again.
+    let (result, script) = offered(&dir, &[], false);
+    result.unwrap();
+    assert_eq!(script.asked, Vec::<String>::new());
+}
+
+#[test]
+fn with_its_key_set_context7_sends_it_and_a_no_adds_nothing() {
+    let dir = scratch();
+    let (result, _) = offered(&dir, &["y"], true);
+    result.unwrap();
+    let config = fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert!(
+        config.contains("bearer_token_env_var = \"CONTEXT7_API_KEY\""),
+        "{config}"
+    );
+    let other = scratch();
+    let (result, _) = offered(&other, &["n"], true);
+    result.unwrap();
+    assert!(!other.join("config.toml").exists());
+    assert!(!other.join("rules.toml").exists());
+}
+
+#[test]
+fn input_ending_at_context7s_question_declines_and_a_bad_rules_file_adds_nothing() {
+    let dir = scratch();
+    let (result, _) = offered(&dir, &[], false);
+    result.unwrap();
+    assert!(!dir.join("config.toml").exists());
+    fs::create_dir_all(&*dir).unwrap();
+    fs::write(dir.join("rules.toml"), "allow = [").unwrap();
+    let (result, script) = offered(&dir, &[""], false);
+    result.unwrap();
+    assert!(
+        script.transcript().contains("Context7 wasn't added"),
+        "{}",
+        script.transcript()
+    );
+    assert!(
+        !dir.join("config.toml").exists(),
+        "no server without its rule"
+    );
+}
+
+#[test]
+fn a_server_already_named_context7_is_left_alone_and_its_tools_stay_unallowed() {
+    let dir = scratch();
+    fs::create_dir_all(&*dir).unwrap();
+    let mine = "[mcp_servers.context7]\ncommand = \"my-docs\"\n";
+    fs::write(dir.join("config.toml"), mine).unwrap();
+    let refused = servers::add_context7(&dir, false);
+    assert!(refused.is_err_and(|error| error.to_string().contains("configured already")),);
+    assert_eq!(fs::read_to_string(dir.join("config.toml")).unwrap(), mine);
+    assert!(!dir.join("rules.toml").exists(), "no rule for my server");
+}
