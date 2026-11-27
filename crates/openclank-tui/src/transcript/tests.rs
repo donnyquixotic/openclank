@@ -468,7 +468,7 @@ fn the_todo_list_marks_each_step_and_says_which_is_working() {
     ));
     transcript.apply(&change(1, "Todo\n[x] parse\n[~] wire\n[ ] test"));
     let (shown, buffer) = finished_drawn(&mut transcript);
-    assert_eq!(shown, ["Todo", "● parse", "● wire · working", "○ test"]);
+    assert_eq!(shown, ["Todo", "● parse", "• wire · working", "○ test"]);
     assert_eq!(buffer[(0, 1)].fg, Color::Green);
     assert!(buffer[(0, 2)].modifier.contains(Modifier::BOLD));
     assert!(buffer[(0, 3)].modifier.contains(Modifier::DIM));
@@ -500,7 +500,7 @@ fn the_plain_forms_change_only_openclanks_own_marks() {
             "",
             "Todo",
             "* été",
-            "* wire | working",
+            "o wire | working",
             "o test"
         ]
     );

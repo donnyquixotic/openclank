@@ -233,14 +233,14 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
         [
             "In the background, what needs you first:",
             "❯ ● worker-1    write tests/stat…  needs you · finished · 1 file changed",
-            "  ● reviewer-1  review the curre…  npm test · 6 steps · 4m 50s · $0.04",
-            "  ● explorer-1  find where retri…  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
-            "  ● command-3   npm run dev        running 4m 10s · ready on :3000",
+            "  • reviewer-1  review the curre…  npm test · 6 steps · 4m 50s · $0.04",
+            "  • explorer-1  find where retri…  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
+            "  • command-3   npm run dev        running 4m 10s · ready on :3000",
             "  ● explorer-2  list who calls f…  finished · 9 steps · 48s · $0.02",
             "Todo 2/5",
             "  ● parse the flag",
             "  ● serialize the struct",
-            "  ● wire up the CLI · working",
+            "  • wire up the CLI · working",
             "  ○ tests",
             "  ○ docs",
             "↑↓ move · Enter open · x stop · X stop the agents · a apply · d discard",
@@ -251,9 +251,9 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
         a5_tasks(120)[1..6],
         [
             "❯ ● worker-1    write tests/status_json.rs         needs you · finished · 1 file changed",
-            "  ● reviewer-1  review the current changes         npm test · 6 steps · 4m 50s · $0.04",
-            "  ● explorer-1  find where retries are configured  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
-            "  ● command-3   npm run dev                        running 4m 10s · ready on :3000",
+            "  • reviewer-1  review the current changes         npm test · 6 steps · 4m 50s · $0.04",
+            "  • explorer-1  find where retries are configured  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
+            "  • command-3   npm run dev                        running 4m 10s · ready on :3000",
             "  ● explorer-2  list who calls fetch               finished · 9 steps · 48s · $0.02",
         ]
     );
@@ -271,14 +271,14 @@ fn tasks_in_its_plain_forms_is_ascii_as_d92_draws_it() {
         [
             "In the background, what needs you first:",
             "> * worker-1    write tests/st...  needs you | finished | 1 file changed",
-            "  * reviewer-1  review the cur...  npm test | 6 steps | 4m 50s | $0.04",
-            "  * explorer-1  find where ret...  grep \"retry\" src/ | 12 steps | 1m 02s | $0.03",
-            "  * command-3   npm run dev        running 4m 10s | ready on :3000",
+            "  o reviewer-1  review the cur...  npm test | 6 steps | 4m 50s | $0.04",
+            "  o explorer-1  find where ret...  grep \"retry\" src/ | 12 steps | 1m 02s | $0.03",
+            "  o command-3   npm run dev        running 4m 10s | ready on :3000",
             "  * explorer-2  list who calls...  finished | 9 steps | 48s | $0.02",
             "Todo 2/5",
             "  * parse the flag",
             "  * serialize the struct",
-            "  * wire up the CLI | working",
+            "  o wire up the CLI | working",
             "  o tests",
             "  o docs",
             "Up/Down move | Enter open | x stop | X stop the agents | a apply | d discard",
@@ -369,17 +369,17 @@ fn the_activity_line_counts_what_runs_and_the_todo_list_as_a2_draws_it() {
     let app = a2();
     assert_eq!(
         activity(&app, 80).unwrap(),
-        "● todo 2/5 · 2 agents · 1 command                                   ctrl+t tasks"
+        "• todo 2/5 · 2 agents · 1 command                                   ctrl+t tasks"
     );
     assert_eq!(
         activity(&app, 120).unwrap(),
         format!(
-            "● todo 2/5 · 2 agents · 1 command{}ctrl+t tasks",
+            "• todo 2/5 · 2 agents · 1 command{}ctrl+t tasks",
             " ".repeat(75)
         )
     );
     let screen = screen(&app);
-    let line = screen.find("● todo 2/5").unwrap();
+    let line = screen.find("• todo 2/5").unwrap();
     assert!(line < screen.find('─').unwrap(), "{screen}");
 }
 
@@ -403,7 +403,7 @@ fn the_activity_line_leads_with_what_needs_you_and_never_leaves_it_out_as_a3_dra
     }
     assert_eq!(
         activity(&app, 80).unwrap(),
-        "● todo 4/5 · 2 agents                                               ctrl+t tasks",
+        "• todo 4/5 · 2 agents                                               ctrl+t tasks",
         "the approval open is on screen already"
     );
     for event in asking(CHILD, "cargo test") {
@@ -435,7 +435,7 @@ fn the_activity_line_shows_only_while_something_needs_you_runs_or_is_left_to_do(
     app.apply(&todo(40, &[("one", "done"), ("two", "pending")]));
     assert_eq!(
         activity(&app, 80).unwrap().split("  ").next(),
-        Some("● todo 1/2")
+        Some("• todo 1/2")
     );
     app.apply(&turn_finished(TurnEnd::Completed));
     // Waiting, with nothing running.
@@ -443,7 +443,7 @@ fn the_activity_line_shows_only_while_something_needs_you_runs_or_is_left_to_do(
     app.apply(&todo(40, &[("one", "done"), ("two", "done")]));
     assert_eq!(activity(&app, 80), None);
     app.apply(&in_background(CHILD, "explorer-1"));
-    assert!(activity(&app, 80).unwrap().starts_with("● 1 agent "));
+    assert!(activity(&app, 80).unwrap().starts_with("• 1 agent "));
     app.apply(&finished_report(CHILD, "explorer-1"));
     assert_eq!(activity(&app, 80), None);
     // Not while `/tasks` shows the same.
@@ -463,7 +463,7 @@ fn ctrl_t_opens_tasks_and_with_only_a_todo_list_tasks_shows_it() {
     let rows = texts(&app.tasks_rows(80, Instant::now()).unwrap(), 80);
     assert_eq!(
         rows,
-        ["Todo 1/2", "  ● one", "  ● two · working", "Esc close"]
+        ["Todo 1/2", "  ● one", "  • two · working", "Esc close"]
     );
     assert_eq!(app.key(key(KeyCode::Char('x'))), None);
     app.key(key(KeyCode::Esc));
@@ -498,7 +498,11 @@ fn task_lines(app: &App) -> Vec<String> {
     let rows = texts(&app.tasks_rows(120, Instant::now()).unwrap(), 120);
     rows.into_iter()
         .skip(1)
-        .take_while(|row| row.starts_with("❯ ") || row.starts_with("  ●"))
+        .take_while(|row| {
+            ["❯ ", "  ●", "  •"]
+                .iter()
+                .any(|lead| row.starts_with(lead))
+        })
         .collect()
 }
 
@@ -531,12 +535,16 @@ fn when_tasks_reorders_the_selected_row_keeps_its_target() {
     app.apply(&in_background(SECOND, "worker-1"));
     app.submitted("/tasks".to_owned());
     app.key(key(KeyCode::Down));
-    assert!(task_lines(&app)[1].starts_with("❯ ● explorer-2"));
+    assert!(
+        task_lines(&app)[1].starts_with("❯ • explorer-2"),
+        "{:?}",
+        task_lines(&app)
+    );
     // The writer's work moves it first; explorer-2 stays selected.
     app.apply(&writer_report(SECOND, "worker-1", &["a.txt"]));
     let lines = task_lines(&app);
     assert!(lines[0].starts_with("  ● worker-1"), "{lines:?}");
-    assert!(lines[2].starts_with("❯ ● explorer-2"), "{lines:?}");
+    assert!(lines[2].starts_with("❯ • explorer-2"), "{lines:?}");
     assert_eq!(
         app.key(key(KeyCode::Char('x'))),
         Some(Command::StopAgent(id(REVIEWER)))
@@ -545,7 +553,7 @@ fn when_tasks_reorders_the_selected_row_keeps_its_target() {
     assert!(task_lines(&app)[0].starts_with("❯ ● worker-1"));
     app.key(key(KeyCode::End));
     app.apply(&finished_report(CHILD, "explorer-1"));
-    assert!(task_lines(&app)[1].starts_with("❯ ● explorer-2"));
+    assert!(task_lines(&app)[1].starts_with("❯ • explorer-2"));
     app.key(key(KeyCode::Enter));
     assert!(screen(&app).contains("explorer-2 · "), "{}", screen(&app));
     app.key(key(KeyCode::Esc));
@@ -578,10 +586,11 @@ fn an_open_tasks_list_advances_a_background_commands_time_and_mark_each_second()
     let (one, odd) = row(&app, 1);
     let (three, _) = row(&app, 3);
     let (_, even) = row(&app, 4);
-    assert_eq!(one, "❯ ● command-9  npm run dev  running 1s");
-    assert_eq!(three, "❯ ● command-9  npm run dev  running 3s");
+    assert_eq!(one, "❯ • command-9  npm run dev  running 1s");
+    assert_eq!(three, "❯ • command-9  npm run dev  running 3s");
     assert!(odd.contains(Modifier::DIM) && even.contains(Modifier::BOLD));
-    assert_eq!(app.running_second(start + Duration::from_secs(3)), Some(3));
+    let seconds = |at| app.running_time(at).map(|time| time.as_secs());
+    assert_eq!(seconds(start + Duration::from_secs(3)), Some(3));
     timed(
         &mut app,
         start,
@@ -593,7 +602,7 @@ fn an_open_tasks_list_advances_a_background_commands_time_and_mark_each_second()
             Some(Exit::Code(0)),
         )],
     );
-    assert_eq!(app.running_second(start + Duration::from_secs(8)), None);
+    assert_eq!(app.running_time(start + Duration::from_secs(8)), None);
     assert_eq!(
         row(&app, 8).0,
         "❯ ● command-9  npm run dev  exited (0) · 5s"
@@ -610,10 +619,13 @@ fn x_stops_the_selected_task_and_capital_x_all_the_agents() {
     app.submitted("/tasks".to_owned());
     let lines = task_lines(&app);
     assert!(
-        lines[0].starts_with("❯ ● explorer-1  Find the retries.  0 steps · "),
+        lines[0].starts_with("❯ • explorer-1  Find the retries.  0 steps · "),
         "{lines:?}"
     );
-    assert!(lines[1].starts_with("  ● explorer-2  List the callers.  0 steps"));
+    assert!(
+        lines[1].starts_with("  • explorer-2  List the callers.  0 steps"),
+        "{lines:?}"
+    );
     app.key(key(KeyCode::Down));
     assert_eq!(
         app.key(key(KeyCode::Char('x'))),
@@ -688,12 +700,12 @@ fn an_open_tasks_list_shows_the_agents_as_they_are_now() {
     };
     assert_eq!(
         row(&app),
-        "❯ ● explorer-1  Find the retries.  0 steps · 9s · $0"
+        "❯ • explorer-1  Find the retries.  0 steps · 9s · $0"
     );
     timed(&mut app, start, 0, requested(CHILD, "vendor/cheap", 4));
     assert_eq!(
         row(&app),
-        "❯ ● explorer-1  Find the retries.  1 step · 9s · $0.01"
+        "❯ • explorer-1  Find the retries.  1 step · 9s · $0.01"
     );
 }
 
@@ -727,7 +739,7 @@ fn enter_in_tasks_opens_an_agents_thread_with_its_text_and_esc_returns() {
     app.key(key(KeyCode::Esc));
     let main = screen(&app);
     assert!(!main.contains("Looking under src/net."), "{main}");
-    assert!(main.contains("● 1 agent"), "{main}");
+    assert!(main.contains("• 1 agent"), "{main}");
 }
 
 #[test]
@@ -738,11 +750,11 @@ fn tasks_lists_a_command_beside_the_agents_enter_shows_its_output_and_x_stops_it
         app.apply(&event);
     }
     app.apply(&output(9, "compiling\nready on :3000\n"));
-    assert!(screen(&app).contains("● 1 agent · 1 command"));
+    assert!(screen(&app).contains("• 1 agent · 1 command"));
     app.submitted("/tasks".to_owned());
     let lines = task_lines(&app);
     assert!(
-        lines[1].starts_with("  ● command-9   npm run dev  running "),
+        lines[1].starts_with("  • command-9   npm run dev  running "),
         "{lines:?}"
     );
     assert!(lines[1].ends_with(" · ready on :3000"), "{lines:?}");
@@ -876,4 +888,26 @@ fn a_commands_end_shows_a_line_and_a_resume_shows_one_without_an_end_interrupted
     let rows = resumed.tasks_rows(120, Instant::now()).unwrap();
     let buffer = crate::testing::draw(&rows, 120);
     assert!(buffer[(2, 1)].modifier.contains(Modifier::DIM));
+}
+
+#[test]
+fn in_a_fading_theme_the_status_line_and_the_activity_line_fade_in_step() {
+    crate::theme::use_theme(crate::theme::Theme::Dark, crate::theme::Overrides::new());
+    let mut app = app();
+    app.apply(&turn_started());
+    app.apply(&todo(40, &[("one", "done"), ("two", "pending")]));
+    let marks = |after| {
+        let at = Instant::now() + Duration::from_millis(after);
+        let status = app.status.line(80, false, at).spans[0].style.fg;
+        let activity =
+            Some(crate::testing::draw(&[app.activity_line(80, at).unwrap()], 80)[(0, 0)].fg);
+        (status, activity)
+    };
+    let (start, middle) = (marks(0), marks(1_000));
+    assert_eq!(start.0, start.1);
+    assert_eq!(middle.0, middle.1);
+    assert_ne!(
+        start.0, middle.0,
+        "the mark fades toward the middle of its two seconds"
+    );
 }

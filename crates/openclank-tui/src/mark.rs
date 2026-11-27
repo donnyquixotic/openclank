@@ -8,6 +8,8 @@
 use crate::theme::{self, Role};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use std::time::Duration;
+
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
@@ -43,7 +45,7 @@ fn plain() -> bool {
 pub(crate) enum Mark {
     /// Not begun, or queued: ○, dim.
     Waiting,
-    /// ●, bold.
+    /// •, which fades in the dark and light themes and pulses elsewhere.
     Working,
     /// ●, green.
     Finished,
@@ -53,8 +55,8 @@ pub(crate) enum Mark {
     Failed,
     /// ●, dim.
     Stopped,
-    /// A step as it starts: ●, uncolored, since scrollback can't be
-    /// redrawn once it ends.
+    /// A step as it starts: ●, in the working colour, still, since
+    /// scrollback can't be redrawn once it ends.
     Step,
 }
 
@@ -63,7 +65,8 @@ impl Mark {
     pub(crate) fn glyph(self) -> &'static str {
         match (self, plain()) {
             (Self::Waiting, false) => "○",
-            (Self::Waiting, true) => "o",
+            (Self::Waiting | Self::Working, true) => "o",
+            (Self::Working, false) => "•",
             (_, false) => "●",
             (_, true) => "*",
         }
@@ -72,11 +75,11 @@ impl Mark {
     pub(crate) fn style(self) -> Style {
         match self {
             Self::Waiting | Self::Stopped => theme::style(Role::Dim),
-            Self::Working => Style::new().add_modifier(Modifier::BOLD),
+            Self::Working => theme::style(Role::Working).add_modifier(Modifier::BOLD),
             Self::Finished => theme::style(Role::Finished),
             Self::NeedsYou => theme::style(Role::NeedsYou),
             Self::Failed => theme::style(Role::Failed),
-            Self::Step => Style::new(),
+            Self::Step => theme::style(Role::Working),
         }
     }
 
@@ -86,14 +89,36 @@ impl Mark {
     }
 }
 
-/// The working mark's style in its `second` of running: bold and dim by
-/// turns, so it moves once a second.
-pub(crate) fn working_at(second: u64) -> Style {
-    if second.is_multiple_of(2) {
-        Mark::Working.style()
+/// The working mark's style once its work has run for `time`: fading in
+/// steps of 100 ms in the dark and light themes, or else bold and dim by
+/// turns each second. Every working mark on the screen takes the same time,
+/// so all of them move in step.
+pub(crate) fn working_at(time: Duration) -> Style {
+    let fade = (!plain())
+        .then(|| theme::working_fade(tenths(time)))
+        .flatten();
+    let pulse = if time.as_secs().is_multiple_of(2) {
+        Modifier::BOLD
     } else {
-        Style::new().add_modifier(Modifier::DIM)
+        Modifier::DIM
+    };
+    fade.unwrap_or_else(|| Style::new().add_modifier(pulse))
+}
+
+/// The working mark's step once its work has run for `time`, which changes
+/// when the mark does: each 100 ms where it fades, each second where it
+/// pulses.
+pub(crate) fn working_step(time: Duration) -> u64 {
+    if !plain() && theme::working_fade(0).is_some() {
+        tenths(time)
+    } else {
+        time.as_secs()
     }
+}
+
+/// The whole tenths of a second in `time`.
+fn tenths(time: Duration) -> u64 {
+    u64::try_from(time.as_millis() / 100).unwrap_or(u64::MAX)
 }
 
 /// What marks a value in force, such as the current model, and a space.
@@ -161,10 +186,12 @@ mod tests {
             arrows(),
             down(),
         ];
-        assert_eq!(unicode, ["○", "●", "❯ ", " · ", "…", "─", "↑↓", "↓"]);
+        assert_eq!(unicode, ["○", "•", "❯ ", " · ", "…", "─", "↑↓", "↓"]);
+        assert_eq!(Mark::Finished.glyph(), "●");
         use_plain_forms();
         let plain = [
             Mark::Waiting.glyph(),
+            Mark::Working.glyph(),
             Mark::Failed.glyph(),
             selector(),
             separator(),
@@ -173,7 +200,46 @@ mod tests {
             arrows(),
             down(),
         ];
-        assert_eq!(plain, ["o", "*", "> ", " | ", "...", "-", "Up/Down", "v"]);
+        assert_eq!(
+            plain,
+            ["o", "o", "*", "> ", " | ", "...", "-", "Up/Down", "v"]
+        );
+        // Even in a fading theme, the plain forms pulse.
+        theme::use_theme(theme::Theme::Dark, theme::Overrides::new());
+        assert_pulses();
+    }
+
+    /// Asserts that the working mark is bold in one second and dim in the
+    /// next, uncoloured, and steps once a second.
+    fn assert_pulses() {
+        let at = |millis| working_at(Duration::from_millis(millis));
+        assert!(at(4_000).add_modifier.contains(Modifier::BOLD));
+        assert!(at(5_000).add_modifier.contains(Modifier::DIM));
+        assert_eq!(at(4_000), at(4_900));
+        assert_eq!(at(4_000).fg, None);
+        assert_eq!(working_step(Duration::from_millis(4_900)), 4);
+    }
+
+    #[test]
+    fn in_the_terminal_theme_the_working_mark_pulses_once_a_second() {
+        theme::use_theme(theme::Theme::Terminal, theme::Overrides::new());
+        assert_pulses();
+    }
+
+    #[test]
+    fn without_color_the_working_mark_pulses_in_a_fading_theme_too() {
+        theme::use_theme(theme::Theme::Dark, theme::Overrides::new());
+        use_no_color();
+        assert_pulses();
+    }
+
+    #[test]
+    fn in_the_dark_theme_the_working_mark_fades_and_steps_each_100_ms() {
+        theme::use_theme(theme::Theme::Dark, theme::Overrides::new());
+        let at = |millis| working_at(Duration::from_millis(millis));
+        assert_ne!(at(0).fg, at(1_000).fg);
+        assert_eq!(at(0), at(2_000));
+        assert_eq!(working_step(Duration::from_millis(1_250)), 12);
     }
 
     #[test]
@@ -186,8 +252,6 @@ mod tests {
         assert!(Mark::Waiting.style().add_modifier.contains(Modifier::DIM));
         assert!(Mark::Stopped.style().add_modifier.contains(Modifier::DIM));
         assert!(Mark::Working.style().add_modifier.contains(Modifier::BOLD));
-        assert_eq!(working_at(4), Mark::Working.style());
-        assert!(working_at(5).add_modifier.contains(Modifier::DIM));
         assert_eq!(Mark::Step.style(), Style::new());
     }
 }

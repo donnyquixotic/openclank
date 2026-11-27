@@ -2686,15 +2686,16 @@ fn a_question_mark_on_an_empty_input_shows_help_and_otherwise_is_typed() {
 }
 
 #[test]
-fn the_seconds_a_turn_has_run_tick_only_while_it_runs() {
+fn the_time_a_turn_has_run_counts_only_while_it_runs() {
     let mut app = App::new(Arc::default());
     let now = std::time::Instant::now();
-    assert_eq!(app.running_second(now), None);
+    let seconds = |app: &App, at| app.running_time(at).map(|time| time.as_secs());
+    assert_eq!(seconds(&app, now), None);
     app.apply(&turn_started());
     let later = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    assert_eq!(app.running_second(later), Some(3));
+    assert_eq!(seconds(&app, later), Some(3));
     app.apply(&turn_finished(TurnEnd::Completed));
-    assert_eq!(app.running_second(later), None);
+    assert_eq!(seconds(&app, later), None);
 }
 
 mod tasks;

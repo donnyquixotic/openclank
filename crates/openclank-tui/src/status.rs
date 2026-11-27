@@ -510,11 +510,10 @@ impl State {
         }
     }
 
-    /// While something runs: the mark bold and dim by turns each second,
-    /// and the time.
+    /// While something runs: the working mark, moving, and the time.
     fn working(time: Duration) -> Self {
         Self {
-            mark: Span::styled(Mark::Working.glyph(), mark::working_at(time.as_secs())),
+            mark: Span::styled(Mark::Working.glyph(), mark::working_at(time)),
             label: Some(dim(&elapsed(time))),
         }
     }
