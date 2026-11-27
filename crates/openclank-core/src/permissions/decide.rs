@@ -597,13 +597,7 @@ impl Context<'_> {
     fn push_options_after<'p>(&self, part: &'p Part) -> Option<Vec<&'p str>> {
         let words = part.words();
         let (subcommand, rest) = git_subcommand(part.arguments())?;
-        let git = match self.shell {
-            Shell::Posix => self.basename(part.program()) == "git",
-            Shell::PowerShell | Shell::WindowsPowerShell => {
-                powershell::program(part.program()) == "git"
-            }
-        };
-        if subcommand != "push" || !git {
+        if subcommand != "push" || self.basename(part.program()) != "git" {
             return None;
         }
         let options = rest

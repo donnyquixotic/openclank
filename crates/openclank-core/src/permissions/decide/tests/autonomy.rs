@@ -75,8 +75,13 @@ fn the_push_switch_covers_options_written_before_origin_but_not_others() {
     ] {
         assert_eq!(outside(&fixture, command), Allow, "{command}");
         for shell in SHELLS {
-            let verdict = fixture.verdict_in(shell, AskMode, command, false);
-            assert_eq!(verdict.decision, Allow, "{shell:?}: {command}");
+            for leaving in [false, true] {
+                let verdict = fixture.verdict_in(shell, AskMode, command, leaving);
+                assert_eq!(
+                    verdict.decision, Allow,
+                    "{shell:?}, leaving {leaving}: {command}"
+                );
+            }
         }
     }
     for command in [
@@ -111,6 +116,32 @@ fn deny_and_ask_rules_for_a_push_to_origin_cover_options_before_origin_too() {
         };
         assert_eq!(verdict(&denied).decision, Deny, "{shell:?}");
         assert_eq!(verdict(&asked).decision, Ask, "{shell:?}");
+    }
+}
+
+#[test]
+fn in_powershell_a_rule_naming_gits_path_covers_options_before_origin_too() {
+    let allowed = fixture("allow = [\"C:/Tools/git.exe push origin\"]\n", None);
+    let denied = fixture(
+        "deny = [\"C:/Tools/git.exe push origin\"]\nallow = [\"C:/Tools/git.exe push\"]\n",
+        None,
+    );
+    let asked = fixture(
+        "ask = [\"C:/Tools/git.exe push origin\"]\nallow = [\"C:/Tools/git.exe push\"]\n",
+        None,
+    );
+
+    for shell in [Shell::PowerShell, Shell::WindowsPowerShell] {
+        let verdict =
+            |fixture: &Fixture, command| fixture.verdict_in(shell, AskMode, command, false);
+        let forced = "C:/Tools/git.exe push -f origin main";
+        assert_eq!(
+            verdict(&allowed, "C:/Tools/git.exe push -u origin main").decision,
+            Allow,
+            "{shell:?}"
+        );
+        assert_eq!(verdict(&denied, forced).decision, Deny, "{shell:?}");
+        assert_eq!(verdict(&asked, forced).decision, Ask, "{shell:?}");
     }
 }
 
