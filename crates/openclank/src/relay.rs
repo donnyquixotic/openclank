@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 
 mod http;
+mod page;
 mod rooms;
 mod tls;
 mod token;

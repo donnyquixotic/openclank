@@ -139,7 +139,8 @@ jobs:
         run: taplo fmt --check
 
   # The remote's encryption runs in the phone's page as WebAssembly; its
-  # transcript must match the native build's, byte for byte.
+  # transcript must match the native build's, byte for byte, and the page
+  # the relay serves must be what its sources build.
   webassembly:
     name: remote encryption in WebAssembly
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -168,9 +169,11 @@ jobs:
           # in Cargo.lock.
           tool: wasm-bindgen@0.2.130
       - name: Lint
-        run: cargo clippy -p openclank-noise --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
+        run: cargo clippy -p openclank-noise -p openclank-page --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
       - name: The native build's transcript, under Node
         run: cargo test -p openclank-noise --target wasm32-unknown-unknown --locked
+      - name: The committed page is what its sources build
+        run: ci/page.sh --check
 
   # The sandbox's escape tests need MXC's process container, which only a
   # Windows 11 build has; GitHub's x64 runners are Windows Server. They run

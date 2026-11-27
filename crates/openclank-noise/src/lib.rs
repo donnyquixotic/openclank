@@ -22,9 +22,9 @@ pub mod update;
 use std::fmt;
 
 pub use event::{Event, NotAnEvent};
-pub use frame::{Frame, NotAFrame};
+pub use frame::{Frame, NotAFrame, REPLACED, Refusal};
 pub use hello::{Hello, HelloError, VERSION};
-pub use link::{Link, NotALink, ROOM_LENGTH};
+pub use link::{Link, NotALink, ROOM_LENGTH, hex, unhex};
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 use snow::{Builder, HandshakeState, TransportState};
 pub use update::{Cell, Color, NotFromTheSession, Style, Taken, Update};

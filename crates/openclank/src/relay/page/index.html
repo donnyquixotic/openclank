@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="referrer" content="no-referrer">
+<title>OpenClank</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<div id="view"><div id="screen" aria-label="OpenClank"></div></div>
+<span id="probe" aria-hidden="true">0000000000</span>
+<div id="rest">
+  <div id="notice" role="status"></div>
+  <div class="bar" id="keys">
+    <button data-key="Esc">Esc</button>
+    <button data-key="Ctrl+C">^C</button>
+    <button data-key="Tab">Tab</button>
+    <button data-key="Shift+Tab">⇧Tab</button>
+    <button data-key="Left">←</button>
+    <button data-key="Up">↑</button>
+    <button data-key="Down">↓</button>
+    <button data-key="Right">→</button>
+    <button data-key="PageUp">PgUp</button>
+    <button data-key="PageDown">PgDn</button>
+    <button data-key="Enter">Enter</button>
+  </div>
+  <div id="entry">
+    <textarea id="text" rows="2" placeholder="Type, dictate or paste, then Send" autocapitalize="sentences" enterkeyhint="enter"></textarea>
+    <button id="send">Send</button>
+  </div>
+  <div id="unconfirmed" hidden>Not confirmed: look at the screen, then send again if it isn't there.</div>
+  <a id="licence" href="hack-license.txt">Font: Hack, its licence</a>
+</div>
+<script type="module">import init from "./openclank_page.js"; init();</script>
+</body>
+</html>

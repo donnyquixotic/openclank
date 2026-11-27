@@ -59,8 +59,9 @@ impl Link {
     }
 }
 
-/// `bytes` in lowercase hex.
-pub(crate) fn hex(bytes: &[u8]) -> String {
+/// `bytes` in lowercase hex, as a link spells them.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut text, byte| {
         let _ = write!(text, "{byte:02x}");
         text
@@ -68,7 +69,11 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 /// The `N` bytes `text`, in lowercase hex, spells.
-fn unhex<const N: usize>(text: &str) -> Result<[u8; N], NotALink> {
+///
+/// # Errors
+///
+/// Returns [`NotALink`] when it isn't `N` bytes in lowercase hex.
+pub fn unhex<const N: usize>(text: &str) -> Result<[u8; N], NotALink> {
     let digits = text.as_bytes();
     if digits.len() != N * 2 {
         return Err(NotALink);

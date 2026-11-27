@@ -68,6 +68,9 @@ windows = { workspace = true }
 [dev-dependencies]
 openclank-tui = { workspace = true, features = ["test-support"] }
 openclank-core = { workspace = true, features = ["test-support"] }
+# The phone's page, whose side of the protocol pairs with the session in
+# the remote's tests.
+openclank-page = { workspace = true }
 insta = { workspace = true }
 # Composes real session question events with the public interface key boundary.
 ratatui = { workspace = true }

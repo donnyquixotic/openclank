@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use openclank_noise::{Event, KeyPair, PublicKey, Taken, Update};
+use openclank_noise::{
+    Event, Frame, HelloError, KeyPair, PublicKey, Refusal, Taken, Update, VERSION,
+};
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
 use rustls_platform_verifier::ConfigVerifierExt as _;
@@ -216,8 +218,12 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
                         Vec::new()
                     }
                     Err(PageError::Tampered) => return,
-                    // The page starts again with a hello.
-                    Err(_) => Vec::new(),
+                    // The page starts again with a hello, told why when it
+                    // can do something about it.
+                    Err(error) => refusal(&error)
+                        .map(|refusal| binary(Frame::Refused(refusal).to_bytes()))
+                        .into_iter()
+                        .collect(),
                 },
                 Some(Ok(_)) => Vec::new(),
                 Some(Err(_)) | None => return,
@@ -257,6 +263,21 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
                 return;
             }
         }
+    }
+}
+
+/// What the page is told when `error` ends its hello or handshake: that it
+/// speaks another version, its code has expired, or its phone isn't
+/// paired. Anything else it isn't told.
+const fn refusal(error: &PageError) -> Option<Refusal> {
+    match error {
+        PageError::Hello(HelloError::Version(_)) => Some(Refusal::Version(VERSION)),
+        PageError::NoOffer => Some(Refusal::Expired),
+        PageError::NotPaired => Some(Refusal::NotPaired),
+        PageError::Hello(HelloError::Malformed)
+        | PageError::Noise(_)
+        | PageError::Unexpected
+        | PageError::Tampered => None,
     }
 }
 

@@ -4,12 +4,13 @@
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use openclank_noise::{
-    Channel, Event, Frame, Handshake, Hello, KeyPair, Secret, Side, Taken, Update,
+    Channel, Event, Frame, Handshake, Hello, KeyPair, Link, Refusal, Secret, Side, Taken, Update,
 };
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, client_async};
 
+use openclank_page::phone::{Heard, Phone as PagePhone};
 use openclank_tui::{Asking, PhoneScreen};
 
 use super::*;
@@ -498,5 +499,121 @@ async fn a_phones_events_reach_the_session_only_once_its_paired_and_its_prompt_i
     assert_eq!(
         Taken::from_bytes(&channel.open(&sealed).unwrap()),
         Ok(Taken(1))
+    );
+}
+
+/// The session's refusal of what `frames` start, if it refuses.
+async fn refused(address: &str, frames: &[Frame]) -> Option<Refusal> {
+    let mut page = page(address).await;
+    for frame in frames {
+        send(&mut page, frame.clone()).await;
+    }
+    match reply(&mut page).await {
+        Some(Frame::Refused(refusal)) => Some(refusal),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_another_version_an_expired_code_or_an_unpaired_phone_is_told_why() {
+    let (_state, desked, address) = joined("remote-refused").await;
+    let other_version = Frame::Hello(vec![openclank_noise::VERSION + 1, 0]);
+    let phone = KeyPair::generate().unwrap();
+    let unpaired = Frame::Hello(Hello::Reconnecting(*phone.public()).to_bytes());
+
+    assert_eq!(
+        refused(&address, &[other_version]).await,
+        Some(Refusal::Version(openclank_noise::VERSION))
+    );
+    assert_eq!(
+        refused(&address, &[unpaired]).await,
+        Some(Refusal::NotPaired)
+    );
+    assert_eq!(
+        refused(&address, &[Frame::Hello(Hello::Pairing.to_bytes())]).await,
+        Some(Refusal::Expired),
+        "no code offered"
+    );
+    drop(desked);
+}
+
+/// What the page's phone hears next from `page`, answering the handshake
+/// as the page does, until it hears something else.
+async fn hear(page: &mut WebSocketStream<TcpStream>, phone: &mut PagePhone) -> Vec<Heard> {
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(5), page.next()).await;
+        let Ok(Some(Ok(Message::Binary(bytes)))) = next else {
+            return Vec::new();
+        };
+        let mut others = Vec::new();
+        for heard in phone.take(&bytes).unwrap() {
+            match heard {
+                Heard::Reply(reply) => page.send(Message::Binary(reply.into())).await.unwrap(),
+                heard => others.push(heard),
+            }
+        }
+        if !others.is_empty() {
+            return others;
+        }
+    }
+}
+
+/// Sends `event` from the page's phone.
+async fn tell(page: &mut WebSocketStream<TcpStream>, phone: &mut PagePhone, event: &Event) {
+    let message = phone.send(event).unwrap().unwrap();
+    page.send(Message::Binary(message.into())).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_pages_own_code_pairs_is_shown_its_screen_and_has_its_prompt_taken() {
+    let (mut state, mut desked, address) = joined("remote-page").await;
+    let secret = offered(&desked);
+    let room = address.split("room=").nth(1).unwrap();
+    let link = Link {
+        room: openclank_noise::unhex(room).unwrap(),
+        computer: *desked.computer.public(),
+        secret,
+    };
+    let (mut phone, first) = PagePhone::pair(&link, "Pixel 9").unwrap();
+    let mut page = page(&address).await;
+    for message in first {
+        page.send(Message::Binary(message.into())).await.unwrap();
+    }
+
+    let [Heard::Code(code)] = &hear(&mut page, &mut phone).await[..] else {
+        panic!("no code")
+    };
+    let question = asked(&desked, code).await.unwrap();
+    tell(
+        &mut page,
+        &mut phone,
+        &Event::Resize {
+            width: 48,
+            height: 40,
+        },
+    )
+    .await;
+    desked.answers.send((question, true)).unwrap();
+    assert!(reaches(&mut state, State::Attached).await);
+    assert!(screen(&desked, 1).await.is_some());
+    desked
+        .to_phone
+        .send((1, ToPhone::Update(update("a"))))
+        .unwrap();
+    let shown = hear(&mut page, &mut phone).await;
+    let prompt = Event::Prompt {
+        number: 1,
+        text: "ls".to_owned(),
+    };
+    tell(&mut page, &mut phone, &prompt).await;
+    let sent = heard(&mut desked).await;
+    desked.to_phone.send((1, ToPhone::Taken(1))).unwrap();
+
+    assert_eq!(shown, [Heard::Connected, Heard::Update(update("a"))]);
+    assert_eq!(sent, Some((1, prompt)));
+    assert_eq!(hear(&mut page, &mut phone).await, [Heard::Taken(Taken(1))]);
+    assert_eq!(
+        phones::read(&desked.dir).unwrap()[0].key().as_ref(),
+        Some(phone.paired().keys.public())
     );
 }

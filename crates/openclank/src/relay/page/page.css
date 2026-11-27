@@ -1,0 +1,27 @@
+@font-face { font-family: "Hack"; src: url("hack-regular.woff2") format("woff2"); font-weight: normal; }
+@font-face { font-family: "Hack"; src: url("hack-bold.woff2") format("woff2"); font-weight: bold; }
+:root { --line: 1.25em; --foreground: #d0d0d0; --background: #121212; color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100dvh; background: var(--background); color: var(--foreground); overscroll-behavior: none; }
+body { display: flex; flex-direction: column; font: 14px system-ui, sans-serif; }
+#view { flex: 1 1 0; min-height: 80px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+#screen, #probe {
+  font: 13px "Hack", ui-monospace, monospace; line-height: var(--line);
+  white-space: pre; font-variant-ligatures: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+}
+#screen { position: relative; flex: 0 0 auto; margin: 0 2px; touch-action: none; }
+#probe { position: absolute; visibility: hidden; }
+.row { position: relative; height: var(--line); }
+.wide { display: inline-block; width: 2ch; text-align: center; }
+.cursor { position: absolute; width: 1ch; height: var(--line); background: var(--foreground); mix-blend-mode: difference; pointer-events: none; }
+#rest { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 4px; }
+#notice:empty { display: none; }
+#notice { padding: 4px; color: #e5c07b; }
+.bar { display: flex; flex-wrap: wrap; gap: 4px; }
+button { font: inherit; padding: 5px 8px; border: 1px solid #444; border-radius: 6px; background: #1e1e1e; color: inherit; touch-action: manipulation; }
+button:active { background: #333; }
+#keys button { flex: 1 0 auto; min-width: 40px; }
+#entry { display: flex; gap: 4px; }
+#text { flex: 1; min-height: 44px; font: 16px system-ui, sans-serif; background: #1a1a1a; color: inherit; border: 1px solid #444; border-radius: 6px; padding: 6px; }
+#unconfirmed { color: #e06c75; font-size: 12px; }
+#licence { color: #789; font-size: 11px; align-self: flex-end; }

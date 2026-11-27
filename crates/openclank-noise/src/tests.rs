@@ -300,12 +300,20 @@ fn a_frame_says_its_kind_in_its_first_byte() {
         Frame::Hello(Hello::Pairing.to_bytes()),
         Frame::Handshake(vec![9; 48]),
         Frame::Sealed(vec![]),
+        Frame::Refused(Refusal::Version(VERSION)),
+        Frame::Refused(Refusal::Expired),
+        Frame::Refused(Refusal::NotPaired),
     ] {
         assert_eq!(Frame::from_bytes(&frame.to_bytes()), Ok(frame));
     }
     assert_eq!(Frame::Handshake(vec![9]).to_bytes(), [1, 9]);
-    assert_eq!(Frame::from_bytes(&[]), Err(NotAFrame));
-    assert_eq!(Frame::from_bytes(&[3, 1]), Err(NotAFrame));
+    for not_a_frame in [&[][..], &[4, 1], &[3], &[3, 3], &[3, 1, 0], &[3, 0]] {
+        assert_eq!(
+            Frame::from_bytes(not_a_frame),
+            Err(NotAFrame),
+            "{not_a_frame:?}"
+        );
+    }
 }
 
 #[test]

@@ -2373,6 +2373,7 @@ dependencies = [
  "nix 0.28.0",
  "openclank-core",
  "openclank-noise",
+ "openclank-page",
  "openclank-providers",
  "openclank-tui",
  "portable-pty",
@@ -2433,6 +2434,17 @@ dependencies = [
  "snow",
  "thiserror 2.0.21",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "openclank-page"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "openclank-noise",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

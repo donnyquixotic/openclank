@@ -1,0 +1,234 @@
+//! The phone's side of the remote's protocol: the hello and handshake that
+//! pair it from a QR code's link or reconnect it with the keys it kept, then
+//! the channel, on which it hears the session's updates and its word that a
+//! prompt was taken, and sends its events. A pairing is connected once the
+//! desk says yes, which the session's first message on the channel shows.
+
+use openclank_noise::{
+    Channel, Error, Event, Frame, Handshake, Hello, KeyPair, Link, PublicKey, ROOM_LENGTH, Refusal,
+    Side, Taken, Update, hex, unhex,
+};
+
+/// What the page keeps of a paired phone, to reconnect it.
+#[derive(Clone)]
+pub struct Paired {
+    /// The computer's room at the relay.
+    pub room: [u8; ROOM_LENGTH],
+    /// The computer's public key.
+    pub computer: PublicKey,
+    /// The phone's own key pair.
+    pub keys: KeyPair,
+}
+
+impl Paired {
+    /// It as the page stores it: room, computer key, private key and
+    /// public key, each in hex.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        [
+            hex(&self.room),
+            hex(&self.computer),
+            hex(self.keys.private()),
+            hex(self.keys.public()),
+        ]
+        .join(".")
+    }
+
+    /// What `text`, as [`Paired::to_text`] wrote it, keeps; `None` for
+    /// anything else.
+    #[must_use]
+    pub fn from_text(text: &str) -> Option<Self> {
+        let parts: Vec<&str> = text.split('.').collect();
+        let [room, computer, private, public] = parts[..] else {
+            return None;
+        };
+        Some(Self {
+            room: unhex(room).ok()?,
+            computer: unhex(computer).ok()?,
+            keys: KeyPair::from_halves(unhex(private).ok()?, unhex(public).ok()?),
+        })
+    }
+}
+
+/// How far the phone has got.
+enum Stage {
+    /// Pairing as `name`, the handshake's last message to write.
+    Pairing(Handshake, String),
+    /// Paired, waiting for the desk's yes.
+    Asked(Channel),
+    /// Reconnecting, the handshake's answer to read.
+    Reconnecting(Handshake),
+    Connected(Channel),
+}
+
+/// The phone, talking to the session.
+pub struct Phone {
+    paired: Paired,
+    /// `None` once a message has ended the connection.
+    stage: Option<Stage>,
+}
+
+/// What a message from the session gives the page.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// A message to send back.
+    Reply(Vec<u8>),
+    /// The pairing's four digits, which the desk shows too.
+    Code(String),
+    /// The phone is connected: the desk said yes, or it reconnected.
+    Connected,
+    /// An update of the phone's screen, or part of one.
+    Update(Update),
+    /// The session took the prompt with this number.
+    Taken(Taken),
+    /// The session won't go on with this page, and why.
+    Refused(Refusal),
+}
+
+/// Why the page drops its connection and starts again.
+#[derive(Debug, thiserror::Error)]
+pub enum PhoneError {
+    /// A handshake or channel message failed.
+    #[error(transparent)]
+    Noise(#[from] Error),
+    /// The session sent what doesn't come at this point.
+    #[error("the session sent what doesn't come at this point")]
+    Unexpected,
+}
+
+impl Phone {
+    /// A pairing as `name` from `link`, with a new key pair; the messages
+    /// that start it.
+    ///
+    /// # Errors
+    ///
+    /// Returns why no key pair or handshake could be made.
+    pub fn pair(link: &Link, name: &str) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        let keys = KeyPair::generate()?;
+        let hello = Hello::Pairing.to_bytes();
+        let mut handshake = Handshake::pairing(Side::Phone, &keys, &link.secret, &hello)?;
+        let first = handshake.write(b"")?;
+        let paired = Paired {
+            room: link.room,
+            computer: link.computer,
+            keys,
+        };
+        let phone = Self {
+            paired,
+            stage: Some(Stage::Pairing(handshake, name.to_owned())),
+        };
+        Ok((
+            phone,
+            vec![
+                Frame::Hello(hello).to_bytes(),
+                Frame::Handshake(first).to_bytes(),
+            ],
+        ))
+    }
+
+    /// A reconnection of `paired`; the messages that start it.
+    ///
+    /// # Errors
+    ///
+    /// Returns why no handshake could be made.
+    pub fn reconnect(paired: Paired) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        let hello = Hello::Reconnecting(*paired.keys.public()).to_bytes();
+        let mut handshake =
+            Handshake::reconnecting(Side::Phone, &paired.keys, &paired.computer, &hello)?;
+        let first = handshake.write(b"")?;
+        let phone = Self {
+            paired,
+            stage: Some(Stage::Reconnecting(handshake)),
+        };
+        Ok((
+            phone,
+            vec![
+                Frame::Hello(hello).to_bytes(),
+                Frame::Handshake(first).to_bytes(),
+            ],
+        ))
+    }
+
+    /// What the page keeps of this phone.
+    #[must_use]
+    pub const fn paired(&self) -> &Paired {
+        &self.paired
+    }
+
+    /// Takes in `bytes`, the session's next message.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the connection is dropped: a message that fails to open,
+    /// a computer key other than the link's, or one out of turn. The phone
+    /// takes nothing more after one; the page starts again.
+    pub fn take(&mut self, bytes: &[u8]) -> Result<Vec<Heard>, PhoneError> {
+        let frame = Frame::from_bytes(bytes).map_err(|_| PhoneError::Unexpected)?;
+        if let Frame::Refused(refusal) = frame {
+            return Ok(vec![Heard::Refused(refusal)]);
+        }
+        let stage = self.stage.take().ok_or(PhoneError::Unexpected)?;
+        let (stage, heard) = match (stage, frame) {
+            (Stage::Pairing(mut handshake, name), Frame::Handshake(message)) => {
+                handshake.read(&message)?;
+                let last = handshake.write(name.as_bytes())?;
+                let channel = handshake.finish()?.expecting(&self.paired.computer)?;
+                let code = channel.code().to_string();
+                let heard = vec![
+                    Heard::Reply(Frame::Handshake(last).to_bytes()),
+                    Heard::Code(code),
+                ];
+                (Stage::Asked(channel), heard)
+            }
+            (Stage::Reconnecting(mut handshake), Frame::Handshake(message)) => {
+                handshake.read(&message)?;
+                let channel = handshake.finish()?.expecting(&self.paired.computer)?;
+                (Stage::Connected(channel), vec![Heard::Connected])
+            }
+            (Stage::Asked(mut channel), Frame::Sealed(message)) => {
+                let mut heard = vec![Heard::Connected];
+                heard.extend(opened(&mut channel, &message)?);
+                (Stage::Connected(channel), heard)
+            }
+            (Stage::Connected(mut channel), Frame::Sealed(message)) => {
+                let heard = opened(&mut channel, &message)?;
+                (Stage::Connected(channel), heard)
+            }
+            _ => return Err(PhoneError::Unexpected),
+        };
+        self.stage = Some(stage);
+        Ok(heard)
+    }
+
+    /// `event` sealed for the session as the message to send, once the
+    /// phone has a channel; the session acts on all but its size only once
+    /// you've said yes at the desk.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the channel couldn't seal it.
+    pub fn send(&mut self, event: &Event) -> Option<Result<Vec<u8>, Error>> {
+        match self.stage.as_mut()? {
+            Stage::Asked(channel) | Stage::Connected(channel) => Some(
+                channel
+                    .seal(&event.to_bytes())
+                    .map(|sealed| Frame::Sealed(sealed).to_bytes()),
+            ),
+            Stage::Pairing(..) | Stage::Reconnecting(_) => None,
+        }
+    }
+}
+
+/// What the session's channel message `message` says: an update, or its
+/// word that a prompt was taken. Anything else is left unread.
+fn opened(channel: &mut Channel, message: &[u8]) -> Result<Vec<Heard>, PhoneError> {
+    let text = channel.open(message)?;
+    Ok(Update::from_bytes(&text)
+        .map(Heard::Update)
+        .or_else(|_| Taken::from_bytes(&text).map(Heard::Taken))
+        .into_iter()
+        .collect())
+}
+
+#[cfg(test)]
+mod tests;
