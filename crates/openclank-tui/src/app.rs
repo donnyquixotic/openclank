@@ -363,6 +363,7 @@ impl App {
                 RecordBody::AgentReport(report) => self.reported(report, record.millis()),
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
+                RecordBody::Undone(undone) => self.undone_apply(undone),
                 // Up and Ctrl+R reach what you sent before the session ended.
                 RecordBody::UserInput(input)
                     if input.source == InputSource::Tui
@@ -445,6 +446,7 @@ impl App {
                 }
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
+                RecordBody::Undone(undone) => self.undone_apply(undone),
                 RecordBody::TurnFinished(finished) => {
                     self.close_prompt(None, None);
                     if self.planning && finished.reason == TurnEnd::Completed {
