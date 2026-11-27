@@ -648,3 +648,15 @@ fn input_ending_at_context7s_question_declines_and_a_bad_rules_file_adds_nothing
         "no server without its rule"
     );
 }
+
+#[test]
+fn a_server_already_named_context7_is_left_alone_and_its_tools_stay_unallowed() {
+    let dir = scratch();
+    fs::create_dir_all(&*dir).unwrap();
+    let mine = "[mcp_servers.context7]\ncommand = \"my-docs\"\n";
+    fs::write(dir.join("config.toml"), mine).unwrap();
+    let refused = servers::add_context7(&dir, false);
+    assert!(refused.is_err_and(|error| error.to_string().contains("configured already")),);
+    assert_eq!(fs::read_to_string(dir.join("config.toml")).unwrap(), mine);
+    assert!(!dir.join("rules.toml").exists(), "no rule for my server");
+}
