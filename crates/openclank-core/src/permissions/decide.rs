@@ -5,6 +5,7 @@
 //! rule, or by being a built-in read-only command. A part that is none asks,
 //! and so does the whole command.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -208,17 +209,22 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
     )
 }
 
-/// The idiom a model may lead with to reach the repository's top level.
+/// The idiom a model may lead with to reach the repository's top level,
+/// as it's written before `&&`.
 const TO_TOP_LEVEL: [&str; 2] = [
-    "cd \"$(git rev-parse --show-toplevel)\"",
-    "cd $(git rev-parse --show-toplevel)",
+    "cd \"$(git rev-parse --show-toplevel)\" && ",
+    "cd $(git rev-parse --show-toplevel) && ",
 ];
+
+/// What runs in place of [`TO_TOP_LEVEL`] when the workspace's root is the
+/// top level: its Git command, whose `cd` changes nothing.
+const TOP_LEVEL: &str = "git rev-parse --show-toplevel && ";
 
 /// How the rules read `command` in `shell`; `None` for one they can't
 /// follow, which asks in every mode.
 fn read(command: &str, context: &Context<'_>) -> Option<CommandLine> {
     match context.shell {
-        Shell::Posix => CommandLine::parse(context.past_root_cd(command)),
+        Shell::Posix => CommandLine::parse(&context.past_root_cd(command)),
         Shell::PowerShell | Shell::WindowsPowerShell => powershell::read(command),
     }
 }
@@ -859,46 +865,29 @@ impl Context<'_> {
             && fs::read(location.path()).is_ok_and(|bytes| ContentHash::of(&bytes) == written.hash)
     }
 
-    /// What `command` leaves past a leading `cd` to the workspace's root,
-    /// which changes nothing, since every command starts there: `cd <root>
-    /// && …`, or the idiom that goes to the repository's top level when
-    /// the root is it. Anything else is `command` whole; a `cd` into a
-    /// folder below changes what the rest's relative paths name.
-    fn past_root_cd<'c>(&self, command: &'c str) -> &'c str {
-        let Some((cd, rest)) = command.split_once("&&") else {
-            return command;
-        };
-        let cd = cd.trim();
-        let to_root = if TO_TOP_LEVEL.contains(&cd) {
-            self.workspace.git_root() == Some(self.workspace.root())
-        } else {
-            CommandLine::parse(cd).is_some_and(|line| {
-                matches!(line.parts(), [part] if part.program() == "cd"
-                    && !line.compound()
-                    && self.cd_to_root(part.arguments()))
-            })
-        };
-        let rest = rest.trim_start();
-        if to_root && !rest.is_empty() {
-            rest
-        } else {
-            command
+    /// `command` with a leading `cd` to the workspace's root read past,
+    /// since every command starts there: `cd . && …` and `cd <root> && …`
+    /// leave the rest, and the idiom that goes to the repository's top
+    /// level leaves its Git command and the rest, when the root is the top
+    /// level. Only these exact spellings are read past, so no comment,
+    /// quote, assignment, `..` or expansion can hide in them, and the rest
+    /// is read whole; anything else is `command` as written.
+    fn past_root_cd<'c>(&self, command: &'c str) -> Cow<'c, str> {
+        let root = format!("cd {} && ", self.workspace.root().display());
+        if let Some(rest) = ["cd . && ", root.as_str()]
+            .into_iter()
+            .find_map(|prefix| command.strip_prefix(prefix))
+        {
+            return Cow::Borrowed(rest);
         }
-    }
-
-    /// Whether `cd` goes to the workspace's root, named in any way that
-    /// resolves to it.
-    fn cd_to_root(&self, arguments: &[Word]) -> bool {
-        let [target] = arguments else {
-            return false;
-        };
-        !target.expanded()
-            && !target.braced()
-            && !target.text().starts_with('-')
-            && self
-                .workspace
-                .locate(target.text())
-                .is_ok_and(|location| location.path() == self.workspace.root())
+        let top_level = self.workspace.git_root() == Some(self.workspace.root());
+        match TO_TOP_LEVEL
+            .into_iter()
+            .find_map(|prefix| command.strip_prefix(prefix))
+        {
+            Some(rest) if top_level => Cow::Owned(format!("{TOP_LEVEL}{rest}")),
+            _ => Cow::Borrowed(command),
+        }
     }
 
     /// Whether `cd` goes to a directory inside the workspace.

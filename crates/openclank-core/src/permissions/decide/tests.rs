@@ -456,6 +456,39 @@ fn a_leading_cd_to_the_root_is_looked_past_and_the_rest_judged_alone() {
 }
 
 #[test]
+fn only_the_exact_spellings_of_a_cd_to_the_root_are_read_past() {
+    fixture("", None).check(&[
+        // A comment can't hide what runs after it behind the cd.
+        (AskMode, "cd . # && echo '\ntouch unapproved #'", Ask),
+        (AskMode, "cd . # && echo '\nrm -rf / #'", Deny),
+        // Nor can an assignment that changes what runs next.
+        (AskMode, "CI=$((PATH=0)) cd . && git status", Ask),
+        // `..` through a link can land elsewhere than the root.
+        (AskMode, "cd src/.. && git status", Ask),
+        (AskMode, "cd . && git status", Allow),
+    ]);
+}
+
+#[test]
+fn outside_the_sandbox_the_top_level_idioms_git_needs_a_rule_too() {
+    let to_top = "cd \"$(git rev-parse --show-toplevel)\" && printf ok";
+    let only_printf = fixture("allow = [\"printf ok\"]\n", None);
+    let both = fixture("allow = [\"printf ok\", \"git rev-parse\"]\n", None);
+
+    assert_eq!(
+        only_printf
+            .verdict_in(Shell::Posix, AskMode, to_top, true)
+            .decision,
+        Ask
+    );
+    assert_eq!(
+        both.verdict_in(Shell::Posix, AskMode, to_top, true)
+            .decision,
+        Allow
+    );
+}
+
+#[test]
 fn the_top_level_idiom_is_looked_past_only_when_the_root_is_the_top_level_of_its_repository() {
     let fixture = fixture("", None);
     let below = Workspace::open(&fixture.workspace.root().join("src"), &[]).unwrap();
