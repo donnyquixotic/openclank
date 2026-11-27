@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use openclank_noise::{Event, KeyPair, PublicKey, Update};
+use openclank_noise::{Event, KeyPair, PublicKey, Taken, Update};
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
 use rustls_platform_verifier::ConfigVerifierExt as _;
@@ -29,7 +29,7 @@ use openclank_tui::{Asking, PhoneScreen, RemoteState};
 
 use super::LocalRelay;
 use super::owner::Owner;
-use super::page::{Offer, Page, PageError, Paired, Taken};
+use super::page::{FromPage, Offer, Page, PageError, Paired};
 use super::phones::{self, Phone};
 
 /// The first wait before opening the connection again; each failure
@@ -44,6 +44,13 @@ const OWNED: Duration = Duration::from_secs(1);
 
 /// How long opening the connection may take.
 const OPENING: Duration = Duration::from_secs(15);
+
+/// The smallest screen a phone is drawn at, in columns and rows; a page
+/// that reports less gets this.
+const SMALLEST: (u16, u16) = (20, 8);
+
+/// The largest, so a page can't have the session draw a screen of any size.
+const LARGEST: (u16, u16) = (500, 300);
 
 /// How often a held connection pings the relay, so that nothing on the way
 /// takes it for idle and closes it.
@@ -76,12 +83,22 @@ pub(crate) struct Pairing {
     pub(crate) desk: Arc<Mutex<Desk>>,
     /// The desk's answers, each to the question it was given for.
     pub(crate) answers: mpsc::UnboundedReceiver<(Asking, bool)>,
-    /// The phone's screen, each update for the attachment it was drawn
-    /// for.
-    pub(crate) updates: mpsc::UnboundedReceiver<(u64, Update)>,
+    /// What goes to the phone, each for the attachment it was meant for.
+    pub(crate) to_phone: mpsc::UnboundedReceiver<(u64, ToPhone)>,
+    /// What the connected phone sent, but its size, with its attachment.
+    pub(crate) events: mpsc::UnboundedSender<(u64, Event)>,
     /// How many times a phone has connected, so each connection's screen
     /// is told apart.
     pub(crate) attachments: u64,
+}
+
+/// What the session sends the connected phone.
+#[derive(Debug)]
+pub(crate) enum ToPhone {
+    /// An update of its screen.
+    Update(Update),
+    /// The word that its prompt with this number was taken.
+    Taken(u64),
 }
 
 /// Where the session joins its room, and how it proves itself.
@@ -190,9 +207,12 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
                     Vec::new()
                 }
                 Some(Ok(Message::Binary(bytes))) => match pairing.take(&mut page, &bytes) {
-                    Ok(Taken::Reply(reply)) => reply.into_iter().map(binary).collect(),
-                    Ok(Taken::Text(text)) => {
-                        phone.take(&text);
+                    Ok(FromPage::Reply(reply)) => reply.into_iter().map(binary).collect(),
+                    Ok(FromPage::Text(text)) => {
+                        if let Some(event) = phone.take(&text) {
+                            // A session that has stopped listening has no use for it.
+                            let _ = pairing.events.send((pairing.attachments, event));
+                        }
                         Vec::new()
                     }
                     Err(PageError::Tampered) => return,
@@ -206,8 +226,8 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
                 pairing.answer(&mut page, &asked, yes);
                 Vec::new()
             }
-            Some((attachment, update)) = pairing.updates.recv() => {
-                match phone.show(&mut page, pairing.attachments, attachment, &update) {
+            Some((attachment, message)) = pairing.to_phone.recv() => {
+                match phone.send(&mut page, pairing.attachments, attachment, &message) {
                     Ok(sealed) => sealed.into_iter().map(binary).collect(),
                     Err(_) => return,
                 }
@@ -256,10 +276,18 @@ struct Attachment {
 
 impl Attachment {
     /// Takes in `text`, what the phone sent on the channel: its page's
-    /// size. Anything else isn't for the screen.
-    const fn take(&mut self, text: &[u8]) {
-        if let Ok(Event::Resize { width, height }) = Event::from_bytes(text) {
-            self.size = Some((width, height));
+    /// size, held between [`SMALLEST`] and [`LARGEST`], or an event for the
+    /// session once the phone is connected. Anything else is dropped.
+    fn take(&mut self, text: &[u8]) -> Option<Event> {
+        match Event::from_bytes(text).ok()? {
+            Event::Resize { width, height } => {
+                self.size = Some((
+                    width.clamp(SMALLEST.0, LARGEST.0),
+                    height.clamp(SMALLEST.1, LARGEST.1),
+                ));
+                None
+            }
+            event => self.connected.then_some(event),
         }
     }
 
@@ -283,28 +311,28 @@ impl Attachment {
         })
     }
 
-    /// `update`, drawn for `attachment`, sealed for the phone connected to
-    /// `page` as the frames to send; none once another phone, or another
-    /// connection of it, is `current`.
+    /// `message`, meant for `attachment`, sealed for the phone connected
+    /// to `page` as the frames to send; none once another phone, or
+    /// another connection of it, is `current`.
     ///
     /// # Errors
     ///
     /// Returns why the channel couldn't seal it.
-    fn show(
+    fn send(
         &self,
         page: &mut Page,
         current: u64,
         attachment: u64,
-        update: &Update,
+        message: &ToPhone,
     ) -> Result<Vec<Vec<u8>>, openclank_noise::Error> {
         if !self.connected || attachment != current {
             return Ok(Vec::new());
         }
-        update
-            .to_messages()
-            .iter()
-            .filter_map(|message| page.seal(message))
-            .collect()
+        let texts = match message {
+            ToPhone::Update(update) => update.to_messages(),
+            ToPhone::Taken(number) => vec![Taken(*number).to_bytes()],
+        };
+        texts.iter().filter_map(|text| page.seal(text)).collect()
     }
 }
 
@@ -320,7 +348,7 @@ fn asking(paired: &Paired) -> Asking {
 impl Pairing {
     /// Takes the page's message `bytes` into `page`, with the desk's offer;
     /// the reply to send, or what the phone sent.
-    fn take(&self, page: &mut Page, bytes: &[u8]) -> Result<Taken, PageError> {
+    fn take(&self, page: &mut Page, bytes: &[u8]) -> Result<FromPage, PageError> {
         let mut desk = lock(&self.desk);
         page.take(bytes, &self.keys, &mut desk.offer, |key| self.paired(key))
     }

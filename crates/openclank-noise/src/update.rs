@@ -1,7 +1,8 @@
-//! The phone's screen as the session sends it: an update of its cells,
-//! whole when the phone attaches or its size changes and the cells that
-//! changed after that. Each message on the channel is led by a byte for its
-//! kind; the hello's version covers the format.
+//! What the session sends the page: the phone's screen, as updates of its
+//! cells, whole when the phone attaches or its size changes and the cells
+//! that changed after that, and its word that it took a prompt. Each
+//! message on the channel is led by a byte for its kind; the hello's
+//! version covers the format.
 
 use crate::LONGEST_TEXT;
 
@@ -20,6 +21,9 @@ pub const CROSSED_OUT: u8 = 32;
 
 /// A message's first byte when it's an update.
 const UPDATE: u8 = 0;
+
+/// When it says a prompt was taken.
+const TAKEN: u8 = 1;
 
 /// The longest symbol a cell carries, in bytes; a longer one is sent as
 /// [`REPLACED`].
@@ -69,6 +73,10 @@ pub struct Cell {
 /// the last update.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Update {
+    /// Its place among the updates sent to this connection of the phone,
+    /// from 1; every message carrying it says it, and the page's keys and
+    /// taps name the last it drew.
+    pub number: u64,
     /// Whether the screen is blank before these cells are drawn.
     pub whole: bool,
     pub width: u16,
@@ -79,10 +87,38 @@ pub struct Update {
     pub cells: Vec<Cell>,
 }
 
-/// Bytes that aren't an update.
+/// Bytes that aren't the message expected from the session.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the session sent what isn't the phone's screen")]
-pub struct NotAnUpdate;
+#[error("the session sent what can't be read")]
+pub struct NotFromTheSession;
+
+/// The session's word that it took the page's prompt with this number, so
+/// the page clears its text box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taken(pub u64);
+
+impl Taken {
+    /// The bytes sent.
+    #[must_use]
+    pub fn to_bytes(self) -> Vec<u8> {
+        [&[TAKEN][..], &self.0.to_le_bytes()].concat()
+    }
+
+    /// The word `bytes` are.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotFromTheSession`] for bytes that aren't one.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, NotFromTheSession> {
+        match bytes.split_first() {
+            Some((&TAKEN, number)) => number
+                .try_into()
+                .map(|number| Self(u64::from_le_bytes(number)))
+                .map_err(|_| NotFromTheSession),
+            _ => Err(NotFromTheSession),
+        }
+    }
+}
 
 /// The run being written, which a cell that continues it joins.
 struct Run {
@@ -135,7 +171,9 @@ impl Update {
 
     /// A message's first bytes, before its runs.
     fn header(&self, whole: bool) -> Vec<u8> {
-        let mut header = vec![UPDATE, u8::from(whole)];
+        let mut header = vec![UPDATE];
+        header.extend_from_slice(&self.number.to_le_bytes());
+        header.push(u8::from(whole));
         header.extend_from_slice(&self.width.to_le_bytes());
         header.extend_from_slice(&self.height.to_le_bytes());
         match self.cursor {
@@ -153,13 +191,14 @@ impl Update {
     ///
     /// # Errors
     ///
-    /// Returns [`NotAnUpdate`] for bytes that aren't one; nothing of them
+    /// Returns [`NotFromTheSession`] for bytes that aren't one; nothing of them
     /// is drawn.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, NotAnUpdate> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, NotFromTheSession> {
         let mut reader = Reader(bytes);
         if reader.byte()? != UPDATE {
-            return Err(NotAnUpdate);
+            return Err(NotFromTheSession);
         }
+        let number = u64::from_le_bytes(reader.take(8)?.try_into().map_err(|_| NotFromTheSession)?);
         let whole = reader.flag()?;
         let width = reader.number()?;
         let height = reader.number()?;
@@ -180,7 +219,8 @@ impl Update {
             let wide = reader.flag()?;
             for _ in 0..reader.number()? {
                 let length = usize::from(reader.byte()?);
-                let symbol = std::str::from_utf8(reader.take(length)?).map_err(|_| NotAnUpdate)?;
+                let symbol =
+                    std::str::from_utf8(reader.take(length)?).map_err(|_| NotFromTheSession)?;
                 cells.push(Cell {
                     x,
                     y,
@@ -192,6 +232,7 @@ impl Update {
             }
         }
         Ok(Self {
+            number,
             whole,
             width,
             height,
@@ -245,35 +286,35 @@ fn color(message: &mut Vec<u8>, color: Color) {
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, length: usize) -> Result<&'a [u8], NotAnUpdate> {
-        let (taken, rest) = self.0.split_at_checked(length).ok_or(NotAnUpdate)?;
+    fn take(&mut self, length: usize) -> Result<&'a [u8], NotFromTheSession> {
+        let (taken, rest) = self.0.split_at_checked(length).ok_or(NotFromTheSession)?;
         self.0 = rest;
         Ok(taken)
     }
 
-    fn byte(&mut self) -> Result<u8, NotAnUpdate> {
+    fn byte(&mut self) -> Result<u8, NotFromTheSession> {
         self.take(1).map(|taken| taken[0])
     }
 
-    fn flag(&mut self) -> Result<bool, NotAnUpdate> {
+    fn flag(&mut self) -> Result<bool, NotFromTheSession> {
         match self.byte()? {
             0 => Ok(false),
             1 => Ok(true),
-            _ => Err(NotAnUpdate),
+            _ => Err(NotFromTheSession),
         }
     }
 
-    fn number(&mut self) -> Result<u16, NotAnUpdate> {
+    fn number(&mut self) -> Result<u16, NotFromTheSession> {
         self.take(2)
             .map(|taken| u16::from_le_bytes([taken[0], taken[1]]))
     }
 
-    fn color(&mut self) -> Result<Color, NotAnUpdate> {
+    fn color(&mut self) -> Result<Color, NotFromTheSession> {
         match self.byte()? {
             0 => Ok(Color::Default),
             1 => Ok(Color::Indexed(self.byte()?)),
             2 => Ok(Color::Rgb(self.byte()?, self.byte()?, self.byte()?)),
-            _ => Err(NotAnUpdate),
+            _ => Err(NotFromTheSession),
         }
     }
 }

@@ -171,13 +171,14 @@ fn start(address: &str, secret: &str, owner: Owner) -> (watch::Receiver<State>, 
 }
 
 /// What a test keeps of a connection's pairing: the computer's keys, the
-/// desk, the ways to answer it and to send the phone's screen, and its
-/// configuration directory.
+/// desk, the ways to answer it, to send the phone its screen and to hear
+/// what it sent, and its configuration directory.
 struct Desked {
     computer: openclank_noise::KeyPair,
     desk: std::sync::Arc<std::sync::Mutex<Desk>>,
     answers: tokio::sync::mpsc::UnboundedSender<(openclank_tui::Asking, bool)>,
-    updates: tokio::sync::mpsc::UnboundedSender<(u64, openclank_noise::Update)>,
+    to_phone: tokio::sync::mpsc::UnboundedSender<(u64, connection::ToPhone)>,
+    events: tokio::sync::mpsc::UnboundedReceiver<(u64, openclank_noise::Event)>,
     dir: Scratch,
 }
 
@@ -196,13 +197,15 @@ fn start_pairing(
     let computer = openclank_noise::KeyPair::generate().unwrap();
     let desk = std::sync::Arc::default();
     let (answers, answered) = tokio::sync::mpsc::unbounded_channel();
-    let (updates, drawn) = tokio::sync::mpsc::unbounded_channel();
+    let (to_phone, for_phone) = tokio::sync::mpsc::unbounded_channel();
+    let (sent, events) = tokio::sync::mpsc::unbounded_channel();
     let pairing = Pairing {
         keys: computer.clone(),
         dir: dir.to_path_buf(),
         desk: std::sync::Arc::clone(&desk),
         answers: answered,
-        updates: drawn,
+        to_phone: for_phone,
+        events: sent,
         attachments: 0,
     };
     let stop = CancellationToken::new();
@@ -211,7 +214,8 @@ fn start_pairing(
         computer,
         desk,
         answers,
-        updates,
+        to_phone,
+        events,
         dir,
     };
     (state, desked, task)

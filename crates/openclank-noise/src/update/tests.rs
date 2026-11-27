@@ -12,6 +12,7 @@ fn cell(x: u16, y: u16, symbol: &str, style: Style) -> Cell {
 
 fn update(whole: bool, cells: Vec<Cell>) -> Update {
     Update {
+        number: 7,
         whole,
         width: 48,
         height: 40,
@@ -124,6 +125,21 @@ fn bytes_that_arent_an_update_are_refused() {
         &message[..message.len() - 1],
         &[message.as_slice(), &[0]].concat(),
     ] {
-        assert_eq!(Update::from_bytes(bytes), Err(NotAnUpdate), "{bytes:?}");
+        assert_eq!(
+            Update::from_bytes(bytes),
+            Err(NotFromTheSession),
+            "{bytes:?}"
+        );
     }
+}
+
+#[test]
+fn the_word_that_a_prompt_was_taken_reads_back_and_is_no_update() {
+    let taken = Taken(41).to_bytes();
+
+    assert_eq!(Taken::from_bytes(&taken), Ok(Taken(41)));
+    assert_eq!(Update::from_bytes(&taken), Err(NotFromTheSession));
+    let update = update(false, Vec::new()).to_messages().remove(0);
+    assert_eq!(Taken::from_bytes(&update), Err(NotFromTheSession));
+    assert_eq!(Taken::from_bytes(&taken[..8]), Err(NotFromTheSession));
 }

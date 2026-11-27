@@ -534,10 +534,17 @@ impl App {
     /// quits on a second press; Ctrl+D quits when the input is empty. A submitted line is
     /// input for the model, except `/model`, `/permissions` and `/resume`.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        self.key_answering(key, self.answers_blocked)
+    }
+
+    /// As [`App::key`], from a surface whose keys are kept from answering
+    /// the question open now when `blocked`, as they are until the question
+    /// was on its screen.
+    pub(crate) fn key_answering(&mut self, key: KeyEvent, blocked: bool) -> Option<Command> {
         let again = self.again.take();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
-        if self.answers_blocked && !interrupt {
+        if blocked && !interrupt {
             let safe = match key.code {
                 KeyCode::Esc => true,
                 KeyCode::Char('n' | 'N') => self.answer_context().is_some(),
@@ -909,6 +916,17 @@ impl App {
                 None
             }
         }
+    }
+
+    /// `text` sent as Enter sends it typed into an empty input, as the
+    /// phone's text box sends it: blank, it sends nothing; otherwise it
+    /// joins the input's history. What the input holds is left alone.
+    pub(crate) fn submit(&mut self, text: String) -> Option<Command> {
+        if text.trim().is_empty() {
+            return None;
+        }
+        self.input.remember(text.clone());
+        self.submitted(text)
     }
 
     fn submitted(&mut self, text: String) -> Option<Command> {

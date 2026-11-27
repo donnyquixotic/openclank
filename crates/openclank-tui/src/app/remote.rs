@@ -3,7 +3,7 @@
 //! to forget, and turning it off; and the desk's question when a phone has
 //! paired; and what the connected phone's screen is drawn at and sent to.
 
-use openclank_noise::Update;
+use openclank_noise::{Event, Update};
 
 use super::{App, Picking};
 use crate::picker::Picker;
@@ -177,6 +177,21 @@ impl App {
     pub(crate) fn show_phone(&mut self, attachment: u64, update: Update) {
         if let Some(remote) = self.remote.as_mut() {
             remote.show(attachment, update);
+        }
+    }
+
+    /// What the connected phone sent since the last look.
+    pub(crate) fn phone_events(&mut self) -> Vec<(u64, Event)> {
+        self.remote
+            .as_mut()
+            .map_or_else(Vec::new, |remote| remote.events())
+    }
+
+    /// Tells the phone attached as `attachment` that its prompt `number`
+    /// was taken.
+    pub(crate) fn confirm_phone(&mut self, attachment: u64, number: u64) {
+        if let Some(remote) = self.remote.as_mut() {
+            remote.confirm(attachment, number);
         }
     }
 }

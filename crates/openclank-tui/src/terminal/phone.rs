@@ -2,15 +2,23 @@
 //! session at the size the phone's page reports, with its own scroll
 //! position, drawn into updates of cells that remote sends to the page. A
 //! new connection of a phone gets a new screen, so its first update is
-//! whole.
+//! whole. The phone's keys, taps and scrolls take the desk's path on that
+//! screen, and its prompts are sent as Enter sends a line; a key answers a
+//! question only once the page has drawn an update showing it.
 
 use std::io;
 use std::mem;
 
+use openclank_core::frontend::Command;
+use openclank_noise::event::{ALT, CONTROL, Code, SHIFT};
 use openclank_noise::update::{BOLD, CROSSED_OUT, DIM, ITALIC, REVERSED, UNDERLINED};
-use openclank_noise::{Cell, Color, Style, Update};
+use openclank_noise::{Cell, Color, Event, Style, Update};
 use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::{Cell as BufferCell, CellWidth};
+use ratatui::crossterm::event::{
+    Event as TerminalEvent, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
 use ratatui::layout::{Position, Size};
 use ratatui::style::{Color as BufferColor, Modifier};
 use ratatui::{Terminal, TerminalOptions, Viewport};
@@ -18,7 +26,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 use super::clipboard::Copied;
 use super::guarded::Guarded;
 use super::{Screen, Surface};
-use crate::app::App;
+use crate::app::{App, Question};
 
 /// A backend that draws into updates for the phone's page.
 pub(super) struct Phone {
@@ -39,6 +47,11 @@ pub(super) struct Phone {
 pub(super) struct Attached {
     attachment: u64,
     screen: Screen<Phone>,
+    /// How many updates were sent, the last one's number.
+    sent: u64,
+    /// The question open when the phone was last drawn, and the first
+    /// update that showed it.
+    question: Option<(Question, u64)>,
 }
 
 /// Draws the connected phone's screen when it has just connected, its size
@@ -65,20 +78,145 @@ pub(super) fn draw(app: &mut App, phone: &mut Option<Attached>, changed: bool) -
             phone.insert(Attached {
                 attachment: shown.attachment,
                 screen: Screen::phone(app, size)?,
+                sent: 0,
+                question: None,
             })
         }
     };
     let backend = attached.screen.terminal.backend_mut();
     let resized = backend.measure()? != size;
     backend.inner_mut().size = size;
-    if fresh || resized || changed {
-        attached.screen.draw_phone(app)?;
+    if !(fresh || resized || changed) {
+        return Ok(());
     }
+    attached.screen.draw_phone(app)?;
     let updates = mem::take(&mut attached.screen.terminal.backend_mut().inner_mut().updates);
-    for update in updates {
+    for mut update in updates {
+        attached.sent += 1;
+        update.number = attached.sent;
         app.show_phone(attached.attachment, update);
     }
+    // A screen drawn while answers wait shows a placeholder, not the question.
+    if !app.answers_blocked() {
+        let open = app.question();
+        if attached.question.map(|(question, _)| question) != open {
+            attached.question = open.map(|question| (question, attached.sent));
+        }
+    }
     Ok(())
+}
+
+/// Takes in what the connected phone sent, if it sent anything: the
+/// commands its keys and prompts make, which go to the engine as the
+/// desk's do. What came from an earlier connection, or before the phone's
+/// screen was drawn, is dropped.
+pub(super) fn input(app: &mut App, phone: &mut Option<Attached>) -> Option<Vec<Command>> {
+    let events = app.phone_events();
+    if events.is_empty() {
+        return None;
+    }
+    let mut commands = Vec::new();
+    for (attachment, event) in events {
+        if let Some(attached) = phone
+            .as_mut()
+            .filter(|attached| attached.attachment == attachment)
+        {
+            commands.extend(attached.take(app, event));
+        }
+    }
+    Some(commands)
+}
+
+impl Attached {
+    /// What `event` does, on this screen.
+    fn take(&mut self, app: &mut App, event: Event) -> Option<Command> {
+        match event {
+            Event::Key { key, seen } => {
+                let blocked = self.unseen(app, seen);
+                let key =
+                    TerminalEvent::Key(KeyEvent::new(code(key.code), modifiers(key.modifiers)));
+                super::input(app, &mut self.screen, key, blocked)
+            }
+            Event::Tap { x, y } => {
+                for kind in [
+                    MouseEventKind::Down(MouseButton::Left),
+                    MouseEventKind::Up(MouseButton::Left),
+                ] {
+                    super::input(app, &mut self.screen, mouse(kind, x, y), true);
+                }
+                None
+            }
+            Event::Scroll { down } => {
+                let kind = if down {
+                    MouseEventKind::ScrollDown
+                } else {
+                    MouseEventKind::ScrollUp
+                };
+                super::input(app, &mut self.screen, mouse(kind, 0, 0), true)
+            }
+            Event::Prompt { number, text } => {
+                let command = app.submit(text);
+                if let Some(view) = self.screen.conversation.as_mut() {
+                    view.follow();
+                }
+                app.confirm_phone(self.attachment, number);
+                command
+            }
+            // The connection keeps the size.
+            Event::Resize { .. } => None,
+        }
+    }
+
+    /// Whether a key the page sent after drawing update `seen` is kept from
+    /// answering the question open now, which that update didn't show.
+    fn unseen(&self, app: &App, seen: u64) -> bool {
+        app.question().is_some_and(
+            |open| !matches!(self.question, Some((shown, first)) if shown == open && seen >= first),
+        )
+    }
+}
+
+/// The terminal's key for `code`.
+const fn code(code: Code) -> KeyCode {
+    match code {
+        Code::Char(char) => KeyCode::Char(char),
+        Code::Enter => KeyCode::Enter,
+        Code::Esc => KeyCode::Esc,
+        Code::Tab => KeyCode::Tab,
+        Code::BackTab => KeyCode::BackTab,
+        Code::Backspace => KeyCode::Backspace,
+        Code::Delete => KeyCode::Delete,
+        Code::Up => KeyCode::Up,
+        Code::Down => KeyCode::Down,
+        Code::Left => KeyCode::Left,
+        Code::Right => KeyCode::Right,
+        Code::Home => KeyCode::Home,
+        Code::End => KeyCode::End,
+        Code::PageUp => KeyCode::PageUp,
+        Code::PageDown => KeyCode::PageDown,
+    }
+}
+
+/// The terminal's modifiers for the page's `bits`.
+fn modifiers(bits: u8) -> KeyModifiers {
+    [
+        (SHIFT, KeyModifiers::SHIFT),
+        (CONTROL, KeyModifiers::CONTROL),
+        (ALT, KeyModifiers::ALT),
+    ]
+    .into_iter()
+    .filter(|&(bit, _)| bits & bit != 0)
+    .fold(KeyModifiers::NONE, |held, (_, modifier)| held | modifier)
+}
+
+/// The mouse doing `kind` at the cell `x`, `y`.
+const fn mouse(kind: MouseEventKind, x: u16, y: u16) -> TerminalEvent {
+    TerminalEvent::Mouse(MouseEvent {
+        kind,
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    })
 }
 
 impl Screen<Phone> {
@@ -202,6 +340,8 @@ impl Backend for Phone {
         let cursor = self.cursor_shown.then_some((self.cursor.x, self.cursor.y));
         if self.whole || !self.cells.is_empty() || cursor != self.sent_cursor {
             self.updates.push(Update {
+                // Numbered once taken, in the order sent.
+                number: 0,
                 whole: mem::take(&mut self.whole),
                 width: self.size.width,
                 height: self.size.height,

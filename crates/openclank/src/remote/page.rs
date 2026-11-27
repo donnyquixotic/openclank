@@ -60,7 +60,7 @@ pub(crate) enum Page {
 
 /// What a page's message gives the session.
 #[derive(Debug)]
-pub(crate) enum Taken {
+pub(crate) enum FromPage {
     /// The handshake's reply to send back, if it has one.
     Reply(Option<Vec<u8>>),
     /// A message the phone sent on the channel, opened.
@@ -104,7 +104,7 @@ impl Page {
         keys: &KeyPair,
         offer: &mut Option<Offer>,
         paired: impl Fn(&PublicKey) -> bool,
-    ) -> Result<Taken, PageError> {
+    ) -> Result<FromPage, PageError> {
         let was = std::mem::replace(self, Self::Waiting);
         let Ok(frame) = Frame::from_bytes(bytes) else {
             // On an open channel, only the relay could have sent it.
@@ -143,12 +143,12 @@ impl Page {
             (Self::Asking(paired, mut channel), Frame::Sealed(message)) => {
                 let text = channel.open(&message).map_err(|_| PageError::Tampered)?;
                 *self = Self::Asking(paired, channel);
-                return Ok(Taken::Text(text));
+                return Ok(FromPage::Text(text));
             }
             (Self::Connected(mut channel), Frame::Sealed(message)) => {
                 let text = channel.open(&message).map_err(|_| PageError::Tampered)?;
                 *self = Self::Connected(channel);
-                return Ok(Taken::Text(text));
+                return Ok(FromPage::Text(text));
             }
             (Self::Asking(..) | Self::Connected(_), Frame::Handshake(_)) => {
                 return Err(PageError::Tampered);
@@ -156,7 +156,7 @@ impl Page {
             (_, Frame::Handshake(_) | Frame::Sealed(_)) => return Err(PageError::Unexpected),
         };
         *self = page;
-        Ok(Taken::Reply(reply))
+        Ok(FromPage::Reply(reply))
     }
 
     /// `text` sealed for the connected phone, as the frame to send it in;
