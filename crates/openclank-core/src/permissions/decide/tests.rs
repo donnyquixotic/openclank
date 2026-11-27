@@ -430,6 +430,47 @@ fn cd_stays_read_only_inside_the_workspace_and_not_beside_git() {
 }
 
 #[test]
+fn a_leading_cd_to_the_root_is_looked_past_and_the_rest_judged_alone() {
+    let fixture = fixture("", None);
+    let root = fixture.workspace.root().display().to_string();
+    let to_top = "cd \"$(git rev-parse --show-toplevel)\"";
+    fixture.check(&[
+        (AskMode, &format!("{to_top} && git diff HEAD"), Allow),
+        (
+            AskMode,
+            "cd $(git rev-parse --show-toplevel) && ls src",
+            Allow,
+        ),
+        (AskMode, &format!("cd {root} && git status"), Allow),
+        (AskMode, &format!("{to_top} && rm -rf /"), Deny),
+        (AskMode, &format!("{to_top} && cargo test"), Ask),
+        // Alone, or into a folder below, it isn't looked past.
+        (AskMode, to_top, Ask),
+        (AskMode, "cd src && git status", Ask),
+    ]);
+    // What asks now offers a lasting answer for the rest.
+    assert_eq!(
+        fixture.always(AskMode, &format!("{to_top} && cargo test")),
+        ["cargo test"]
+    );
+}
+
+#[test]
+fn the_top_level_idiom_is_looked_past_only_when_the_root_is_the_top_level_of_its_repository() {
+    let fixture = fixture("", None);
+    let below = Workspace::open(&fixture.workspace.root().join("src"), &[]).unwrap();
+    let fixture = Fixture {
+        workspace: below,
+        ..fixture
+    };
+
+    let verdict = fixture.verdict(AskMode, "cd \"$(git rev-parse --show-toplevel)\" && ls");
+
+    assert_eq!(verdict.decision, Ask);
+    assert_eq!(verdict.always, Vec::new());
+}
+
+#[test]
 fn naming_a_secret_asks_unless_your_rule_names_it() {
     fixture(RULES, Some("exclude = [\"notes\"]\n")).check(&[
         (AskMode, "cat .env", Ask),

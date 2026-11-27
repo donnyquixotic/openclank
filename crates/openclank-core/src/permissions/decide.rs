@@ -202,17 +202,23 @@ enum Need {
 /// Decides `command` under `context`.
 #[must_use]
 pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
-    read(command, context.shell).map_or_else(
+    read(command, context).map_or_else(
         || asks("The command uses syntax OpenClank does not read, so it asks."),
         |line| decide_line(&line, context),
     )
 }
 
+/// The idiom a model may lead with to reach the repository's top level.
+const TO_TOP_LEVEL: [&str; 2] = [
+    "cd \"$(git rev-parse --show-toplevel)\"",
+    "cd $(git rev-parse --show-toplevel)",
+];
+
 /// How the rules read `command` in `shell`; `None` for one they can't
 /// follow, which asks in every mode.
-fn read(command: &str, shell: Shell) -> Option<CommandLine> {
-    match shell {
-        Shell::Posix => CommandLine::parse(command),
+fn read(command: &str, context: &Context<'_>) -> Option<CommandLine> {
+    match context.shell {
+        Shell::Posix => CommandLine::parse(context.past_root_cd(command)),
         Shell::PowerShell | Shell::WindowsPowerShell => powershell::read(command),
     }
 }
@@ -285,7 +291,7 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
         ..*context
     };
     let verdict = decide(command, &asked);
-    let covered = read(command, context.shell).is_some_and(|line| {
+    let covered = read(command, context).is_some_and(|line| {
         !line.parts().is_empty()
             && line.all().all(|part| {
                 !part.words().is_empty() && context.matching(Decision::Allow, part).is_some()
@@ -295,7 +301,7 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
         return asks("Only your allow rules run a command outside the sandbox without asking.");
     }
     if verdict.decision != Decision::Deny
-        && read(command, context.shell)
+        && read(command, context)
             .is_some_and(|line| line.all().any(|part| context.runs_by_git(part)))
     {
         return asks(GIT_RUNS);
@@ -851,6 +857,48 @@ impl Context<'_> {
         location.inside()
             && entry.is_ok_and(|entry| entry.is_file() && entry.len() == written.len)
             && fs::read(location.path()).is_ok_and(|bytes| ContentHash::of(&bytes) == written.hash)
+    }
+
+    /// What `command` leaves past a leading `cd` to the workspace's root,
+    /// which changes nothing, since every command starts there: `cd <root>
+    /// && …`, or the idiom that goes to the repository's top level when
+    /// the root is it. Anything else is `command` whole; a `cd` into a
+    /// folder below changes what the rest's relative paths name.
+    fn past_root_cd<'c>(&self, command: &'c str) -> &'c str {
+        let Some((cd, rest)) = command.split_once("&&") else {
+            return command;
+        };
+        let cd = cd.trim();
+        let to_root = if TO_TOP_LEVEL.contains(&cd) {
+            self.workspace.git_root() == Some(self.workspace.root())
+        } else {
+            CommandLine::parse(cd).is_some_and(|line| {
+                matches!(line.parts(), [part] if part.program() == "cd"
+                    && !line.compound()
+                    && self.cd_to_root(part.arguments()))
+            })
+        };
+        let rest = rest.trim_start();
+        if to_root && !rest.is_empty() {
+            rest
+        } else {
+            command
+        }
+    }
+
+    /// Whether `cd` goes to the workspace's root, named in any way that
+    /// resolves to it.
+    fn cd_to_root(&self, arguments: &[Word]) -> bool {
+        let [target] = arguments else {
+            return false;
+        };
+        !target.expanded()
+            && !target.braced()
+            && !target.text().starts_with('-')
+            && self
+                .workspace
+                .locate(target.text())
+                .is_ok_and(|location| location.path() == self.workspace.root())
     }
 
     /// Whether `cd` goes to a directory inside the workspace.
