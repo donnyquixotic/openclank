@@ -22,8 +22,8 @@ struct Fake {
 #[derive(Default)]
 struct Pairs {
     asking: Option<Asking>,
-    /// Each answer, by the code of the question it named.
-    answers: Vec<(String, bool)>,
+    /// Each answer, with the question it named.
+    answers: Vec<(Asking, bool)>,
     phones: Vec<String>,
     problem: Option<String>,
 }
@@ -61,7 +61,7 @@ impl Remote for Fake {
 
     fn answer(&mut self, asking: &Asking, yes: bool) {
         let mut pairs = self.pairs.borrow_mut();
-        pairs.answers.push((asking.code.clone(), yes));
+        pairs.answers.push((asking.clone(), yes));
         if pairs.asking.as_ref() == Some(asking) {
             pairs.asking = None;
         }
@@ -358,7 +358,7 @@ fn enter_answers_the_phone_that_was_shown_not_the_one_that_took_its_place() {
     // Another phone takes its place before the screen is refreshed.
     pairs.borrow_mut().asking = Some(phone("9981", 2));
     app.key(key(KeyCode::Enter));
-    assert_eq!(pairs.borrow().answers, [("0427".to_owned(), true)]);
+    assert_eq!(pairs.borrow().answers, [(phone("0427", 1), true)]);
     app.refresh_remote();
     let shown = screen(&app);
     assert!(shown.contains("Pair it only if it shows 9981."), "{shown}");

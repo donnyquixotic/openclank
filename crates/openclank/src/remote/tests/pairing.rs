@@ -105,7 +105,7 @@ async fn a_phone_pairs_once_the_desk_says_yes_and_its_code_pairs_no_other() {
         phones::read(&desked.dir).unwrap().is_empty(),
         "not before yes"
     );
-    desked.answers.send((question.clone(), true)).unwrap();
+    desked.answers.send((question, true)).unwrap();
     assert!(reaches(&mut state, State::Attached).await);
     let paired = phones::read(&desked.dir).unwrap();
     assert_eq!(paired.len(), 1);
@@ -125,7 +125,7 @@ async fn a_no_at_the_desk_pairs_nothing_and_an_unpaired_phone_cant_reconnect() {
     let phone = KeyPair::generate().unwrap();
     let (_page, channel) = pair(&address, &phone, &secret).await.unwrap();
     let question = asked(&desked, &channel.code().to_string()).await.unwrap();
-    desked.answers.send((question.clone(), false)).unwrap();
+    desked.answers.send((question, false)).unwrap();
     assert!(reconnect(&address, &phone, &desked).await.is_none());
     assert_eq!(phones::read(&desked.dir).unwrap(), Vec::new());
     assert_eq!(*state.borrow_and_update(), State::Connected);
@@ -220,7 +220,7 @@ async fn the_phones_page_closing_drops_its_connection_and_its_question() {
         lock(&desked.desk).asking.is_none(),
         "no question for a phone that left"
     );
-    desked.answers.send((question.clone(), true)).unwrap();
+    desked.answers.send((question, true)).unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         phones::read(&desked.dir).unwrap().len(),
@@ -238,7 +238,7 @@ async fn a_phone_that_cant_be_kept_isnt_connected_and_the_desk_says_why() {
     let phone = KeyPair::generate().unwrap();
     let (_page, channel) = pair(&address, &phone, &secret).await.unwrap();
     let question = asked(&desked, &channel.code().to_string()).await.unwrap();
-    desked.answers.send((question.clone(), true)).unwrap();
+    desked.answers.send((question, true)).unwrap();
     for _ in 0..20 {
         if lock(&desked.desk).problem.is_some() {
             break;
