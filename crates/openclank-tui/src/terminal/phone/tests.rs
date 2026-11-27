@@ -1,0 +1,416 @@
+//! The phone's screen beside the desk's: the desk draws what it draws
+//! without one, and a phone that attaches, or attaches again, is sent its
+//! whole screen, drawn as the desk's would be at its size.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use openclank_core::record::{ApprovalRequested, RecordBody, Seq, ToolCall};
+use openclank_core::redact::{MARKER, Redactor};
+use openclank_noise::Update;
+use ratatui::backend::{Backend, TestBackend};
+use ratatui::buffer::{Buffer, Cell as BufferCell};
+use ratatui::layout::Size;
+
+use super::{Attached, Phone, draw};
+use crate::app::App;
+use crate::remote::{Asking, PhoneScreen, Remote, RemoteState};
+use crate::settings::Screen as Setting;
+use crate::terminal::tests::Scripted;
+use crate::terminal::{Screen, unblock};
+use crate::testing::{delta, record, turn_started};
+
+/// What the fake remote says and was sent.
+#[derive(Default)]
+struct Seen {
+    phone: Option<PhoneScreen>,
+    shown: Vec<(u64, Update)>,
+}
+
+/// A remote with a phone connected, or none, as [`Seen::phone`] says.
+struct Fake(Rc<RefCell<Seen>>);
+
+impl Remote for Fake {
+    fn turn_on(&mut self, _line: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn turn_off(&mut self) {}
+
+    fn state(&self) -> RemoteState {
+        RemoteState::Attached
+    }
+
+    fn offer(&mut self) -> Result<String, String> {
+        Err("no offer".to_owned())
+    }
+
+    fn asking(&self) -> Option<Asking> {
+        None
+    }
+
+    fn answer(&mut self, _asking: &Asking, _yes: bool) {}
+
+    fn problem(&self) -> Option<String> {
+        None
+    }
+
+    fn phones(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn forget(&mut self, _phone: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn phone(&self) -> Option<PhoneScreen> {
+        self.0.borrow().phone
+    }
+
+    fn show(&mut self, attachment: u64, update: Update) {
+        self.0.borrow_mut().shown.push((attachment, update));
+    }
+}
+
+/// What a question shows while answers wait.
+const PLACEHOLDER: &str = "Review the display above.";
+
+const KEY: &str = "provider-key-0123456789";
+
+/// An interface whose remote is `seen`, and whose keys are [`KEY`].
+fn app(seen: &Rc<RefCell<Seen>>) -> App {
+    let mut redactor = Redactor::new();
+    redactor.add_key(KEY).unwrap();
+    App::new(Arc::new(redactor)).with_remote(Box::new(Fake(Rc::clone(seen))))
+}
+
+/// The desk's fullscreen view, `width` by `height`, drawn once.
+fn desk(app: &mut App, width: u16, height: u16) -> Screen<TestBackend> {
+    let backend = TestBackend::new(width, height);
+    let size = backend.size().unwrap();
+    let mut screen = Screen::start(app, backend, size, 3, TestBackend::clone).unwrap();
+    screen.draw(app, Instant::now()).unwrap();
+    screen
+}
+
+fn rows(buffer: &Buffer) -> Vec<String> {
+    let width = usize::from(buffer.area.width);
+    buffer
+        .content
+        .chunks(width)
+        .map(|row| {
+            row.iter()
+                .map(BufferCell::symbol)
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// What the desk shows: its scrollback, then its screen.
+fn desk_rows(screen: &Screen<TestBackend>) -> Vec<String> {
+    let backend = screen.terminal.backend().inner();
+    let mut shown = rows(backend.scrollback());
+    shown.extend(rows(backend.buffer()));
+    shown
+}
+
+/// The screen a page shows after `updates`, as a page that keeps a grid
+/// draws them: blank before a whole one, a wide symbol covering the next
+/// column.
+fn painted(updates: &[&Update]) -> Vec<String> {
+    let Some(last) = updates.last() else {
+        return Vec::new();
+    };
+    let (width, height) = (usize::from(last.width), usize::from(last.height));
+    let mut grid = vec![vec![" ".to_owned(); width]; height];
+    for update in updates {
+        if update.whole {
+            grid = vec![vec![" ".to_owned(); width]; height];
+        }
+        for cell in &update.cells {
+            let (x, y) = (usize::from(cell.x), usize::from(cell.y));
+            grid[y][x].clone_from(&cell.symbol);
+            if cell.wide {
+                grid[y][x + 1] = String::new();
+            }
+        }
+    }
+    grid.into_iter()
+        .map(|row| row.concat().trim_end().to_owned())
+        .collect()
+}
+
+/// The updates sent to `attachment`, from its first.
+fn sent(seen: &Rc<RefCell<Seen>>, attachment: u64) -> Vec<Update> {
+    seen.borrow()
+        .shown
+        .iter()
+        .filter(|(to, _)| *to == attachment)
+        .map(|(_, update)| update.clone())
+        .collect()
+}
+
+fn attach(seen: &Rc<RefCell<Seen>>, attachment: u64, width: u16, height: u16) {
+    seen.borrow_mut().phone = Some(PhoneScreen {
+        attachment,
+        width,
+        height,
+    });
+}
+
+#[test]
+fn with_a_phone_attached_the_desk_draws_what_it_draws_without_one() {
+    for setting in [Setting::Fullscreen, Setting::Scrollback] {
+        let (alone, beside) = (Rc::default(), Rc::default());
+        let mut desk_alone = app(&alone).with_screen(setting);
+        let mut desk_beside = app(&beside).with_screen(setting);
+        attach(&beside, 1, 30, 12);
+        let mut phone = None;
+        for app in [&mut desk_alone, &mut desk_beside] {
+            app.apply(&turn_started());
+            app.apply(&delta(1, "paragraph 1\n\nparagraph 2\n\nstill stre"));
+        }
+        let mut screen_alone = desk(&mut desk_alone, 40, 12);
+        let mut screen_beside = desk(&mut desk_beside, 40, 12);
+        draw(&mut desk_beside, &mut phone, true).unwrap();
+
+        for app in [&mut desk_alone, &mut desk_beside] {
+            app.apply(&delta(1, "aming\n\nparagraph 3\n\nand on"));
+        }
+        draw(&mut desk_beside, &mut phone, true).unwrap();
+        screen_alone.draw(&mut desk_alone, Instant::now()).unwrap();
+        screen_beside
+            .draw(&mut desk_beside, Instant::now())
+            .unwrap();
+
+        assert_ne!(
+            sent(&beside, 1),
+            Vec::new(),
+            "the phone was sent its screen"
+        );
+        let shown = desk_rows(&screen_beside);
+        assert!(
+            shown.iter().any(|row| row == "paragraph 3"),
+            "{setting:?}: {shown:?}"
+        );
+        assert_eq!(shown, desk_rows(&screen_alone), "{setting:?}");
+    }
+}
+
+/// An interface mid-turn, its reply still arriving, with an approval
+/// waiting.
+fn approving(seen: &Rc<RefCell<Seen>>) -> App {
+    let mut app = app(seen);
+    app.apply(&turn_started());
+    app.apply(&delta(1, "paragraph 1\n\nparagraph 2\n\nstill stre"));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "command".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(5),
+        display: "$ cargo test".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        call: 0,
+    })));
+    app
+}
+
+#[test]
+fn a_phone_that_attaches_mid_turn_or_again_is_sent_its_whole_screen() {
+    let seen = Rc::default();
+    let mut app = approving(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 30, 16);
+    draw(&mut app, &mut phone, false).unwrap();
+    // Drawn again with nothing changed, it sends nothing more.
+    draw(&mut app, &mut phone, true).unwrap();
+    let first = sent(&seen, 1);
+
+    attach(&seen, 2, 30, 16);
+    draw(&mut app, &mut phone, false).unwrap();
+    let again = sent(&seen, 2);
+
+    let expected = desk_rows(&desk(&mut approving(&Rc::default()), 30, 16));
+    assert!(expected.iter().any(|row| row.contains("cargo test")));
+    for updates in [&first, &again] {
+        assert_eq!(updates.len(), 1);
+        assert!(updates[0].whole);
+        assert_eq!(painted(&updates.iter().collect::<Vec<_>>()), expected);
+    }
+}
+
+#[test]
+fn beside_a_desk_set_to_scrollback_the_phone_still_gets_the_fullscreen_view() {
+    let streaming = |seen: &Rc<RefCell<Seen>>, setting| {
+        let mut app = app(seen).with_screen(setting);
+        app.apply(&turn_started());
+        app.apply(&delta(1, "paragraph 1\n\nstill stre"));
+        app
+    };
+    let seen = Rc::default();
+    let mut app = streaming(&seen, Setting::Scrollback);
+    let mut phone = None;
+    attach(&seen, 1, 30, 16);
+
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let expected = desk_rows(&desk(
+        &mut streaming(&Rc::default(), Setting::Fullscreen),
+        30,
+        16,
+    ));
+    let shown = painted(&sent(&seen, 1).iter().collect::<Vec<_>>());
+    assert_eq!(shown, expected);
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|row| row.contains("still stre"))
+            .count(),
+        1,
+        "the reply once: {shown:?}"
+    );
+}
+
+#[test]
+fn the_phones_screen_follows_its_own_size_and_is_sent_whole_at_a_new_one() {
+    let seen = Rc::default();
+    let mut app = approving(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 30, 16);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    attach(&seen, 1, 24, 20);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let updates = sent(&seen, 1);
+    let last = updates.last().unwrap();
+    assert!(last.whole);
+    assert_eq!((last.width, last.height), (24, 20));
+    assert_eq!(
+        painted(&[last]),
+        desk_rows(&desk(&mut approving(&Rc::default()), 24, 20))
+    );
+}
+
+#[test]
+fn changes_after_the_whole_screen_paint_what_a_fresh_one_would() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 30, 12);
+    app.apply(&turn_started());
+    for text in ["日本語 🙂 ⚠", "\u{fe0f} ok\n\nwide x", "\n\nnarrow 本 ab"] {
+        app.apply(&delta(1, text));
+        draw(&mut app, &mut phone, true).unwrap();
+    }
+
+    let updates = sent(&seen, 1);
+    assert!(updates.len() > 1);
+    assert!(updates[1..].iter().all(|update| !update.whole));
+    let mut fresh = None;
+    attach(&seen, 2, 30, 12);
+    draw(&mut app, &mut fresh, false).unwrap();
+    assert_eq!(
+        painted(&updates.iter().collect::<Vec<_>>()),
+        painted(&sent(&seen, 2).iter().collect::<Vec<_>>())
+    );
+}
+
+#[test]
+fn a_provider_key_is_redacted_on_the_phones_screen() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 60, 12);
+    app.paste(&format!("my key is {KEY}"));
+
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let screen = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+    assert!(screen.contains(MARKER), "{screen}");
+    assert!(!screen.contains(KEY));
+}
+
+#[test]
+fn the_phones_screen_goes_when_no_phone_is_connected() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let mut phone: Option<Attached> = None;
+    attach(&seen, 1, 30, 12);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    seen.borrow_mut().phone = None;
+    draw(&mut app, &mut phone, true).unwrap();
+
+    assert!(phone.is_none());
+}
+
+#[test]
+fn the_blank_ratatui_hands_over_under_a_wide_symbols_second_half_is_left_out() {
+    let mut backend = Phone::new(Size::new(4, 1));
+    let mut emoji = BufferCell::default();
+    emoji.set_symbol("\u{26a0}\u{fe0f}");
+    let blank = BufferCell::default();
+    let mut after = BufferCell::default();
+    after.set_symbol("a");
+
+    backend
+        .draw(
+            [
+                (0, 0, &emoji),
+                (1, 0, &blank),
+                (2, 0, &after),
+                (3, 0, &blank),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+    backend.flush().unwrap();
+
+    let cells = &backend.updates[0].cells;
+    let placed: Vec<(u16, &str, bool)> = cells
+        .iter()
+        .map(|cell| (cell.x, cell.symbol.as_str(), cell.wide))
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            (0, "\u{26a0}\u{fe0f}", true),
+            (2, "a", false),
+            (3, " ", false)
+        ]
+    );
+}
+
+#[test]
+fn a_question_that_opens_with_a_phone_attached_is_shown_whole_on_it_once_answers_go_through() {
+    let seen = Rc::default();
+    let mut app = approving(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 40, 16);
+    let backend = Scripted::new(40, 16);
+    let mut desk = Screen::start(&app, backend, Size::new(40, 16), 3, Scripted::clone).unwrap();
+    let mut displayed = None;
+    // As the loop does when a question opens: answers wait, and both
+    // screens are drawn with them waiting.
+    app.block_answers(true);
+    desk.draw(&mut app, Instant::now()).unwrap();
+    draw(&mut app, &mut phone, true).unwrap();
+    let waiting = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+    assert!(waiting.contains(PLACEHOLDER), "{waiting}");
+
+    unblock(&mut app, &mut desk, &mut phone, &mut displayed).unwrap();
+
+    let shown = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+    assert!(!shown.contains(PLACEHOLDER), "{shown}");
+    assert_eq!(displayed, app.question());
+}

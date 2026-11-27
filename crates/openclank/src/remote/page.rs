@@ -58,6 +58,15 @@ pub(crate) enum Page {
     Connected(Channel),
 }
 
+/// What a page's message gives the session.
+#[derive(Debug)]
+pub(crate) enum Taken {
+    /// The handshake's reply to send back, if it has one.
+    Reply(Option<Vec<u8>>),
+    /// A message the phone sent on the channel, opened.
+    Text(Vec<u8>),
+}
+
 /// Why a page's message ends what it had.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PageError {
@@ -80,8 +89,10 @@ pub(crate) enum PageError {
 impl Page {
     /// Takes in `bytes`, the page's next message, with `keys` the
     /// computer's, `offer` the QR code's, taken once used, and `paired`
-    /// telling whether a key is a paired phone's; returns the reply to send.
-    /// A hello always starts anew, dropping what the page had.
+    /// telling whether a key is a paired phone's; returns the reply to send,
+    /// or what the phone sent on the channel, which it may do while the
+    /// desk is still asked about it. A hello always starts anew, dropping
+    /// what the page had.
     ///
     /// # Errors
     ///
@@ -93,11 +104,11 @@ impl Page {
         keys: &KeyPair,
         offer: &mut Option<Offer>,
         paired: impl Fn(&PublicKey) -> bool,
-    ) -> Result<Option<Vec<u8>>, PageError> {
+    ) -> Result<Taken, PageError> {
         let was = std::mem::replace(self, Self::Waiting);
         let Ok(frame) = Frame::from_bytes(bytes) else {
             // On an open channel, only the relay could have sent it.
-            return Err(if matches!(was, Self::Connected(_)) {
+            return Err(if matches!(was, Self::Asking(..) | Self::Connected(_)) {
                 PageError::Tampered
             } else {
                 PageError::Unexpected
@@ -129,15 +140,40 @@ impl Page {
                 let reply = Frame::Handshake(handshake.write(b"")?).to_bytes();
                 (Self::Connected(handshake.finish()?), Some(reply))
             }
-            (Self::Connected(mut channel), Frame::Sealed(message)) => {
-                channel.open(&message).map_err(|_| PageError::Tampered)?;
-                (Self::Connected(channel), None)
+            (Self::Asking(paired, mut channel), Frame::Sealed(message)) => {
+                let text = channel.open(&message).map_err(|_| PageError::Tampered)?;
+                *self = Self::Asking(paired, channel);
+                return Ok(Taken::Text(text));
             }
-            (Self::Connected(_), Frame::Handshake(_)) => return Err(PageError::Tampered),
+            (Self::Connected(mut channel), Frame::Sealed(message)) => {
+                let text = channel.open(&message).map_err(|_| PageError::Tampered)?;
+                *self = Self::Connected(channel);
+                return Ok(Taken::Text(text));
+            }
+            (Self::Asking(..) | Self::Connected(_), Frame::Handshake(_)) => {
+                return Err(PageError::Tampered);
+            }
             (_, Frame::Handshake(_) | Frame::Sealed(_)) => return Err(PageError::Unexpected),
         };
         *self = page;
-        Ok(reply)
+        Ok(Taken::Reply(reply))
+    }
+
+    /// `text` sealed for the connected phone, as the frame to send it in;
+    /// `None` with no phone connected.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the channel couldn't seal it.
+    pub(crate) fn seal(&mut self, text: &[u8]) -> Option<Result<Vec<u8>, openclank_noise::Error>> {
+        match self {
+            Self::Connected(channel) => Some(
+                channel
+                    .seal(text)
+                    .map(|sealed| Frame::Sealed(sealed).to_bytes()),
+            ),
+            _ => None,
+        }
     }
 
     /// The desk's answer to the phone this page asks to pair: on yes, the

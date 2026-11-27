@@ -1,20 +1,30 @@
 //! The remote's encryption: the Noise handshake that pairs a phone, the one
-//! that reconnects a paired phone, and the encrypted channel after either.
-//! The same code runs natively in `openclank` and, compiled to WebAssembly,
-//! in the phone's page, so both ends speak it byte for byte. The phone
-//! starts each handshake and the computer answers.
+//! that reconnects a paired phone, and the encrypted channel after either,
+//! with what each end says on it: the phone's screen from the session, the
+//! page's events from the page. The same code runs natively in `openclank`
+//! and, compiled to WebAssembly, in the phone's page, so both ends speak it
+//! byte for byte. The phone starts each handshake and the computer answers.
 
+#[expect(missing_docs, reason = "a resize's fields are its width and height")]
+mod event;
 mod frame;
 mod hello;
 mod link;
+#[expect(
+    missing_docs,
+    reason = "a cell's and an update's fields are named for what they hold"
+)]
+pub mod update;
 
 use std::fmt;
 
+pub use event::{Event, NotAnEvent};
 pub use frame::{Frame, NotAFrame};
 pub use hello::{Hello, HelloError, VERSION};
 pub use link::{Link, NotALink, ROOM_LENGTH};
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 use snow::{Builder, HandshakeState, TransportState};
+pub use update::{Cell, Color, NotAnUpdate, Style, Update};
 
 /// The pattern that pairs a phone: each end learns the other's key, and the
 /// QR code's one-time secret is mixed in last.
@@ -27,9 +37,12 @@ const RECONNECTING: &str = "Noise_KK_25519_AESGCM_SHA256";
 /// The longest message either end sends, as Noise and the relay bound it.
 pub const LONGEST_MESSAGE: usize = 65_535;
 
-/// The longest plaintext a channel message carries: what fits beside its
-/// 16-byte tag.
-pub const LONGEST_TEXT: usize = LONGEST_MESSAGE - 16;
+/// The bytes a sealed message adds to its plaintext: its tag.
+const TAG: usize = 16;
+
+/// The longest plaintext a channel message carries: what fits, with its
+/// tag and its frame's kind, in the longest message.
+pub const LONGEST_TEXT: usize = LONGEST_MESSAGE - TAG - 1;
 
 /// The length of a key, either half of a key pair, and of a pairing secret.
 pub const KEY_LENGTH: usize = 32;
@@ -335,7 +348,7 @@ impl Channel {
         if text.len() > LONGEST_TEXT {
             return Err(Error::TooLong(text.len()));
         }
-        let mut message = vec![0; text.len() + LONGEST_MESSAGE - LONGEST_TEXT];
+        let mut message = vec![0; text.len() + TAG];
         let length = self.transport.write_message(text, &mut message)?;
         message.truncate(length);
         Ok(message)

@@ -28,8 +28,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::rooms::{Refused, Room, Rooms, Side};
 
-/// The largest message forwarded, a Noise message's limit.
-pub(super) const MOST_BYTES: usize = 65_535;
+/// The largest message forwarded, the longest either end sends.
+pub(super) const MOST_BYTES: usize = openclank_noise::LONGEST_MESSAGE;
 
 /// The most connections open at once, two for each room.
 const MOST_CONNECTIONS: usize = 128;

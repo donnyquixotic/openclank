@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
-use crate::remote::{Asking, Remote, RemoteState};
+use crate::remote::{Asking, PhoneScreen, Remote, RemoteState};
 
 /// The lines each turn-on was given, `None` for none.
 type Asked = Rc<RefCell<Vec<Option<String>>>>;
@@ -78,6 +78,12 @@ impl Remote for Fake {
             .retain(|paired| paired != phone);
         Ok(())
     }
+
+    fn phone(&self) -> Option<PhoneScreen> {
+        None
+    }
+
+    fn show(&mut self, _attachment: u64, _update: openclank_noise::Update) {}
 }
 
 /// The answers the fake was given, yes or no.

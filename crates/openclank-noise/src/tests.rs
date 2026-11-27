@@ -153,7 +153,8 @@ fn an_altered_replayed_or_reordered_message_doesnt_open() {
 fn a_message_longer_than_the_channel_carries_isnt_sealed() {
     let (mut phone, _, _) = pairing(&SECRET, &SECRET).unwrap();
     let mut text = vec![0; LONGEST_TEXT];
-    assert_eq!(phone.seal(&text).unwrap().len(), LONGEST_MESSAGE);
+    let sealed = Frame::Sealed(phone.seal(&text).unwrap()).to_bytes();
+    assert_eq!(sealed.len(), LONGEST_MESSAGE);
     text.push(0);
     assert!(matches!(phone.seal(&text), Err(Error::TooLong(_))));
 }
@@ -305,4 +306,60 @@ fn a_frame_says_its_kind_in_its_first_byte() {
     assert_eq!(Frame::Handshake(vec![9]).to_bytes(), [1, 9]);
     assert_eq!(Frame::from_bytes(&[]), Err(NotAFrame));
     assert_eq!(Frame::from_bytes(&[3, 1]), Err(NotAFrame));
+}
+
+#[test]
+fn a_resize_reads_back_and_other_bytes_are_no_event() {
+    let resize = Event::Resize {
+        width: 48,
+        height: 300,
+    };
+
+    assert_eq!(Event::from_bytes(&resize.to_bytes()), Ok(resize));
+    for bytes in [
+        &[][..],
+        &[0, 48, 0, 44],
+        &[0, 48, 0, 44, 1, 0],
+        &[9, 48, 0, 44, 1],
+    ] {
+        assert_eq!(Event::from_bytes(bytes), Err(NotAnEvent), "{bytes:?}");
+    }
+}
+
+#[test]
+fn every_part_of_a_screen_too_long_for_one_message_fits_the_longest_one_sealed() {
+    let (mut phone, mut computer, _) = pairing(&SECRET, &SECRET).unwrap();
+    let cells: Vec<Cell> = (0..200_u16)
+        .flat_map(|y| (0..200_u16).map(move |x| (x, y)))
+        .map(|(x, y)| Cell {
+            x,
+            y,
+            symbol: "a".to_owned(),
+            style: Style::default(),
+            wide: false,
+        })
+        .collect();
+    let update = Update {
+        whole: true,
+        width: 200,
+        height: 200,
+        cursor: None,
+        cells,
+    };
+
+    let mut received = Vec::new();
+    for text in update.to_messages() {
+        let framed = Frame::Sealed(computer.seal(&text).unwrap()).to_bytes();
+        assert!(framed.len() <= LONGEST_MESSAGE, "{}", framed.len());
+        let Ok(Frame::Sealed(sealed)) = Frame::from_bytes(&framed) else {
+            panic!("not sealed")
+        };
+        received.extend(
+            Update::from_bytes(&phone.open(&sealed).unwrap())
+                .unwrap()
+                .cells,
+        );
+    }
+
+    assert_eq!(received, update.cells);
 }

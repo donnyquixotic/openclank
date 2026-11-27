@@ -2463,6 +2463,7 @@ dependencies = [
  "base64 0.23.1",
  "insta",
  "openclank-core",
+ "openclank-noise",
  "parking_lot 0.13.0",
  "pulldown-cmark",
  "qrcode",

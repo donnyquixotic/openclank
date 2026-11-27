@@ -32,7 +32,7 @@ mod transcript;
 pub use app::{App, McpStart, Next, SandboxCheck, Start};
 pub use command::COMMANDS;
 pub use mark::{use_no_color, use_plain_forms};
-pub use remote::{Asking, Remote, RemoteState};
+pub use remote::{Asking, PhoneScreen, Remote, RemoteState};
 pub use row::inert;
 pub use terminal::{ask_trust, restore, run};
 

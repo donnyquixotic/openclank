@@ -1,6 +1,6 @@
 [package]
 name = "openclank-noise"
-description = "The OpenClank remote's encryption: its Noise handshakes and the channel after them, native and in the phone's page"
+description = "The OpenClank remote's encryption: its Noise handshakes, the channel after them and what each end says on it, native and in the phone's page"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
