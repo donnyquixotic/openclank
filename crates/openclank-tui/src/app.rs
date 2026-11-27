@@ -527,6 +527,11 @@ impl App {
         let again = self.again.take();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
+        // A question that opened over /tasks leaves the list's Esc to it:
+        // it closes the list, and the question waits for its own answer.
+        if key.code == KeyCode::Esc && self.prompt.is_some() && self.tasks.take().is_some() {
+            return None;
+        }
         if self.answers_blocked && !interrupt {
             let safe = match key.code {
                 KeyCode::Esc => true,

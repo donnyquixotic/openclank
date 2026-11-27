@@ -911,3 +911,28 @@ fn in_a_fading_theme_the_status_line_and_the_activity_line_fade_in_step() {
         "the mark fades toward the middle of its two seconds"
     );
 }
+
+#[test]
+fn esc_closes_a_tasks_list_a_question_opened_over_and_leaves_the_question_to_answer() {
+    let start = Instant::now();
+    let mut app = a5(start);
+    app.submitted("/tasks".to_owned());
+    for event in asking(REVIEWER, "npm run lint") {
+        app.apply(&event);
+    }
+
+    assert_eq!(
+        app.key(key(KeyCode::Esc)),
+        None,
+        "the list closes; nothing is answered"
+    );
+    assert!(app.tasks.is_none());
+    assert!(app.prompt.is_some(), "the question still waits");
+    assert!(matches!(
+        app.key(key(KeyCode::Char('y'))),
+        Some(Command::Answer {
+            answer: openclank_core::frontend::PromptAnswer::Yes,
+            ..
+        })
+    ));
+}
