@@ -5,7 +5,6 @@
 //! rule, or by being a built-in read-only command. A part that is none asks,
 //! and so does the whole command.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -203,28 +202,17 @@ enum Need {
 /// Decides `command` under `context`.
 #[must_use]
 pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
-    read(command, context).map_or_else(
+    read(command, context.shell).map_or_else(
         || asks("The command uses syntax OpenClank does not read, so it asks."),
         |line| decide_line(&line, context),
     )
 }
 
-/// The idiom a model may lead with to reach the repository's top level,
-/// as it's written before `&&`.
-const TO_TOP_LEVEL: [&str; 2] = [
-    "cd \"$(git rev-parse --show-toplevel)\" && ",
-    "cd $(git rev-parse --show-toplevel) && ",
-];
-
-/// What runs in place of [`TO_TOP_LEVEL`] when the workspace's root is the
-/// top level: its Git command, whose `cd` changes nothing.
-const TOP_LEVEL: &str = "git rev-parse --show-toplevel && ";
-
 /// How the rules read `command` in `shell`; `None` for one they can't
 /// follow, which asks in every mode.
-fn read(command: &str, context: &Context<'_>) -> Option<CommandLine> {
-    match context.shell {
-        Shell::Posix => CommandLine::parse(&context.past_root_cd(command)),
+fn read(command: &str, shell: Shell) -> Option<CommandLine> {
+    match shell {
+        Shell::Posix => CommandLine::parse(command),
         Shell::PowerShell | Shell::WindowsPowerShell => powershell::read(command),
     }
 }
@@ -297,7 +285,7 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
         ..*context
     };
     let verdict = decide(command, &asked);
-    let covered = read(command, context).is_some_and(|line| {
+    let covered = read(command, context.shell).is_some_and(|line| {
         !line.parts().is_empty()
             && line.all().all(|part| {
                 !part.words().is_empty() && context.matching(Decision::Allow, part).is_some()
@@ -307,7 +295,7 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
         return asks("Only your allow rules run a command outside the sandbox without asking.");
     }
     if verdict.decision != Decision::Deny
-        && read(command, context)
+        && read(command, context.shell)
             .is_some_and(|line| line.all().any(|part| context.runs_by_git(part)))
     {
         return asks(GIT_RUNS);
@@ -863,31 +851,6 @@ impl Context<'_> {
         location.inside()
             && entry.is_ok_and(|entry| entry.is_file() && entry.len() == written.len)
             && fs::read(location.path()).is_ok_and(|bytes| ContentHash::of(&bytes) == written.hash)
-    }
-
-    /// `command` with a leading `cd` to the workspace's root read past,
-    /// since every command starts there: `cd . && …` and `cd <root> && …`
-    /// leave the rest, and the idiom that goes to the repository's top
-    /// level leaves its Git command and the rest, when the root is the top
-    /// level. Only these exact spellings are read past, so no comment,
-    /// quote, assignment, `..` or expansion can hide in them, and the rest
-    /// is read whole; anything else is `command` as written.
-    fn past_root_cd<'c>(&self, command: &'c str) -> Cow<'c, str> {
-        let root = format!("cd {} && ", self.workspace.root().display());
-        if let Some(rest) = ["cd . && ", root.as_str()]
-            .into_iter()
-            .find_map(|prefix| command.strip_prefix(prefix))
-        {
-            return Cow::Borrowed(rest);
-        }
-        let top_level = self.workspace.git_root() == Some(self.workspace.root());
-        match TO_TOP_LEVEL
-            .into_iter()
-            .find_map(|prefix| command.strip_prefix(prefix))
-        {
-            Some(rest) if top_level => Cow::Owned(format!("{TOP_LEVEL}{rest}")),
-            _ => Cow::Borrowed(command),
-        }
     }
 
     /// Whether `cd` goes to a directory inside the workspace.
