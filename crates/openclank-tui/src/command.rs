@@ -2,6 +2,7 @@
 //! of one is read here; every other line, a `/` the
 //! interface does not know included, goes to the model as written.
 
+use std::borrow::Cow;
 use std::iter;
 
 use openclank_core::provider::ModelRef;
@@ -240,6 +241,27 @@ pub(crate) fn init_prompt(extra: &str) -> String {
         INIT_PROMPT.to_owned()
     } else {
         format!("{INIT_PROMPT}\n\nThe user adds: {extra}")
+    }
+}
+
+/// `text` as you typed it: `/plan <task>` or `/init [text]` for the
+/// prompt either sends, which the conversation shows in its place, and any
+/// other text as it is.
+pub(crate) fn as_typed(text: &str) -> Cow<'_, str> {
+    if let Some(task) = text
+        .strip_prefix(PLAN_PROMPT)
+        .and_then(|rest| rest.strip_prefix("\n\nThe task: "))
+    {
+        return Cow::Owned(format!("/plan {task}"));
+    }
+    match text.strip_prefix(INIT_PROMPT) {
+        Some("") => Cow::Borrowed("/init"),
+        Some(rest) => rest
+            .strip_prefix("\n\nThe user adds: ")
+            .map_or(Cow::Borrowed(text), |extra| {
+                Cow::Owned(format!("/init {extra}"))
+            }),
+        None => Cow::Borrowed(text),
     }
 }
 

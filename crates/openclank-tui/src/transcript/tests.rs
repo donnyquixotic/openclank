@@ -505,3 +505,22 @@ fn the_plain_forms_change_only_openclanks_own_marks() {
         ]
     );
 }
+
+#[test]
+fn plans_and_inits_prompts_show_as_you_typed_them() {
+    let mut transcript = transcript();
+    for text in [
+        crate::command::plan_prompt("add a command-line entry point"),
+        crate::command::init_prompt(""),
+        crate::command::init_prompt("mention the tests"),
+    ] {
+        transcript.apply(&input(&text, InputState::Immediate));
+    }
+
+    let shown = finished(&mut transcript).join("\n");
+
+    assert!(shown.contains("/plan add a command-line entry point"), "{shown}");
+    assert!(shown.contains("/init\n") || shown.contains("/init "), "{shown}");
+    assert!(shown.contains("/init mention the tests"), "{shown}");
+    assert!(!shown.contains("Plan this task"), "{shown}");
+}
