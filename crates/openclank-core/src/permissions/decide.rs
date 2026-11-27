@@ -409,58 +409,79 @@ pub(super) fn force_push(arguments: &[Word]) -> bool {
         return false;
     };
     rest.iter().map(Word::text).any(|text| {
-        matches!(text, "--force" | "-f")
-            || text.starts_with("--force-with-lease")
+        text == "-f"
+            || spells(text, "--force")
+            || spells(text, "--force-with-lease")
             || text.starts_with('+')
             || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
     })
 }
 
+/// Whether `text` is the long option `option`, with or without a value, as
+/// Git reads it: whole, or cut to any shorter start, since Git takes an
+/// abbreviation it can tell apart. One it can't is refused by Git anyway.
+fn spells(text: &str, option: &str) -> bool {
+    let name = text.split_once('=').map_or(text, |(name, _)| name);
+    name.len() > 2 && name.starts_with("--") && option.starts_with(name)
+}
+
+/// The options Git reads before its subcommand that take the next word as
+/// their value.
+const GLOBAL_VALUES: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
+
 /// Whether `git` is told to run a program of the caller's naming: by a
 /// global option before the subcommand that sets configuration or where Git
-/// finds itself and its repository, by a remote-helper address such as
-/// `ext::`, or by an option of the subcommand that names the program run on
-/// the other end or a merge strategy's. Git's documentation names these;
-/// a version that adds another isn't followed.
+/// finds itself and its repository; by a remote-helper address, such as
+/// `ext::`, where a subcommand takes a repository; or by an option of the
+/// subcommand that names the program run on the other end or a merge
+/// strategy's. Git's documentation names these; a version that adds
+/// another isn't followed.
 pub(super) fn runs_a_program(arguments: &[Word]) -> bool {
-    let global = arguments
-        .iter()
-        .map(Word::text)
-        .take_while(|text| text.starts_with('-'))
-        .any(|text| {
-            matches!(
-                text,
-                "-c" | "--config-env" | "--exec-path" | "--git-dir" | "--work-tree"
-            ) || [
-                "--config-env=",
-                "--exec-path=",
-                "--git-dir=",
-                "--work-tree=",
-            ]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
-        });
-    let helper = arguments.iter().any(|word| word.text().contains("::"));
-    let names = |options: &[&str], text: &str| {
-        options
-            .iter()
-            .any(|option| text == *option || text.starts_with(&format!("{option}=")))
+    let mut index = 0;
+    while let Some(text) = arguments.get(index).map(Word::text) {
+        if !text.starts_with('-') {
+            break;
+        }
+        let names_a_program = text == "-c"
+            || ["--config-env", "--exec-path", "--git-dir", "--work-tree"]
+                .iter()
+                .any(|option| text == *option || text.starts_with(&format!("{option}=")));
+        if names_a_program {
+            return true;
+        }
+        index += if GLOBAL_VALUES.contains(&text) { 2 } else { 1 };
+    }
+    let Some((subcommand, rest)) = git_subcommand(arguments) else {
+        return false;
     };
-    let option = git_subcommand(arguments).is_some_and(|(subcommand, rest)| {
-        rest.iter().map(Word::text).any(|text| match subcommand {
-            "fetch" | "pull" | "clone" | "ls-remote"
-                if names(&["--upload-pack"], text) || text == "-u" =>
-            {
-                true
-            }
-            "push" => names(&["--receive-pack", "--exec"], text),
-            "merge" | "pull" => {
-                names(&["--strategy"], text) || (text.starts_with("-s") && !text.starts_with("--"))
-            }
-            _ => false,
-        })
-    });
-    global || helper || option
+    rest.iter().map(Word::text).any(|text| match subcommand {
+        "fetch" | "pull" | "clone" | "ls-remote" | "push"
+            if helper_address(text.split_once('=').map_or(text, |(_, value)| value)) =>
+        {
+            true
+        }
+        "fetch" | "pull" | "clone" | "ls-remote"
+            if spells(text, "--upload-pack") || text == "-u" =>
+        {
+            true
+        }
+        "push" => spells(text, "--receive-pack") || spells(text, "--exec"),
+        "merge" | "pull" => {
+            spells(text, "--strategy") || (text.starts_with("-s") && !text.starts_with("--"))
+        }
+        _ => false,
+    })
+}
+
+/// Whether `text` is a remote-helper address, `<transport>::<address>`,
+/// which runs `git remote-<transport>`.
+fn helper_address(text: &str) -> bool {
+    text.split_once("::").is_some_and(|(transport, _)| {
+        !transport.is_empty()
+            && transport
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 /// Git's subcommand and its arguments, past Git's own options.
@@ -470,14 +491,7 @@ fn git_subcommand(arguments: &[Word]) -> Option<(&str, &[Word])> {
         if !text.starts_with('-') {
             return Some((text, &arguments[index + 1..]));
         }
-        index += if matches!(
-            text,
-            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace"
-        ) {
-            2
-        } else {
-            1
-        };
+        index += if GLOBAL_VALUES.contains(&text) { 2 } else { 1 };
     }
     None
 }

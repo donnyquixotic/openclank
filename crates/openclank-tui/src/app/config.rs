@@ -138,8 +138,6 @@ impl App {
             .map(|picker| (picker.tabbed(&TABS, 1).read_only(), Picking::Status));
     }
 
-    /// Lists the MCP servers in your configuration and what the start found
-    /// of each, or how to add one.
     /// After `/permissions`' listing, the autonomy switches to turn on or
     /// off, when the program can keep them.
     pub(super) fn offer_switches(&mut self, switches: &[(Autonomy, bool)]) {
@@ -157,6 +155,8 @@ impl App {
             Picker::new("Autonomy:", lines, 0).map(|picker| (picker, Picking::Autonomy(switches)));
     }
 
+    /// Lists the MCP servers in your configuration and what the start found
+    /// of each, or how to add one.
     pub(super) fn list_mcp(&mut self) {
         let width = self
             .mcp

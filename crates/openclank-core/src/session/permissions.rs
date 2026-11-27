@@ -88,9 +88,6 @@ impl Session {
         self.emit(EventKind::Permissions(permissions));
     }
 
-    /// Reads the rules files again, so a change to one applies from this
-    /// turn on. The lasting answers any thread gave are taken first, so
-    /// what the files say now wins over an "always" removed from them.
     /// Turns `switch` on or off in your global `rules.toml`, reads the rules
     /// again and shows them; a failure to change the file is refused, with
     /// why.
@@ -110,6 +107,9 @@ impl Session {
         Ok(())
     }
 
+    /// Reads the rules files again, so a change to one applies from this
+    /// turn on. The lasting answers any thread gave are taken first, so
+    /// what the files say now wins over an "always" removed from them.
     pub(super) fn reload_rules(&mut self) -> Result<(), SessionError> {
         self.take_lasting()?;
         if let Some(files) = &self.rule_files {

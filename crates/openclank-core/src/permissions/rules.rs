@@ -437,8 +437,9 @@ impl RuleFiles {
 }
 
 /// Adds to the list `key` in the file at `path` each of `texts` it lacks, or
-/// with `add` false takes them out, keeping what the file holds, comments
-/// included; with nothing in `texts`, the file is left as it is.
+/// with `add` false takes out every entry that is one of them, keeping what
+/// the file holds, comments included; with nothing in `texts`, the file is
+/// left as it is.
 fn edit(path: &Path, key: &str, texts: Vec<String>, add: bool) -> Result<(), SaveError> {
     if texts.is_empty() {
         return Ok(());
@@ -463,14 +464,23 @@ fn edit(path: &Path, key: &str, texts: Vec<String>, add: bool) -> Result<(), Sav
         .or_insert_with(|| toml_edit::value(Array::new()))
         .as_array_mut()
         .ok_or_else(|| invalid(format!("`{key}` is not a list")))?;
+    // A rule is the same rule however its words are spaced, so an entry is
+    // known by what it reads as, as matching knows it.
+    let identity = |text: &str| match key {
+        "allow" => Rule::parse(Decision::Allow, text, path)
+            .map_or_else(|_| text.to_owned(), |rule| rule.to_string()),
+        _ => text.to_owned(),
+    };
     for text in texts {
-        let held = list.iter().position(|value| value.as_str() == Some(&text));
-        match (held, add) {
-            (None, true) => list.push(text),
-            (Some(at), false) => {
-                list.remove(at);
+        let wanted = identity(&text);
+        let same =
+            |value: &toml_edit::Value| value.as_str().is_some_and(|held| identity(held) == wanted);
+        if add {
+            if !list.iter().any(same) {
+                list.push(text);
             }
-            (Some(_), true) | (None, false) => {}
+        } else {
+            list.retain(|value| !same(value));
         }
     }
     staged::replace(path, document.to_string().as_bytes(), None).map_err(io)

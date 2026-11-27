@@ -146,3 +146,76 @@ fn the_fetch_switch_writes_any_host_and_a_project_can_set_no_switch() {
         Ask
     );
 }
+
+#[test]
+fn turning_a_switch_off_takes_out_every_entry_that_reads_as_its_rule() {
+    let fixture = fixture(
+        "# mine\nallow = [\"git  push origin\", \"cargo test\", \"git push origin\"]\n",
+        None,
+    );
+    let global = fixture.files.global().unwrap().to_owned();
+    assert!(
+        fixture
+            .files
+            .load()
+            .switched_on(Autonomy::PushOrigin, &global)
+    );
+    fixture.files.switch(Autonomy::PushOrigin, false).unwrap();
+    let text = fs::read_to_string(&global).unwrap();
+    assert!(!text.contains("push"), "{text}");
+    assert!(
+        text.contains("# mine") && text.contains("\"cargo test\""),
+        "{text}"
+    );
+    assert!(
+        !fixture
+            .files
+            .load()
+            .switched_on(Autonomy::PushOrigin, &global)
+    );
+    assert_eq!(outside(&fixture, "git push origin main"), Ask);
+}
+
+#[test]
+fn every_way_git_reads_a_guarded_option_asks_even_under_a_rule_that_allows_all_git() {
+    let fixture = fixture("allow = [\"git\"]\n", None);
+    for command in [
+        "git -c core.sshCommand=evil fetch origin",
+        "git -C . -c core.fsmonitor=./helper status",
+        "git -C . --git-dir=/tmp/other.git status",
+        "git --namespace x -c alias.x=!evil log",
+        "git --config-env=core.fsmonitor=EVIL status",
+        "git --exec-path=/tmp/bin status",
+        "git --work-tree=/tmp status",
+        "git fetch --upload-pa=./helper .",
+        "git fetch --upl ./helper .",
+        "git push origin main --rece=./helper",
+        "git push origin main --exe=./helper",
+        "git push --repo=ext::sh main",
+        "git merge --strateg=evil main",
+        "git fetch ext::sh",
+        "git clone -u ./helper repo",
+    ] {
+        assert_eq!(outside(&fixture, command), Ask, "{command}");
+    }
+    // Text that only looks like an address, in a message, is no address.
+    let switched = switched(&[Autonomy::Git]);
+    assert_eq!(outside(&switched, "git commit -m Foo::bar"), Allow);
+    assert_eq!(outside(&switched, "git commit -m 'Fix Foo::bar'"), Allow);
+}
+
+#[test]
+fn an_abbreviated_force_push_is_refused_with_the_push_switch_on() {
+    let fixture = switched(&[Autonomy::PushOrigin]);
+    for command in [
+        "git push origin main --force-with-leas",
+        "git push origin main --forc",
+        "git push origin main --force-with-lease=main:abc",
+    ] {
+        assert_eq!(outside(&fixture, command), Deny, "{command}");
+    }
+    assert_eq!(
+        outside(&fixture, "git push origin main --follow-tags"),
+        Allow
+    );
+}
