@@ -455,6 +455,8 @@ impl Page {
         match self.outbox.send(&self.text.value()) {
             Ok(prompt) => {
                 self.unconfirmed.set_hidden(true);
+                // A notice that the last one was too long is done with.
+                self.say("");
                 if !self.send(&prompt) {
                     // The channel failed: the page starts again.
                     self.outbox.dropped();
