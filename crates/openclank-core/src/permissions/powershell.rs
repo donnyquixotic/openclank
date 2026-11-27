@@ -72,7 +72,6 @@ pub(super) fn built_in_denial(part: &Part) -> Option<&'static str> {
             Some("removing a drive or your profile folder recursively")
         }
         "format" | "format-volume" | "clear-disk" => Some("formatting or clearing a disk"),
-        "git" if super::decide::force_push(arguments) => Some("force pushes"),
         _ => None,
     }
 }

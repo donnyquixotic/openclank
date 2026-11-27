@@ -118,20 +118,22 @@ const BRANCH_LISTING: [&str; 12] = [
 ];
 
 /// The built-in rules, as `/permissions` lists them.
-pub const BUILT_IN_RULES: [(Decision, &str); 6] = [
+pub const BUILT_IN_RULES: [(Decision, &str); 5] = [
     (Decision::Deny, "rm -rf of / or ~"),
     (Decision::Deny, "mkfs"),
     (Decision::Deny, "dd onto a device"),
     (
-        Decision::Deny,
-        "git push --force, -f, --force-with-lease, --mirror or +ref",
+        Decision::Ask,
+        "git push, unless a rule allows it; with --mirror whatever your rules allow",
     ),
-    (Decision::Ask, "git push"),
     (
         Decision::Ask,
         "git naming a program for it to run, whatever your rules allow: any global option but -C and the pager, pathspec, lock and replace options; a <transport>:: address; --upload-pack or -u, --receive-pack or --exec, -s or --strategy",
     ),
 ];
+
+/// Why a mirror push asks.
+const MIRROR: &str = "A mirror push asks whatever your rules allow: it deletes every branch and tag the remote has and this repository doesn't.";
 
 /// Why a git part that names a program for Git to run asks.
 const GIT_RUNS: &str = "It names a program for Git to run, so it asks whatever your rules allow.";
@@ -377,7 +379,6 @@ fn built_in_denial(part: &Part) -> Option<&'static str> {
         "dd" if arguments.iter().any(|w| w.text().starts_with("of=/dev/")) => {
             Some("writing to a device with dd")
         }
-        "git" if force_push(arguments) => Some("force pushes"),
         _ => None,
     }
 }
@@ -403,19 +404,9 @@ fn removes_root(arguments: &[Word]) -> bool {
     recursive && force && root
 }
 
-/// Whether `git` is told to push by force.
-pub(super) fn force_push(arguments: &[Word]) -> bool {
-    let Some(("push", rest)) = git_subcommand(arguments) else {
-        return false;
-    };
-    rest.iter().map(Word::text).any(|text| {
-        text == "-f"
-            || spells(text, "--force")
-            || spells(text, "--force-with-lease")
-            || spells(text, "--mirror")
-            || text.starts_with('+')
-            || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
-    })
+/// Whether `git` is told to push as a mirror, `--mirror` as Git reads it.
+fn mirror_push(arguments: &[Word]) -> bool {
+    matches!(git_subcommand(arguments), Some(("push", rest)) if rest.iter().any(|word| spells(word.text(), "--mirror")))
 }
 
 /// Whether `text` is the long option `option`, with or without a value, as
@@ -606,6 +597,12 @@ impl Context<'_> {
                 rule: None,
             };
         }
+        if mirror_push(part.arguments()) && self.basename(part.program()) == "git" {
+            return Need::Asks {
+                reason: Some(MIRROR.to_owned()),
+                rule: None,
+            };
+        }
         if part.words().is_empty() {
             return if safe || self.mode == PermissionMode::FullAuto {
                 Need::Runs("It sets only safe variables.".to_owned())
@@ -633,12 +630,11 @@ impl Context<'_> {
                 },
             };
         }
+        let git = self.basename(part.program()) == "git";
         if let Some(rule) = allow {
             return Need::Runs(allowed(rule));
         }
-        if self.basename(part.program()) == "git"
-            && matches!(git_subcommand(part.arguments()), Some(("push", _)))
-        {
+        if git && matches!(git_subcommand(part.arguments()), Some(("push", _))) {
             return if safe {
                 self.asks(part, Some("Pushing asks unless a rule allows it."))
             } else {
