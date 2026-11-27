@@ -18,7 +18,7 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use self::connection::{Joining, State};
+use self::connection::Joining;
 use self::identity::Secrets;
 use self::owner::Owner;
 use self::settings::Line;
@@ -57,7 +57,7 @@ pub(crate) struct Runner {
 /// Remote while it's on.
 struct On {
     stop: CancellationToken,
-    state: watch::Receiver<State>,
+    state: watch::Receiver<RemoteState>,
 }
 
 /// The relay this process runs for a tunnel, in one place for the whole
@@ -154,14 +154,12 @@ impl Runner {
     }
 
     /// Turns remote on with `line`, or the settings kept.
-    fn start(&mut self, line: Option<&str>) -> Result<(), RemoteError> {
+    fn start(&mut self, line: Option<Line>) -> Result<(), RemoteError> {
         let configured = config::load(&self.config, None)?.and_then(|config| config.remote);
         let kept = configured.as_ref().and_then(|settings| settings.kept);
+        let pasted = line.is_some();
         let (mut settings, secret) = match line {
-            Some(text) => {
-                let line = Line::parse(text)?;
-                (line.settings, line.secret)
-            }
+            Some(line) => (line.settings, line.secret),
             None => (configured.ok_or(RemoteError::NoLine)?, None),
         };
         let secrets = Secrets::new(self.keychain.as_ref(), &self.config, kept);
@@ -178,7 +176,7 @@ impl Runner {
             }
         };
         settings.kept = secrets.kept_in();
-        if line.is_some() || settings.kept != kept {
+        if pasted || settings.kept != kept {
             settings::write(&self.config, &settings)?;
         }
         let owner = Owner::claim(&self.data)?;
@@ -187,7 +185,7 @@ impl Runner {
             address: settings.relay.session(&room),
             secret,
         };
-        let (sender, state) = watch::channel(State::Connecting);
+        let (sender, state) = watch::channel(RemoteState::Connecting);
         let stop = CancellationToken::new();
         self.runtime
             .spawn(connection::run(joining, local, owner, sender, stop.clone()));
@@ -198,6 +196,11 @@ impl Runner {
 
 impl Remote for Runner {
     fn turn_on(&mut self, line: Option<&str>) -> Result<(), String> {
+        // A line that isn't one leaves a working remote on.
+        let line = line
+            .map(Line::parse)
+            .transpose()
+            .map_err(|error| error.to_string())?;
         self.turn_off();
         self.start(line).map_err(|error| error.to_string())
     }
@@ -211,13 +214,7 @@ impl Remote for Runner {
     fn state(&self) -> RemoteState {
         self.on
             .as_ref()
-            .map_or(RemoteState::Off, |on| match *on.state.borrow() {
-                State::Connecting => RemoteState::Connecting,
-                State::Connected => RemoteState::Connected,
-                State::Unreachable => RemoteState::Unreachable,
-                State::Refused => RemoteState::Refused,
-                State::Moved => RemoteState::Moved,
-            })
+            .map_or(RemoteState::Off, |on| *on.state.borrow())
     }
 }
 

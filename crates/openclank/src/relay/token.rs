@@ -2,7 +2,6 @@
 //! it is made. The relay keeps only its hash, so the file it reads gives no
 //! one the token.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -40,11 +39,7 @@ impl Token {
     pub(super) fn make(path: &Path) -> io::Result<(Self, String)> {
         let mut bits = [0; 32];
         getrandom::fill(&mut bits).map_err(io::Error::other)?;
-        let secret = bits.iter().fold(String::new(), |mut secret, byte| {
-            // Writing to a `String` cannot fail.
-            let _ = write!(secret, "{byte:02x}");
-            secret
-        });
+        let secret = crate::remote::hex(&bits);
         Ok((Self::keep(path, &secret)?, secret))
     }
 

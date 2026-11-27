@@ -5,7 +5,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::connection::{self, Joining, State};
+use openclank_tui::RemoteState as State;
+
+use super::connection::{self, Joining};
 use super::identity::{Kept, SecretError, Secrets};
 use super::owner::Owner;
 use super::settings::{Line, RawRemote, Relay, SettingsError};
@@ -258,4 +260,24 @@ async fn a_session_that_takes_remote_to_another_relay_ends_the_first_ones_connec
         reaches(&mut first, State::Moved).await,
         "the first session leaves its relay though nothing ended its socket"
     );
+}
+
+#[tokio::test]
+async fn a_line_that_isnt_one_leaves_a_working_remote_on() {
+    use openclank_tui::Remote as _;
+
+    let dir = Scratch::created("remote-mistyped");
+    let mut runner = super::Runner::new(
+        dir.join("config"),
+        dir.join("data"),
+        Box::new(FakeKeychain::default()),
+        tokio::runtime::Handle::current(),
+    );
+    // Nothing listens on port 9 here, so the relay is only unreachable.
+    runner
+        .turn_on(Some(&format!("https://127.0.0.1:9 {SECRET}")))
+        .unwrap();
+    assert_ne!(runner.state(), State::Off);
+    assert!(runner.turn_on(Some("https://127.0.0.1:9")).is_err());
+    assert_ne!(runner.state(), State::Off, "still on");
 }

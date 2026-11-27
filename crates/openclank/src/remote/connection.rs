@@ -21,6 +21,8 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use openclank_tui::RemoteState;
+
 use super::LocalRelay;
 use super::owner::Owner;
 
@@ -36,20 +38,6 @@ const OWNED: Duration = Duration::from_secs(1);
 
 /// How long opening the connection may take.
 const OPENING: Duration = Duration::from_secs(15);
-
-/// What the connection is doing, which the status line shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum State {
-    Connecting,
-    /// Joined to the room, waiting for a phone.
-    Connected,
-    /// The relay can't be reached; it's tried again.
-    Unreachable,
-    /// The relay refused the token, so it isn't tried again.
-    Refused,
-    /// Another session on this computer took remote over.
-    Moved,
-}
 
 /// Where the session joins its room, and how it proves itself.
 #[derive(Clone, Debug)]
@@ -78,16 +66,16 @@ pub(crate) async fn run(
     joining: Joining,
     mut local: Option<LocalRelay>,
     owner: Owner,
-    state: watch::Sender<State>,
+    state: watch::Sender<RemoteState>,
     stop: CancellationToken,
 ) {
     let mut wait = FIRST_WAIT;
     loop {
         if owner.moved() {
-            state.send_replace(State::Moved);
+            state.send_replace(RemoteState::Moved);
             return;
         }
-        state.send_replace(State::Connecting);
+        state.send_replace(RemoteState::Connecting);
         let started = local.as_mut().map_or(Ok(()), LocalRelay::ensure);
         let opened = match started {
             Ok(()) => {
@@ -99,17 +87,22 @@ pub(crate) async fn run(
         match opened {
             None => return,
             Some(Ok(Ok(socket))) => {
-                state.send_replace(State::Connected);
+                state.send_replace(RemoteState::Connected);
                 wait = FIRST_WAIT;
                 stop.run_until_cancelled(held(socket, &owner)).await;
             }
             Some(Ok(Err(Failure::Refused))) => {
-                state.send_replace(State::Refused);
+                state.send_replace(RemoteState::Refused);
                 return;
             }
             Some(Ok(Err(Failure::Unreachable)) | Err(_)) => {
-                state.send_replace(State::Unreachable);
+                state.send_replace(RemoteState::Unreachable);
             }
+        }
+        // A session that just lost remote stops now, not after the wait.
+        if owner.moved() {
+            state.send_replace(RemoteState::Moved);
+            return;
         }
         if stop
             .run_until_cancelled(tokio::time::sleep(wait))
