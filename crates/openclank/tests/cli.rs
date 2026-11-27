@@ -81,6 +81,9 @@ use fixture::{data_dir, worktree};
 #[path = "cli/configuration.rs"]
 mod configuration;
 mod endpoint;
+#[cfg(target_os = "linux")]
+#[path = "cli/hooks.rs"]
+mod hooks;
 #[cfg(unix)]
 #[path = "cli/stopping.rs"]
 mod stopping;
