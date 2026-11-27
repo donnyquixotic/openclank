@@ -142,7 +142,7 @@ pub(super) const FORCE_REFUSED: &str =
     "force pushes; push with --force-with-lease instead, which asks first";
 
 /// Why a push by lease asks.
-const LEASED: &str = "A force push with lease asks, unless a rule allows it to a branch of origin's other than its default branch.";
+const LEASED: &str = "A force push with lease asks, unless a rule allows it and it names a branch of origin's other than the default as its destination, as `git push origin HEAD:refs/heads/<branch> --force-with-lease`.";
 
 /// Why a git part that names a program for Git to run asks.
 const GIT_RUNS: &str = "It names a program for Git to run, so it asks whatever your rules allow.";
@@ -437,12 +437,13 @@ fn leased_push(arguments: &[Word]) -> bool {
     }))
 }
 
-/// The one branch `git push origin <refspec>` certainly sends to, when that
-/// is all the push names, read as literally as it's written: `push` first,
-/// with no global option before it; no word the shell expands; besides the
-/// lease, only `-u`, `-v` or `-q`; and one refspec whose destination is
-/// `refs/heads/<name>` or a plain name without `/`. Anything else, `HEAD`
-/// in any case among it, is `None`, so the push asks.
+/// The one branch `git push origin <src>:refs/heads/<branch>` sends to,
+/// when that is all the push names, read as literally as it's written:
+/// `push` first, with no global option before it; no word the shell
+/// expands; besides the lease, only `-u`, `-v` or `-q`; and one refspec
+/// naming its destination outright. Anything else is `None`, so the push
+/// asks: a refspec without a destination leaves it to Git, through `HEAD`,
+/// `@` or the configuration's push mapping.
 fn origin_branch(arguments: &[Word]) -> Option<&str> {
     let (first, rest) = arguments.split_first()?;
     if first.text() != "push"
@@ -469,36 +470,9 @@ fn origin_branch(arguments: &[Word]) -> Option<&str> {
     let ["origin", refspec] = named[..] else {
         return None;
     };
-    let destination = refspec.rsplit(':').next()?;
-    let branch = destination
-        .strip_prefix("refs/heads/")
-        .or_else(|| (!destination.contains('/')).then_some(destination))?;
-    (!branch.is_empty() && !branch.eq_ignore_ascii_case("HEAD") && !refspec.starts_with('+'))
-        .then_some(branch)
-}
-
-/// Whether the Git configuration text `config` maps what a push to origin
-/// sends, with a `push` key in its `[remote "origin"]` section, which can
-/// send a named branch elsewhere.
-fn maps_pushes_to_origin(config: &str) -> bool {
-    let mut in_origin = false;
-    for line in config.lines().map(str::trim) {
-        if line.starts_with('[') {
-            let header = line.trim_matches(['[', ']']);
-            in_origin = header
-                .split_once(char::is_whitespace)
-                .is_some_and(|(section, name)| {
-                    section.eq_ignore_ascii_case("remote") && name.trim() == "\"origin\""
-                });
-        } else if in_origin
-            && line
-                .split_once('=')
-                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("push"))
-        {
-            return true;
-        }
-    }
-    false
+    let (source, destination) = refspec.split_once(':')?;
+    let branch = destination.strip_prefix("refs/heads/")?;
+    (!branch.is_empty() && !source.starts_with('+')).then_some(branch)
 }
 
 /// Whether `text` is the long option `option`, with or without a value, as
@@ -649,14 +623,9 @@ impl Context<'_> {
     }
 
     /// Origin's default branch, as the workspace repository's `origin/HEAD`
-    /// names it; `None` where it names none, can't be read, or the
-    /// repository's configuration maps pushes to origin.
+    /// names it; `None` where it names none or can't be read.
     fn origin_default(&self) -> Option<String> {
         let git = self.workspace.git_root()?.join(".git");
-        let config = fs::read_to_string(git.join("config")).ok()?;
-        if maps_pushes_to_origin(&config) {
-            return None;
-        }
         let head = fs::read_to_string(git.join("refs/remotes/origin/HEAD")).ok()?;
         head.trim()
             .strip_prefix("ref: refs/remotes/origin/")
@@ -704,6 +673,23 @@ impl Context<'_> {
                 rule: None,
             };
         }
+        // A push by lease asks before anything else could let it run, unless
+        // a rule covers it and it names, outright, a branch of origin's that
+        // isn't the default; then it goes on as any covered command does.
+        if leased_push(part.arguments()) && self.basename(part.program()) == "git" {
+            let default = (!changes_directory)
+                .then(|| self.origin_default())
+                .flatten();
+            let elsewhere = origin_branch(part.arguments())
+                .zip(default)
+                .is_some_and(|(branch, main)| branch.to_lowercase() != main.to_lowercase());
+            if allow.is_none() || !elsewhere {
+                return Need::Asks {
+                    reason: Some(LEASED.to_owned()),
+                    rule: None,
+                };
+            }
+        }
         if part.words().is_empty() {
             return if safe || self.mode == PermissionMode::FullAuto {
                 Need::Runs("It sets only safe variables.".to_owned())
@@ -732,28 +718,6 @@ impl Context<'_> {
             };
         }
         let git = self.basename(part.program()) == "git";
-        if git && leased_push(part.arguments()) {
-            // A rule covers a push by lease to origin, but never to its
-            // default branch, nor where the branch or the repository can't
-            // be told for certain.
-            let default = (!changes_directory)
-                .then(|| self.origin_default())
-                .flatten();
-            let branch = origin_branch(part.arguments());
-            return match (allow, branch) {
-                (Some(rule), Some(branch))
-                    if default
-                        .as_deref()
-                        .is_some_and(|main| !main.eq_ignore_ascii_case(branch)) =>
-                {
-                    Need::Runs(allowed(rule))
-                }
-                _ => Need::Asks {
-                    reason: Some(LEASED.to_owned()),
-                    rule: None,
-                },
-            };
-        }
         if let Some(rule) = allow {
             return Need::Runs(allowed(rule));
         }
