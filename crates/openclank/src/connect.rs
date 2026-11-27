@@ -20,7 +20,7 @@ use openclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use openclank_providers::http::EndpointError;
 use openclank_providers::{Echo, Proxy, ProxyError};
 use openclank_tui::Price;
-use openclank_tui::settings::Screen;
+use openclank_tui::settings::{Screen, UsageShown};
 use openclank_tui::theme::{Overrides, Theme};
 
 use crate::config::{Config, EndpointConfig, McpServer};
@@ -49,6 +49,7 @@ pub(crate) struct Connection {
     pub(crate) view: View,
     /// Where the interface draws.
     pub(crate) tui: Screen,
+    pub(crate) usage: UsageShown,
     pub(crate) theme: Theme,
     pub(crate) colors: Overrides,
     /// Whether sandboxed commands get your network.
@@ -174,6 +175,7 @@ pub(crate) fn connect_with(
         effort,
         view,
         tui,
+        usage,
         theme,
         colors,
         network,
@@ -210,6 +212,7 @@ pub(crate) fn connect_with(
         roles,
         view,
         tui,
+        usage,
         theme,
         colors,
         network,
@@ -401,6 +404,7 @@ impl Connection {
         self.mode = config.mode;
         self.view = config.view;
         self.tui = config.tui;
+        self.usage = config.usage;
         self.theme = config.theme;
         self.colors = config.colors;
         self.network = config.network;
@@ -448,6 +452,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         roles: Roles::default(),
         view: View::default(),
         tui: Screen::default(),
+        usage: UsageShown::default(),
         theme: Theme::default(),
         colors: Overrides::new(),
         network: false,

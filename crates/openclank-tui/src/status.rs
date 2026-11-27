@@ -18,7 +18,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::mark::{self, Mark};
-use crate::settings::effort_name;
+use crate::settings::{UsageShown, effort_name};
 use crate::theme::{self, Role};
 use crate::{row, screen};
 
@@ -84,6 +84,8 @@ pub(crate) struct Status {
     pub(crate) names: Option<Names>,
     /// What each model costs; without it, every price is known.
     pub(crate) prices: Option<Prices>,
+    /// What the line shows of the session's use.
+    pub(crate) usage: UsageShown,
     /// The top of the workspace's Git working tree; `None` outside Git.
     pub(crate) git_root: Option<PathBuf>,
     /// As `HEAD` named it when the session opened, or when the last turn or
@@ -280,9 +282,8 @@ impl Status {
     }
 
     /// The line at `width` at `now`: the state first, ● needs you while
-    /// `needs_you`. The state's mark, the mode and the cost are always
-    /// there, but no cost for a model on this computer that alone has
-    /// spent. Too narrow for them, a full-auto warning shortens, then the
+    /// `needs_you`. The state's mark, the mode and what the session has
+    /// used are always there. Too narrow for them, a full-auto warning shortens, then the
     /// time goes. Each other part is kept by importance, only if it fits
     /// beside those kept: a retry's wait, "esc to stop", the context, the
     /// model, the branch, the hint. Under the fewest columns the line is cut
@@ -309,13 +310,11 @@ impl Status {
                 short,
             });
         }
-        if let Some(cost) = self.cost_part() {
-            parts.push(Part {
-                place: Place::Cost,
-                span: dim(&cost),
-                short: None,
-            });
-        }
+        parts.push(Part {
+            place: Place::Cost,
+            span: dim(&self.usage_part()),
+            short: None,
+        });
         let fits = |state: &State, parts: &[Part]| state.width(parts) <= width;
         if !fits(&state, &parts) {
             for part in &mut parts {
@@ -394,28 +393,43 @@ impl Status {
         cut(state.spans(&parts), width)
     }
 
-    /// What the cost part says: what was spent, with "price unknown" from
-    /// the start for a model whose price isn't known; nothing for a model
-    /// on this computer while no other has had a request or an agent spent.
-    fn cost_part(&self) -> Option<String> {
+    /// What the line says of the session's use: what was spent, the tokens
+    /// its requests read and wrote, or both, as `usage` says; the tokens
+    /// alone for a model on this computer, which spends nothing; and "price
+    /// unknown" with the tokens, from the start, for one without a price.
+    fn usage_part(&self) -> String {
         let total = self.total();
+        let Usage {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        } = self.used;
+        let tokens = tokens(
+            input
+                .saturating_add(output)
+                .saturating_add(cache_read)
+                .saturating_add(cache_write),
+        );
+        let separator = mark::separator();
         match self
             .model
             .as_deref()
             .map_or(Price::Known, |model| self.price(model))
         {
-            Price::Known => Some(spent(total)),
-            Price::Unknown => Some(spent(Spending {
-                unpriced: true,
-                ..total
-            })),
-            Price::Local => {
-                let elsewhere = self
-                    .by_model
-                    .iter()
-                    .any(|(model, ..)| self.price(model) != Price::Local);
-                (elsewhere || self.agents.usd != Money::ZERO).then(|| spent(total))
+            Price::Local => tokens,
+            Price::Unknown => {
+                let spent = spent(Spending {
+                    unpriced: true,
+                    ..total
+                });
+                format!("{spent}{separator}{tokens}")
             }
+            Price::Known => match self.usage {
+                UsageShown::Cost => spent(total),
+                UsageShown::Tokens => tokens,
+                UsageShown::Both => format!("{}{separator}{tokens}", spent(total)),
+            },
         }
     }
 
@@ -728,6 +742,18 @@ fn context_part(context: ContextUse) -> String {
 pub(crate) fn between(began: Option<u64>, ended: Option<u64>) -> Option<Duration> {
     let (began, ended) = began.zip(ended)?;
     Some(Duration::from_millis(ended.saturating_sub(began)))
+}
+
+/// `count` tokens, as the line shows them: `512 tokens`, `48.2k tokens`,
+/// `1.3M tokens`.
+fn tokens(count: u64) -> String {
+    #[expect(clippy::cast_precision_loss, reason = "shown to one decimal place")]
+    let shown = count as f64;
+    match count {
+        0..1_000 => format!("{count} tokens"),
+        1_000..1_000_000 => format!("{:.1}k tokens", shown / 1_000.0),
+        _ => format!("{:.1}M tokens", shown / 1_000_000.0),
+    }
 }
 
 /// `count` files changed: `1 file changed`, `5 files changed`.

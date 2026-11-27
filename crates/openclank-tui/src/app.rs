@@ -34,7 +34,7 @@ use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
-use crate::settings::{Personal, Prompts, Screen, Setting, Values};
+use crate::settings::{Personal, Prompts, Screen, Setting, UsageShown, Values};
 use crate::status::{self, Price, Status};
 use crate::theme::{self, Role};
 use crate::transcript::Transcript;
@@ -299,6 +299,14 @@ impl App {
     #[must_use]
     pub fn with_model_prices(mut self, prices: impl Fn(&ModelRef) -> Price + 'static) -> Self {
         self.status.prices = Some(Box::new(prices));
+        self
+    }
+
+    /// The interface whose status line shows what `usage` says of the
+    /// session's use.
+    #[must_use]
+    pub const fn with_usage(mut self, usage: UsageShown) -> Self {
+        self.status.usage = usage;
         self
     }
 
