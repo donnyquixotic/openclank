@@ -62,6 +62,7 @@ Mutation tests are useful for disputed test quality, not a quota for each change
 - The template, filled in: a summary naming the requirement or issue, the validation performed as a short list, the checklist, and which review the change needs.
 - The body describes the final state only: what the change does and why, and how it was validated. It carries no interim fixes, no review history, no co-author or generated-by trailers, and no reference to tools used to write the change.
 - Dependency updates arrive from Dependabot weekly, grouped, and go through the same gates.
+- A bump of `wasm-bindgen` raises the `wasm-bindgen-test-runner` version the CI's WebAssembly job installs in the same pull request, since the runner must match the crate.
 
 ## Review tiers
 

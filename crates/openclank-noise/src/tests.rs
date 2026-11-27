@@ -158,7 +158,8 @@ fn a_message_longer_than_the_channel_carries_isnt_sealed() {
     assert!(matches!(phone.seal(&text), Err(Error::TooLong(_))));
 }
 
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn fresh_keys_and_secrets_differ() {
     let (one, two) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
     assert_ne!(one.public(), two.public());

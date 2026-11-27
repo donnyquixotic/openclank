@@ -288,7 +288,9 @@ impl Handshake {
 }
 
 /// The encrypted channel a finished handshake leads to. Each message is
-/// sealed in order and opened in order; one that fails to open ends it.
+/// sealed in order and opened in order. A message that fails to open was
+/// altered or forged on the way, so its caller drops the channel and closes
+/// the connection: the channel itself would open the next message.
 pub struct Channel {
     transport: TransportState,
     code: Code,
@@ -342,7 +344,7 @@ impl Channel {
     /// # Errors
     ///
     /// Returns [`Error::Noise`] when it was altered, injected, replayed or
-    /// reordered.
+    /// reordered; the caller then drops the channel.
     pub fn open(&mut self, message: &[u8]) -> Result<Vec<u8>, Error> {
         let mut text = vec![0; message.len()];
         let length = self.transport.read_message(message, &mut text)?;
