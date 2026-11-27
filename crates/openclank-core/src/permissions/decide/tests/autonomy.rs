@@ -261,6 +261,9 @@ fn with_default(switches: &[Autonomy]) -> Fixture {
         .join(".git/refs/remotes/origin/HEAD");
     fs::create_dir_all(head.parent().unwrap()).unwrap();
     fs::write(head, "ref: refs/remotes/origin/main\n").unwrap();
+    let config =
+        "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/repo.git\n";
+    fs::write(fixture.workspace.root().join(".git/config"), config).unwrap();
     fixture
 }
 
@@ -314,6 +317,75 @@ fn a_plain_force_push_is_refused_and_told_to_push_by_lease() {
     ] {
         let verdict = switched.verdict_in(Shell::Posix, FullAuto, command, true);
         assert_eq!(verdict.decision, Deny, "{command}");
+        assert!(
+            verdict.reason.contains("--force-with-lease"),
+            "{}",
+            verdict.reason
+        );
+    }
+}
+
+#[test]
+fn a_push_by_lease_runs_unasked_only_to_one_branch_it_names_for_certain() {
+    let switched = with_default(&[Autonomy::PushOrigin]);
+    for command in [
+        "git push origin refs/heads/feature/x --force-with-lease",
+        "git push origin feature -u --force-with-lease",
+    ] {
+        assert_eq!(outside(&switched, command), Allow, "{command}");
+    }
+    for command in [
+        "git push origin HEAD:heads/main --force-with-lease",
+        "git push origin 'refs/heads/*:refs/heads/*' --force-with-lease",
+        "git push origin --repo feature --all --force-with-lease",
+        "git push origin feature --force-with-lease --tags",
+        "git push origin feature --force-with-lease --{force,verbose}",
+        "git push origin ${PWD:+main} --force-with-lease",
+        "git push origin HEAD --force-with-lease",
+        "git push origin feature/x --force-with-lease",
+        "git push origin MAIN --force-with-lease",
+        "git -C nested push origin release --force-with-lease",
+        "cd nested && git push origin release --force-with-lease",
+    ] {
+        assert_eq!(outside(&switched, command), Ask, "{command}");
+    }
+    // Inside the sandbox in full-auto, too, where an expansion is no
+    // compound command.
+    for command in [
+        "git push origin ${PWD:+main} --force-with-lease",
+        "git push origin $BRANCH --force-with-lease",
+        "cd nested && git push origin release --force-with-lease",
+    ] {
+        assert_eq!(
+            switched.verdict(FullAuto, command).decision,
+            Ask,
+            "{command}"
+        );
+    }
+    // A push mapping for origin can send a named branch anywhere.
+    let config = switched.workspace.root().join(".git/config");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("\tpush = refs/heads/feature:refs/heads/main\n");
+    fs::write(&config, text).unwrap();
+    assert_eq!(
+        outside(&switched, "git push origin feature --force-with-lease"),
+        Ask
+    );
+}
+
+#[test]
+fn in_powershell_too_a_push_by_lease_to_head_or_the_default_asks_and_plain_force_is_told_why() {
+    let switched = with_default(&[Autonomy::PushOrigin]);
+    for shell in [Shell::PowerShell, Shell::WindowsPowerShell] {
+        for command in [
+            "git push origin HEAD --force-with-lease",
+            "git push origin Main --force-with-lease",
+        ] {
+            let verdict = switched.verdict_in(shell, FullAuto, command, true);
+            assert_eq!(verdict.decision, Ask, "{shell:?} {command}");
+        }
+        let verdict = switched.verdict_in(shell, FullAuto, "git push --force origin feature", true);
+        assert_eq!(verdict.decision, Deny);
         assert!(
             verdict.reason.contains("--force-with-lease"),
             "{}",

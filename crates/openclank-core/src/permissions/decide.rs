@@ -136,6 +136,11 @@ pub const BUILT_IN_RULES: [(Decision, &str); 6] = [
     ),
 ];
 
+/// What the built-in deny list says it refuses in a force push, in either
+/// shell.
+pub(super) const FORCE_REFUSED: &str =
+    "force pushes; push with --force-with-lease instead, which asks first";
+
 /// Why a push by lease asks.
 const LEASED: &str = "A force push with lease asks, unless a rule allows it to a branch of origin's other than its default branch.";
 
@@ -383,9 +388,7 @@ fn built_in_denial(part: &Part) -> Option<&'static str> {
         "dd" if arguments.iter().any(|w| w.text().starts_with("of=/dev/")) => {
             Some("writing to a device with dd")
         }
-        "git" if force_push(arguments) => {
-            Some("force pushes; push with --force-with-lease instead, which asks first")
-        }
+        "git" if force_push(arguments) => Some(FORCE_REFUSED),
         _ => None,
     }
 }
@@ -434,23 +437,68 @@ fn leased_push(arguments: &[Word]) -> bool {
     }))
 }
 
-/// The one branch `git push origin <refspec>` sends to, by name, when that
-/// is all the push names; `None` when it names another remote, no refspec
-/// or several, or `HEAD`, whose branch isn't read here.
+/// The one branch `git push origin <refspec>` certainly sends to, when that
+/// is all the push names, read as literally as it's written: `push` first,
+/// with no global option before it; no word the shell expands; besides the
+/// lease, only `-u`, `-v` or `-q`; and one refspec whose destination is
+/// `refs/heads/<name>` or a plain name without `/`. Anything else, `HEAD`
+/// in any case among it, is `None`, so the push asks.
 fn origin_branch(arguments: &[Word]) -> Option<&str> {
-    let Some(("push", rest)) = git_subcommand(arguments) else {
+    let (first, rest) = arguments.split_first()?;
+    if first.text() != "push"
+        || rest
+            .iter()
+            .any(|word| word.expanded() || word.braced() || patterned(word))
+    {
+        return None;
+    }
+    let mut named = Vec::new();
+    for text in rest.iter().map(Word::text) {
+        if !text.starts_with('-') {
+            named.push(text);
+        } else if !(spells(text, "--force-with-lease")
+            || spells(text, "--force-if-includes")
+            || matches!(
+                text,
+                "-u" | "--set-upstream" | "-v" | "--verbose" | "-q" | "--quiet"
+            ))
+        {
+            return None;
+        }
+    }
+    let ["origin", refspec] = named[..] else {
         return None;
     };
-    let mut named = rest
-        .iter()
-        .map(Word::text)
-        .filter(|text| !text.starts_with('-'));
-    let (Some("origin"), Some(refspec), None) = (named.next(), named.next(), named.next()) else {
-        return None;
-    };
-    let branch = refspec.rsplit(':').next()?;
-    let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-    (!branch.is_empty() && branch != "HEAD").then_some(branch)
+    let destination = refspec.rsplit(':').next()?;
+    let branch = destination
+        .strip_prefix("refs/heads/")
+        .or_else(|| (!destination.contains('/')).then_some(destination))?;
+    (!branch.is_empty() && !branch.eq_ignore_ascii_case("HEAD") && !refspec.starts_with('+'))
+        .then_some(branch)
+}
+
+/// Whether the Git configuration text `config` maps what a push to origin
+/// sends, with a `push` key in its `[remote "origin"]` section, which can
+/// send a named branch elsewhere.
+fn maps_pushes_to_origin(config: &str) -> bool {
+    let mut in_origin = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            let header = line.trim_matches(['[', ']']);
+            in_origin = header
+                .split_once(char::is_whitespace)
+                .is_some_and(|(section, name)| {
+                    section.eq_ignore_ascii_case("remote") && name.trim() == "\"origin\""
+                });
+        } else if in_origin
+            && line
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("push"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether `text` is the long option `option`, with or without a value, as
@@ -600,15 +648,17 @@ impl Context<'_> {
         }
     }
 
-    /// Origin's default branch, as the repository's `origin/HEAD` names it;
-    /// `None` where it names none or can't be read.
+    /// Origin's default branch, as the workspace repository's `origin/HEAD`
+    /// names it; `None` where it names none, can't be read, or the
+    /// repository's configuration maps pushes to origin.
     fn origin_default(&self) -> Option<String> {
-        let head = self
-            .workspace
-            .git_root()?
-            .join(".git/refs/remotes/origin/HEAD");
-        let text = fs::read_to_string(head).ok()?;
-        text.trim()
+        let git = self.workspace.git_root()?.join(".git");
+        let config = fs::read_to_string(git.join("config")).ok()?;
+        if maps_pushes_to_origin(&config) {
+            return None;
+        }
+        let head = fs::read_to_string(git.join("refs/remotes/origin/HEAD")).ok()?;
+        head.trim()
             .strip_prefix("ref: refs/remotes/origin/")
             .map(str::to_owned)
     }
@@ -684,12 +734,17 @@ impl Context<'_> {
         let git = self.basename(part.program()) == "git";
         if git && leased_push(part.arguments()) {
             // A rule covers a push by lease to origin, but never to its
-            // default branch, nor where the branch can't be told.
-            let default = self.origin_default();
+            // default branch, nor where the branch or the repository can't
+            // be told for certain.
+            let default = (!changes_directory)
+                .then(|| self.origin_default())
+                .flatten();
             let branch = origin_branch(part.arguments());
             return match (allow, branch) {
                 (Some(rule), Some(branch))
-                    if default.as_deref().is_some_and(|main| main != branch) =>
+                    if default
+                        .as_deref()
+                        .is_some_and(|main| !main.eq_ignore_ascii_case(branch)) =>
                 {
                     Need::Runs(allowed(rule))
                 }
