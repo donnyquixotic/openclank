@@ -12,7 +12,8 @@
 //! screen instead, scrolls the conversation itself and copies what a drag
 //! selects, and a resize redraws the next frame at the new size. The tab
 //! title follows the session's state, and the bell rings after the
-//! terminal reports losing focus. Raw mode, paste, focus reports, the title
+//! terminal reports losing focus. A connected phone gets its own fullscreen
+//! view, drawn beside the terminal's at the phone's size. Raw mode, paste, focus reports, the title
 //! and the fullscreen view are undone on every way out; on a panic, by
 //! [`restore`], which the program's panic hook calls. On Unix, Ctrl+Z
 //! undoes them too, suspends to the shell, and sets them up again on `fg`.
@@ -45,6 +46,7 @@ mod background;
 mod clipboard;
 mod fullscreen;
 mod guarded;
+mod phone;
 mod trust;
 
 use clipboard::Copied;
@@ -110,6 +112,7 @@ fn drive(
         question: None,
         second: None,
         title: String::new(),
+        phone: None,
     };
     loop {
         let Some(step) = activity::run(|| tick(app, screen, events, &mut drawn)) else {
@@ -155,6 +158,8 @@ struct Drawn {
     second: Option<u64>,
     /// The tab title last written.
     title: String,
+    /// The connected phone's screen.
+    phone: Option<phone::Attached>,
 }
 
 fn tick(
@@ -168,6 +173,7 @@ fn tick(
         question: displayed,
         second,
         title,
+        phone,
     } = drawn;
     let ended = loop {
         match events.try_recv() {
@@ -194,7 +200,8 @@ fn tick(
         *second = running;
         *changed = true;
     }
-    let shown = if *changed || ended || app.answers_blocked() || screen.settled(now) {
+    let redraw = *changed || ended || app.answers_blocked() || screen.settled(now);
+    let shown = if redraw {
         *changed = false;
         let shown = screen.draw(app, now)?;
         if shown && !app.answers_blocked() {
@@ -204,6 +211,7 @@ fn tick(
     } else {
         false
     };
+    phone::draw(app, phone, redraw)?;
     if ended {
         return Ok(Step::Finished);
     }
@@ -254,7 +262,7 @@ fn is_suspend(event: &TerminalEvent) -> bool {
 /// process group, and once `fg` continues it, sets the terminal up again
 /// and draws the screen anew.
 #[cfg(unix)]
-fn suspend(app: &mut App, screen: &mut Screen<CrosstermBackend<Stdout>>) -> io::Result<()> {
+fn suspend(app: &App, screen: &mut Screen<CrosstermBackend<Stdout>>) -> io::Result<()> {
     screen.leave(None)?;
     restore_terminal();
     rustix::process::kill_current_process_group(rustix::process::Signal::TSTP)?;
@@ -469,7 +477,7 @@ impl<B: Surface> Screen<B> {
     /// `height` rows under its cursor, or the fullscreen view, which leaves
     /// the main screen as it was.
     fn start(
-        app: &mut App,
+        app: &App,
         backend: B,
         size: Size,
         height: u16,
@@ -688,7 +696,7 @@ impl<B: Surface> Screen<B> {
 }
 
 impl Screen<CrosstermBackend<Stdout>> {
-    fn new(app: &mut App) -> io::Result<Self> {
+    fn new(app: &App) -> io::Result<Self> {
         let (width, rows) = terminal::size()?;
         let height = fitted(app.height(width), rows);
         Self::start(

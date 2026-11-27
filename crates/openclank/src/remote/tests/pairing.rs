@@ -1,13 +1,14 @@
 //! A phone pairing and reconnecting through a relay, as its page does: the
-//! desk's question, the phones file, forgetting, and a tampered message.
+//! desk's question, the phones file, forgetting, a tampered message, and
+//! the phone's screen sent to the connection it was drawn for.
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use openclank_noise::{Channel, Frame, Handshake, Hello, KeyPair, Secret, Side};
+use openclank_noise::{Channel, Event, Frame, Handshake, Hello, KeyPair, Secret, Side, Update};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use openclank_tui::Asking;
+use openclank_tui::{Asking, PhoneScreen};
 
 use super::*;
 use crate::remote::connection::lock;
@@ -325,4 +326,100 @@ async fn an_answer_for_a_phone_that_was_replaced_pairs_no_other() {
     let paired = phones::read(&desked.dir).unwrap();
     assert_eq!(paired.len(), 1);
     assert_eq!(paired[0].key().as_ref(), Some(second.public()));
+}
+
+/// Tells the session the phone's page is `width` by `height`.
+async fn resize(
+    page: &mut WebSocketStream<TcpStream>,
+    channel: &mut Channel,
+    width: u16,
+    height: u16,
+) {
+    let event = Event::Resize { width, height }.to_bytes();
+    send(page, Frame::Sealed(channel.seal(&event).unwrap())).await;
+}
+
+/// The desk's phone screen once it's the connection `attachment`'s, if it
+/// comes to be within five seconds.
+async fn screen(desked: &Desked, attachment: u64) -> Option<PhoneScreen> {
+    for _ in 0..50 {
+        let phone = lock(&desked.desk).phone;
+        if let Some(phone) = phone.filter(|phone| phone.attachment == attachment) {
+            return Some(phone);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    None
+}
+
+/// A whole screen of one cell, drawn for `attachment`.
+fn update(text: &str) -> Update {
+    Update {
+        whole: true,
+        width: 48,
+        height: 40,
+        cursor: None,
+        cells: vec![openclank_noise::Cell {
+            x: 0,
+            y: 0,
+            symbol: text.to_owned(),
+            style: openclank_noise::Style::default(),
+            wide: false,
+        }],
+    }
+}
+
+/// The update the session sent next, if one comes within half a second.
+async fn shown(page: &mut WebSocketStream<TcpStream>, channel: &mut Channel) -> Option<Update> {
+    let Some(Frame::Sealed(sealed)) = reply(page).await else {
+        return None;
+    };
+    Some(Update::from_bytes(&channel.open(&sealed).unwrap()).unwrap())
+}
+
+#[tokio::test]
+async fn a_phone_that_says_its_size_while_the_desk_is_asked_is_shown_its_screen_after_yes() {
+    let (mut state, desked, address) = joined("remote-screen").await;
+    let secret = offered(&desked);
+    let phone = KeyPair::generate().unwrap();
+    let (mut page, mut channel) = pair(&address, &phone, &secret).await.unwrap();
+    let question = asked(&desked, &channel.code().to_string()).await.unwrap();
+    resize(&mut page, &mut channel, 48, 40).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(lock(&desked.desk).phone, None, "not before yes");
+    assert_eq!(
+        lock(&desked.desk).asking.as_ref(),
+        Some(&question),
+        "still asked"
+    );
+
+    desked.answers.send((question, true)).unwrap();
+    assert!(reaches(&mut state, State::Attached).await);
+    let shown_at = screen(&desked, 1).await.unwrap();
+    desked.updates.send((1, update("a"))).unwrap();
+
+    assert_eq!((shown_at.width, shown_at.height), (48, 40));
+    assert_eq!(shown(&mut page, &mut channel).await, Some(update("a")));
+}
+
+#[tokio::test]
+async fn a_screen_drawn_for_an_earlier_connection_isnt_sent_to_the_next() {
+    let (mut state, desked, address) = joined("remote-stale").await;
+    let phone = KeyPair::generate().unwrap();
+    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    let (mut first, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
+    assert!(reaches(&mut state, State::Attached).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(lock(&desked.desk).phone, None, "no size, no screen");
+    resize(&mut first, &mut channel, 48, 40).await;
+    assert!(screen(&desked, 1).await.is_some());
+
+    let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
+    resize(&mut page, &mut channel, 30, 20).await;
+    let again = screen(&desked, 2).await.unwrap();
+    desked.updates.send((1, update("old"))).unwrap();
+    desked.updates.send((2, update("new"))).unwrap();
+
+    assert_eq!((again.width, again.height), (30, 20));
+    assert_eq!(shown(&mut page, &mut channel).await, Some(update("new")));
 }

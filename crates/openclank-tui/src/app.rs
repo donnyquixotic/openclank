@@ -1024,22 +1024,18 @@ impl App {
     /// The transcript lines finished since the last call, wrapped to
     /// `width`, for the scrollback.
     pub fn take_finished(&mut self, width: u16) -> Vec<Line<'static>> {
-        self.take_finished_units(width)
+        fit_units(self.transcript.take_finished(), width)
             .into_iter()
             .flatten()
             .map(|(line, _)| line)
             .collect()
     }
 
-    /// The units finished since the last call, each wrapped to `width`.
-    pub(crate) fn take_finished_units(&mut self, width: u16) -> Vec<Vec<Fitted>> {
-        fit_units(self.transcript.take_finished(), width)
-    }
-
-    /// Every finished unit, each wrapped to `width`, for the fullscreen
-    /// view; those not yet taken are taken.
-    pub(crate) fn take_all_finished_units(&mut self, width: u16) -> Vec<Vec<Fitted>> {
-        fit_units(self.transcript.take_all_finished(), width)
+    /// The units finished after the first `from`, each wrapped to `width`,
+    /// for a fullscreen view; each view keeps those it has, so the desk's
+    /// and the phone's are drawn from the same units.
+    pub(crate) fn finished_units(&self, from: usize, width: u16) -> Vec<Vec<Fitted>> {
+        fit_units(self.transcript.finished_after(from), width)
     }
 
     /// The reply still arriving and the input queued behind it, wrapped to

@@ -1,5 +1,8 @@
 //! The phone remote as the interface sees it: what `/remote` asks the
-//! program to do, and what the status line shows of it.
+//! program to do, what the status line shows of it, and the connected
+//! phone's own screen, which the interface draws and remote sends.
+
+use openclank_noise::Update;
 
 /// The phone remote, which the program runs.
 pub trait Remote {
@@ -51,6 +54,24 @@ pub trait Remote {
     ///
     /// Returns why the list can't be changed.
     fn forget(&mut self, phone: &str) -> Result<(), String>;
+
+    /// The connected phone's screen, once its page has said its size.
+    fn phone(&self) -> Option<PhoneScreen>;
+
+    /// Sends `update` of the phone's screen to the phone attached as
+    /// `attachment`; once another phone or none is, it's dropped.
+    fn show(&mut self, attachment: u64, update: Update);
+}
+
+/// The connected phone's screen, as its page reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhoneScreen {
+    /// Which connection of a phone this is: each one is drawn anew, whole.
+    pub attachment: u64,
+    /// In columns.
+    pub width: u16,
+    /// In rows.
+    pub height: u16,
 }
 
 /// A phone that has paired, waiting for the desk to confirm it.

@@ -171,11 +171,13 @@ fn start(address: &str, secret: &str, owner: Owner) -> (watch::Receiver<State>, 
 }
 
 /// What a test keeps of a connection's pairing: the computer's keys, the
-/// desk, the way to answer it, and its configuration directory.
+/// desk, the ways to answer it and to send the phone's screen, and its
+/// configuration directory.
 struct Desked {
     computer: openclank_noise::KeyPair,
     desk: std::sync::Arc<std::sync::Mutex<Desk>>,
     answers: tokio::sync::mpsc::UnboundedSender<(openclank_tui::Asking, bool)>,
+    updates: tokio::sync::mpsc::UnboundedSender<(u64, openclank_noise::Update)>,
     dir: Scratch,
 }
 
@@ -194,11 +196,14 @@ fn start_pairing(
     let computer = openclank_noise::KeyPair::generate().unwrap();
     let desk = std::sync::Arc::default();
     let (answers, answered) = tokio::sync::mpsc::unbounded_channel();
+    let (updates, drawn) = tokio::sync::mpsc::unbounded_channel();
     let pairing = Pairing {
         keys: computer.clone(),
         dir: dir.to_path_buf(),
         desk: std::sync::Arc::clone(&desk),
         answers: answered,
+        updates: drawn,
+        attachments: 0,
     };
     let stop = CancellationToken::new();
     let task = tokio::spawn(connection::run(joining, None, owner, pairing, sender, stop));
@@ -206,6 +211,7 @@ fn start_pairing(
         computer,
         desk,
         answers,
+        updates,
         dir,
     };
     (state, desked, task)

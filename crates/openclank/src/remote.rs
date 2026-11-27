@@ -16,8 +16,8 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use openclank_core::redact::Redactor;
-use openclank_noise::{Link, PublicKey, ROOM_LENGTH};
-use openclank_tui::{Asking, Remote, RemoteState};
+use openclank_noise::{Link, PublicKey, ROOM_LENGTH, Update};
+use openclank_tui::{Asking, PhoneScreen, Remote, RemoteState};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -116,6 +116,7 @@ struct On {
     state: watch::Receiver<RemoteState>,
     desk: Arc<Mutex<Desk>>,
     answers: mpsc::UnboundedSender<(Asking, bool)>,
+    updates: mpsc::UnboundedSender<(u64, Update)>,
     /// The page your phone opens, which the QR code links to.
     address: Url,
     room: [u8; ROOM_LENGTH],
@@ -251,12 +252,15 @@ impl Runner {
         let stop = CancellationToken::new();
         let desk = Arc::default();
         let (answers, answered) = mpsc::unbounded_channel();
+        let (updates, drawn) = mpsc::unbounded_channel();
         let computer = *identity.keys.public();
         let pairing = Pairing {
             keys: identity.keys,
             dir: self.config.clone(),
             desk: Arc::clone(&desk),
             answers: answered,
+            updates: drawn,
+            attachments: 0,
         };
         self.runtime.spawn(connection::run(
             joining,
@@ -271,6 +275,7 @@ impl Runner {
             state,
             desk,
             answers,
+            updates,
             address: settings.address,
             room: identity.room,
             computer,
@@ -338,6 +343,17 @@ impl Remote for Runner {
         phones::forget(&self.config, Forget::Named(phone))
             .map(drop)
             .map_err(|error| error.to_string())
+    }
+
+    fn phone(&self) -> Option<PhoneScreen> {
+        lock(&self.on.as_ref()?.desk).phone
+    }
+
+    fn show(&mut self, attachment: u64, update: Update) {
+        if let Some(on) = &self.on {
+            // A connection that has ended has no phone to show it.
+            let _ = on.updates.send((attachment, update));
+        }
     }
 }
 

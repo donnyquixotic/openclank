@@ -28,7 +28,7 @@ fn fullscreen(width: u16, height: u16, text: &str) -> (Screen<TestBackend>, App)
     backend.set_cursor_position(Position::new(0, 1)).unwrap();
     let mut app = App::new(Arc::default());
     let size = backend.size().unwrap();
-    let mut screen = Screen::start(&mut app, backend, size, 3, TestBackend::clone).unwrap();
+    let mut screen = Screen::start(&app, backend, size, 3, TestBackend::clone).unwrap();
     app.apply(&delta(1, text));
     screen.draw(&mut app, *START).unwrap();
     (screen, app)
@@ -430,7 +430,7 @@ fn starting_leaves_the_main_screen_as_it_was() {
     backend.set_cursor_position(Position::new(0, 5)).unwrap();
     let size = backend.size().unwrap();
     let mut app = App::new(Arc::default());
-    let mut screen = Screen::start(&mut app, backend, size, 3, TestBackend::clone).unwrap();
+    let mut screen = Screen::start(&app, backend, size, 3, TestBackend::clone).unwrap();
     screen.draw(&mut app, *START).unwrap();
     screen
         .terminal
@@ -447,7 +447,7 @@ fn starting_and_resizing_never_ask_where_the_cursor_is() {
     let size = backend.size().unwrap();
     let mut app = App::new(Arc::default());
     app.apply(&delta(1, &paragraphs(3)));
-    let mut screen = Screen::start(&mut app, backend, size, 3, Scripted::clone).unwrap();
+    let mut screen = Screen::start(&app, backend, size, 3, Scripted::clone).unwrap();
     screen.draw(&mut app, *START).unwrap();
     Scripted::report(&screen, &[Size::new(30, 6)]);
     screen.draw(&mut app, *START).unwrap();

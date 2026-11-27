@@ -306,3 +306,21 @@ fn a_frame_says_its_kind_in_its_first_byte() {
     assert_eq!(Frame::from_bytes(&[]), Err(NotAFrame));
     assert_eq!(Frame::from_bytes(&[3, 1]), Err(NotAFrame));
 }
+
+#[test]
+fn a_resize_reads_back_and_other_bytes_are_no_event() {
+    let resize = Event::Resize {
+        width: 48,
+        height: 300,
+    };
+
+    assert_eq!(Event::from_bytes(&resize.to_bytes()), Ok(resize));
+    for bytes in [
+        &[][..],
+        &[0, 48, 0, 44],
+        &[0, 48, 0, 44, 1, 0],
+        &[9, 48, 0, 44, 1],
+    ] {
+        assert_eq!(Event::from_bytes(bytes), Err(NotAnEvent), "{bytes:?}");
+    }
+}

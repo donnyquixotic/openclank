@@ -2,14 +2,15 @@
 //! room, with the relay's token, opened again a while after it drops, until
 //! remote is turned off, the relay refuses this computer, or another session
 //! on this computer takes remote over. While it's open, the page at the
-//! relay pairs or reconnects a phone through it.
+//! relay pairs or reconnects a phone through it, and the phone's screen
+//! goes out on it.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use openclank_noise::{KeyPair, PublicKey};
+use openclank_noise::{Event, KeyPair, PublicKey, Update};
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
 use rustls_platform_verifier::ConfigVerifierExt as _;
@@ -24,11 +25,11 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use openclank_tui::{Asking, RemoteState};
+use openclank_tui::{Asking, PhoneScreen, RemoteState};
 
 use super::LocalRelay;
 use super::owner::Owner;
-use super::page::{Offer, Page, PageError, Paired};
+use super::page::{Offer, Page, PageError, Paired, Taken};
 use super::phones::{self, Phone};
 
 /// The first wait before opening the connection again; each failure
@@ -57,6 +58,8 @@ pub(crate) struct Desk {
     pub(crate) asking: Option<Asking>,
     /// Why the last phone the desk said yes to wasn't kept, until one is.
     pub(crate) problem: Option<String>,
+    /// The connected phone's screen, once its page has said its size.
+    pub(crate) phone: Option<PhoneScreen>,
 }
 
 /// The desk shared at `desk`, which no panic leaves unusable.
@@ -73,6 +76,12 @@ pub(crate) struct Pairing {
     pub(crate) desk: Arc<Mutex<Desk>>,
     /// The desk's answers, each to the question it was given for.
     pub(crate) answers: mpsc::UnboundedReceiver<(Asking, bool)>,
+    /// The phone's screen, each update for the attachment it was drawn
+    /// for.
+    pub(crate) updates: mpsc::UnboundedReceiver<(u64, Update)>,
+    /// How many times a phone has connected, so each connection's screen
+    /// is told apart.
+    pub(crate) attachments: u64,
 }
 
 /// Where the session joins its room, and how it proves itself.
@@ -128,7 +137,8 @@ pub(crate) async fn run(
                 wait = FIRST_WAIT;
                 stop.run_until_cancelled(held(socket, &owner, &mut pairing, &state))
                     .await;
-                lock(&pairing.desk).asking = None;
+                let mut desk = lock(&pairing.desk);
+                (desk.asking, desk.phone) = (None, None);
             }
             Some(Ok(Err(Failure::Refused))) => {
                 state.send_replace(RemoteState::Refused);
@@ -158,8 +168,9 @@ pub(crate) async fn run(
 /// is looked at every [`OWNED`], since a session that took remote over may
 /// have joined another relay, or a message from the phone is tampered with.
 /// Meanwhile the page pairs or reconnects a phone, the desk's answers come
-/// in, and a phone forgotten while connected is cut off at the next look;
-/// `state` and the desk show what the page has got to.
+/// in, the phone's screen goes out, and a phone forgotten while connected
+/// is cut off at the next look; `state` and the desk show what the page has
+/// got to.
 async fn held<S: AsyncRead + AsyncWrite + Unpin>(
     mut socket: WebSocketStream<S>,
     owner: &Owner,
@@ -167,49 +178,133 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
     state: &watch::Sender<RemoteState>,
 ) {
     let mut page = Page::Waiting;
+    let mut phone = Attachment::default();
     let mut looked = tokio::time::interval(OWNED);
     let mut kept_alive = tokio::time::interval(KEEPALIVE);
     loop {
-        let reply = tokio::select! {
+        let replies = tokio::select! {
             message = socket.next() => match message {
                 // The relay's word that the phone's connection closed.
                 Some(Ok(Message::Binary(bytes))) if bytes.is_empty() => {
                     page = Page::Waiting;
-                    None
+                    Vec::new()
                 }
                 Some(Ok(Message::Binary(bytes))) => match pairing.take(&mut page, &bytes) {
-                    Ok(reply) => reply.map(|reply| Message::Binary(reply.into())),
+                    Ok(Taken::Reply(reply)) => reply.into_iter().map(binary).collect(),
+                    Ok(Taken::Text(text)) => {
+                        phone.take(&text);
+                        Vec::new()
+                    }
                     Err(PageError::Tampered) => return,
                     // The page starts again with a hello.
-                    Err(_) => None,
+                    Err(_) => Vec::new(),
                 },
-                Some(Ok(_)) => None,
+                Some(Ok(_)) => Vec::new(),
                 Some(Err(_)) | None => return,
             },
             Some((asked, yes)) = pairing.answers.recv() => {
                 pairing.answer(&mut page, &asked, yes);
-                None
+                Vec::new()
+            }
+            Some((attachment, update)) = pairing.updates.recv() => {
+                match phone.show(&mut page, pairing.attachments, attachment, &update) {
+                    Ok(sealed) => sealed.into_iter().map(binary).collect(),
+                    Err(_) => return,
+                }
             }
             _ = looked.tick() => {
                 if owner.moved() {
                     return;
                 }
                 pairing.cut_off_forgotten(&mut page);
-                None
+                Vec::new()
             }
-            _ = kept_alive.tick() => Some(Message::Ping(Vec::new().into())),
+            _ = kept_alive.tick() => vec![Message::Ping(Vec::new().into())],
         };
+        let screen = phone.follow(&page, &mut pairing.attachments);
         state.send_replace(if page.key().is_some() {
             RemoteState::Attached
         } else {
             RemoteState::Connected
         });
-        lock(&pairing.desk).asking = page.asking().map(asking);
-        if let Some(reply) = reply
-            && socket.send(reply).await.is_err()
         {
-            return;
+            let mut desk = lock(&pairing.desk);
+            desk.asking = page.asking().map(asking);
+            desk.phone = screen;
         }
+        for reply in replies {
+            if socket.send(reply).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// `bytes` as a WebSocket message.
+fn binary(bytes: Vec<u8>) -> Message {
+    Message::Binary(bytes.into())
+}
+
+/// What the session knows of the phone on a page's channel.
+#[derive(Default)]
+struct Attachment {
+    /// Whether it's connected, not only asked about.
+    connected: bool,
+    /// Its page's size, once it has said.
+    size: Option<(u16, u16)>,
+}
+
+impl Attachment {
+    /// Takes in `text`, what the phone sent on the channel: its page's
+    /// size. Anything else isn't for the screen.
+    const fn take(&mut self, text: &[u8]) {
+        if let Ok(Event::Resize { width, height }) = Event::from_bytes(text) {
+            self.size = Some((width, height));
+        }
+    }
+
+    /// Follows `page` after a message: a phone that has just connected is
+    /// counted in `attachments`, a page without a channel has no size,
+    /// and the screen the desk draws, if any, is returned.
+    fn follow(&mut self, page: &Page, attachments: &mut u64) -> Option<PhoneScreen> {
+        let connected = page.key().is_some();
+        if connected && !self.connected {
+            *attachments += 1;
+        }
+        self.connected = connected;
+        if !connected && page.asking().is_none() {
+            self.size = None;
+        }
+        let (width, height) = self.size.filter(|_| connected)?;
+        Some(PhoneScreen {
+            attachment: *attachments,
+            width,
+            height,
+        })
+    }
+
+    /// `update`, drawn for `attachment`, sealed for the phone connected to
+    /// `page` as the frames to send; none once another phone, or another
+    /// connection of it, is `current`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the channel couldn't seal it.
+    fn show(
+        &self,
+        page: &mut Page,
+        current: u64,
+        attachment: u64,
+        update: &Update,
+    ) -> Result<Vec<Vec<u8>>, openclank_noise::Error> {
+        if !self.connected || attachment != current {
+            return Ok(Vec::new());
+        }
+        update
+            .to_messages()
+            .iter()
+            .filter_map(|message| page.seal(message))
+            .collect()
     }
 }
 
@@ -224,8 +319,8 @@ fn asking(paired: &Paired) -> Asking {
 
 impl Pairing {
     /// Takes the page's message `bytes` into `page`, with the desk's offer;
-    /// the reply to send.
-    fn take(&self, page: &mut Page, bytes: &[u8]) -> Result<Option<Vec<u8>>, PageError> {
+    /// the reply to send, or what the phone sent.
+    fn take(&self, page: &mut Page, bytes: &[u8]) -> Result<Taken, PageError> {
         let mut desk = lock(&self.desk);
         page.take(bytes, &self.keys, &mut desk.offer, |key| self.paired(key))
     }

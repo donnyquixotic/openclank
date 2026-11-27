@@ -1,20 +1,30 @@
 //! The remote's encryption: the Noise handshake that pairs a phone, the one
-//! that reconnects a paired phone, and the encrypted channel after either.
-//! The same code runs natively in `openclank` and, compiled to WebAssembly,
-//! in the phone's page, so both ends speak it byte for byte. The phone
-//! starts each handshake and the computer answers.
+//! that reconnects a paired phone, and the encrypted channel after either,
+//! with what each end says on it: the phone's screen from the session, the
+//! page's events from the page. The same code runs natively in `openclank`
+//! and, compiled to WebAssembly, in the phone's page, so both ends speak it
+//! byte for byte. The phone starts each handshake and the computer answers.
 
+#[expect(missing_docs, reason = "a resize's fields are its width and height")]
+mod event;
 mod frame;
 mod hello;
 mod link;
+#[expect(
+    missing_docs,
+    reason = "a cell's and an update's fields are named for what they hold"
+)]
+pub mod update;
 
 use std::fmt;
 
+pub use event::{Event, NotAnEvent};
 pub use frame::{Frame, NotAFrame};
 pub use hello::{Hello, HelloError, VERSION};
 pub use link::{Link, NotALink, ROOM_LENGTH};
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 use snow::{Builder, HandshakeState, TransportState};
+pub use update::{Cell, Color, NotAnUpdate, Style, Update};
 
 /// The pattern that pairs a phone: each end learns the other's key, and the
 /// QR code's one-time secret is mixed in last.

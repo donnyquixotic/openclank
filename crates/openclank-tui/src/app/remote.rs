@@ -1,12 +1,14 @@
 //! `/remote`: turning the phone remote on, with the relay's line the first
 //! time; its panel, with the QR code that pairs a phone, the paired phones
 //! to forget, and turning it off; and the desk's question when a phone has
-//! paired.
+//! paired; and what the connected phone's screen is drawn at and sent to.
+
+use openclank_noise::Update;
 
 use super::{App, Picking};
 use crate::picker::Picker;
 use crate::qr;
-use crate::remote::{Remote, RemoteState};
+use crate::remote::{PhoneScreen, Remote, RemoteState};
 use crate::row::Row;
 
 /// What `/remote` says once the relay has refused this computer.
@@ -163,5 +165,18 @@ impl App {
             changed = true;
         }
         changed
+    }
+
+    /// The connected phone's screen, once its page has said its size.
+    pub(crate) fn phone(&self) -> Option<PhoneScreen> {
+        self.remote.as_ref().and_then(|remote| remote.phone())
+    }
+
+    /// Sends `update` of the phone's screen to the phone attached as
+    /// `attachment`.
+    pub(crate) fn show_phone(&mut self, attachment: u64, update: Update) {
+        if let Some(remote) = self.remote.as_mut() {
+            remote.show(attachment, update);
+        }
     }
 }
