@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-label="A recording will go here: Full-auto on a real task, with parallel agents in /tasks">
+  <title>A recording will go here</title>
+  <rect x="2" y="2" width="1596" height="896" rx="12" fill="none" stroke="#c9c9c9" stroke-width="3" stroke-dasharray="14 12"/>
+  <g fill="#666666" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">
+    <text x="800" y="436" font-size="40" font-weight="700">Recording to come</text>
+    <text x="800" y="500" font-size="30">Full-auto on a real task, with parallel agents in /tasks</text>
+  </g>
+</svg>
