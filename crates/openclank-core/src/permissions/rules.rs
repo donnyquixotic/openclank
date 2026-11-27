@@ -436,6 +436,16 @@ impl RuleFiles {
     }
 }
 
+/// Adds `rule` to the allow list of the rules file at `path`, your global
+/// `rules.toml`, as a switch adds its rules.
+///
+/// # Errors
+///
+/// Returns the failure to read, parse or write the file.
+pub fn allow_in(path: &Path, rule: &str) -> Result<(), SaveError> {
+    edit(path, "allow", vec![rule.to_owned()], true)
+}
+
 /// Adds to the list `key` in the file at `path` each of `texts` it lacks, or
 /// with `add` false takes out every entry that is one of them, keeping what
 /// the file holds, comments included; with nothing in `texts`, the file is

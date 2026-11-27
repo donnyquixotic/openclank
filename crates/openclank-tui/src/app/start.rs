@@ -258,8 +258,23 @@ mod tests {
                 "  files  started, 14 tools",
                 "  notes  not started here: its folders leave this one out",
                 "  jira   didn't start: npx: not found",
+                "  Add Context7, up-to-date library documentation for agents? Your library questions are sent to Context7 (Upstash): https://upstash.com/privacy",
+                "  Add it with: openclank mcp context7",
                 "Esc to close",
             ]
+        );
+        // Once configured, Context7 isn't offered.
+        let mut offered = App::new(std::sync::Arc::default()).with_start(&Start {
+            mcp: vec![("context7".to_owned(), McpStart::Started(2))],
+            ..a1()
+        });
+        offered.paste("/mcp");
+        offered.key(enter);
+        let (picker, _) = offered.picker.as_ref().unwrap();
+        let rows: Vec<String> = picker.rows().iter().map(Row::text).collect();
+        assert!(
+            !rows.iter().any(|row| row.contains("Add Context7")),
+            "{rows:?}"
         );
         let mut none = App::new(std::sync::Arc::default()).with_start(&Start {
             mcp: Vec::new(),

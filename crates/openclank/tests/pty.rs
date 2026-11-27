@@ -419,6 +419,8 @@ fn the_first_openclank_sets_up_and_then_opens_the_session_it_set_up() {
     terminal.answer("y");
     terminal.wait_for("Saved ");
     assert!(dir.join("config/config.toml").exists());
+    terminal.wait_for("Add Context7");
+    terminal.answer("n");
     terminal.trust();
     until(
         || records(&dir).iter().any(|record| record["type"] == "mode"),

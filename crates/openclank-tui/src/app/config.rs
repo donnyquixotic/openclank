@@ -16,6 +16,7 @@ use openclank_core::permissions::Autonomy;
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, PermissionMode};
 use openclank_core::tools::command::FullAuto;
+use openclank_core::tools::mcp::CONTEXT7_OFFER;
 
 use super::{App, McpStart, Picking, SandboxCheck};
 use crate::mark;
@@ -165,7 +166,7 @@ impl App {
             .max()
             .unwrap_or(0)
             + 2;
-        let lines: Vec<String> = if self.mcp.is_empty() {
+        let mut lines: Vec<String> = if self.mcp.is_empty() {
             vec![
                 "None yet. Add one with: openclank mcp add <name> -- <command> [args...]"
                     .to_owned(),
@@ -186,6 +187,10 @@ impl App {
                 })
                 .collect()
         };
+        if !self.mcp.iter().any(|(name, _)| name == "context7") {
+            lines.push(CONTEXT7_OFFER.to_owned());
+            lines.push("Add it with: openclank mcp context7".to_owned());
+        }
         self.picker =
             Picker::new("MCP servers:", lines, 0).map(|picker| (picker.read_only(), Picking::Mcp));
     }

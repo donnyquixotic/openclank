@@ -3,12 +3,15 @@
 //! `codex mcp` do. A server added starts with the next session.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::iter;
 use std::path::Path;
 use std::process::ExitCode;
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table};
+
+use openclank_core::tools::mcp::{CONTEXT7_KEY, CONTEXT7_URL};
 
 use crate::config::{self, ConfigError, Transport};
 use crate::paths;
@@ -42,17 +45,22 @@ pub(crate) enum Action {
     List,
     /// Removes a server from your configuration.
     Remove { name: String },
+    /// Adds Context7, up-to-date library documentation for agents, and
+    /// allows its tools.
+    Context7,
 }
 
 /// Why `openclank mcp` changed nothing.
 #[derive(Debug, thiserror::Error)]
-enum ServersError {
+pub(crate) enum ServersError {
     #[error("there is no configuration directory; set OPENCLANK_CONFIG_DIR or HOME")]
     NoConfigDir,
     #[error("`{0}` isn't KEY=VALUE")]
     Variable(String),
     #[error(transparent)]
     Config(#[from] ConfigError),
+    #[error(transparent)]
+    Rules(#[from] openclank_core::permissions::SaveError),
     #[error("writing the output: {0}")]
     Output(io::Error),
 }
@@ -100,8 +108,38 @@ fn run(action: &Action, out: &mut impl Write) -> Result<(), ServersError> {
             let path = remove(&dir, name)?;
             format!("Removed MCP server `{name}` from {}.", path.display())
         }
+        Action::Context7 => add_context7(&dir, std::env::var_os(CONTEXT7_KEY).is_some())?,
     };
     writeln!(out, "{said}").map_err(ServersError::Output)
+}
+
+/// Adds Context7 as `context7`, sending the key in [`CONTEXT7_KEY`] when
+/// `keyed`, and allows its tools in your `rules.toml`; says what it did,
+/// and how to add a key later when there's none.
+///
+/// # Errors
+///
+/// Returns why the configuration or the rules couldn't be changed; one
+/// with a server named `context7` is refused.
+pub(crate) fn add_context7(dir: &Path, keyed: bool) -> Result<String, ServersError> {
+    let server = Added::Address {
+        url: CONTEXT7_URL,
+        bearer: keyed.then_some(CONTEXT7_KEY),
+    };
+    let path = add(dir, "context7", &server)?;
+    openclank_core::permissions::allow_in(&dir.join("rules.toml"), "mcp__context7")?;
+    let mut said = format!(
+        "Added Context7 to {}, and allowed its tools; it starts with your next session.",
+        path.display()
+    );
+    if !keyed {
+        // Writing to a `String` cannot fail.
+        let _ = write!(
+            said,
+            " For higher limits, get a key from context7.com, set {CONTEXT7_KEY}, and add `bearer_token_env_var = \"{CONTEXT7_KEY}\"` to its table."
+        );
+    }
+    Ok(said)
 }
 
 /// `env`'s `KEY=VALUE`s, by key.

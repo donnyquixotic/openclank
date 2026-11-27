@@ -10,6 +10,18 @@ use crate::tools::{Stop, Stopped};
 /// The prefix of every MCP tool's name.
 pub const PREFIX: &str = "mcp__";
 
+/// Context7's server, up-to-date library documentation for agents, which
+/// setup and `/mcp` offer. Its two tools look documentation up and change
+/// nothing.
+pub const CONTEXT7_URL: &str = "https://mcp.context7.com/mcp";
+
+/// The variable whose key, when set, raises Context7's limits.
+pub const CONTEXT7_KEY: &str = "CONTEXT7_API_KEY";
+
+/// The question setup asks and `/mcp` offers, saying where queries go: the
+/// policy is Upstash's, whose project Context7 is.
+pub const CONTEXT7_OFFER: &str = "Add Context7, up-to-date library documentation for agents? Your library questions are sent to Context7 (Upstash): https://upstash.com/privacy";
+
 /// The rule that names the whole server of the tool `name`: `mcp__github`
 /// for `mcp__github__search`, or `None` for a name that isn't an MCP tool's.
 /// A server's name has no `__` and doesn't end in `_`, so the first `__`

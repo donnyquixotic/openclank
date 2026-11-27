@@ -244,7 +244,8 @@ fn setup_tries_a_local_server_then_writes_the_configuration() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let answers = format!("4\nhttp://127.0.0.1:{port}/v1\n\nsmall-coder\n");
+    // The last answer declines Context7.
+    let answers = format!("4\nhttp://127.0.0.1:{port}/v1\n\nsmall-coder\nn\n");
     child
         .stdin
         .take()
