@@ -313,7 +313,7 @@ fn each_row_of_tasks_has_its_states_mark_and_the_running_ones_move_each_second()
 }
 
 #[test]
-fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_as_a5_draws_it() {
+fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_waits_on_the_activity_line() {
     let start = Instant::now();
     let mut app = a5(start);
     let line = |app: &App| {
@@ -321,11 +321,15 @@ fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_as_a5_draw
             .status
             .to_string()
     };
-    // The writer's work needs you.
-    assert_eq!(
-        line(&app),
-        "● needs you · auto-edit · Haiku 5.5 · $0.24 · 33% of context · feat/json-status"
-    );
+    // The writer's work waits on the activity line; no question is open.
+    assert!(line(&app).starts_with("○ auto-edit · "), "{}", line(&app));
+    let live: Vec<String> = app
+        .view(80, start + Duration::from_secs(300))
+        .live
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(live.iter().any(|row| row.contains("needs you")), "{live:?}");
     app.apply(&in_session(
         PARENT,
         RecordBody::Applied(Applied {
