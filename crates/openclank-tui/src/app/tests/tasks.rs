@@ -5,7 +5,7 @@ use openclank_core::frontend::{ContextUse, Event, EventKind};
 use openclank_core::record::{
     Answer, Applied, ApprovalAnswered, CommandEnding, Exit, ModeSet, Money, PermissionMode,
     RequestOutcome, RequestStarted, RequestStatus, Spending, ToolIntent, ToolStatus, TurnEnd,
-    TurnFinished, Usage,
+    TurnFinished, Undone, Usage,
 };
 use ratatui::style::{Color, Modifier};
 use serde_json::json;
@@ -678,6 +678,54 @@ fn a_in_tasks_applies_a_finished_writers_work_and_only_then() {
     app.submitted("/tasks".to_owned());
     assert!(screen(&app).contains("· applied"));
     assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+}
+
+#[test]
+fn an_apply_that_undo_took_back_is_listed_as_undone() {
+    let mut app = app();
+    app.apply(&in_background(CHILD, "worker-1"));
+    app.apply(&writer_report(CHILD, "worker-1", &["a.txt"]));
+    app.apply(&in_session(PARENT, turn_body()));
+    app.apply(&in_session(
+        PARENT,
+        RecordBody::Applied(Applied {
+            child: id(CHILD),
+            label: "worker-1".to_owned(),
+            files: vec!["a.txt".to_owned()],
+        }),
+    ));
+    let undone = |failed: Vec<String>| {
+        in_session(
+            PARENT,
+            RecordBody::Undone(Undone {
+                turn: 1,
+                input: "applying worker-1's changes".to_owned(),
+                restored: vec!["a.txt".to_owned()],
+                deleted: Vec::new(),
+                skipped: Vec::new(),
+                failed,
+                commands: 0,
+                agents: Vec::new(),
+            }),
+        )
+    };
+
+    // An undo that couldn't change a file leaves the apply as it was.
+    app.apply(&undone(vec!["a.txt: busy".to_owned()]));
+    app.submitted("/tasks".to_owned());
+    assert!(
+        task_lines(&app)[0].ends_with("· applied"),
+        "{:?}",
+        task_lines(&app)
+    );
+    app.apply(&undone(Vec::new()));
+    app.submitted("/tasks".to_owned());
+
+    assert!(
+        task_lines(&app)[0].contains("· applied, then undone"),
+        "{:?}",
+        task_lines(&app)
+    );
 }
 
 #[test]
