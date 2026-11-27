@@ -137,7 +137,11 @@ async fn a_second_page_replaces_the_first_and_a_room_ends_with_its_session() {
     let mut desk = session(address, &token).await;
     let mut first = page(address).await;
     let mut second = page(address).await;
-    assert_eq!(next(&mut first).await, None, "the first is closed");
+    assert_eq!(
+        closed_with(&mut first).await,
+        Some(openclank_noise::REPLACED),
+        "the first is closed, told it was replaced"
+    );
     send(&mut second, b"second").await;
     assert_eq!(
         next(&mut desk).await.as_deref(),
@@ -157,6 +161,71 @@ async fn a_second_page_replaces_the_first_and_a_room_ends_with_its_session() {
     );
     let gone = format!("/page?room={ROOM}");
     assert_eq!(connect(address, &gone, None).await.err(), Some(404));
+}
+
+/// The code `socket` is closed with, once it is.
+async fn closed_with(socket: &mut Socket) -> Option<u16> {
+    loop {
+        let read = tokio::time::timeout(Duration::from_secs(10), socket.next()).await;
+        match read.expect("nothing came") {
+            Some(Ok(Message::Close(frame))) => return frame.map(|frame| frame.code.into()),
+            Some(Ok(_)) => {}
+            Some(Err(_)) | None => return None,
+        }
+    }
+}
+
+/// The answer to a GET of `path`, with `headers`: its head, and its body.
+async fn get(address: SocketAddr, path: &str, headers: &str) -> (String, Vec<u8>) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let end = answer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap();
+    let head = String::from_utf8(answer[..end].to_vec())
+        .unwrap()
+        .to_lowercase();
+    (head, answer[end + 4..].to_vec())
+}
+
+#[tokio::test]
+async fn the_relay_serves_the_page_its_script_and_webassembly_gzipped_and_says_when_unchanged() {
+    let dir = Scratch::created("relay-page");
+    let (address, _) = relay(&dir).await;
+
+    let (html, body) = get(address, "/", "").await;
+    let (wasm, _) = get(address, "/openclank_page_bg.wasm", "").await;
+    let tag = wasm
+        .lines()
+        .find_map(|line| line.strip_prefix("etag: "))
+        .unwrap()
+        .to_owned();
+    let (again, unchanged) = get(
+        address,
+        "/openclank_page_bg.wasm",
+        &format!("If-None-Match: {tag}\r\n"),
+    )
+    .await;
+
+    assert!(html.starts_with("http/1.1 200"), "{html}");
+    assert!(html.contains("content-type: text/html"));
+    assert!(
+        html.contains(
+            "content-security-policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval';"
+        ),
+        "{html}"
+    );
+    assert!(String::from_utf8(body).unwrap().contains("start.js"));
+    assert!(wasm.contains("content-type: application/wasm"), "{wasm}");
+    assert!(wasm.contains("content-encoding: gzip"));
+    assert!(again.starts_with("http/1.1 304"), "{again}");
+    assert_eq!(unchanged, Vec::<u8>::new());
+    let (missing, _) = get(address, "/page.html", "").await;
+    assert!(missing.starts_with("http/1.1 404"), "{missing}");
 }
 
 #[tokio::test]

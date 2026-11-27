@@ -4,6 +4,7 @@ members = [
   "crates/openclank",
   "crates/openclank-core",
   "crates/openclank-noise",
+  "crates/openclank-page",
   "crates/openclank-providers",
   "crates/openclank-tui",
 ]
@@ -22,6 +23,7 @@ publish = false
 openclank-core = { path = "crates/openclank-core" }
 # The remote's handshakes and encrypted channel.
 openclank-noise = { path = "crates/openclank-noise" }
+openclank-page = { path = "crates/openclank-page" }
 # The model provider adapters.
 openclank-providers = { path = "crates/openclank-providers" }
 # The terminal interface.
@@ -211,6 +213,14 @@ unimplemented = "deny"
 unwrap_used = "deny"
 # Pedantic lints that cost more than they return.
 module_name_repetitions = "allow"
+
+# The phone's page, which every phone downloads: small over fast.
+[profile.page]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
 
 # The suite runs several times faster with light optimization; debug
 # assertions and overflow checks stay on.

@@ -72,6 +72,8 @@ struct Link {
     to: mpsc::Sender<Bytes>,
     /// Ends the connection: replaced, or its room gone.
     ended: CancellationToken,
+    /// Fires before `ended` when another connection takes its place.
+    replaced: CancellationToken,
 }
 
 impl Drop for Link {
@@ -118,6 +120,8 @@ pub(super) struct Joined {
     id: u64,
     /// Fires when the connection is to end.
     pub(super) ended: CancellationToken,
+    /// Fires when it ends because another connection took its place.
+    pub(super) replaced: CancellationToken,
 }
 
 impl Rooms {
@@ -197,20 +201,24 @@ impl Rooms {
             Side::Session => state.rooms.entry(room).or_default(),
             Side::Page => state.rooms.get_mut(&room)?,
         };
-        let ended = CancellationToken::new();
+        let (ended, replaced) = (CancellationToken::new(), CancellationToken::new());
         let link = Link {
             id,
             to,
             ended: ended.clone(),
+            replaced: replaced.clone(),
         };
         // The one before ends as its link drops.
-        *peers.end(side) = Some(link);
+        if let Some(before) = peers.end(side).replace(link) {
+            before.replaced.cancel();
+        }
         Some(Joined {
             rooms: Arc::clone(self),
             room,
             side,
             id,
             ended,
+            replaced,
         })
     }
 

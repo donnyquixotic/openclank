@@ -1,0 +1,47 @@
+[package]
+name = "openclank-page"
+description = "The OpenClank remote's page on the phone: it pairs, paints the session's screen and sends its keys, compiled to WebAssembly"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openclank-noise = { workspace = true }
+thiserror = { workspace = true }
+
+# The browser's document, storage and WebSocket, for the page itself; the
+# grid and the phone's side of the protocol build and test natively.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.107"
+wasm-bindgen = "0.2.130"
+web-sys = { version = "0.3.107", features = [
+  "BinaryType",
+  "CloseEvent",
+  "CssStyleDeclaration",
+  "Document",
+  "DomRect",
+  "Element",
+  "Event",
+  "EventTarget",
+  "HtmlElement",
+  "HtmlTextAreaElement",
+  "Location",
+  "MessageEvent",
+  "Navigator",
+  "PointerEvent",
+  "Selection",
+  "Storage",
+  "VisualViewport",
+  "WebSocket",
+  "Window",
+] }
+
+[lints]
+workspace = true

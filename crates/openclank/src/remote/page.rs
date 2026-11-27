@@ -150,10 +150,13 @@ impl Page {
                 *self = Self::Connected(channel);
                 return Ok(FromPage::Text(text));
             }
-            (Self::Asking(..) | Self::Connected(_), Frame::Handshake(_)) => {
+            (Self::Asking(..) | Self::Connected(_), Frame::Handshake(_) | Frame::Refused(_)) => {
                 return Err(PageError::Tampered);
             }
-            (_, Frame::Handshake(_) | Frame::Sealed(_)) => return Err(PageError::Unexpected),
+            // Only the session refuses.
+            (_, Frame::Handshake(_) | Frame::Sealed(_) | Frame::Refused(_)) => {
+                return Err(PageError::Unexpected);
+            }
         };
         *self = page;
         Ok(FromPage::Reply(reply))

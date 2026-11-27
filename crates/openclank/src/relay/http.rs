@@ -1,7 +1,7 @@
-//! The relay's HTTP: `GET /session?room=…` with the relay's token as a
-//! bearer, and `GET /page?room=…`, each upgraded to a WebSocket whose binary
-//! messages, at most [`MOST_BYTES`] each, are forwarded to the room's other
-//! end. Anything else is refused. Connections are bounded in all, each one
+//! The relay's HTTP: the phone's page, `GET /session?room=…` with the
+//! relay's token as a bearer, and `GET /page?room=…`, the last two upgraded
+//! to a WebSocket whose binary messages, at most [`MOST_BYTES`] each, are
+//! forwarded to the room's other end. Anything else is refused. Connections are bounded in all, each one
 //! counted until its socket closes, upgraded or not.
 
 use std::convert::Infallible;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
-use http_body_util::Empty;
+use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
 use hyper::server::conn::http1;
@@ -18,12 +18,14 @@ use hyper::service::service_fn;
 use hyper::upgrade::Upgraded;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use openclank_noise::REPLACED;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-use tokio_tungstenite::tungstenite::protocol::{Message, Role, WebSocketConfig};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message, Role, WebSocketConfig};
 use tokio_util::sync::CancellationToken;
 
 use super::rooms::{Refused, Room, Rooms, Side};
@@ -90,13 +92,17 @@ where
         .await;
 }
 
-/// The answer to `request`: an upgrade that joins its room, or a refusal.
+/// The answer to `request`: one of the page's files, an upgrade that
+/// joins its room, or a refusal.
 fn respond(
     mut request: Request<Incoming>,
     peer: IpAddr,
     rooms: Arc<Rooms>,
     counted: Counted,
-) -> Response<Empty<Bytes>> {
+) -> Response<Full<Bytes>> {
+    if let Some(file) = super::page::file(&request) {
+        return file;
+    }
     let side = match request.uri().path() {
         "/session" => Side::Session,
         "/page" => Side::Page,
@@ -155,8 +161,8 @@ fn respond(
     response
 }
 
-fn status(code: StatusCode) -> Response<Empty<Bytes>> {
-    let mut response = Response::new(Empty::new());
+fn status(code: StatusCode) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::default());
     *response.status_mut() = code;
     response
 }
@@ -201,11 +207,24 @@ async fn forward(
         ended.cancel();
     };
     tokio::join!(reading, writing);
+    let replaced = joined.replaced.is_cancelled();
     drop(joined);
     // Closing the queue lets go of an end waiting to send here.
     drop(here);
-    // A socket that takes nothing more isn't waited on to close.
-    let _ = tokio::time::timeout(CLOSING, out.close()).await;
+    // A page another took the place of is told so, to say it was opened on
+    // another device. A socket that takes nothing more isn't waited on to
+    // close.
+    let closing = async {
+        if replaced {
+            let frame = CloseFrame {
+                code: CloseCode::from(REPLACED),
+                reason: "opened on another device".into(),
+            };
+            out.send(Message::Close(Some(frame))).await?;
+        }
+        out.close().await
+    };
+    let _ = tokio::time::timeout(CLOSING, closing).await;
 }
 
 /// Passes `bytes` from `side` of `room` to its other end, waiting while that
