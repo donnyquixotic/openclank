@@ -1,6 +1,7 @@
-//! What the interface draws on its own: nothing while nothing runs, and,
-//! while only a background command runs, an open `/tasks` once a second
-//! with the command's time and mark moved on.
+//! What the interface draws on its own: nothing while nothing runs; while
+//! only a background command runs, an open `/tasks` once a second with the
+//! command's time and mark moved on; and in the dark theme, the working
+//! mark's fade, a cell at a time.
 
 use super::*;
 use crate::endpoint::{fixture_config, serve};
@@ -79,5 +80,39 @@ fn nothing_running_draws_nothing_and_a_background_command_moves_an_open_tasks() 
     );
     let bytes = terminal.output.lock().unwrap().clone();
     assert!(moved(&bytes), "{}", String::from_utf8_lossy(&bytes));
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+/// The most bytes a second the terminal may receive while only the fading
+/// working mark moves: a redraw of its cell each 100 ms is a few hundred;
+/// one of the whole screen each step is many times this.
+const FADE_BYTES_A_SECOND: usize = 1024;
+
+#[test]
+fn while_a_background_command_runs_in_the_dark_theme_the_fade_writes_little() {
+    let dir = scratch("activity-fade");
+    let reply = stream(&json!({ "content": "Started." }), "stop");
+    let (port, _server) = serve(vec![background_call("sleep 300"), reply]);
+    let config = format!("theme = \"dark\"\n{}", fixture_config(port));
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "full-auto", "--no-sandbox"]);
+    terminal.trust();
+    terminal.wait_for("· Small ·");
+    terminal.submit("Start the server.");
+    terminal.wait_for("Started.");
+    terminal.wait_for("ctrl+t tasks");
+    thread::sleep(Duration::from_millis(500));
+    let before = terminal.output.lock().unwrap().len();
+    let seconds = 3;
+    thread::sleep(Duration::from_secs(seconds));
+    let drawn = terminal.output.lock().unwrap()[before..].to_vec();
+    let fades = String::from_utf8_lossy(&drawn).matches('•').count();
+    assert!(fades >= 10, "the mark faded {fades} times in {seconds}s");
+    let rate = drawn.len() / usize::try_from(seconds).unwrap();
+    assert!(
+        rate < FADE_BYTES_A_SECOND,
+        "{rate} bytes a second while only the mark fades: {}",
+        String::from_utf8_lossy(&drawn)
+    );
     assert!(terminal.quit(), "the session ends cleanly");
 }
