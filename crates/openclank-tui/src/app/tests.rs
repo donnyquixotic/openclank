@@ -2162,7 +2162,7 @@ mod delegation {
     }
 
     #[test]
-    fn dont_ask_again_answers_yes_to_each_request_waiting_that_its_rules_cover() {
+    fn dont_ask_again_answers_yes_to_the_same_call_waiting_from_another_agent() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&in_background(CHILD, "explorer-1"));
@@ -2182,8 +2182,7 @@ mod delegation {
         for event in [
             offering(CHILD, 1, &rules, false),
             offering(SECOND, 1, &rules, false),
-            // Another call, as with its arguments in another order, that
-            // the same rules cover.
+            // Displayed alike, but another call.
             offering(SECOND, 2, &rules, false),
             offering(SECOND, 1, &["cargo"], false),
             offering(PARENT, 1, &rules, true),
@@ -2197,14 +2196,16 @@ mod delegation {
             app.key(key(KeyCode::Char('a'))),
             Some(Command::AnswerAlways { session: Some(session), .. }) if session == id(CHILD)
         ));
-        let settled = Command::Answer {
-            session: Some(id(SECOND)),
-            op: Seq(7),
-            answer: PromptAnswer::Yes,
-        };
-        assert_eq!(app.take_settled(), [settled.clone(), settled]);
+        assert_eq!(
+            app.take_settled(),
+            [Command::Answer {
+                session: Some(id(SECOND)),
+                op: Seq(7),
+                answer: PromptAnswer::Yes,
+            }]
+        );
         assert_eq!(app.take_settled(), []);
-        assert_eq!(app.waiting.len(), 1, "other rules wait");
+        assert_eq!(app.waiting.len(), 2, "the other call and other rules wait");
         assert!(screen(&app).contains("explorer-2 wants to run this command"));
     }
 

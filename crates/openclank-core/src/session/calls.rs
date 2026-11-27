@@ -500,14 +500,20 @@ impl Session {
     }
 }
 
-/// A digest of a call to `name` with `args`: the same for the same call.
+/// A digest of a call to `name` with `args`: the same for the same call,
+/// which "don't ask again" answers with the one it was given for. A
+/// command's timeout is left out, since how long it may run changes
+/// nothing its approval decides.
 fn call_digest(name: &str, args: &JsonObject) -> u64 {
     let mut hasher = DefaultHasher::new();
     name.hash(&mut hasher);
-    // A map with string keys always serializes.
-    serde_json::to_string(args)
-        .unwrap_or_default()
-        .hash(&mut hasher);
+    for (key, value) in args {
+        if name == Tool::Shell.name() && key == "timeout_s" {
+            continue;
+        }
+        key.hash(&mut hasher);
+        value.to_string().hash(&mut hasher);
+    }
     hasher.finish()
 }
 
@@ -565,6 +571,38 @@ mod tests {
         assert_ne!(
             call_digest("mcp__fs__write", &args("a")),
             call_digest("mcp__fs__edit", &args("a"))
+        );
+    }
+
+    #[test]
+    fn a_commands_digest_leaves_out_its_timeout_and_nothing_else() {
+        let shell =
+            |args: serde_json::Value| call_digest(Tool::Shell.name(), args.as_object().unwrap());
+        let plain = shell(json!({ "command": "sleep 20" }));
+
+        assert_eq!(
+            plain,
+            shell(json!({ "command": "sleep 20", "timeout_s": 60 }))
+        );
+        assert_ne!(
+            plain,
+            shell(json!({ "command": "sleep 20", "outside_sandbox": true }))
+        );
+        assert_ne!(
+            plain,
+            shell(json!({ "command": "sleep 20", "background": true }))
+        );
+        assert_ne!(plain, shell(json!({ "command": "sleep 21" })));
+        assert_ne!(
+            call_digest(
+                "mcp__x__run",
+                json!({ "timeout_s": 1 }).as_object().unwrap()
+            ),
+            call_digest(
+                "mcp__x__run",
+                json!({ "timeout_s": 2 }).as_object().unwrap()
+            ),
+            "another tool's timeout is its own argument"
         );
     }
 }

@@ -141,13 +141,10 @@ impl Prompt {
         Self { call, ..self }
     }
 
-    /// Whether this asks for the same as `other`, offering the same answers,
-    /// whoever asks: the same call, or what "don't ask again" would save.
+    /// Whether this asks for the same call as `other`, offering the same
+    /// answers, whoever asks.
     pub(crate) fn asks_as(&self, other: &Self) -> bool {
-        // What "don't ask again" saves covers every request that would save
-        // the same, whatever else its call carries, such as another order
-        // of its arguments or a timeout.
-        self.kind == other.kind && (self.saved().is_some() || self.call == other.call)
+        self.call == other.call && self.kind == other.kind
     }
 
     /// The operation the prompt asks about.
