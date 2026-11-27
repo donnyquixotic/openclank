@@ -59,7 +59,7 @@ fn with_the_git_switch_on_origin_still_cant_be_repointed_unasked() {
 }
 
 #[test]
-fn the_push_switch_pushes_to_origin_alone_and_force_stays_refused() {
+fn the_push_switch_pushes_to_origin_alone_force_pushes_included() {
     let fixture = switched(&[Autonomy::PushOrigin]);
     assert_eq!(outside(&fixture, "git push origin main"), Allow);
     assert_eq!(
@@ -75,11 +75,23 @@ fn the_push_switch_pushes_to_origin_alone_and_force_stays_refused() {
     }
     for command in [
         "git push origin main --force",
-        "git push -f origin main",
+        "git push origin main -f",
         "git push origin +main",
         "git push origin main --force-with-lease",
+        "git push origin main --force-if-includes --force-with-lease=main:abc",
     ] {
-        assert_eq!(outside(&fixture, command), Deny, "{command}");
+        assert_eq!(outside(&fixture, command), Allow, "{command}");
+        assert_eq!(
+            fixture.verdict(AskMode, command).decision,
+            Allow,
+            "{command}"
+        );
+    }
+    for command in [
+        "git push upstream main --force",
+        "git push https://example.com/other.git +main",
+    ] {
+        assert_eq!(outside(&fixture, command), Ask, "{command}");
     }
 }
 
@@ -205,22 +217,6 @@ fn every_way_git_reads_a_guarded_option_asks_even_under_a_rule_that_allows_all_g
 }
 
 #[test]
-fn an_abbreviated_force_push_is_refused_with_the_push_switch_on() {
-    let fixture = switched(&[Autonomy::PushOrigin]);
-    for command in [
-        "git push origin main --force-with-leas",
-        "git push origin main --forc",
-        "git push origin main --force-with-lease=main:abc",
-    ] {
-        assert_eq!(outside(&fixture, command), Deny, "{command}");
-    }
-    assert_eq!(
-        outside(&fixture, "git push origin main --follow-tags"),
-        Allow
-    );
-}
-
-#[test]
 fn bundled_options_addresses_with_an_equals_and_unknown_globals_ask_and_everyday_forms_run() {
     let switched = switched(&[Autonomy::Git, Autonomy::PushOrigin]);
     for command in [
@@ -248,13 +244,32 @@ fn bundled_options_addresses_with_an_equals_and_unknown_globals_ask_and_everyday
 }
 
 #[test]
-fn a_mirror_push_is_a_force_push_and_is_refused() {
+fn a_mirror_push_asks_whatever_the_switch_or_your_rules_allow() {
     let switched = switched(&[Autonomy::PushOrigin]);
-    for command in [
-        "git push origin --mirror",
-        "git push origin --mirr",
-        "git --attr-source HEAD push --force origin main",
-    ] {
-        assert_eq!(outside(&switched, command), Deny, "{command}");
+    let yours = fixture("allow = [\"git push\"]\n", None);
+    for fixture in [&switched, &yours] {
+        for command in [
+            "git push origin --mirror",
+            "git push origin --mirr",
+            "git -C . push origin --mirror",
+        ] {
+            assert_eq!(outside(fixture, command), Ask, "{command}");
+            assert_eq!(fixture.verdict(AskMode, command).decision, Ask, "{command}");
+            assert_eq!(
+                fixture.verdict(FullAuto, command).decision,
+                Ask,
+                "{command}"
+            );
+        }
+        for shell in [Shell::PowerShell, Shell::WindowsPowerShell] {
+            let verdict = fixture.verdict_in(shell, FullAuto, "git push origin --mirror", true);
+            assert_eq!(verdict.decision, Ask, "{shell:?}");
+        }
     }
+    // Your own rule reaches as far as it says, force pushes included.
+    assert_eq!(outside(&yours, "git push upstream main --force"), Allow);
+    assert_eq!(
+        outside(&yours, "git push origin main --force-with-lease"),
+        Allow
+    );
 }

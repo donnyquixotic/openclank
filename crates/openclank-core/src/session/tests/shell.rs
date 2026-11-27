@@ -603,24 +603,28 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
         .iter()
         .map(|rule| (rule.decision, rule.rule.as_str(), rule.source.is_some()))
         .collect();
-    assert_eq!(listed[4], (Decision::Ask, "git push", false));
     assert!(
-        listed[5].1.starts_with("git naming a program"),
+        listed[3].1.starts_with("git push, unless a rule allows it"),
+        "{}",
+        listed[3].1
+    );
+    assert!(
+        listed[4].1.starts_with("git naming a program"),
+        "{}",
+        listed[4].1
+    );
+    assert!(
+        listed[5].1.starts_with("web_fetch from docs.rs, "),
         "{}",
         listed[5].1
     );
-    assert!(
-        listed[6].1.starts_with("web_fetch from docs.rs, "),
-        "{}",
-        listed[6].1
-    );
-    assert_eq!(listed[7], (Decision::Allow, "cargo test", true));
+    assert_eq!(listed[6], (Decision::Allow, "cargo test", true));
     assert_eq!(
-        listed[8],
+        listed[7],
         (Decision::Allow, "web_fetch from example.com", true)
     );
     assert!(
-        shown.rules[8]
+        shown.rules[7]
             .source
             .as_deref()
             .unwrap()
