@@ -8,3 +8,8 @@ MXC_TELEMETRY_COMPONENT_PATH = ""
 # redistributable installed.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# `getrandom`'s browser source, for the remote's encryption in the phone's
+# page, which `getrandom` selects by this flag as well as its feature.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", 'getrandom_backend="wasm_js"']
