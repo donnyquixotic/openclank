@@ -16,6 +16,8 @@ name = "openclank"
 path = "src/main.rs"
 
 [dependencies]
+# The remote's keys, as the keychain keeps them.
+base64 = { workspace = true }
 # Hashing the relay's token.
 blake3 = { workspace = true }
 bytes = { workspace = true }
@@ -27,6 +29,8 @@ hyper = { workspace = true }
 hyper-util = { workspace = true }
 rustls = { workspace = true }
 rustls-acme = { workspace = true }
+# The remote's connection to your relay, checked as the system checks certificates.
+rustls-platform-verifier = { workspace = true }
 socket2 = { workspace = true }
 tokio-rustls = { workspace = true }
 tokio-tungstenite = { workspace = true }
@@ -34,6 +38,7 @@ clap = { workspace = true }
 clap_complete = { workspace = true }
 keyring = { workspace = true }
 openclank-core = { workspace = true }
+openclank-noise = { workspace = true }
 openclank-providers = { workspace = true }
 openclank-tui = { workspace = true }
 # Your hooks' matchers.

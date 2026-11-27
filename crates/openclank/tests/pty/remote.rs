@@ -1,0 +1,76 @@
+//! `--remote` with a relay on this computer, for a tunnel in front of it:
+//! the session starts `openclank relay --local`, joins its room and says so
+//! on the status line, and `/remote`'s panel turns it off, which stops the
+//! relay.
+
+use std::io::{BufRead as _, BufReader};
+use std::net::{TcpListener, TcpStream};
+
+use base64::Engine as _;
+
+use super::*;
+use crate::endpoint::{fixture_config, serve};
+
+/// The computer's room, in hex, from the private file the session keeps it
+/// in with the keychain off: after the two keys, its last 16 bytes.
+fn room(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join("config/keys/remote.computer")).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(text.trim())
+        .ok()?;
+    let room = bytes.get(64..)?.iter().map(|byte| format!("{byte:02x}"));
+    Some(room.collect::<Vec<_>>().concat())
+}
+
+/// Whether the relay on `port` lets a page join `room`, which it does only
+/// while a session holds the room.
+fn held(port: u16, room: &str) -> bool {
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else {
+        return false;
+    };
+    let request = format!(
+        "GET /page?room={room} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    );
+    let mut status = String::new();
+    stream.write_all(request.as_bytes()).is_ok()
+        && BufReader::new(stream).read_line(&mut status).is_ok()
+        && status.starts_with("HTTP/1.1 101")
+}
+
+#[test]
+fn remote_at_the_start_runs_a_relay_here_joins_it_and_its_panel_turns_both_off() {
+    let dir = scratch("remote");
+    let (port, _server) = serve(Vec::<String>::new());
+    let relay = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = format!(
+        "{}\n[remote]\naddress = \"https://tunnel.example.net\"\nrelay = \"local\"\nport = {relay}\n",
+        fixture_config(port)
+    );
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--remote"]);
+    terminal.trust();
+    terminal.wait_for("· Small ·");
+    let serving = || TcpStream::connect(("127.0.0.1", relay)).is_ok();
+    until(
+        serving,
+        "the relay on this computer to serve its port",
+        || terminal.shown(),
+    );
+    // A join the relay refuses counts toward its bound on failures, so the
+    // room is asked for only a few times, a second apart.
+    let room = room(&dir).unwrap();
+    let joined = (0..5).any(|_| {
+        thread::sleep(Duration::from_secs(1));
+        held(relay, &room)
+    });
+    assert!(joined, "the session joined its room at the relay");
+    terminal.submit("/remote");
+    terminal.wait_for("Turn off");
+    terminal.send(b"\r");
+    until(|| !serving(), "the relay to stop", || terminal.shown());
+    assert!(terminal.quit(), "the session ends cleanly");
+}

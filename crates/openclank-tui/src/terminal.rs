@@ -180,6 +180,9 @@ fn tick(
         }
     };
     signal(app, title)?;
+    if app.refresh_remote() {
+        *changed = true;
+    }
     if app.question() != *displayed {
         app.block_answers(true);
     }

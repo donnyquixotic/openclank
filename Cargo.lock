@@ -2356,6 +2356,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 name = "openclank"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "blake3",
  "bytes",
  "clap",
@@ -2371,6 +2372,7 @@ dependencies = [
  "mxc-sdk",
  "nix 0.28.0",
  "openclank-core",
+ "openclank-noise",
  "openclank-providers",
  "openclank-tui",
  "portable-pty",
@@ -2381,6 +2383,7 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-acme",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "socket2",

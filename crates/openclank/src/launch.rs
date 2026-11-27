@@ -219,6 +219,18 @@ impl Place {
         self.config.as_deref().map(PersonalFile::new)
     }
 
+    /// The phone remote for a session here, run on `runtime`; `None` without
+    /// a configuration directory to keep its settings in.
+    pub(crate) fn remote(&self, runtime: tokio::runtime::Handle) -> Option<crate::remote::Runner> {
+        let config = self.config.clone()?;
+        Some(crate::remote::Runner::new(
+            config,
+            self.data.clone(),
+            keys::os_keychain(),
+            runtime,
+        ))
+    }
+
     /// The top of the workspace's Git working tree, if it lies in one.
     pub(crate) fn git_root(&self) -> Option<&Path> {
         self.workspace.git_root()

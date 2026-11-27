@@ -1,0 +1,169 @@
+//! Using a session from your phone: the settings, the computer's identity
+//! and the relay's token, the connection to the relay, and a relay on this
+//! computer for a tunnel, which runs while remote is on.
+
+mod connection;
+mod identity;
+mod owner;
+mod settings;
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+use openclank_tui::{Remote, RemoteState};
+use tokio::runtime::Handle;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+use self::connection::{Joining, State};
+use self::identity::Secrets;
+use self::owner::Owner;
+use self::settings::Line;
+pub(crate) use self::settings::{RawRemote, Relay, Settings, SettingsError};
+use crate::config;
+use crate::keys::Keychain;
+
+/// Why remote can't be turned on, as the transcript says it.
+#[derive(Debug, thiserror::Error)]
+enum RemoteError {
+    #[error(
+        "Paste your relay's line after /remote: the address and secret `openclank relay --domain` printed, or `local` and your tunnel's https address."
+    )]
+    NoLine,
+    #[error(transparent)]
+    Line(#[from] SettingsError),
+    #[error(transparent)]
+    Config(#[from] config::ConfigError),
+    #[error(transparent)]
+    Secret(#[from] identity::SecretError),
+    #[error("remote: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// The phone remote of one session.
+pub(crate) struct Runner {
+    /// The configuration directory: `[remote]` and the private files.
+    config: PathBuf,
+    /// The data directory: who has remote, and a local relay's token.
+    data: PathBuf,
+    keychain: Box<dyn Keychain>,
+    runtime: Handle,
+    on: Option<On>,
+}
+
+/// Remote while it's on.
+struct On {
+    stop: CancellationToken,
+    state: watch::Receiver<State>,
+    /// The relay this computer runs for a tunnel, if it does.
+    relay: Option<Child>,
+}
+
+impl Runner {
+    pub(crate) fn new(
+        config: PathBuf,
+        data: PathBuf,
+        keychain: Box<dyn Keychain>,
+        runtime: Handle,
+    ) -> Self {
+        Self {
+            config,
+            data,
+            keychain,
+            runtime,
+            on: None,
+        }
+    }
+
+    /// Turns remote on with `line`, or the settings kept.
+    fn start(&mut self, line: Option<&str>) -> Result<(), RemoteError> {
+        let secrets = Secrets::new(self.keychain.as_ref(), &self.config);
+        let settings = match line {
+            Some(text) => {
+                let line = Line::parse(text)?;
+                settings::write(&self.config, &line.settings)?;
+                if let Some(secret) = &line.secret {
+                    secrets.set_token(secret)?;
+                }
+                line.settings
+            }
+            None => config::load(&self.config, None)?
+                .and_then(|config| config.remote)
+                .ok_or(RemoteError::NoLine)?,
+        };
+        let identity = secrets.identity()?;
+        let (secret, relay) = match settings.relay {
+            Relay::Server(_) => (secrets.token()?.ok_or(RemoteError::NoLine)?, None),
+            Relay::Local(port) => (
+                crate::relay::local_secret(&self.data)?,
+                Some(local_relay(port)?),
+            ),
+        };
+        let owner = Owner::claim(&self.data)?;
+        let room = identity.room.iter().fold(String::new(), |mut room, byte| {
+            // Writing to a `String` cannot fail.
+            let _ = write!(room, "{byte:02x}");
+            room
+        });
+        let joining = Joining {
+            address: settings.relay.session(&room),
+            secret,
+        };
+        let (sender, state) = watch::channel(State::Connecting);
+        let stop = CancellationToken::new();
+        self.runtime
+            .spawn(connection::run(joining, owner, sender, stop.clone()));
+        self.on = Some(On { stop, state, relay });
+        Ok(())
+    }
+}
+
+impl Remote for Runner {
+    fn turn_on(&mut self, line: Option<&str>) -> Result<(), String> {
+        self.turn_off();
+        self.start(line).map_err(|error| error.to_string())
+    }
+
+    fn turn_off(&mut self) {
+        if let Some(on) = self.on.take() {
+            on.stop.cancel();
+            if let Some(mut relay) = on.relay {
+                // A relay that has already stopped has nothing to end.
+                let _ = relay.kill();
+                let _ = relay.wait();
+            }
+        }
+    }
+
+    fn state(&self) -> RemoteState {
+        self.on
+            .as_ref()
+            .map_or(RemoteState::Off, |on| match *on.state.borrow() {
+                State::Connecting => RemoteState::Connecting,
+                State::Connected => RemoteState::Connected,
+                State::Unreachable => RemoteState::Unreachable,
+                State::Refused => RemoteState::Refused,
+                State::Moved => RemoteState::Moved,
+            })
+    }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        self.turn_off();
+    }
+}
+
+/// `openclank relay --local` on `port`, for a tunnel in front of it.
+fn local_relay(port: u16) -> std::io::Result<Child> {
+    Command::new(std::env::current_exe()?)
+        .args(["relay", "--local", "--port", &port.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+#[cfg(test)]
+mod tests;

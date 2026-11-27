@@ -5,6 +5,7 @@
 //! the meter as they arrive. Too narrow, it keeps whole parts by
 //! importance.
 
+use crate::remote::RemoteState;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,8 @@ pub(crate) struct Status {
     retry_at: Option<Instant>,
     /// The goal `/goal` set, while one is.
     goal: Option<Pursued>,
+    /// What the phone remote is doing.
+    pub(crate) remote: RemoteState,
     /// The session model's effort, from the same record; `None` for the
     /// model's own default.
     effort: Option<Effort>,
@@ -347,6 +350,7 @@ impl Status {
                     }
                 }),
             ),
+            (Place::Remote, self.remote.shown().map(dim)),
             (
                 Place::Context,
                 self.context.map(|context| dim(&context_part(context))),
@@ -441,6 +445,7 @@ enum Place {
     Retry,
     Esc,
     Goal,
+    Remote,
     Mode,
     Model,
     Cost,

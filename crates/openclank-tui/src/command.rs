@@ -51,6 +51,9 @@ pub(crate) enum Typed {
     /// `/goal`: the condition typed after it, trimmed, or a word that
     /// clears it; empty to show the goal.
     Goal(String),
+    /// `/remote`: the relay's line typed after it, trimmed; empty to turn
+    /// remote on with the settings kept, or show it.
+    Remote(String),
 }
 
 /// What `/init` sends the model, before anything typed after it.
@@ -155,7 +158,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 18] = [
+pub const COMMANDS: [&str; 19] = [
     "clear",
     "compact",
     "config",
@@ -170,6 +173,7 @@ pub const COMMANDS: [&str; 18] = [
     "models",
     "permissions",
     "plan",
+    "remote",
     "resume",
     "tasks",
     "theme",
@@ -197,6 +201,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
         Some(("plan", rest)) => Typed::Plan(rest.trim().to_owned()),
         Some(("goal", rest)) => Typed::Goal(rest.trim().to_owned()),
+        Some(("remote", rest)) => Typed::Remote(rest.trim().to_owned()),
         _ => Typed::Input(text),
     }
 }

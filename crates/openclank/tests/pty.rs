@@ -37,6 +37,8 @@ mod attention;
 mod endpoint;
 #[path = "pty/keys.rs"]
 mod keys;
+#[path = "pty/remote.rs"]
+mod remote;
 #[path = "pty/resume.rs"]
 mod resume;
 #[path = "pty/start.rs"]
@@ -127,6 +129,8 @@ impl Terminal {
         command.env("OPENCLANK_CONFIG_DIR", dir.join("config"));
         command.env("OPENCLANK_DATA_DIR", dir.join("data"));
         command.env("OPENCLANK_TEST_KEY", endpoint::KEY);
+        // No test touches the real keychain.
+        command.env("OPENCLANK_NO_KEYCHAIN", "1");
         command.cwd(dir.join("work"));
         let child = pty.slave.spawn_command(command).unwrap();
         let writer = Arc::new(Mutex::new(Some(pty.master.take_writer().unwrap())));

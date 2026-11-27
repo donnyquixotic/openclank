@@ -186,8 +186,11 @@ fn child() {
     let result = panic::catch_unwind(|| {
         super::main(
             crate::launch::Opening::New,
-            None,
-            crate::launch::Sandboxing::On,
+            super::Flags {
+                mode: None,
+                sandboxing: crate::launch::Sandboxing::On,
+                remote: false,
+            },
         )
     });
     let expected = match result {
