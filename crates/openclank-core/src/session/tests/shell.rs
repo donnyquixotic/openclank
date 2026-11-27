@@ -605,17 +605,22 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
         .collect();
     assert_eq!(listed[4], (Decision::Ask, "git push", false));
     assert!(
-        listed[5].1.starts_with("web_fetch from docs.rs, "),
+        listed[5].1.starts_with("git naming a program"),
         "{}",
         listed[5].1
     );
-    assert_eq!(listed[6], (Decision::Allow, "cargo test", true));
+    assert!(
+        listed[6].1.starts_with("web_fetch from docs.rs, "),
+        "{}",
+        listed[6].1
+    );
+    assert_eq!(listed[7], (Decision::Allow, "cargo test", true));
     assert_eq!(
-        listed[7],
+        listed[8],
         (Decision::Allow, "web_fetch from example.com", true)
     );
     assert!(
-        shown.rules[7]
+        shown.rules[8]
             .source
             .as_deref()
             .unwrap()
@@ -1051,4 +1056,41 @@ fn a_sandboxed_command_that_fails_says_it_ran_in_the_sandbox() {
         failing(),
     );
     assert_eq!(outside.outcomes()[0].result, "Exit code 1. No output.");
+}
+
+#[test]
+fn an_autonomy_switch_turned_on_is_written_to_your_rules_and_listed_on() {
+    use crate::permissions::Autonomy;
+
+    let project = Project::new("allow = [\"cargo test\"]\n");
+    let ran = turn_with(
+        &project,
+        PermissionMode::FullAuto,
+        Ending::Interactive,
+        &[],
+        Vec::new(),
+        &[Command::SetAutonomy {
+            switch: Autonomy::PushOrigin,
+            on: true,
+        }],
+        &|| {},
+        Backend::default(),
+    );
+    let [shown] = ran.permissions()[..] else {
+        panic!("{:?}", ran.permissions());
+    };
+    assert!(
+        shown.switches.contains(&(Autonomy::PushOrigin, true)),
+        "{:?}",
+        shown.switches
+    );
+    assert!(
+        shown.switches.contains(&(Autonomy::Git, false)),
+        "{:?}",
+        shown.switches
+    );
+    let global = fs::read_to_string(project.files.global().unwrap()).unwrap();
+    assert!(global.contains("\"cargo test\""), "kept: {global}");
+    assert!(global.contains("\"git push origin\""), "{global}");
+    assert!(project.saved().is_empty(), "not the project's file");
 }

@@ -11,6 +11,7 @@ use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submissio
 use openclank_core::provider::ModelRef;
 use std::collections::{HashMap, VecDeque};
 
+use openclank_core::permissions::Autonomy;
 use openclank_core::record::{
     ApprovalRequested, Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record,
     RecordBody, SessionId, TurnEnd,
@@ -178,6 +179,8 @@ enum Picking {
     Status,
     /// `/mcp`'s list of servers.
     Mcp,
+    /// `/permissions`' autonomy switches, each with whether it's on.
+    Autonomy([(Autonomy, bool); 3]),
     /// The confirmation before discarding this writer's checkout.
     Discard(SessionId),
     /// The choices for one of the panel's settings.
@@ -403,6 +406,9 @@ impl App {
         }
         self.transcript.apply(event);
         self.status.apply(event);
+        if let EventKind::Permissions(permissions) = &event.kind {
+            self.offer_switches(&permissions.switches);
+        }
         if let EventKind::UndoAsks { turn, .. } = &event.kind {
             let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
             self.confirmations += 1;
@@ -745,6 +751,9 @@ impl App {
                     .and_then(|level| config::EFFORTS.get(level).copied()),
             )),
             Picking::Theme => self.choose_theme(index),
+            Picking::Autonomy(switches) => switches
+                .get(index)
+                .map(|&(switch, on)| Command::SetAutonomy { switch, on: !on }),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None

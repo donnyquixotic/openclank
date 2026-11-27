@@ -12,6 +12,7 @@ use std::num::NonZeroUsize;
 use openclank_core::session::MOST_AGENTS;
 
 use openclank_core::frontend::{Command, View};
+use openclank_core::permissions::Autonomy;
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, PermissionMode};
 use openclank_core::tools::command::FullAuto;
@@ -135,6 +136,23 @@ impl App {
         .collect();
         self.picker = Picker::new("", lines, 0)
             .map(|picker| (picker.tabbed(&TABS, 1).read_only(), Picking::Status));
+    }
+
+    /// After `/permissions`' listing, the autonomy switches to turn on or
+    /// off, when the program can keep them.
+    pub(super) fn offer_switches(&mut self, switches: &[(Autonomy, bool)]) {
+        let Ok(switches) = <[(Autonomy, bool); 3]>::try_from(switches) else {
+            return;
+        };
+        let lines = switches
+            .iter()
+            .map(|(switch, on)| {
+                let turn = if *on { "Turn off" } else { "Turn on" };
+                format!("{turn}: {}", switch.label())
+            })
+            .collect();
+        self.picker =
+            Picker::new("Autonomy:", lines, 0).map(|picker| (picker, Picking::Autonomy(switches)));
     }
 
     /// Lists the MCP servers in your configuration and what the start found
