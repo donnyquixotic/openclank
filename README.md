@@ -10,7 +10,7 @@ Pre-release. The first release runs on Linux, macOS and Windows; on Windows, com
 
 ## Install
 
-From v0.1.0 on, on Linux (x86_64 or arm64) or macOS:
+From v1.0.0 on, on Linux (x86_64 or arm64) or macOS:
 
 ```sh
 curl -fsSL https://openclank.ai/install.sh | sh
