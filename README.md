@@ -41,7 +41,7 @@ irm https://openclank.ai/install.ps1 | iex
 The script checks the download against the release's `SHA256SUMS` and puts `openclank` in `~/.local/bin`, or in `OPENCLANK_INSTALL_DIR`. Run it again to update. [Install](https://openclank.ai/docs/install/) has the scripts' choices and what each platform needs.
 
 > [!NOTE]
-> OpenClank is pre-release. The install scripts work from v0.1.0 on; until then, [build from source](#build-from-source).
+> OpenClank is pre-release. The install scripts work from v1.0.0 on; until then, [build from source](#build-from-source).
 
 ## Get started
 
