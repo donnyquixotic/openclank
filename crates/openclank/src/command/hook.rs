@@ -2,13 +2,15 @@
 //! the sandbox, with the environment commands get. The input goes on
 //! standard input; standard output and error come back apart, each bounded.
 //! Once the shell exits, or a stop or the hook's timeout comes, what it left
-//! running in its group, or its job, ends as a command's does.
+//! running in its group, or its job, ends as a command's does; what was read
+//! of its output by [`LINGER`] after the shell exited is its answer.
 
-use std::io::{self, Read, Write as _};
+use std::io::{self, ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use openclank_core::hooks::{HookError, HookExit, HookRunner};
 use openclank_core::tools::{Stop, Stopped};
@@ -23,6 +25,18 @@ const POLL: Duration = Duration::from_millis(20);
 /// The most of each stream kept; the rest is read and dropped, so the hook
 /// isn't held writing it.
 const CAPTURED: u64 = 1024 * 1024;
+
+/// How long a hook's output is still read once its shell has exited: a
+/// process it started outside its group, which ending the group misses, may
+/// hold the output open long after.
+const LINGER: Duration = Duration::from_millis(200);
+
+/// The stream a piece of a hook's output came on.
+#[derive(Clone, Copy)]
+enum Stream {
+    Output,
+    Errors,
+}
 
 /// Runs your hooks.
 pub(crate) struct Hooks {
@@ -73,7 +87,9 @@ impl HookRunner for Hooks {
             let input = input.to_vec();
             thread::spawn(move || stdin.write_all(&input).ok());
         }
-        let (stdout, stderr) = (read(output), read(errors));
+        let (sent, pieces) = mpsc::channel();
+        read(output, Stream::Output, sent.clone());
+        read(errors, Stream::Errors, sent);
         let status = loop {
             if let Some(status) = child.try_wait().map_err(HookError::Wait)? {
                 break status;
@@ -83,14 +99,20 @@ impl HookRunner for Hooks {
         };
         // What it left running ends with it.
         process::end(&mut child);
-        while !(stdout.is_finished() && stderr.is_finished()) {
-            stopped(&mut child, stop)?;
-            thread::sleep(POLL);
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let lingering = Instant::now() + LINGER;
+        while let Ok((stream, piece)) =
+            pieces.recv_timeout(lingering.saturating_duration_since(Instant::now()))
+        {
+            match stream {
+                Stream::Output => stdout.extend(piece),
+                Stream::Errors => stderr.extend(piece),
+            }
         }
         Ok(HookExit {
             code: status.code(),
-            stdout: stdout.join().unwrap_or_default(),
-            stderr: stderr.join().unwrap_or_default(),
+            stdout,
+            stderr,
         })
     }
 }
@@ -108,17 +130,27 @@ fn stopped_already(stop: &Stop) -> Result<(), HookError> {
     })
 }
 
-/// Reads up to [`CAPTURED`] of `pipe`, and the rest to its end, on a thread
-/// of its own.
-fn read(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+/// Sends up to [`CAPTURED`] of `pipe` as it comes, and reads the rest to its
+/// end, on a thread of its own.
+fn read(pipe: Option<impl Read + Send + 'static>, stream: Stream, sent: Sender<(Stream, Vec<u8>)>) {
+    let Some(mut pipe) = pipe else { return };
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            pipe.by_ref().take(CAPTURED).read_to_end(&mut bytes).ok();
-            io::copy(&mut pipe, &mut io::sink()).ok();
+        let mut piece = [0; 8192];
+        let mut kept = pipe.by_ref().take(CAPTURED);
+        loop {
+            match kept.read(&mut piece) {
+                Ok(0) => break,
+                Ok(length) => {
+                    if sent.send((stream, piece[..length].to_vec())).is_err() {
+                        return;
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
         }
-        bytes
-    })
+        io::copy(&mut pipe, &mut io::sink()).ok();
+    });
 }
 
 #[cfg(test)]
