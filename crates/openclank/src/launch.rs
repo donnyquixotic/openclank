@@ -335,6 +335,9 @@ pub(crate) fn connection(
     flag: Option<&str>,
     redactor: &mut Redactor,
 ) -> Result<Connection, LaunchError> {
+    if let Some(dir) = paths::config_dir() {
+        crate::remote::mask_kept_secrets(keys::os_keychain().as_ref(), &dir, redactor);
+    }
     let chosen = match flag {
         Some(text) => Some(text.parse().map_err(LaunchError::ModelArg)?),
         None => config::model_variable()?,

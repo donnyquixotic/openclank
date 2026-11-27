@@ -113,3 +113,38 @@ fn remote_turned_on_in_a_second_session_takes_the_relay_and_the_room_over() {
     assert!(second.quit(), "the second session ends cleanly");
     assert!(first.quit(), "the first session ends cleanly");
 }
+
+/// A stream whose reply is `text`.
+fn reply(text: &str) -> String {
+    let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]});
+    format!("data: {chunk}\n\ndata: [DONE]\n\n")
+}
+
+#[test]
+fn a_relays_secret_pasted_into_remote_is_never_recorded_and_is_masked_in_later_sessions() {
+    let dir = scratch("remote-secret");
+    let secret = "5e".repeat(32);
+    let (port, _server) = serve(vec![reply("First."), reply("Second.")]);
+    fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
+    // A relay here refuses the connection, so nothing leaves this computer.
+    let mut terminal = Terminal::arguments(&dir, &[]);
+    terminal.trust();
+    terminal.wait_for("· Small ·");
+    terminal.submit(&format!("/remote https://127.0.0.1:9 {secret}"));
+    terminal.wait_for("remote connecting");
+    terminal.submit("Hello.");
+    terminal.wait_for("First.");
+    assert!(terminal.quit(), "the first session ends cleanly");
+    let first = serde_json::to_string(&records(&dir)).unwrap();
+    assert!(!first.contains(&secret), "the line isn't recorded: {first}");
+
+    // The next session knows the kept secret and masks it, as a key.
+    let mut terminal = Terminal::arguments(&dir, &[]);
+    terminal.wait_for("· Small ·");
+    terminal.submit(&format!("The relay's secret is {secret}."));
+    terminal.wait_for("Second.");
+    assert!(terminal.quit(), "the second session ends cleanly");
+    let both = serde_json::to_string(&records(&dir)).unwrap();
+    assert!(!both.contains(&secret), "{both}");
+    assert!(both.contains("[REDACTED:credential]"), "{both}");
+}

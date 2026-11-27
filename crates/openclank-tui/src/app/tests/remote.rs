@@ -115,7 +115,7 @@ fn remote_alone_takes_a_moved_remote_back_and_after_a_refusal_asks_for_the_line_
 }
 
 #[test]
-fn a_relays_line_is_kept_in_no_history() {
+fn a_relays_line_goes_to_no_history_no_session_and_off_the_screen() {
     struct Kept(Rc<RefCell<Vec<String>>>);
     impl crate::settings::Prompts for Kept {
         fn keep(&self, text: &str) -> Result<(), String> {
@@ -128,7 +128,13 @@ fn a_relays_line_is_kept_in_no_history() {
     let mut app = app.with_prompts(Box::new(Kept(Rc::clone(&kept))), Vec::new());
     submit(&mut app, "hello");
     let line = format!("/remote https://phone.example.com {}", "ab".repeat(32));
-    submit(&mut app, &line);
+    assert_eq!(submit(&mut app, &line), None, "nothing goes to the session");
+    let shown = screen(&app);
+    assert!(
+        !shown.contains("abab"),
+        "the line leaves the screen: {shown}"
+    );
+    assert!(!said(&mut app).contains("abab"));
     assert_eq!(*kept.borrow(), ["hello"]);
     app.key(key(KeyCode::Up));
     let shown = screen(&app);

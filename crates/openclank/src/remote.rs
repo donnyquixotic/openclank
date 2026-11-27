@@ -8,9 +8,10 @@ mod owner;
 mod settings;
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use openclank_core::redact::Redactor;
 use openclank_tui::{Remote, RemoteState};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -190,6 +191,16 @@ impl Remote for Runner {
 impl Drop for Runner {
     fn drop(&mut self) {
         self.turn_off();
+    }
+}
+
+/// Adds the relays' secrets kept in the configuration directory `dir` to
+/// `redactor`, as an endpoint's key joins it, so a secret pasted into
+/// `/remote` is masked in the records, the transcript and any output from
+/// the next session on. A secret too short or long to mask was never kept.
+pub(crate) fn mask_kept_secrets(keychain: &dyn Keychain, dir: &Path, redactor: &mut Redactor) {
+    for secret in Secrets::new(keychain, dir).kept() {
+        let _ = redactor.add_key(&secret);
     }
 }
 

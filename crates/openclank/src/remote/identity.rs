@@ -117,6 +117,16 @@ impl<'a> Secrets<'a> {
         Ok(secret)
     }
 
+    /// The relays' secrets this computer keeps, for the redactor to mask.
+    /// A secret that can't be read now isn't known to this process, so
+    /// there's nothing of it to mask, and it's left out.
+    pub(crate) fn kept(&self) -> Vec<String> {
+        [RELAY, LOCAL]
+            .into_iter()
+            .filter_map(|account| self.read(account).ok().flatten())
+            .collect()
+    }
+
     /// What `account` holds. The private file, when there is one, is the
     /// authoritative copy, since it's written only when the keychain can't
     /// take the secret, and removed once it can. Without one, the keychain
