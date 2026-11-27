@@ -471,6 +471,7 @@ fn try_model(
         effort: None,
         view: openclank_core::frontend::View::default(),
         tui: openclank_tui::settings::Screen::default(),
+        usage: openclank_tui::settings::UsageShown::default(),
         hooks: openclank_core::hooks::Hooks::default(),
         hooks_unsupported: Vec::new(),
         theme: openclank_tui::theme::Theme::default(),

@@ -25,12 +25,13 @@ pub enum Setting {
     Network,
     Screen,
     Theme,
+    Usage,
     MaxAgents,
 }
 
 impl Setting {
     /// Every line, in the panel's order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Model,
         Self::Mode,
         Self::Effort,
@@ -41,6 +42,7 @@ impl Setting {
         Self::Network,
         Self::Screen,
         Self::Theme,
+        Self::Usage,
         Self::MaxAgents,
     ];
 
@@ -57,6 +59,7 @@ impl Setting {
             Self::Network => "Sandbox network",
             Self::Screen => "Screen",
             Self::Theme => "Theme",
+            Self::Usage => "Usage",
             Self::MaxAgents => "Agents at once",
         }
     }
@@ -81,6 +84,8 @@ pub struct Values {
     pub network: bool,
     pub screen: Screen,
     pub theme: Theme,
+    /// What the status line shows of the session's use.
+    pub usage: UsageShown,
     /// The most background agents that run at once.
     pub max_agents: NonZeroUsize,
 }
@@ -98,6 +103,7 @@ impl Default for Values {
             network: false,
             screen: Screen::default(),
             theme: Theme::default(),
+            usage: UsageShown::default(),
             max_agents: DEFAULT_MAX_AGENTS,
         }
     }
@@ -114,6 +120,18 @@ pub enum Screen {
     Scrollback,
 }
 
+/// What the status line shows of the session's use: what it cost, the
+/// tokens it read and wrote, or both. A model on this computer shows its
+/// tokens whatever this says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UsageShown {
+    #[default]
+    Cost,
+    Tokens,
+    Both,
+}
+
 /// A new value for one setting; `None` removes its key from the file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -127,6 +145,7 @@ pub enum Change {
     Network(bool),
     Screen(Screen),
     Theme(Theme),
+    Usage(UsageShown),
     MaxAgents(NonZeroUsize),
 }
 
@@ -196,6 +215,16 @@ pub const fn screen_name(screen: Screen) -> &'static str {
     match screen {
         Screen::Scrollback => "scrollback",
         Screen::Fullscreen => "fullscreen",
+    }
+}
+
+/// What the status line shows, as the configuration file spells it.
+#[must_use]
+pub const fn usage_name(usage: UsageShown) -> &'static str {
+    match usage {
+        UsageShown::Cost => "cost",
+        UsageShown::Tokens => "tokens",
+        UsageShown::Both => "both",
     }
 }
 

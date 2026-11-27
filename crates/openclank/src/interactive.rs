@@ -261,9 +261,11 @@ fn run(
         .with_models(connection.models.names())
         .with_reasoning(connection.models.reasoning())
         .with_model_names(connection.models.short_names())
+        .with_model_prices(connection.models.prices())
         .with_listing(connection.models.listing())
         .with_view(connection.view)
         .with_screen(connection.tui)
+        .with_usage(connection.usage)
         .with_details(place.details())
         .with_git_root(place.git_root().map(Path::to_owned))
         .with_sessions(std::mem::take(&mut place.others));

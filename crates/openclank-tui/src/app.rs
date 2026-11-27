@@ -34,8 +34,8 @@ use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
-use crate::settings::{Personal, Prompts, Screen, Setting, Values};
-use crate::status::{self, Status};
+use crate::settings::{Personal, Prompts, Screen, Setting, UsageShown, Values};
+use crate::status::{self, Price, Status};
 use crate::theme::{self, Role};
 use crate::transcript::Transcript;
 
@@ -293,6 +293,23 @@ impl App {
         self
     }
 
+    /// The interface for models whose cost `prices` says: the status line
+    /// leaves the cost out for one on this computer, and says "price
+    /// unknown" from the start for one without a price.
+    #[must_use]
+    pub fn with_model_prices(mut self, prices: impl Fn(&ModelRef) -> Price + 'static) -> Self {
+        self.status.prices = Some(Box::new(prices));
+        self
+    }
+
+    /// The interface whose status line shows what `usage` says of the
+    /// session's use.
+    #[must_use]
+    pub const fn with_usage(mut self, usage: UsageShown) -> Self {
+        self.status.usage = usage;
+        self
+    }
+
     /// The interface drawn on `screen`.
     #[must_use]
     pub const fn with_screen(mut self, screen: Screen) -> Self {
@@ -363,6 +380,7 @@ impl App {
                 RecordBody::AgentReport(report) => self.reported(report, record.millis()),
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
+                RecordBody::Undone(undone) => self.undone_apply(undone),
                 // Up and Ctrl+R reach what you sent before the session ended.
                 RecordBody::UserInput(input)
                     if input.source == InputSource::Tui
@@ -445,6 +463,7 @@ impl App {
                 }
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
+                RecordBody::Undone(undone) => self.undone_apply(undone),
                 RecordBody::TurnFinished(finished) => {
                     self.close_prompt(None, None);
                     if self.planning && finished.reason == TurnEnd::Completed {
