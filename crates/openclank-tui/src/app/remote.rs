@@ -116,6 +116,7 @@ impl App {
     pub(super) fn answer_pairing(&mut self, yes: bool) {
         if let Some(remote) = self.remote.as_mut() {
             remote.answer(yes);
+            self.remote_answered.clone_from(&self.remote_asked);
         }
     }
 
@@ -132,22 +133,31 @@ impl App {
         let mut changed = self.status.remote != state || self.status.remote_problem != problem;
         self.status.remote = state;
         self.status.remote_problem = problem;
-        if asking != self.remote_asked && matches!(self.picker, Some((_, Picking::Pair))) {
+        let showing = matches!(self.picker, Some((_, Picking::Pair)));
+        if showing && asking != self.remote_asked {
             // The question was answered, or the phone went, meanwhile.
             self.picker = None;
+            changed = true;
         }
-        if asking != self.remote_asked && self.picker.is_none() {
-            if let Some(asking) = &asking {
-                let heading = format!(
-                    "Pair the phone \"{}\"? Pair it only if it shows {}.",
-                    asking.phone, asking.code
-                );
-                let items = vec!["Pair it".to_owned(), "Don't pair it".to_owned()];
-                self.picker = Picker::new(&heading, items, 0).map(|picker| (picker, Picking::Pair));
-                // A key already on its way answers no question it wasn't shown.
-                self.confirmations += 1;
-            }
-            self.remote_asked = asking;
+        if asking.is_none() {
+            // Remote has taken the answer in.
+            self.remote_answered = None;
+        }
+        // A question another list took the place of comes back once it's
+        // closed, until it's answered.
+        if self.picker.is_none()
+            && asking != self.remote_answered
+            && let Some(asking) = asking
+        {
+            let heading = format!(
+                "Pair the phone \"{}\"? Pair it only if it shows {}.",
+                asking.phone, asking.code
+            );
+            let items = vec!["Pair it".to_owned(), "Don't pair it".to_owned()];
+            self.picker = Picker::new(&heading, items, 0).map(|picker| (picker, Picking::Pair));
+            // A key already on its way answers no question it wasn't shown.
+            self.confirmations += 1;
+            self.remote_asked = Some(asking);
             changed = true;
         }
         changed

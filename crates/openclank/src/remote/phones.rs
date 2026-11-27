@@ -75,6 +75,12 @@ pub(crate) enum PhonesError {
         path: PathBuf,
         source: toml::ser::Error,
     },
+    #[error("{}: {source}; putting the file back failed too: {restore}", .path.display())]
+    Unrestored {
+        path: PathBuf,
+        source: io::Error,
+        restore: io::Error,
+    },
     #[error(transparent)]
     Config(#[from] ConfigError),
 }
@@ -125,22 +131,77 @@ pub(crate) fn forget(dir: &Path, which: Forget<'_>) -> Result<Vec<Phone>, Phones
 }
 
 /// Applies `apply` to the phones in `dir` under the configuration's lock,
-/// and writes them back whole.
+/// and writes them back whole. A write that fails puts back the file that
+/// was there, so a phone whose saving failed is never left paired.
 fn change<T>(dir: &Path, apply: impl FnOnce(&mut Vec<Phone>) -> T) -> Result<T, PhonesError> {
     let _lock = config::lock(dir)?;
+    let path = dir.join(FILE);
+    let before = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => return Err(PhonesError::Io { path, source }),
+    };
     let mut phones = read(dir)?;
     let applied = apply(&mut phones);
-    let path = dir.join(FILE);
     let text = toml::to_string(&Listed { phones }).map_err(|source| PhonesError::Unwritable {
         path: path.clone(),
         source,
     })?;
-    fs::create_dir_all(dir)
-        .and_then(|()| {
-            filesystem::replace_whole(&path, text.as_bytes(), |staged| {
-                OpenOptions::new().write(true).create_new(true).open(staged)
-            })
-        })
-        .map_err(|source| PhonesError::Io { path, source })?;
+    if let Err(source) = replace(dir, &path, &text) {
+        // The write may have replaced the file before it failed.
+        let restored = match &before {
+            Some(text) => replace(dir, &path, text),
+            None => fs::remove_file(&path).or_else(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            }),
+        };
+        return Err(match restored {
+            Ok(()) => PhonesError::Io { path, source },
+            Err(restore) => PhonesError::Unrestored {
+                path,
+                source,
+                restore,
+            },
+        });
+    }
     Ok(applied)
+}
+
+/// Replaces the file at `path`, in `dir`, with `text`, whole.
+fn replace(dir: &Path, path: &Path, text: &str) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    filesystem::replace_whole(path, text.as_bytes(), |staged| {
+        OpenOptions::new().write(true).create_new(true).open(staged)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::Scratch;
+
+    #[test]
+    fn a_save_that_fails_after_the_new_file_is_in_place_leaves_the_phones_as_they_were() {
+        let dir = Scratch::created("phones-unsynced");
+        let kept = openclank_noise::KeyPair::generate().unwrap();
+        add(&dir, Phone::new("iPad", kept.public())).unwrap();
+        let before = fs::read_to_string(dir.join(FILE)).unwrap();
+        let unkept = openclank_noise::KeyPair::generate().unwrap();
+        // The directory's sync after the rename fails.
+        filesystem::faults::fail_sync_after(0);
+        let failed = add(&dir, Phone::new("Pixel 9", unkept.public()));
+        assert!(matches!(failed, Err(PhonesError::Io { .. })), "{failed:?}");
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), before);
+        let first = Scratch::created("phones-unsynced-first");
+        filesystem::faults::fail_sync_after(0);
+        assert!(add(&first, Phone::new("Pixel 9", unkept.public())).is_err());
+        assert!(
+            !first.join(FILE).exists(),
+            "no file is left for the first phone"
+        );
+    }
 }

@@ -159,10 +159,11 @@ async fn a_paired_phone_reconnects_and_forgetting_it_from_a_shell_cuts_it_off() 
     // The held connection looks at the file once a second.
     let cut_off = state.wait_for(|now| *now == State::Connected);
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), cut_off)
-            .await
-            .is_ok(),
-        "cut off within its look"
+        matches!(
+            tokio::time::timeout(Duration::from_secs(2), cut_off).await,
+            Ok(Ok(_))
+        ),
+        "cut off within its look, a second, with room for a slow machine"
     );
     assert!(reconnect(&address, &phone, &desked).await.is_none());
 }
@@ -195,9 +196,10 @@ async fn the_phones_page_closing_drops_its_connection_and_its_question() {
     // Sooner than reconnecting could: the session's own connection stays.
     let gone = state.wait_for(|now| *now == State::Connected);
     assert!(
-        tokio::time::timeout(Duration::from_millis(800), gone)
-            .await
-            .is_ok(),
+        matches!(
+            tokio::time::timeout(Duration::from_millis(800), gone).await,
+            Ok(Ok(_))
+        ),
         "phone gone, connection kept"
     );
     let secret = offered(&desked);

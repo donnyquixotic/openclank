@@ -87,6 +87,9 @@ pub struct App {
     remote_phones: Vec<String>,
     /// The phone whose pairing the desk was last asked to confirm.
     remote_asked: Option<Asking>,
+    /// The phone whose pairing the desk last answered, so its question
+    /// isn't asked again before remote takes the answer in.
+    remote_answered: Option<Asking>,
     /// Where what you send is kept for later sessions in this project.
     prompts: Option<Box<dyn Prompts>>,
     /// The file's settings as the panel last read them.

@@ -301,3 +301,33 @@ fn a_phone_that_wasnt_paired_says_why_on_the_status_line_and_in_the_panel() {
     let shown = screen(&app);
     assert!(shown.contains(why), "{shown}");
 }
+
+#[test]
+fn a_pairing_question_the_plans_took_the_place_of_comes_back_once_it_closes() {
+    let (mut app, pairs) = paired_app(&[]);
+    app.key(key(KeyCode::Esc));
+    pairs.borrow_mut().asking = Some(Asking {
+        phone: "Pixel 9".to_owned(),
+        code: "0427".to_owned(),
+    });
+    app.refresh_remote();
+    assert!(screen(&app).contains("Pair the phone"));
+    // A plan finishing asks whether to accept it, in the question's place.
+    app.planning = true;
+    app.apply(&turn_finished(TurnEnd::Completed));
+    assert!(screen(&app).contains("Accept the plan?"));
+    app.refresh_remote();
+    assert!(
+        screen(&app).contains("Accept the plan?"),
+        "the plan's question stays"
+    );
+    app.key(key(KeyCode::Esc));
+    app.refresh_remote();
+    assert!(
+        screen(&app).contains("Pair the phone"),
+        "the pairing question is back"
+    );
+    assert_eq!(pairs.borrow().answers, Vec::<bool>::new());
+    app.key(key(KeyCode::Enter));
+    assert_eq!(pairs.borrow().answers, [true]);
+}

@@ -339,3 +339,27 @@ fn failures_count_for_their_own_address_alone() {
         Err(rooms::Refused::NoSuchRoom)
     ));
 }
+
+#[test]
+fn a_session_with_no_room_to_hear_its_page_left_is_ended() {
+    let dir = Scratch::created("relay-full");
+    let (token, _) = Token::make(&dir.join(token::FILE)).unwrap();
+    let rooms = Arc::new(Rooms::new(token));
+    let room: rooms::Room = "00112233445566778899aabbccddeeff".parse().unwrap();
+    let (to_session, _unread) = tokio::sync::mpsc::channel(1);
+    let session = rooms.join(room, rooms::Side::Session, to_session).unwrap();
+    to_session_fill(&rooms, room);
+    let (to_page, _) = tokio::sync::mpsc::channel(1);
+    let page = rooms.join(room, rooms::Side::Page, to_page).unwrap();
+    drop(page);
+    assert!(
+        session.ended.is_cancelled(),
+        "ended, not left believing a phone is there"
+    );
+}
+
+/// Fills the session's queue in `room` as a page's messages would.
+fn to_session_fill(rooms: &Rooms, room: rooms::Room) {
+    let to = rooms.other(room, rooms::Side::Page).unwrap();
+    to.try_send(bytes::Bytes::from_static(b"queued")).unwrap();
+}

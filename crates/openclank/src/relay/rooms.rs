@@ -244,11 +244,13 @@ impl Drop for Joined {
                 state.rooms.remove(&self.room);
             }
             // The session is told the phone's connection closed by an empty
-            // message, which no Noise frame is; one it has no room for is
-            // dropped, as the page could close again before it's read.
+            // message, which no Noise frame is. One with no room for it is
+            // ended instead, and joins again with no page.
             Side::Page => {
-                if let Some(session) = &peers.session {
-                    let _ = session.to.try_send(Bytes::new());
+                if let Some(session) = &peers.session
+                    && session.to.try_send(Bytes::new()).is_err()
+                {
+                    session.ended.cancel();
                 }
             }
         }

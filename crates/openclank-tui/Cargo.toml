@@ -16,6 +16,7 @@ test-support = []
 openclank-core = { workspace = true }
 base64 = { workspace = true }
 pulldown-cmark = { workspace = true }
+# The QR code `/remote` shows.
 qrcode = { workspace = true }
 ratatui = { workspace = true }
 serde = { workspace = true }
