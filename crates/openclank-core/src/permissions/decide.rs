@@ -495,6 +495,30 @@ pub(super) fn runs_a_program(arguments: &[Word]) -> bool {
     })
 }
 
+/// Options `git push` takes before its remote that take no value of
+/// their own, which a rule naming the remote covers there as it does
+/// written after it.
+const PUSH_FLAGS: [&str; 18] = [
+    "-u",
+    "--set-upstream",
+    "-f",
+    "--force",
+    "--force-with-lease",
+    "--force-if-includes",
+    "-d",
+    "--delete",
+    "-n",
+    "--dry-run",
+    "-v",
+    "--verbose",
+    "-q",
+    "--quiet",
+    "--tags",
+    "--follow-tags",
+    "--no-verify",
+    "--atomic",
+];
+
 /// Whether `text` is a remote-helper address, `<transport>::<address>`,
 /// which runs `git remote-<transport>`.
 fn helper_address(text: &str) -> bool {
@@ -546,14 +570,57 @@ impl Context<'_> {
         if decision == Decision::Allow && self.runs_by_git(part) {
             return None;
         }
+        let reordered = self.push_options_after(part);
         match self.shell {
-            Shell::Posix => self.rules.matching(decision, part),
-            Shell::PowerShell | Shell::WindowsPowerShell => self
-                .rules
-                .rules()
-                .iter()
-                .find(|rule| rule.decision() == decision && powershell::matches(rule, part)),
+            Shell::Posix => self.rules.matching(decision, part).or_else(|| {
+                reordered
+                    .as_deref()
+                    .and_then(|words| self.rules.matching_words(decision, words))
+            }),
+            Shell::PowerShell | Shell::WindowsPowerShell => {
+                self.rules.rules().iter().find(|rule| {
+                    rule.decision() == decision
+                        && (powershell::matches(rule, part)
+                            || reordered.as_deref().is_some_and(|words| {
+                                powershell::starts(rule, words.iter().copied())
+                            }))
+                })
+            }
         }
+    }
+
+    /// `part`'s words with the options of a `git push` written before its
+    /// remote moved after its other arguments, where a rule already covers
+    /// them, as `git push -u origin main` reads as `git push origin main -u`;
+    /// `None` when it isn't a push or an option there isn't one of
+    /// [`PUSH_FLAGS`], such as one that takes a value or names a remote.
+    fn push_options_after<'p>(&self, part: &'p Part) -> Option<Vec<&'p str>> {
+        let words = part.words();
+        let (subcommand, rest) = git_subcommand(part.arguments())?;
+        if subcommand != "push" || self.basename(part.program()) != "git" {
+            return None;
+        }
+        let options = rest
+            .iter()
+            .take_while(|word| word.text().starts_with('-'))
+            .count();
+        if options == 0
+            || !rest[..options].iter().all(|word| {
+                let text = word.text();
+                PUSH_FLAGS.contains(&text)
+                    || text.starts_with("--force-with-lease=")
+                    || (text.len() > 2
+                        && !text.starts_with("--")
+                        && text[1..].chars().all(|c| "ufdnvq".contains(c)))
+            })
+        {
+            return None;
+        }
+        let push = words.len() - rest.len();
+        let mut reordered: Vec<&str> = words[..push].iter().map(Word::text).collect();
+        reordered.extend(rest[options..].iter().map(Word::text));
+        reordered.extend(rest[..options].iter().map(Word::text));
+        Some(reordered)
     }
 
     /// Whether `part` is `git` naming a program for it to run, which no
