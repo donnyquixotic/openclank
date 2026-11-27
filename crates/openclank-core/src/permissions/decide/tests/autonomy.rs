@@ -4,6 +4,9 @@
 use super::*;
 use crate::permissions::Autonomy;
 
+/// Every shell commands are read in.
+const SHELLS: [Shell; 3] = [Shell::Posix, Shell::PowerShell, Shell::WindowsPowerShell];
+
 /// A fixture with no rules of its own and `switches` turned on.
 fn switched(switches: &[Autonomy]) -> Fixture {
     let fixture = fixture("", None);
@@ -55,6 +58,90 @@ fn with_the_git_switch_on_origin_still_cant_be_repointed_unasked() {
         "git push origin main",
     ] {
         assert_eq!(outside(&fixture, command), Ask, "{command}");
+    }
+}
+
+#[test]
+fn the_push_switch_covers_options_written_before_origin_but_not_others() {
+    let fixture = switched(&[Autonomy::PushOrigin]);
+    for command in [
+        "git push -u origin main",
+        "git push --set-upstream origin feature",
+        "git push --force origin main",
+        "git push -uf origin main",
+        "git push --force-with-lease origin +main:other",
+        "git push --force-with-lease=main:abc --force-if-includes origin main",
+        "git push --delete origin other",
+    ] {
+        assert_eq!(outside(&fixture, command), Allow, "{command}");
+        for shell in SHELLS {
+            for leaving in [false, true] {
+                let verdict = fixture.verdict_in(shell, AskMode, command, leaving);
+                assert_eq!(
+                    verdict.decision, Allow,
+                    "{shell:?}, leaving {leaving}: {command}"
+                );
+            }
+        }
+    }
+    for command in [
+        "git push -u upstream main",
+        "git push --force https://example.com/other.git main",
+        // An option that takes a value, or names where to push, isn't
+        // read past.
+        "git push --repo=elsewhere origin main",
+        "git push -o ci.skip origin main",
+        "git push --receive-pack=evil origin main",
+        "git push --mirror origin",
+        "git push -- origin main",
+    ] {
+        for shell in SHELLS {
+            let verdict = fixture.verdict_in(shell, AskMode, command, false);
+            assert_eq!(verdict.decision, Ask, "{shell:?}: {command}");
+        }
+    }
+}
+
+#[test]
+fn deny_and_ask_rules_for_a_push_to_origin_cover_options_before_origin_too() {
+    let denied = fixture("deny = [\"git push origin\"]\n", None);
+    let asked = fixture(
+        "ask = [\"git push origin\"]\nallow = [\"git push\"]\n",
+        None,
+    );
+
+    for shell in SHELLS {
+        let verdict = |fixture: &Fixture| {
+            fixture.verdict_in(shell, AskMode, "git push -f origin main", false)
+        };
+        assert_eq!(verdict(&denied).decision, Deny, "{shell:?}");
+        assert_eq!(verdict(&asked).decision, Ask, "{shell:?}");
+    }
+}
+
+#[test]
+fn in_powershell_a_rule_naming_gits_path_covers_options_before_origin_too() {
+    let allowed = fixture("allow = [\"C:/Tools/git.exe push origin\"]\n", None);
+    let denied = fixture(
+        "deny = [\"C:/Tools/git.exe push origin\"]\nallow = [\"C:/Tools/git.exe push\"]\n",
+        None,
+    );
+    let asked = fixture(
+        "ask = [\"C:/Tools/git.exe push origin\"]\nallow = [\"C:/Tools/git.exe push\"]\n",
+        None,
+    );
+
+    for shell in [Shell::PowerShell, Shell::WindowsPowerShell] {
+        let verdict =
+            |fixture: &Fixture, command| fixture.verdict_in(shell, AskMode, command, false);
+        let forced = "C:/Tools/git.exe push -f origin main";
+        assert_eq!(
+            verdict(&allowed, "C:/Tools/git.exe push -u origin main").decision,
+            Allow,
+            "{shell:?}"
+        );
+        assert_eq!(verdict(&denied, forced).decision, Deny, "{shell:?}");
+        assert_eq!(verdict(&asked, forced).decision, Ask, "{shell:?}");
     }
 }
 
