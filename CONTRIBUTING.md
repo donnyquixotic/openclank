@@ -85,7 +85,7 @@ Releases are tags on `main`, cut after the checks below.
 4. The tag runs the release workflow:
    - it builds `openclank` for Linux x86_64 and aarch64, as static musl binaries, for macOS arm64 and x86_64, and for Windows x86_64 and aarch64, checking that each Windows binary keeps MXC's events local;
    - it archives each build with `LICENSE` and `README.md`, as `.tar.gz` or on Windows `.zip`, and sums the archives in `SHA256SUMS`;
-   - it makes a draft release of them, `install.sh` and `install.ps1`, with notes git-cliff writes from the pull request titles since the last tag, as `cliff.toml` sets them: features, fixes and speed-ups;
+   - it makes a draft release of them, `install.sh` and `install.ps1`, with the notes in `.github/release-notes/vX.Y.Z.md` when the version has them, or else notes git-cliff writes from the pull request titles since the last tag, as `cliff.toml` sets them: features, fixes and speed-ups;
    - it installs the draft with `install.sh`, or `install.ps1` on Windows, on a clean runner of each platform, and checks `openclank --version`, `openclank doctor` and an `exec` on the echo model;
    - once all six pass, it attests the archives' build provenance, while the repository is public, and publishes the release.
 5. A failed run leaves the draft unpublished. Delete the draft, fix the cause on `main`, and release the next patch version.

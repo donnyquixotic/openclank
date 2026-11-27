@@ -5,7 +5,7 @@
 #   curl -fsSL https://openclank.ai/install.sh | sh
 #
 # OPENCLANK_INSTALL_DIR  installs somewhere else
-# OPENCLANK_VERSION      installs that release, such as 0.1.0, not the latest
+# OPENCLANK_VERSION      installs that release, such as 1.0.0, not the latest
 # OPENCLANK_DOWNLOAD_URL fetches the archives and SHA256SUMS from that address
 #
 # Running it again updates. The new binary replaces the old one only once its

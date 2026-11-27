@@ -36,4 +36,4 @@ OpenClank runs model-directed actions against a repository on your machine. Four
 
 ## Implementation status
 
-Pre-release. The controls above are the design the implementation follows; until v0.1.0 ships, no security guarantee is made for any build.
+Pre-release. The controls above are the design the implementation follows; until v1.0.0 ships, no security guarantee is made for any build.
