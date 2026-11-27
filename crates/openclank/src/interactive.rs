@@ -261,6 +261,7 @@ fn run(
         .with_models(connection.models.names())
         .with_reasoning(connection.models.reasoning())
         .with_model_names(connection.models.short_names())
+        .with_model_prices(connection.models.prices())
         .with_listing(connection.models.listing())
         .with_view(connection.view)
         .with_screen(connection.tui)

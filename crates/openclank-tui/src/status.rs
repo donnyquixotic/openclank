@@ -25,6 +25,20 @@ use crate::{row, screen};
 /// Gives a model's short name, as the catalog has it.
 pub(crate) type Names = Box<dyn Fn(&ModelRef) -> Option<String>>;
 
+/// Says what a model's requests cost.
+pub(crate) type Prices = Box<dyn Fn(&ModelRef) -> Price>;
+
+/// What a model's requests cost, as the status line shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Price {
+    /// The catalog prices it.
+    Known,
+    /// It may cost something no price says.
+    Unknown,
+    /// It runs on this computer, so it costs nothing.
+    Local,
+}
+
 /// What the status line shows.
 #[derive(Default)]
 pub(crate) struct Status {
@@ -68,6 +82,8 @@ pub(crate) struct Status {
     /// The catalog's short name of a model, such as `Haiku 5.5`; `None`
     /// for a model it doesn't know.
     pub(crate) names: Option<Names>,
+    /// What each model costs; without it, every price is known.
+    pub(crate) prices: Option<Prices>,
     /// The top of the workspace's Git working tree; `None` outside Git.
     pub(crate) git_root: Option<PathBuf>,
     /// As `HEAD` named it when the session opened, or when the last turn or
@@ -265,7 +281,8 @@ impl Status {
 
     /// The line at `width` at `now`: the state first, ● needs you while
     /// `needs_you`. The state's mark, the mode and the cost are always
-    /// there. Too narrow for them, a full-auto warning shortens, then the
+    /// there, but no cost for a model on this computer that alone has
+    /// spent. Too narrow for them, a full-auto warning shortens, then the
     /// time goes. Each other part is kept by importance, only if it fits
     /// beside those kept: a retry's wait, "esc to stop", the context, the
     /// model, the branch, the hint. Under the fewest columns the line is cut
@@ -292,11 +309,13 @@ impl Status {
                 short,
             });
         }
-        parts.push(Part {
-            place: Place::Cost,
-            span: dim(&spent(self.total())),
-            short: None,
-        });
+        if let Some(cost) = self.cost_part() {
+            parts.push(Part {
+                place: Place::Cost,
+                span: dim(&cost),
+                short: None,
+            });
+        }
         let fits = |state: &State, parts: &[Part]| state.width(parts) <= width;
         if !fits(&state, &parts) {
             for part in &mut parts {
@@ -373,6 +392,40 @@ impl Status {
         }
         parts.sort_by_key(|part| part.place);
         cut(state.spans(&parts), width)
+    }
+
+    /// What the cost part says: what was spent, with "price unknown" from
+    /// the start for a model whose price isn't known; nothing for a model
+    /// on this computer while no other has had a request or an agent spent.
+    fn cost_part(&self) -> Option<String> {
+        let total = self.total();
+        match self
+            .model
+            .as_deref()
+            .map_or(Price::Known, |model| self.price(model))
+        {
+            Price::Known => Some(spent(total)),
+            Price::Unknown => Some(spent(Spending {
+                unpriced: true,
+                ..total
+            })),
+            Price::Local => {
+                let elsewhere = self
+                    .by_model
+                    .iter()
+                    .any(|(model, ..)| self.price(model) != Price::Local);
+                (elsewhere || self.agents.usd != Money::ZERO).then(|| spent(total))
+            }
+        }
+    }
+
+    /// What `model`, an `endpoint/model`, costs; known when `prices` can't
+    /// say.
+    fn price(&self, model: &str) -> Price {
+        match (&self.prices, model.parse::<ModelRef>()) {
+            (Some(prices), Ok(model)) => prices(&model),
+            _ => Price::Known,
+        }
     }
 
     /// The short name of `model`, an `endpoint/model`: the catalog's name

@@ -35,7 +35,7 @@ use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
 use crate::settings::{Personal, Prompts, Screen, Setting, Values};
-use crate::status::{self, Status};
+use crate::status::{self, Price, Status};
 use crate::theme::{self, Role};
 use crate::transcript::Transcript;
 
@@ -290,6 +290,15 @@ impl App {
         names: impl Fn(&ModelRef) -> Option<String> + 'static,
     ) -> Self {
         self.status.names = Some(Box::new(names));
+        self
+    }
+
+    /// The interface for models whose cost `prices` says: the status line
+    /// leaves the cost out for one on this computer, and says "price
+    /// unknown" from the start for one without a price.
+    #[must_use]
+    pub fn with_model_prices(mut self, prices: impl Fn(&ModelRef) -> Price + 'static) -> Self {
+        self.status.prices = Some(Box::new(prices));
         self
     }
 

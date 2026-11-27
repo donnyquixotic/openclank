@@ -10,7 +10,9 @@ use ratatui::widgets::{Paragraph, Widget};
 
 use std::time::{Duration, Instant};
 
-use super::{FullAuto, Status};
+use openclank_core::provider::ModelRef;
+
+use super::{FullAuto, Price, Status};
 use crate::testing::{event, header, record, turn_finished, turn_started};
 
 fn money(text: &str) -> Money {
@@ -57,6 +59,40 @@ fn a_model_without_a_price_shows_its_spending_as_unknown() {
         unpriced: true,
     })));
     assert_eq!(shown(&status), "○ price unknown · ? for help");
+}
+
+/// A status line on `model`, where `on-this-computer` runs locally and
+/// `priced` alone has a price.
+fn priced(model: &str) -> Status {
+    let mut status = Status {
+        prices: Some(Box::new(|model: &ModelRef| match model.model.as_str() {
+            "on-this-computer" => Price::Local,
+            "priced" => Price::Known,
+            _ => Price::Unknown,
+        })),
+        ..Status::default()
+    };
+    status.apply(&record(header(model)));
+    status
+}
+
+#[test]
+fn a_local_model_shows_no_cost_and_a_remote_one_without_a_price_says_so_from_the_start() {
+    let mut local = priced("on-this-computer");
+    let unknown = priced("unlisted");
+    let known = priced("priced");
+
+    assert_eq!(shown(&local), "○ on-this-computer · ? for help");
+    assert_eq!(shown(&unknown), "○ unlisted · price unknown · ? for help");
+    assert_eq!(shown(&known), "○ priced · $0 · ? for help");
+    // A local model's requests have no price, and still show none.
+    local.apply(&turn_started());
+    local.apply(&event(EventKind::Meter(Spending {
+        usd: Money::ZERO,
+        unpriced: true,
+    })));
+    local.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(shown(&local), "○ on-this-computer · ? for help");
 }
 
 #[test]

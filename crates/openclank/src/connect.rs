@@ -19,6 +19,7 @@ use openclank_core::session::{ModelUnavailable, Models, Opened, Roles};
 use openclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use openclank_providers::http::EndpointError;
 use openclank_providers::{Echo, Proxy, ProxyError};
+use openclank_tui::Price;
 use openclank_tui::settings::Screen;
 use openclank_tui::theme::{Overrides, Theme};
 
@@ -311,6 +312,35 @@ impl Switchable {
         }
     }
 
+    /// What a model's requests cost, as the status line says: nothing on
+    /// an endpoint at this computer's loopback address, such as a local
+    /// server's; known where the catalog prices the model, and for the
+    /// echo; unknown otherwise.
+    pub(crate) fn prices(&self) -> impl Fn(&ModelRef) -> Price + use<> {
+        let catalog = self.catalog.clone();
+        let echo = self.echo.clone();
+        let local: Vec<EndpointId> = self
+            .endpoints
+            .iter()
+            .filter(|(_, endpoint)| loopback(&endpoint.base_url))
+            .map(|(id, _)| id.clone())
+            .collect();
+        move |model| {
+            if local.contains(&model.endpoint) {
+                Price::Local
+            } else if *model == echo
+                || catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.entry(model))
+                    .is_some_and(|entry| entry.prices.is_some())
+            {
+                Price::Known
+            } else {
+                Price::Unknown
+            }
+        }
+    }
+
     /// A model's short name, as the status line shows it: the catalog's
     /// name for it, as the catalog spells it, without a leading "Claude".
     pub(crate) fn short_names(&self) -> impl Fn(&ModelRef) -> Option<String> + use<> {
@@ -456,6 +486,17 @@ fn binding(model: &ModelRef) -> Binding {
         model: model.model.to_string(),
         effort: None,
     }
+}
+
+/// Whether `base_url` names this computer: `localhost` or a loopback
+/// address.
+fn loopback(base_url: &str) -> bool {
+    url::Url::parse(base_url).is_ok_and(|url| match url.host() {
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    })
 }
 
 #[cfg(test)]

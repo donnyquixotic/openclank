@@ -427,8 +427,9 @@ fn the_first_openclank_sets_up_and_then_opens_the_session_it_set_up() {
         "the session to start",
         || terminal.shown(),
     );
-    // The status line names the model by its short name.
-    terminal.wait_for("○ ask · qwen3-coder · $0");
+    // The status line names the model by its short name, and shows no
+    // cost for a server on this computer.
+    terminal.wait_for("○ ask · qwen3-coder · ? for help");
     assert!(terminal.quit(), "the session ends cleanly");
     assert!(terminal.cooked());
     assert!(has(&records(&dir), "shutdown", "reason", &json!("quit")));
