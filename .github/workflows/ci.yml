@@ -138,6 +138,40 @@ jobs:
       - name: TOML formatting
         run: taplo fmt --check
 
+  # The remote's encryption runs in the phone's page as WebAssembly; its
+  # transcript must match the native build's, byte for byte.
+  webassembly:
+    name: remote encryption in WebAssembly
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # RUSTFLAGS replaces the target's flags in .cargo/config.toml, so the
+      # flag that picks the browser's random source is given again.
+      RUSTFLAGS: -D warnings --cfg getrandom_backend="wasm_js"
+      CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain and the WebAssembly target
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          # The test runner must be the version of the `wasm-bindgen` crate
+          # in Cargo.lock.
+          tool: wasm-bindgen@0.2.130
+      - name: Lint
+        run: cargo clippy -p openclank-noise --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
+      - name: The native build's transcript, under Node
+        run: cargo test -p openclank-noise --target wasm32-unknown-unknown --locked
+
   # The sandbox's escape tests need MXC's process container, which only a
   # Windows 11 build has; GitHub's x64 runners are Windows Server. They run
   # nightly on main, on demand, and on pull requests that change how
