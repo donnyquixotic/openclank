@@ -2,7 +2,8 @@ name: Release
 run-name: ${{ github.event_name == 'push' && format('Release {0}', github.ref_name) || format('Release dry run on {0}', github.ref_name) }}
 
 # A signed vX.Y.Z tag on main builds the six archives and SHA256SUMS, makes
-# a draft release of them with notes git-cliff writes from the pull requests
+# a draft release of them with the notes written for the version in
+# .github/release-notes, or else notes git-cliff writes from the pull requests
 # since the last tag (cliff.toml), installs it with install.sh or install.ps1
 # on a clean runner of each platform, and publishes it once all six pass.
 # Run by hand on a branch, it does everything but the release, and shows the
@@ -167,8 +168,13 @@ jobs:
       - name: Write the release notes
         env:
           RANGE: ${{ github.event_name == 'push' && '--latest' || '--unreleased' }}
+          WRITTEN: .github/release-notes/v${{ steps.version.outputs.version }}.md
         run: |
-          git cliff "$RANGE" --strip all --output "$RUNNER_TEMP/notes.md"
+          if [ -f "$WRITTEN" ]; then
+            cp "$WRITTEN" "$RUNNER_TEMP/notes.md"
+          else
+            git cliff "$RANGE" --strip all --output "$RUNNER_TEMP/notes.md"
+          fi
           cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
