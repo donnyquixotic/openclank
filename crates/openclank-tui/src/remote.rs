@@ -18,6 +18,50 @@ pub trait Remote {
 
     /// What remote is doing now.
     fn state(&self) -> RemoteState;
+
+    /// A new link that pairs a phone, which the QR code holds: good for five
+    /// minutes and one phone, in place of the one before.
+    ///
+    /// # Errors
+    ///
+    /// Returns why there's none: remote is off, or no secret could be made.
+    fn offer(&mut self) -> Result<String, String>;
+
+    /// The phone that has paired and waits for your answer at the desk.
+    fn asking(&self) -> Option<Asking>;
+
+    /// Your answer to `asking`, the phone the desk showed: yes pairs that
+    /// phone alone, and nothing happens once remote asks about another or
+    /// none.
+    fn answer(&mut self, asking: &Asking, yes: bool);
+
+    /// Why the last phone you said yes to wasn't paired, until one is.
+    fn problem(&self) -> Option<String>;
+
+    /// The paired phones' names.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the list can't be read.
+    fn phones(&self) -> Result<Vec<String>, String>;
+
+    /// Forgets the phone named `phone`, which is cut off if it's connected.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the list can't be changed.
+    fn forget(&mut self, phone: &str) -> Result<(), String>;
+}
+
+/// A phone that has paired, waiting for the desk to confirm it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asking {
+    /// What the phone calls itself: one line, no control characters.
+    pub phone: String,
+    /// The four digits both screens show.
+    pub code: String,
+    /// The phone's public key, which a yes pairs.
+    pub key: [u8; 32],
 }
 
 /// What remote is doing.
@@ -30,6 +74,8 @@ pub enum RemoteState {
     Connecting,
     /// Joined to the relay, waiting for a phone.
     Connected,
+    /// A paired phone is connected.
+    Attached,
     /// The relay can't be reached; it's tried again.
     Unreachable,
     /// The relay refused this computer's token.
@@ -45,6 +91,7 @@ impl RemoteState {
             Self::Off => None,
             Self::Connecting => Some("remote connecting"),
             Self::Connected => Some("remote"),
+            Self::Attached => Some("remote, phone connected"),
             Self::Unreachable => Some("Remote: can't reach the relay"),
             Self::Refused => Some("Remote: the relay refused this computer"),
             Self::Moved => Some("Remote moved to another session"),

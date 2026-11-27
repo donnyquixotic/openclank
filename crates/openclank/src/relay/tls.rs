@@ -65,7 +65,7 @@ pub(super) async fn serve(
         Arc::clone(&open),
     ));
     loop {
-        let (stream, _) = secure.accept().await?;
+        let (stream, peer) = secure.accept().await?;
         let Ok(permit) = Arc::clone(&open).try_acquire_owned() else {
             continue;
         };
@@ -83,7 +83,7 @@ pub(super) async fn serve(
                     let _ = answered.shutdown().await;
                 }
             } else if let Ok(tls) = start.into_stream(configured).await {
-                http::serve(tls, rooms, Arc::new(permit)).await;
+                http::serve(tls, peer.ip(), rooms, Arc::new(permit)).await;
             }
         });
     }

@@ -31,7 +31,7 @@ use crate::input::{Edit, Input};
 use crate::menu::{Chose, Menu};
 use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
-use crate::remote::Remote;
+use crate::remote::{Asking, Remote};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
 use crate::settings::{Personal, Prompts, Screen, Setting, Values};
@@ -83,6 +83,13 @@ pub struct App {
     /// The phone remote, which `/remote` turns on; `None` without a
     /// configuration directory.
     remote: Option<Box<dyn Remote>>,
+    /// The paired phones `/remote`'s panel lists after "Turn off", in order.
+    remote_phones: Vec<String>,
+    /// The phone whose pairing the desk was last asked to confirm.
+    remote_asked: Option<Asking>,
+    /// The phone whose pairing the desk last answered, so its question
+    /// isn't asked again before remote takes the answer in.
+    remote_answered: Option<Asking>,
     /// Where what you send is kept for later sessions in this project.
     prompts: Option<Box<dyn Prompts>>,
     /// The file's settings as the panel last read them.
@@ -185,6 +192,8 @@ enum Picking {
     Mcp,
     /// `/remote`'s panel.
     Remote,
+    /// Whether to pair the phone remote asks about.
+    Pair,
     /// The confirmation before discarding this writer's checkout.
     Discard(SessionId),
     /// The choices for one of the panel's settings.
@@ -498,7 +507,7 @@ impl App {
     pub(crate) fn question(&self) -> Option<Question> {
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),
-            (None, Some((_, Picking::Undo(_) | Picking::Plan))) => {
+            (None, Some((_, Picking::Undo(_) | Picking::Plan | Picking::Pair))) => {
                 Some(Question::Confirmation(self.confirmations))
             }
             (None, _) => None,
@@ -597,9 +606,7 @@ impl App {
                 Picked::Closed => {
                     let picking = *picking;
                     self.picker = None;
-                    if let Picking::Setting(setting) = picking {
-                        self.open_panel(setting);
-                    }
+                    self.closed(picking);
                     None
                 }
                 Picked::Chosen(index) => {
@@ -756,11 +763,26 @@ impl App {
                 self.choose_remote(index);
                 None
             }
+            Picking::Pair => {
+                self.answer_pairing(index == 0);
+                None
+            }
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None
             }
             Picking::Setting(setting) => self.choose(setting, index),
+        }
+    }
+
+    /// What closing the list `picking` does: a setting's choices go back
+    /// to the panel, and closing the pairing question is a no.
+    fn closed(&mut self, picking: Picking) {
+        if let Picking::Setting(setting) = picking {
+            self.open_panel(setting);
+        }
+        if matches!(picking, Picking::Pair) {
+            self.answer_pairing(false);
         }
     }
 

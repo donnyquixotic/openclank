@@ -535,3 +535,41 @@ fn a_continued_session_starts_in_the_configured_mode_too() {
         "{modes:?}"
     );
 }
+
+#[test]
+fn remote_forget_forgets_a_phone_by_name_or_every_one_and_says_so() {
+    let data = data_dir("remote-forget");
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let key = "A".repeat(43);
+    let phones = format!(
+        "[[phones]]\nname = \"Pixel 9\"\nkey = \"{key}\"\npaired = \"2026-11-27T00:00:00Z\"\n\n\
+         [[phones]]\nname = \"iPad\"\nkey = \"{key}\"\npaired = \"2026-11-27T00:00:00Z\"\n"
+    );
+    std::fs::write(config.join("phones.toml"), phones).unwrap();
+    let forget = |arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_openclank"))
+            .args(["remote", "forget"])
+            .args(arguments)
+            .env("OPENCLANK_CONFIG_DIR", &config)
+            .output()
+            .unwrap()
+    };
+    let output = forget(&["Pixel 9"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Forgot Pixel 9"));
+    let output = forget(&["Pixel 9"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no paired phone is named `Pixel 9`"));
+    let output = forget(&["--all"]);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Forgot iPad"),
+        "{output:?}"
+    );
+    assert!(
+        !std::fs::read_to_string(config.join("phones.toml"))
+            .unwrap()
+            .contains("name")
+    );
+    assert!(!forget(&[]).status.success(), "a name or --all is needed");
+}

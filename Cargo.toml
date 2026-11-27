@@ -42,6 +42,9 @@ reqwest = { version = "0.13.5", default-features = false, features = [
 # The relay connection's certificate check, the system's own, already in the
 # tree under the HTTP client.
 rustls-platform-verifier = "0.7.1"
+# The QR code `/remote` shows for pairing a phone, drawn as text; its image
+# and SVG renderers left out.
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 # The TLS stack, with ring as its one crypto provider.
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
 # `unfold`, which turns an adapter's request into the stream it returns.
@@ -126,7 +129,12 @@ windows = { version = "0.62.2", features = [
   "Win32_System_WindowsProgramming",
 ] }
 # The catalog's data and the configuration files.
-toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
+toml = { version = "1.1.8", default-features = false, features = [
+  "std",
+  "serde",
+  "parse",
+  "display",
+] }
 # Edits that keep a file's comments: setup's to the configuration, and the
 # rules "always" saves.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }

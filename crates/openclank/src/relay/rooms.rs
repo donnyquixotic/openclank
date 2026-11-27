@@ -2,10 +2,12 @@
 //! hands each the way to the other. A session takes a room with the token;
 //! a page joins one only while its session is there. A newcomer on either
 //! side replaces the one before, whose connection then ends, and a room ends
-//! with its session.
+//! with its session. A page that leaves, rather than being replaced, is
+//! said to its session by an empty message.
 //! Failed joins are bounded per minute, and rooms in all.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -96,9 +98,9 @@ impl Peers {
 #[derive(Default)]
 struct State {
     rooms: HashMap<Room, Peers>,
-    failures: u32,
-    /// When the window [`State::failures`] counts in began.
-    since: Option<Instant>,
+    /// Each address's failed joins, and when the window they count in
+    /// began; an address leaves once its window has passed.
+    failures: HashMap<IpAddr, (Instant, u32)>,
     next_id: u64,
 }
 
@@ -133,23 +135,31 @@ impl Rooms {
 
     /// Whether `side` may join `room`, a session presenting `token`;
     /// counts a failure.
-    pub(super) fn admit(&self, room: Room, side: Side, token: Option<&str>) -> Result<(), Refused> {
+    pub(super) fn admit(
+        &self,
+        room: Room,
+        side: Side,
+        token: Option<&str>,
+        from: IpAddr,
+    ) -> Result<(), Refused> {
         let mut state = self.state();
         let now = Instant::now();
-        if state
-            .since
-            .is_none_or(|since| now - since >= FAILURE_WINDOW)
+        state
+            .failures
+            .retain(|_, (since, _)| now - *since < FAILURE_WINDOW);
+        let owner = side == Side::Session && token.is_some_and(|token| self.token.matches(token));
+        // The bound guards against a flood from one address; the owner's
+        // session, with the token, is never kept out by another's.
+        if !owner
+            && state
+                .failures
+                .get(&from)
+                .is_some_and(|(_, failures)| *failures >= MOST_FAILURES)
         {
-            state.since = Some(now);
-            state.failures = 0;
-        }
-        if state.failures >= MOST_FAILURES {
             return Err(Refused::TooManyFailures);
         }
         let refused = match side {
-            Side::Session if !token.is_some_and(|token| self.token.matches(token)) => {
-                Refused::WrongToken
-            }
+            Side::Session if !owner => Refused::WrongToken,
             Side::Session
                 if !state.rooms.contains_key(&room) && state.rooms.len() >= MOST_ROOMS =>
             {
@@ -165,7 +175,7 @@ impl Rooms {
             }
             Side::Session | Side::Page => return Ok(()),
         };
-        state.failures += 1;
+        state.failures.entry(from).or_insert((now, 0)).1 += 1;
         Err(refused)
     }
 
@@ -228,9 +238,21 @@ impl Drop for Joined {
             return;
         }
         *end = None;
-        // The page goes with its session.
-        if self.side == Side::Session {
-            state.rooms.remove(&self.room);
+        match self.side {
+            // The page goes with its session.
+            Side::Session => {
+                state.rooms.remove(&self.room);
+            }
+            // The session is told the phone's connection closed by an empty
+            // message, which no Noise frame is. One with no room for it is
+            // ended instead, and joins again with no page.
+            Side::Page => {
+                if let Some(session) = &peers.session
+                    && session.to.try_send(Bytes::new()).is_err()
+                {
+                    session.ended.cancel();
+                }
+            }
         }
     }
 }

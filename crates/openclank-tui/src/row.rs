@@ -29,6 +29,9 @@ pub(crate) struct Row {
     lead: Vec<Span<'static>>,
     hang: Vec<Span<'static>>,
     body: Vec<Span<'static>>,
+    /// The width the row needs, and the rows drawn in its place on a
+    /// narrower screen, none for nothing.
+    narrower: Option<(u16, Vec<Self>)>,
 }
 
 /// What a wide tab becomes; no terminal tab stop survives wrapping.
@@ -42,6 +45,16 @@ impl Row {
             lead,
             hang,
             body: Vec::new(),
+            narrower: None,
+        }
+    }
+
+    /// The row, drawn only where `width` cells fit, with `instead` drawn in
+    /// its place on a narrower screen.
+    pub(crate) fn needing(self, width: u16, instead: Vec<Self>) -> Self {
+        Self {
+            narrower: Some((width, instead)),
+            ..self
         }
     }
 
@@ -79,6 +92,14 @@ impl Row {
     pub(crate) fn wrap_joined(&self, width: u16) -> Vec<(Line<'static>, Join)> {
         if width == 0 {
             return Vec::new();
+        }
+        if let Some((needed, instead)) = &self.narrower
+            && width < *needed
+        {
+            return instead
+                .iter()
+                .flat_map(|row| row.wrap_joined(width))
+                .collect();
         }
         // A prefix leaves at least one cell, so every row advances.
         let lead = cut(&self.lead, width - 1);

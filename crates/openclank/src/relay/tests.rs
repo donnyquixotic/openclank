@@ -83,7 +83,8 @@ async fn a_session_and_its_page_pass_messages_both_ways() {
 }
 
 #[tokio::test]
-async fn a_wrong_token_and_an_empty_room_are_refused_and_failures_are_bounded() {
+async fn a_wrong_token_and_an_empty_room_are_refused_and_failures_are_bounded_but_not_for_the_owner()
+ {
     let dir = Scratch::created("relay-refuse");
     let (address, token) = relay(&dir).await;
     let room = format!("/session?room={ROOM}");
@@ -97,7 +98,14 @@ async fn a_wrong_token_and_an_empty_room_are_refused_and_failures_are_bounded() 
     for _ in 3..20 {
         assert!(connect(address, &room, Some("guess")).await.is_err());
     }
-    assert_eq!(connect(address, &room, Some(&token)).await.err(), Some(429));
+    // Twenty failures from this address: it gets no more tries, but the
+    // owner's session, with the token, joins at once.
+    assert_eq!(
+        connect(address, &room, Some("guess")).await.err(),
+        Some(429)
+    );
+    assert_eq!(connect(address, &empty, None).await.err(), Some(429));
+    assert!(connect(address, &room, Some(&token)).await.is_ok());
     assert_eq!(
         connect(address, "/session?room=short", Some(&token))
             .await
@@ -114,7 +122,9 @@ async fn a_message_past_the_bound_ends_its_connection_unforwarded() {
     let mut phone = page(address).await;
     send(&mut phone, &vec![0; http::MOST_BYTES + 1]).await;
     assert_eq!(next(&mut phone).await, None);
-    // The session is still there for a page that behaves.
+    // The session is told the page left, by an empty message, and is still
+    // there for a page that behaves.
+    assert_eq!(next(&mut desk).await.as_deref(), Some(&b""[..]));
     let mut again = page(address).await;
     send(&mut again, b"fits").await;
     assert_eq!(next(&mut desk).await.as_deref(), Some(&b"fits"[..]));
@@ -128,6 +138,12 @@ async fn a_second_page_replaces_the_first_and_a_room_ends_with_its_session() {
     let mut first = page(address).await;
     let mut second = page(address).await;
     assert_eq!(next(&mut first).await, None, "the first is closed");
+    send(&mut second, b"second").await;
+    assert_eq!(
+        next(&mut desk).await.as_deref(),
+        Some(&b"second"[..]),
+        "a page replaced isn't said to have left"
+    );
     send(&mut desk, b"to the second").await;
     assert_eq!(
         next(&mut second).await.as_deref(),
@@ -298,4 +314,52 @@ async fn the_public_listener_takes_ipv4_too() {
     let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
     assert!(matches!(accepted, Ok(Ok(_))), "{accepted:?}");
     connecting.await.unwrap().unwrap();
+}
+
+#[test]
+fn failures_count_for_their_own_address_alone() {
+    let dir = Scratch::created("relay-addresses");
+    let (token, _) = Token::make(&dir.join(token::FILE)).unwrap();
+    let rooms = Rooms::new(token);
+    let room = ROOM.parse().unwrap();
+    let (flooding, other) = ("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap());
+    for _ in 0..20 {
+        assert!(
+            rooms
+                .admit(room, rooms::Side::Page, None, flooding)
+                .is_err()
+        );
+    }
+    assert!(matches!(
+        rooms.admit(room, rooms::Side::Page, None, flooding),
+        Err(rooms::Refused::TooManyFailures)
+    ));
+    assert!(matches!(
+        rooms.admit(room, rooms::Side::Page, None, other),
+        Err(rooms::Refused::NoSuchRoom)
+    ));
+}
+
+#[test]
+fn a_session_with_no_room_to_hear_its_page_left_is_ended() {
+    let dir = Scratch::created("relay-full");
+    let (token, _) = Token::make(&dir.join(token::FILE)).unwrap();
+    let rooms = Arc::new(Rooms::new(token));
+    let room: rooms::Room = "00112233445566778899aabbccddeeff".parse().unwrap();
+    let (to_session, _unread) = tokio::sync::mpsc::channel(1);
+    let session = rooms.join(room, rooms::Side::Session, to_session).unwrap();
+    to_session_fill(&rooms, room);
+    let (to_page, _) = tokio::sync::mpsc::channel(1);
+    let page = rooms.join(room, rooms::Side::Page, to_page).unwrap();
+    drop(page);
+    assert!(
+        session.ended.is_cancelled(),
+        "ended, not left believing a phone is there"
+    );
+}
+
+/// Fills the session's queue in `room` as a page's messages would.
+fn to_session_fill(rooms: &Rooms, room: rooms::Room) {
+    let to = rooms.other(room, rooms::Side::Page).unwrap();
+    to.try_send(bytes::Bytes::from_static(b"queued")).unwrap();
 }

@@ -70,7 +70,7 @@ fn remote_at_the_start_runs_a_relay_here_joins_it_and_its_panel_turns_both_off()
         held(relay, &room)
     });
     assert!(joined, "the session joined its room at the relay");
-    terminal.submit("/remote");
+    // Turned on, remote shows its QR code and its panel.
     terminal.wait_for("Turn off");
     terminal.send(b"\r");
     until(|| !serving(), "the relay to stop", || terminal.shown());
@@ -133,7 +133,8 @@ fn a_relays_secret_pasted_into_remote_is_never_recorded_and_is_masked_in_later_s
     terminal.trust();
     terminal.wait_for("· Small ·");
     terminal.submit(&format!("/remote https://127.0.0.1:9 {secret}"));
-    terminal.wait_for("remote connecting");
+    terminal.wait_for("Turn off");
+    terminal.send(b"\x1b");
     terminal.submit("Hello.");
     terminal.wait_for("First.");
     assert!(terminal.quit(), "the first session ends cleanly");

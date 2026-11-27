@@ -5,6 +5,7 @@
 //! counted until its socket closes, upgraded or not.
 
 use std::convert::Infallible;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -58,24 +59,29 @@ pub(super) async fn serve_plain(
 ) -> Result<(), super::RelayError> {
     let open = connections();
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, peer) = listener.accept().await?;
         // Past the bound, a connection is closed at once.
         let Ok(permit) = Arc::clone(&open).try_acquire_owned() else {
             continue;
         };
-        tokio::spawn(serve(stream, Arc::clone(&rooms), Arc::new(permit)));
+        tokio::spawn(serve(
+            stream,
+            peer.ip(),
+            Arc::clone(&rooms),
+            Arc::new(permit),
+        ));
     }
 }
 
-/// Serves one connection's requests on `stream`, counted by `counted`
-/// until it closes.
-pub(super) async fn serve<S>(stream: S, rooms: Arc<Rooms>, counted: Counted)
+/// Serves one connection's requests on `stream`, from `peer`, counted by
+/// `counted` until it closes.
+pub(super) async fn serve<S>(stream: S, peer: IpAddr, rooms: Arc<Rooms>, counted: Counted)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let service = service_fn(move |request| {
         let (rooms, counted) = (Arc::clone(&rooms), Arc::clone(&counted));
-        async move { Ok::<_, Infallible>(respond(request, rooms, counted)) }
+        async move { Ok::<_, Infallible>(respond(request, peer, rooms, counted)) }
     });
     // A connection that ends badly ends only itself.
     let _ = http1::Builder::new()
@@ -87,6 +93,7 @@ where
 /// The answer to `request`: an upgrade that joins its room, or a refusal.
 fn respond(
     mut request: Request<Incoming>,
+    peer: IpAddr,
     rooms: Arc<Rooms>,
     counted: Counted,
 ) -> Response<Empty<Bytes>> {
@@ -114,7 +121,7 @@ fn respond(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
-    if let Err(refused) = rooms.admit(room, side, token) {
+    if let Err(refused) = rooms.admit(room, side, token, peer) {
         return status(match refused {
             Refused::TooManyFailures => StatusCode::TOO_MANY_REQUESTS,
             Refused::WrongToken => StatusCode::UNAUTHORIZED,

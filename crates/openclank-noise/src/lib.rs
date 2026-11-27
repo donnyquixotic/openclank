@@ -4,11 +4,13 @@
 //! in the phone's page, so both ends speak it byte for byte. The phone
 //! starts each handshake and the computer answers.
 
+mod frame;
 mod hello;
 mod link;
 
 use std::fmt;
 
+pub use frame::{Frame, NotAFrame};
 pub use hello::{Hello, HelloError, VERSION};
 pub use link::{Link, NotALink, ROOM_LENGTH};
 use snow::resolvers::{CryptoResolver, DefaultResolver};

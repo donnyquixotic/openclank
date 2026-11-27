@@ -83,6 +83,11 @@ enum Commands {
     },
     /// Serves the relay a session and its phone's page connect through.
     Relay(relay::Args),
+    /// Forgets the phones paired for remote.
+    Remote {
+        #[command(subcommand)]
+        action: remote::Action,
+    },
     /// Prints a shell's completion script for `openclank`.
     Completion {
         #[arg(value_enum, default_value_t = Shell::Bash)]
@@ -127,6 +132,7 @@ pub fn run() -> ExitCode {
         Some(Commands::Models { action }) => models::main(&action),
         Some(Commands::Mcp { action }) => servers::main(&action),
         Some(Commands::Relay(args)) => relay::main(&args),
+        Some(Commands::Remote { action }) => remote::main(&action),
         Some(Commands::Completion { shell }) => completion(shell),
         None => match bare(Streams::now(), configured()) {
             Bare::Setup => first_run(flags),
