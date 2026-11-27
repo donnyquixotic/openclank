@@ -1,8 +1,12 @@
 //! The computer's side of the remote that outlives a session: its key pair
-//! and its room at the relay, made on first use, and the relay's token. Each
-//! is kept as a provider key is, in the keychain or, where it can't take
-//! them, in a private file in the configuration's `keys` folder.
+//! and its room at the relay, made on first use, and the relays' secrets.
+//! They're kept together, as a provider key is, in the keychain or, where it
+//! can't take the first of them, in private files in the configuration's
+//! `keys` folder, and `[remote] secrets` records which. Every read goes only
+//! to that place, so a keychain that fails is never taken for one holding
+//! nothing.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -21,6 +25,24 @@ const RELAY: &str = "remote.relay";
 
 /// The account of the secret of the relay this computer runs for a tunnel.
 const LOCAL: &str = "remote.local";
+
+/// Where the remote's secrets are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kept {
+    Keychain,
+    File,
+}
+
+impl Kept {
+    /// As `[remote] secrets` spells it.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Keychain => "keychain",
+            Self::File => "file",
+        }
+    }
+}
 
 /// The computer's key pair and its room at the relay.
 #[derive(Clone, Debug)]
@@ -49,11 +71,23 @@ pub(crate) struct Secrets<'a> {
     keychain: &'a dyn Keychain,
     /// The configuration directory.
     dir: &'a Path,
+    /// Where they're kept; `None` until the first is.
+    kept: Cell<Option<Kept>>,
 }
 
 impl<'a> Secrets<'a> {
-    pub(crate) const fn new(keychain: &'a dyn Keychain, dir: &'a Path) -> Self {
-        Self { keychain, dir }
+    /// The secrets kept in `kept`, as `[remote] secrets` records it.
+    pub(crate) const fn new(keychain: &'a dyn Keychain, dir: &'a Path, kept: Option<Kept>) -> Self {
+        Self {
+            keychain,
+            dir,
+            kept: Cell::new(kept),
+        }
+    }
+
+    /// Where they're kept now, for `[remote] secrets` to record.
+    pub(crate) const fn kept_in(&self) -> Option<Kept> {
+        self.kept.get()
     }
 
     /// The computer's identity, made and kept the first time it's asked
@@ -127,47 +161,60 @@ impl<'a> Secrets<'a> {
             .collect()
     }
 
-    /// What `account` holds. The private file, when there is one, is the
-    /// authoritative copy, since it's written only when the keychain can't
-    /// take the secret, and removed once it can. Without one, the keychain
-    /// answers; a keychain that can't be reached at all holds nothing, but
-    /// one that fails otherwise, such as a locked one, is an error, so a
-    /// secret it holds is never taken for missing.
+    /// What `account` holds, in the place they're kept; none while nothing
+    /// is.
     fn read(&self, account: &str) -> Result<Option<String>, SecretError> {
-        let path = self.file(account);
-        let bytes = file::read(&path).map_err(|source| SecretError::File {
-            path: path.clone(),
-            source,
-        })?;
-        if let Some(bytes) = bytes {
-            return String::from_utf8(bytes)
-                .map(|text| Some(text.trim().to_owned()))
-                .map_err(|_| SecretError::Unreadable(path));
-        }
-        match self.keychain.read(account) {
-            Ok(held) => Ok(held),
-            Err(KeychainError::Unavailable(_)) => Ok(None),
-            Err(source) => Err(SecretError::Keychain(source)),
+        match self.kept.get() {
+            None => Ok(None),
+            Some(Kept::Keychain) => self.keychain.read(account).map_err(SecretError::Keychain),
+            Some(Kept::File) => {
+                let path = self.file(account);
+                let bytes = file::read(&path).map_err(|source| SecretError::File {
+                    path: path.clone(),
+                    source,
+                })?;
+                bytes
+                    .map(|bytes| String::from_utf8(bytes).map(|text| text.trim().to_owned()))
+                    .transpose()
+                    .map_err(|_| SecretError::Unreadable(path))
+            }
         }
     }
 
-    /// Keeps `text` under `account` in the keychain, read back to be sure,
-    /// and removes a private file left from before; or, when the keychain
-    /// can't take it, in the private file.
+    /// Keeps `text` under `account` in the place they're kept. The first
+    /// one chooses it: the keychain, read back to be sure, or the private
+    /// file when the keychain can't take it.
     fn write(&self, account: &str, text: &str) -> Result<(), SecretError> {
         let path = self.file(account);
-        let failed = |source| SecretError::File {
-            path: path.clone(),
-            source,
+        let in_file = || {
+            file::write(&path, format!("{text}\n").as_bytes()).map_err(|source| SecretError::File {
+                path: path.clone(),
+                source,
+            })
         };
-        let kept = self
-            .keychain
-            .write(account, text)
-            .and_then(|()| self.keychain.read(account));
-        if matches!(kept, Ok(Some(back)) if back == text) {
-            return file::remove(&path).map_err(failed);
+        let in_keychain = || {
+            self.keychain
+                .write(account, text)
+                .and_then(|()| self.keychain.read(account))
+                .and_then(|back| match back {
+                    Some(back) if back == text => Ok(()),
+                    _ => Err(KeychainError::Lost),
+                })
+        };
+        match self.kept.get() {
+            Some(Kept::Keychain) => in_keychain().map_err(SecretError::Keychain),
+            Some(Kept::File) => in_file(),
+            None => {
+                let chosen = if in_keychain().is_ok() {
+                    Kept::Keychain
+                } else {
+                    in_file()?;
+                    Kept::File
+                };
+                self.kept.set(Some(chosen));
+                Ok(())
+            }
         }
-        file::write(&path, format!("{text}\n").as_bytes()).map_err(failed)
     }
 
     fn file(&self, account: &str) -> PathBuf {

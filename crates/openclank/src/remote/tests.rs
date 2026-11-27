@@ -6,7 +6,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::connection::{self, Joining, State};
-use super::identity::Secrets;
+use super::identity::{Kept, SecretError, Secrets};
 use super::owner::Owner;
 use super::settings::{Line, RawRemote, Relay, SettingsError};
 use crate::fixture::Scratch;
@@ -66,60 +66,65 @@ fn remote_in_your_configuration_needs_an_https_address_and_a_wss_or_local_relay(
 #[test]
 fn settings_written_are_read_back_from_the_configuration() {
     let dir = Scratch::created("remote-settings");
-    let line = Line::parse("local https://tunnel.example.net").unwrap();
-    super::settings::write(&dir, &line.settings).unwrap();
+    let mut settings = Line::parse("local https://tunnel.example.net")
+        .unwrap()
+        .settings;
+    settings.kept = Some(Kept::File);
+    super::settings::write(&dir, &settings).unwrap();
     let loaded = crate::config::load(&dir, None).unwrap().unwrap();
-    assert_eq!(loaded.remote, Some(line.settings));
+    assert_eq!(loaded.remote, Some(settings));
 }
 
 #[test]
-fn the_computers_identity_is_made_once_and_kept_in_the_keychain() {
+fn the_first_secret_kept_chooses_the_keychain_and_the_identity_is_made_once() {
     let dir = Scratch::created("remote-identity");
     let keychain = FakeKeychain::default();
-    let secrets = Secrets::new(&keychain, &dir);
+    let secrets = Secrets::new(&keychain, &dir, None);
     let made = secrets.identity().unwrap();
-    let again = secrets.identity().unwrap();
-    assert_eq!(made.keys.public(), again.keys.public());
-    assert_eq!(made.room, again.room);
+    assert_eq!(secrets.kept_in(), Some(Kept::Keychain));
     assert!(keychain.held("remote.computer").is_some());
     assert!(!dir.join("keys/remote.computer").exists());
+    let again = Secrets::new(&keychain, &dir, Some(Kept::Keychain))
+        .identity()
+        .unwrap();
+    assert_eq!(made.keys.public(), again.keys.public());
+    assert_eq!(made.room, again.room);
 }
 
 #[test]
-fn a_secret_kept_in_the_file_while_the_keychain_was_away_wins_until_the_keychain_takes_a_newer_one()
-{
-    let dir = Scratch::created("remote-fallback");
-    let older = "11".repeat(32);
-    Secrets::new(&FakeKeychain::with("remote.relay", &older), &dir);
-    // The keychain can't be reached, so the new secret goes to the file.
-    let away = FakeKeychain::unreachable();
-    Secrets::new(&away, &dir).set_token(SECRET).unwrap();
-    assert!(dir.join("keys/remote.relay").exists());
-    // Back, the keychain still holds the older one; the file wins.
-    let back = FakeKeychain::with("remote.relay", &older);
-    let secrets = Secrets::new(&back, &dir);
-    assert_eq!(secrets.token().unwrap().as_deref(), Some(SECRET));
-    // A newer one kept in the keychain takes the file's place.
-    let newer = "22".repeat(32);
-    secrets.set_token(&newer).unwrap();
-    assert!(!dir.join("keys/remote.relay").exists());
-    assert_eq!(secrets.token().unwrap(), Some(newer));
-}
-
-#[test]
-fn a_locked_keychain_is_an_error_and_no_keychain_at_all_keeps_the_identity_in_the_file() {
-    let dir = Scratch::created("remote-locked");
-    let locked = FakeKeychain::locked();
-    assert!(Secrets::new(&locked, &dir).identity().is_err());
-    assert!(
-        !dir.join("keys/remote.computer").exists(),
-        "no new identity"
-    );
+fn without_a_keychain_the_first_secret_chooses_the_file_and_the_file_is_read_after() {
+    let dir = Scratch::created("remote-file");
     let none = FakeKeychain::unreachable();
-    let secrets = Secrets::new(&none, &dir);
-    let made = secrets.identity().unwrap();
+    let secrets = Secrets::new(&none, &dir, None);
+    secrets.set_token(SECRET).unwrap();
+    assert_eq!(secrets.kept_in(), Some(Kept::File));
+    // A keychain that has come back, holding something else, isn't asked.
+    let back = FakeKeychain::with("remote.relay", &"11".repeat(32));
+    let secrets = Secrets::new(&back, &dir, Some(Kept::File));
+    assert_eq!(secrets.token().unwrap().as_deref(), Some(SECRET));
+    let identity = secrets.identity().unwrap();
     assert!(dir.join("keys/remote.computer").exists());
-    assert_eq!(secrets.identity().unwrap().room, made.room);
+    assert_eq!(
+        Secrets::new(&back, &dir, Some(Kept::File))
+            .identity()
+            .unwrap()
+            .room,
+        identity.room
+    );
+}
+
+#[test]
+fn a_keychain_that_holds_the_secrets_and_fails_is_an_error_and_nothing_is_made_again() {
+    let dir = Scratch::created("remote-locked");
+    for failing in [FakeKeychain::locked(), FakeKeychain::unreachable()] {
+        let secrets = Secrets::new(&failing, &dir, Some(Kept::Keychain));
+        assert!(matches!(secrets.identity(), Err(SecretError::Keychain(_))));
+        assert!(matches!(secrets.token(), Err(SecretError::Keychain(_))));
+    }
+    assert!(
+        !dir.join("keys").exists(),
+        "no identity or secret is made in the file"
+    );
 }
 
 #[test]
@@ -172,9 +177,11 @@ fn start(address: &str, secret: &str, owner: Owner) -> (watch::Receiver<State>, 
 /// Whether `state` comes to `wanted` within ten seconds.
 async fn reaches(state: &mut watch::Receiver<State>, wanted: State) -> bool {
     let reached = state.wait_for(|now| *now == wanted);
-    tokio::time::timeout(Duration::from_secs(10), reached)
-        .await
-        .is_ok()
+    // A connection that ended without reaching it closes the channel.
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), reached).await,
+        Ok(Ok(_))
+    )
 }
 
 #[tokio::test]
@@ -187,7 +194,10 @@ async fn a_session_joins_its_room_and_a_wrong_secret_is_refused_for_good() {
     let (mut refused, task) = start(&address, SECRET, owner());
     assert!(reaches(&mut refused, State::Refused).await);
     let ended = tokio::time::timeout(Duration::from_secs(2), task).await;
-    assert!(ended.is_ok(), "nothing is tried after a refusal");
+    assert!(
+        matches!(ended, Ok(Ok(()))),
+        "nothing is tried after a refusal"
+    );
 }
 
 #[tokio::test]

@@ -125,20 +125,19 @@ impl Runner {
 
     /// Turns remote on with `line`, or the settings kept.
     fn start(&mut self, line: Option<&str>) -> Result<(), RemoteError> {
-        let secrets = Secrets::new(self.keychain.as_ref(), &self.config);
-        let settings = match line {
+        let configured = config::load(&self.config, None)?.and_then(|config| config.remote);
+        let kept = configured.as_ref().and_then(|settings| settings.kept);
+        let (mut settings, secret) = match line {
             Some(text) => {
                 let line = Line::parse(text)?;
-                settings::write(&self.config, &line.settings)?;
-                if let Some(secret) = &line.secret {
-                    secrets.set_token(secret)?;
-                }
-                line.settings
+                (line.settings, line.secret)
             }
-            None => config::load(&self.config, None)?
-                .and_then(|config| config.remote)
-                .ok_or(RemoteError::NoLine)?,
+            None => (configured.ok_or(RemoteError::NoLine)?, None),
         };
+        let secrets = Secrets::new(self.keychain.as_ref(), &self.config, kept);
+        if let Some(secret) = &secret {
+            secrets.set_token(secret)?;
+        }
         let identity = secrets.identity()?;
         let (secret, local) = match settings.relay {
             Relay::Server(_) => (secrets.token()?.ok_or(RemoteError::NoLine)?, None),
@@ -148,6 +147,10 @@ impl Runner {
                 (secret, Some(LocalRelay::on(port)))
             }
         };
+        settings.kept = secrets.kept_in();
+        if line.is_some() || settings.kept != kept {
+            settings::write(&self.config, &settings)?;
+        }
         let owner = Owner::claim(&self.data)?;
         let room = hex(&identity.room);
         let joining = Joining {
@@ -197,9 +200,15 @@ impl Drop for Runner {
 /// Adds the relays' secrets kept in the configuration directory `dir` to
 /// `redactor`, as an endpoint's key joins it, so a secret pasted into
 /// `/remote` is masked in the records, the transcript and any output from
-/// the next session on. A secret too short or long to mask was never kept.
+/// the next session on. A configuration that can't be read is the launch's
+/// to report, and a secret too short or long to mask was never kept.
 pub(crate) fn mask_kept_secrets(keychain: &dyn Keychain, dir: &Path, redactor: &mut Redactor) {
-    for secret in Secrets::new(keychain, dir).kept() {
+    let kept = config::load(dir, None)
+        .ok()
+        .flatten()
+        .and_then(|config| config.remote)
+        .and_then(|settings| settings.kept);
+    for secret in Secrets::new(keychain, dir, kept).kept() {
         let _ = redactor.add_key(&secret);
     }
 }

@@ -9,6 +9,7 @@ use serde::Deserialize;
 use toml_edit::{Item, Table, value};
 use url::Url;
 
+use super::identity::Kept;
 use crate::config::{ConfigError, edit};
 
 /// The port a relay on this computer serves by default.
@@ -20,6 +21,8 @@ pub(crate) struct Settings {
     /// The page your phone opens: an `https` address.
     pub(crate) address: Url,
     pub(crate) relay: Relay,
+    /// Where the remote's secrets are kept; `None` until the first is.
+    pub(crate) kept: Option<Kept>,
 }
 
 /// The relay a session joins.
@@ -51,6 +54,7 @@ pub(crate) struct RawRemote {
     address: Option<String>,
     relay: Option<String>,
     port: Option<u16>,
+    secrets: Option<Kept>,
 }
 
 /// Why a relay's line or `[remote]` can't be used.
@@ -78,7 +82,7 @@ impl RawRemote {
     /// Returns [`SettingsError`] when they can't be used.
     pub(crate) fn settings(&self) -> Result<Option<Settings>, SettingsError> {
         let (address, relay) = match (&self.address, &self.relay) {
-            (None, None) if self.port.is_none() => return Ok(None),
+            (None, None) if self.port.is_none() && self.secrets.is_none() => return Ok(None),
             (Some(address), Some(relay)) => (address, relay),
             _ => return Err(SettingsError::Incomplete),
         };
@@ -95,6 +99,7 @@ impl RawRemote {
         Ok(Some(Settings {
             address: page(address)?,
             relay,
+            kept: self.secrets,
         }))
     }
 }
@@ -122,6 +127,7 @@ impl Line {
                 settings: Settings {
                     address: page(address)?,
                     relay: Relay::Local(DEFAULT_PORT),
+                    kept: None,
                 },
                 secret: None,
             }),
@@ -135,6 +141,7 @@ impl Line {
                     settings: Settings {
                         address,
                         relay: Relay::Server(relay),
+                        kept: None,
                     },
                     secret: Some((*secret).to_owned()),
                 })
@@ -161,6 +168,9 @@ pub(crate) fn write(dir: &Path, settings: &Settings) -> Result<(), ConfigError> 
             table.insert("relay", value("local"));
             table.insert("port", value(i64::from(*port)));
         }
+    }
+    if let Some(kept) = settings.kept {
+        table.insert("secrets", value(kept.name()));
     }
     edit::rewrite(dir, |document| {
         document.insert("remote", Item::Table(table));

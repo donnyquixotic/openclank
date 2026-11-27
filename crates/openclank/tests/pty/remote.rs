@@ -60,6 +60,8 @@ fn remote_at_the_start_runs_a_relay_here_joins_it_and_its_panel_turns_both_off()
         "the relay on this computer to serve its port",
         || terminal.shown(),
     );
+    let config = fs::read_to_string(dir.join("config/config.toml")).unwrap();
+    assert!(config.contains("secrets = \"file\""), "{config}");
     // A join the relay refuses counts toward its bound on failures, so the
     // room is asked for only a few times, a second apart.
     let room = room(&dir).unwrap();
