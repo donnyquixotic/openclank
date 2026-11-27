@@ -22,7 +22,8 @@ struct Fake {
 #[derive(Default)]
 struct Pairs {
     asking: Option<Asking>,
-    answers: Vec<bool>,
+    /// Each answer, by the code of the question it named.
+    answers: Vec<(String, bool)>,
     phones: Vec<String>,
     problem: Option<String>,
 }
@@ -58,10 +59,12 @@ impl Remote for Fake {
         self.pairs.borrow().asking.clone()
     }
 
-    fn answer(&mut self, yes: bool) {
+    fn answer(&mut self, asking: &Asking, yes: bool) {
         let mut pairs = self.pairs.borrow_mut();
-        pairs.answers.push(yes);
-        pairs.asking = None;
+        pairs.answers.push((asking.code.clone(), yes));
+        if pairs.asking.as_ref() == Some(asking) {
+            pairs.asking = None;
+        }
     }
 
     fn phones(&self) -> Result<Vec<String>, String> {
@@ -75,6 +78,11 @@ impl Remote for Fake {
             .retain(|paired| paired != phone);
         Ok(())
     }
+}
+
+/// The answers the fake was given, yes or no.
+fn yeses(pairs: &Rc<RefCell<Pairs>>) -> Vec<bool> {
+    pairs.borrow().answers.iter().map(|(_, yes)| *yes).collect()
 }
 
 /// An app whose fake remote is on, and the fake's pairing.
@@ -119,6 +127,7 @@ fn a_phone_that_paired_is_asked_about_once_and_closing_the_question_is_a_no() {
     let asking = Asking {
         phone: "Pixel 9".to_owned(),
         code: "0427".to_owned(),
+        key: [0; 32],
     };
     pairs.borrow_mut().asking = Some(asking.clone());
     assert!(app.refresh_remote());
@@ -128,23 +137,24 @@ fn a_phone_that_paired_is_asked_about_once_and_closing_the_question_is_a_no() {
         "{shown}"
     );
     app.key(key(KeyCode::Enter));
-    assert_eq!(pairs.borrow().answers, [true]);
+    assert_eq!(yeses(&pairs), [true]);
     app.refresh_remote();
     assert!(!screen(&app).contains("Pair the phone"));
     pairs.borrow_mut().asking = Some(asking);
     app.refresh_remote();
     app.key(key(KeyCode::Esc));
-    assert_eq!(pairs.borrow().answers, [true, false]);
+    assert_eq!(yeses(&pairs), [true, false]);
     // A question the phone took back closes.
     pairs.borrow_mut().asking = Some(Asking {
         phone: "iPad".to_owned(),
         code: "1111".to_owned(),
+        key: [0; 32],
     });
     app.refresh_remote();
     pairs.borrow_mut().asking = None;
     app.refresh_remote();
     assert!(!screen(&app).contains("Pair the phone"));
-    assert_eq!(pairs.borrow().answers, [true, false]);
+    assert_eq!(yeses(&pairs), [true, false]);
 }
 
 #[test]
@@ -272,6 +282,7 @@ fn a_key_typed_before_the_pairing_question_appeared_cannot_answer_it() {
     pairs.borrow_mut().asking = Some(Asking {
         phone: "Pixel 9".to_owned(),
         code: "0427".to_owned(),
+        key: [0; 32],
     });
     let before = app.question();
     app.refresh_remote();
@@ -282,10 +293,10 @@ fn a_key_typed_before_the_pairing_question_appeared_cannot_answer_it() {
     );
     app.block_answers(true);
     assert_eq!(app.key(key(KeyCode::Enter)), None);
-    assert_eq!(pairs.borrow().answers, Vec::<bool>::new());
+    assert_eq!(yeses(&pairs), Vec::<bool>::new());
     app.block_answers(false);
     app.key(key(KeyCode::Enter));
-    assert_eq!(pairs.borrow().answers, [true]);
+    assert_eq!(yeses(&pairs), [true]);
 }
 
 #[test]
@@ -309,6 +320,7 @@ fn a_pairing_question_the_plans_took_the_place_of_comes_back_once_it_closes() {
     pairs.borrow_mut().asking = Some(Asking {
         phone: "Pixel 9".to_owned(),
         code: "0427".to_owned(),
+        key: [0; 32],
     });
     app.refresh_remote();
     assert!(screen(&app).contains("Pair the phone"));
@@ -327,7 +339,28 @@ fn a_pairing_question_the_plans_took_the_place_of_comes_back_once_it_closes() {
         screen(&app).contains("Pair the phone"),
         "the pairing question is back"
     );
-    assert_eq!(pairs.borrow().answers, Vec::<bool>::new());
+    assert_eq!(yeses(&pairs), Vec::<bool>::new());
     app.key(key(KeyCode::Enter));
-    assert_eq!(pairs.borrow().answers, [true]);
+    assert_eq!(yeses(&pairs), [true]);
+}
+
+#[test]
+fn enter_answers_the_phone_that_was_shown_not_the_one_that_took_its_place() {
+    let (mut app, pairs) = paired_app(&[]);
+    app.key(key(KeyCode::Esc));
+    let phone = |code: &str, key: u8| Asking {
+        phone: "Pixel 9".to_owned(),
+        code: code.to_owned(),
+        key: [key; 32],
+    };
+    pairs.borrow_mut().asking = Some(phone("0427", 1));
+    app.refresh_remote();
+    // Another phone takes its place before the screen is refreshed.
+    pairs.borrow_mut().asking = Some(phone("9981", 2));
+    app.key(key(KeyCode::Enter));
+    assert_eq!(pairs.borrow().answers, [("0427".to_owned(), true)]);
+    app.refresh_remote();
+    let shown = screen(&app);
+    assert!(shown.contains("Pair it only if it shows 9981."), "{shown}");
+    assert_eq!(pairs.borrow().answers.len(), 1, "nothing more was answered");
 }

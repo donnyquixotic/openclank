@@ -114,8 +114,10 @@ impl App {
 
     /// Your answer to the phone remote asks about.
     pub(super) fn answer_pairing(&mut self, yes: bool) {
-        if let Some(remote) = self.remote.as_mut() {
-            remote.answer(yes);
+        // The question the list was drawn from, never the one remote has
+        // come to ask since.
+        if let (Some(remote), Some(asked)) = (self.remote.as_mut(), &self.remote_asked) {
+            remote.answer(asked, yes);
             self.remote_answered.clone_from(&self.remote_asked);
         }
     }

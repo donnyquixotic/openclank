@@ -28,7 +28,7 @@ use openclank_tui::{Asking, RemoteState};
 
 use super::LocalRelay;
 use super::owner::Owner;
-use super::page::{Offer, Page, PageError};
+use super::page::{Offer, Page, PageError, Paired};
 use super::phones::{self, Phone};
 
 /// The first wait before opening the connection again; each failure
@@ -71,8 +71,8 @@ pub(crate) struct Pairing {
     /// phone is looked up, so that one forgotten from a shell is too.
     pub(crate) dir: PathBuf,
     pub(crate) desk: Arc<Mutex<Desk>>,
-    /// The desk's answers to [`Desk::asking`].
-    pub(crate) answers: mpsc::UnboundedReceiver<bool>,
+    /// The desk's answers, each to the question it was given for.
+    pub(crate) answers: mpsc::UnboundedReceiver<(Asking, bool)>,
 }
 
 /// Where the session joins its room, and how it proves itself.
@@ -186,8 +186,8 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
                 Some(Ok(_)) => None,
                 Some(Err(_)) | None => return,
             },
-            Some(yes) = pairing.answers.recv() => {
-                pairing.answer(&mut page, yes);
+            Some((asked, yes)) = pairing.answers.recv() => {
+                pairing.answer(&mut page, &asked, yes);
                 None
             }
             _ = looked.tick() => {
@@ -204,15 +204,21 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
         } else {
             RemoteState::Connected
         });
-        lock(&pairing.desk).asking = page.asking().map(|paired| Asking {
-            phone: paired.name.clone(),
-            code: paired.code.to_string(),
-        });
+        lock(&pairing.desk).asking = page.asking().map(asking);
         if let Some(reply) = reply
             && socket.send(reply).await.is_err()
         {
             return;
         }
+    }
+}
+
+/// The desk's question about `paired`, which its answer names.
+fn asking(paired: &Paired) -> Asking {
+    Asking {
+        phone: paired.name.clone(),
+        code: paired.code.to_string(),
+        key: paired.key,
     }
 }
 
@@ -224,11 +230,13 @@ impl Pairing {
         page.take(bytes, &self.keys, &mut desk.offer, |key| self.paired(key))
     }
 
-    /// The desk's answer, `yes` or no, to the phone `page` asks about. A
-    /// phone is connected only once it's kept in the phones file; one that
-    /// can't be is not, and the desk says why.
-    fn answer(&self, page: &mut Page, yes: bool) {
-        let Some(paired) = page.asking() else {
+    /// The desk's answer, `yes` or no, to `asked`, applied only while
+    /// `page` asks exactly that: an answer to a phone since replaced or
+    /// gone neither pairs nor dismisses the one asking now. A phone is
+    /// connected only once it's kept in the phones file; one that can't be
+    /// is not, and the desk says why.
+    fn answer(&self, page: &mut Page, asked: &Asking, yes: bool) {
+        let Some(paired) = page.asking().filter(|paired| asking(paired) == *asked) else {
             return;
         };
         let kept = yes

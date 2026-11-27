@@ -30,8 +30,10 @@ pub trait Remote {
     /// The phone that has paired and waits for your answer at the desk.
     fn asking(&self) -> Option<Asking>;
 
-    /// Your answer to the phone [`Remote::asking`] names: yes pairs it.
-    fn answer(&mut self, yes: bool);
+    /// Your answer to `asking`, the phone the desk showed: yes pairs that
+    /// phone alone, and nothing happens once remote asks about another or
+    /// none.
+    fn answer(&mut self, asking: &Asking, yes: bool);
 
     /// Why the last phone you said yes to wasn't paired, until one is.
     fn problem(&self) -> Option<String>;
@@ -58,6 +60,8 @@ pub struct Asking {
     pub phone: String,
     /// The four digits both screens show.
     pub code: String,
+    /// The phone's public key, which a yes pairs.
+    pub key: [u8; 32],
 }
 
 /// What remote is doing.

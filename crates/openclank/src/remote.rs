@@ -115,7 +115,7 @@ struct On {
     stop: CancellationToken,
     state: watch::Receiver<RemoteState>,
     desk: Arc<Mutex<Desk>>,
-    answers: mpsc::UnboundedSender<bool>,
+    answers: mpsc::UnboundedSender<(Asking, bool)>,
     /// The page your phone opens, which the QR code links to.
     address: Url,
     room: [u8; ROOM_LENGTH],
@@ -318,10 +318,10 @@ impl Remote for Runner {
         lock(&self.on.as_ref()?.desk).asking.clone()
     }
 
-    fn answer(&mut self, yes: bool) {
+    fn answer(&mut self, asking: &Asking, yes: bool) {
         if let Some(on) = &self.on {
             // A connection that has ended has no phone to answer.
-            let _ = on.answers.send(yes);
+            let _ = on.answers.send((asking.clone(), yes));
         }
     }
 

@@ -175,7 +175,7 @@ fn start(address: &str, secret: &str, owner: Owner) -> (watch::Receiver<State>, 
 struct Desked {
     computer: openclank_noise::KeyPair,
     desk: std::sync::Arc<std::sync::Mutex<Desk>>,
-    answers: tokio::sync::mpsc::UnboundedSender<bool>,
+    answers: tokio::sync::mpsc::UnboundedSender<(openclank_tui::Asking, bool)>,
     dir: Scratch,
 }
 
