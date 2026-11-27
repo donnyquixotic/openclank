@@ -118,7 +118,7 @@ const BRANCH_LISTING: [&str; 12] = [
 ];
 
 /// The built-in rules, as `/permissions` lists them.
-pub const BUILT_IN_RULES: [(Decision, &str); 5] = [
+pub const BUILT_IN_RULES: [(Decision, &str); 6] = [
     (Decision::Deny, "rm -rf of / or ~"),
     (Decision::Deny, "mkfs"),
     (Decision::Deny, "dd onto a device"),
@@ -127,7 +127,14 @@ pub const BUILT_IN_RULES: [(Decision, &str); 5] = [
         "git push --force, -f, --force-with-lease or +ref",
     ),
     (Decision::Ask, "git push"),
+    (
+        Decision::Ask,
+        "git naming a program for it to run, whatever your rules allow: -c, --config-env, --exec-path, --git-dir, --work-tree, a <transport>:: address, --upload-pack or -u, --receive-pack or --exec, -s or --strategy",
+    ),
 ];
+
+/// Why a git part that names a program for Git to run asks.
+const GIT_RUNS: &str = "It names a program for Git to run, so it asks whatever your rules allow.";
 
 /// What a command needs before it runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,6 +292,12 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
     if verdict.decision == Decision::Allow && !covered {
         return asks("Only your allow rules run a command outside the sandbox without asking.");
     }
+    if verdict.decision != Decision::Deny
+        && read(command, context.shell)
+            .is_some_and(|line| line.all().any(|part| context.runs_by_git(part)))
+    {
+        return asks(GIT_RUNS);
+    }
     verdict
 }
 
@@ -403,6 +416,53 @@ pub(super) fn force_push(arguments: &[Word]) -> bool {
     })
 }
 
+/// Whether `git` is told to run a program of the caller's naming: by a
+/// global option before the subcommand that sets configuration or where Git
+/// finds itself and its repository, by a remote-helper address such as
+/// `ext::`, or by an option of the subcommand that names the program run on
+/// the other end or a merge strategy's. Git's documentation names these;
+/// a version that adds another isn't followed.
+pub(super) fn runs_a_program(arguments: &[Word]) -> bool {
+    let global = arguments
+        .iter()
+        .map(Word::text)
+        .take_while(|text| text.starts_with('-'))
+        .any(|text| {
+            matches!(
+                text,
+                "-c" | "--config-env" | "--exec-path" | "--git-dir" | "--work-tree"
+            ) || [
+                "--config-env=",
+                "--exec-path=",
+                "--git-dir=",
+                "--work-tree=",
+            ]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+        });
+    let helper = arguments.iter().any(|word| word.text().contains("::"));
+    let names = |options: &[&str], text: &str| {
+        options
+            .iter()
+            .any(|option| text == *option || text.starts_with(&format!("{option}=")))
+    };
+    let option = git_subcommand(arguments).is_some_and(|(subcommand, rest)| {
+        rest.iter().map(Word::text).any(|text| match subcommand {
+            "fetch" | "pull" | "clone" | "ls-remote"
+                if names(&["--upload-pack"], text) || text == "-u" =>
+            {
+                true
+            }
+            "push" => names(&["--receive-pack", "--exec"], text),
+            "merge" | "pull" => {
+                names(&["--strategy"], text) || (text.starts_with("-s") && !text.starts_with("--"))
+            }
+            _ => false,
+        })
+    });
+    global || helper || option
+}
+
 /// Git's subcommand and its arguments, past Git's own options.
 fn git_subcommand(arguments: &[Word]) -> Option<(&str, &[Word])> {
     let mut index = 0;
@@ -447,6 +507,9 @@ impl Context<'_> {
     /// The first rule with `decision` that `part` starts with, words read
     /// as the shell reads them.
     fn matching(&self, decision: Decision, part: &Part) -> Option<&Rule> {
+        if decision == Decision::Allow && self.runs_by_git(part) {
+            return None;
+        }
         match self.shell {
             Shell::Posix => self.rules.matching(decision, part),
             Shell::PowerShell | Shell::WindowsPowerShell => self
@@ -455,6 +518,12 @@ impl Context<'_> {
                 .iter()
                 .find(|rule| rule.decision() == decision && powershell::matches(rule, part)),
         }
+    }
+
+    /// Whether `part` is `git` naming a program for it to run, which no
+    /// allow rule covers.
+    fn runs_by_git(&self, part: &Part) -> bool {
+        self.basename(part.program()) == "git" && runs_a_program(part.arguments())
     }
 
     /// Whether `part` changes the directory later parts run in.
@@ -486,6 +555,12 @@ impl Context<'_> {
             reason: Some("It sets a variable that can change what runs.".to_owned()),
             rule: None,
         };
+        if self.runs_by_git(part) && self.mode != PermissionMode::FullAuto {
+            return Need::Asks {
+                reason: Some(GIT_RUNS.to_owned()),
+                rule: None,
+            };
+        }
         if part.words().is_empty() {
             return if safe || self.mode == PermissionMode::FullAuto {
                 Need::Runs("It sets only safe variables.".to_owned())

@@ -1118,7 +1118,7 @@ mod prompt {
     }
 
     #[test]
-    fn a_servers_tool_asks_to_be_used_and_always_saves_its_rule() {
+    fn a_servers_tool_asks_to_be_used_and_always_saves_its_servers_rule() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("mcp__github__search")));
@@ -1126,14 +1126,14 @@ mod prompt {
             op: Seq(5),
             display: "mcp__github__search {\"query\":\"bug\"}".to_owned(),
             for_session: None,
-            always: vec!["mcp__github__search".to_owned()],
+            always: vec!["mcp__github".to_owned()],
             outside_sandbox: false,
             call: 0,
         })));
         let menu = screen(&app);
         assert!(menu.contains("Use this tool?"), "{menu}");
         assert!(
-            menu.contains("Yes, and don't ask again for `mcp__github__search`"),
+            menu.contains("Yes, and don't ask again for this server's tools (`mcp__github`)"),
             "{menu}"
         );
         assert_eq!(
@@ -1141,7 +1141,7 @@ mod prompt {
             Some(Command::AnswerAlways {
                 session: None,
                 op: Seq(5),
-                rules: "mcp__github__search".to_owned(),
+                rules: "mcp__github".to_owned(),
             })
         );
     }
@@ -1548,6 +1548,7 @@ mod permissions {
             problems: vec![
                 "/repo/.openclank/config.toml, line 2: unknown field `allow`".to_owned(),
             ],
+            switches: vec![],
         })));
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("Mode: ask"), "{shown}");
@@ -1559,6 +1560,51 @@ mod permissions {
         assert!(
             shown.contains("! /repo/.openclank/config.toml, line 2"),
             "{shown}"
+        );
+        assert!(
+            !shown.contains("Autonomy"),
+            "none without a configuration directory"
+        );
+    }
+
+    #[test]
+    fn the_listing_names_the_rules_and_warning_of_each_switch_and_enter_turns_one_on_or_off() {
+        use openclank_core::permissions::Autonomy;
+
+        let mut app = app();
+        app.apply(&event(EventKind::Permissions(Permissions {
+            mode: PermissionMode::FullAuto,
+            rules: vec![],
+            problems: vec![],
+            switches: vec![
+                (Autonomy::Git, false),
+                (Autonomy::PushOrigin, true),
+                (Autonomy::FetchAny, false),
+            ],
+        })));
+        let shown = finished(&mut app).join("\n");
+        assert!(
+            shown.contains("off  Git without asking: allow `git add`, allow `git commit`"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("on   Push to origin without asking: allow `git push origin`"),
+            "{shown}"
+        );
+        assert!(shown.contains("fetch `*`"), "{shown}");
+        assert!(shown.contains("with the repository's hooks"), "{shown}");
+        let screen = screen(&app);
+        assert!(screen.contains("Turn on: Git without asking"), "{screen}");
+        assert!(
+            screen.contains("Turn off: Push to origin without asking"),
+            "{screen}"
+        );
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::SetAutonomy {
+                switch: Autonomy::Git,
+                on: true
+            })
         );
     }
 }

@@ -56,6 +56,17 @@ fn turn(
     rule_files: Option<RuleFiles>,
     replies: Vec<Reply>,
 ) -> Turned {
+    turn_in(PermissionMode::ReadOnly, urls, ending, rule_files, replies)
+}
+
+/// [`turn`] in `mode`.
+fn turn_in(
+    mode: PermissionMode,
+    urls: &[&str],
+    ending: Ending,
+    rule_files: Option<RuleFiles>,
+    replies: Vec<Reply>,
+) -> Turned {
     let store = Store::new();
     let args: Vec<(String, String)> = urls
         .iter()
@@ -69,7 +80,7 @@ fn turn(
     let provider = Arc::new(FakeProvider::new(vec![calls(&script), reply("done")]));
     let fetcher = Arc::new(FakeFetcher::default());
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
-    setup.mode = PermissionMode::ReadOnly;
+    setup.mode = mode;
     setup.fetcher = Some(Arc::clone(&fetcher) as Arc<dyn Fetcher>);
     setup.rule_files = rule_files;
     let (sender, commands) = mpsc::channel(8);
@@ -276,4 +287,41 @@ fn always_naming_another_host_is_refused_and_the_prompt_stays_open() {
     );
     assert_eq!(turned.outcomes[0].status, ToolStatus::Denied);
     assert!(!files.project().exists());
+}
+
+#[test]
+fn any_host_in_your_rules_is_fetched_without_asking_in_full_auto_alone() {
+    let scratch = Scratch::new();
+    std::fs::create_dir_all(scratch.join("config")).unwrap();
+    std::fs::write(scratch.join("config/rules.toml"), "fetch = [\"*\"]\n").unwrap();
+    let workspace = Workspace::open(&scratch, &[]).unwrap();
+    let files = || {
+        RuleFiles::new(
+            &workspace,
+            Some(&scratch.join("config")),
+            &scratch.join("data"),
+        )
+    };
+    // A prompt would be answered no, so a fetch that asks fails at once.
+    let no = || vec![Reply::Answer(PromptAnswer::No)];
+    let url = ["https://example.com/"];
+    let full = turn_in(
+        PermissionMode::FullAuto,
+        &url,
+        Ending::Interactive,
+        Some(files()),
+        no(),
+    );
+    assert_eq!((full.prompts, full.outcomes[0].status), (0, ToolStatus::Ok));
+    let ask = turn_in(
+        PermissionMode::Ask,
+        &url,
+        Ending::Interactive,
+        Some(files()),
+        no(),
+    );
+    assert_eq!(
+        (ask.prompts, ask.outcomes[0].status),
+        (1, ToolStatus::Denied)
+    );
 }

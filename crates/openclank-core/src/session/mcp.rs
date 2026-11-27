@@ -19,7 +19,7 @@ use crate::record::{
     DenyReason, ErrorClass, ErrorInfo, JsonObject, Op, PermissionMode, RecordBody, ToolIntent,
     ToolStatus,
 };
-use crate::tools::mcp::{McpError, McpServers};
+use crate::tools::mcp::{McpError, McpServers, server_rule};
 use crate::tools::{Stop, Stopped};
 
 /// How long a call may take (Codex's default).
@@ -61,8 +61,10 @@ impl Session {
                 &self.redactor,
                 &format!("{name} {}", serde_json::Value::Object(args.clone())),
             );
+            // "Don't ask again" allows the whole server, in one rule.
+            let server = server_rule(&name).unwrap_or(&name);
             let offer = match &self.rule_files {
-                Some(files) if !read_only => Rule::parse(Decision::Allow, &name, files.project())
+                Some(files) if !read_only => Rule::parse(Decision::Allow, server, files.project())
                     .map_or(Offer::None, |rule| Offer::Always(vec![rule])),
                 _ => Offer::None,
             };

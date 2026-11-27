@@ -89,6 +89,7 @@ fn the_permissions_listing_is_transient() {
             source: Some("/work/config/rules.toml".to_owned()),
         }],
         problems: vec![],
+        switches: vec![],
     };
     let event = event(EventKind::Permissions(listing));
     assert!(!event.is_record());
@@ -98,7 +99,7 @@ fn the_permissions_listing_is_transient() {
         value,
         json!({"type": "permissions", "session": session(),
         "permissions": {"mode": "ask", "problems": [], "rules": [{"decision": "allow",
-        "rule": "cargo test", "source": "/work/config/rules.toml"}]}})
+        "rule": "cargo test", "source": "/work/config/rules.toml"}], "switches": []}})
     );
     assert!(serde_json::from_str::<RecordBody>(&line).is_err());
 }

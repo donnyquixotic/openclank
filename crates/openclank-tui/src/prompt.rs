@@ -77,9 +77,10 @@ impl Prompt {
             Kind::Fetch { host: Some(host) } => {
                 Some((Choice::Always, format!("{ALWAYS} for {host}")))
             }
-            Kind::Tool { rule: Some(rule) } => {
-                Some((Choice::Always, format!("{ALWAYS} for `{rule}`")))
-            }
+            Kind::Tool { rule: Some(rule) } => Some((
+                Choice::Always,
+                format!("{ALWAYS} for this server's tools (`{rule}`)"),
+            )),
             Kind::Outside { read: false }
             | Kind::Command { .. }
             | Kind::Fetch { host: None }
