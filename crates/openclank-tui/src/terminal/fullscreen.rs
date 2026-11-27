@@ -23,6 +23,7 @@ use super::{Screen, Surface, fitted};
 use crate::app::App;
 use crate::row::Join;
 use crate::screen::Fitted;
+use crate::settings;
 use crate::theme::{self, Role};
 
 /// How many rows a notch of the wheel scrolls.
@@ -475,11 +476,14 @@ impl<B: Surface> Screen<B> {
             conversation.rewrap(app.finished_units(0, size.width), size.width);
         }
         let reply = app.reply(size.width);
-        let input = Constraint::Length(fitted(app.height(size.width), size.height));
+        let input = Constraint::Length(fitted(
+            app.height(size.width, settings::Screen::Fullscreen),
+            size.height,
+        ));
         self.terminal.draw(|frame| {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
             conversation.draw(frame, above, &reply);
-            app.draw(frame, below);
+            app.draw(frame, below, settings::Screen::Fullscreen);
         })?;
         Ok(())
     }

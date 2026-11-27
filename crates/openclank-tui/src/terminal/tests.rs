@@ -156,7 +156,7 @@ fn finished_lines_wait_while_the_terminal_has_no_cell() {
 /// A test terminal whose size changes between one read of it and the next,
 /// as a real one can while a frame is drawn, and which logs what it is sent.
 #[derive(Clone)]
-struct Scripted {
+pub(super) struct Scripted {
     inner: TestBackend,
     /// The sizes the next reads report; the last one stays.
     sizes: RefCell<VecDeque<Size>>,
@@ -184,7 +184,7 @@ enum Sent {
 }
 
 impl Scripted {
-    fn new(width: u16, height: u16) -> Self {
+    pub(super) fn new(width: u16, height: u16) -> Self {
         Self {
             inner: TestBackend::new(width, height),
             sizes: RefCell::new(VecDeque::from([Size::new(width, height)])),

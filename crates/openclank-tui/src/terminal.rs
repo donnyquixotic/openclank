@@ -219,12 +219,7 @@ fn tick(
         let wait = if shown { Duration::ZERO } else { TICK };
         let (commands, pending) = drain_buffered(app, screen, wait)?;
         if shown && !pending {
-            app.block_answers(false);
-            if screen.draw(app, Instant::now())? {
-                *displayed = app.question();
-            } else {
-                app.block_answers(true);
-            }
+            unblock(app, screen, phone, displayed)?;
         }
         return Ok(Step::Buffered(commands));
     }
@@ -243,6 +238,24 @@ fn tick(
         }
     }
     Ok(Step::Continue)
+}
+
+/// Lets answers through again, nothing typed before the question being
+/// left, and draws the question whole: on the desk, which blocks them
+/// again if it can't draw, and on the phone.
+fn unblock<B: Surface<Error = io::Error>>(
+    app: &mut App,
+    screen: &mut Screen<B>,
+    phone: &mut Option<phone::Attached>,
+    displayed: &mut Option<Question>,
+) -> io::Result<()> {
+    app.block_answers(false);
+    if screen.draw(app, Instant::now())? {
+        *displayed = app.question();
+    } else {
+        app.block_answers(true);
+    }
+    phone::draw(app, phone, true)
 }
 
 /// Whether `event` is Ctrl+Z, which raw mode delivers as a key.
@@ -600,11 +613,16 @@ impl<B: Surface> Screen<B> {
                 }
             })?;
         }
-        let wanted = fitted(app.height(size.width), size.height);
+        let wanted = fitted(
+            app.height(size.width, settings::Screen::Scrollback),
+            size.height,
+        );
         if wanted > self.height || (wanted < self.height && !app.working()) {
             self.reopen(wanted)?;
         }
-        let frame = self.terminal.draw(|frame| app.draw(frame, frame.area()))?;
+        let frame = self
+            .terminal
+            .draw(|frame| app.draw(frame, frame.area(), settings::Screen::Scrollback))?;
         self.drawn.clear();
         self.drawn.extend(
             frame
@@ -698,7 +716,7 @@ impl<B: Surface> Screen<B> {
 impl Screen<CrosstermBackend<Stdout>> {
     fn new(app: &App) -> io::Result<Self> {
         let (width, rows) = terminal::size()?;
-        let height = fitted(app.height(width), rows);
+        let height = fitted(app.height(width, app.screen()), rows);
         Self::start(
             app,
             CrosstermBackend::new(io::stdout()),

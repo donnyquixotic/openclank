@@ -37,9 +37,12 @@ const RECONNECTING: &str = "Noise_KK_25519_AESGCM_SHA256";
 /// The longest message either end sends, as Noise and the relay bound it.
 pub const LONGEST_MESSAGE: usize = 65_535;
 
-/// The longest plaintext a channel message carries: what fits beside its
-/// 16-byte tag.
-pub const LONGEST_TEXT: usize = LONGEST_MESSAGE - 16;
+/// The bytes a sealed message adds to its plaintext: its tag.
+const TAG: usize = 16;
+
+/// The longest plaintext a channel message carries: what fits, with its
+/// tag and its frame's kind, in the longest message.
+pub const LONGEST_TEXT: usize = LONGEST_MESSAGE - TAG - 1;
 
 /// The length of a key, either half of a key pair, and of a pairing secret.
 pub const KEY_LENGTH: usize = 32;
@@ -345,7 +348,7 @@ impl Channel {
         if text.len() > LONGEST_TEXT {
             return Err(Error::TooLong(text.len()));
         }
-        let mut message = vec![0; text.len() + LONGEST_MESSAGE - LONGEST_TEXT];
+        let mut message = vec![0; text.len() + TAG];
         let length = self.transport.write_message(text, &mut message)?;
         message.truncate(length);
         Ok(message)

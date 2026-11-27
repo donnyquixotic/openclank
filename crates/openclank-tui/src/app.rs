@@ -1092,18 +1092,18 @@ impl App {
             .map(|time| time.as_secs())
     }
 
-    /// How many rows the viewport wants at `width`; in fullscreen, the
-    /// reply is drawn above it, so it isn't counted.
+    /// How many rows the viewport wants at `width` on `screen`; in
+    /// fullscreen, the reply is drawn above it, so it isn't counted.
     #[must_use]
-    pub fn height(&self, width: u16) -> usize {
-        let view = self.view(width, Instant::now());
+    pub fn height(&self, width: u16, screen: Screen) -> usize {
+        let view = self.view(width, Instant::now(), screen);
         view.live.len() + view.input.len() + FIXED_ROWS
     }
 
-    /// The viewport at `width` and `now`: from top to bottom the reply or
-    /// the thread open, the question or list open, and the activity line,
-    /// which `/tasks` and a thread stand in for.
-    fn view(&self, width: u16, now: Instant) -> View {
+    /// The viewport at `width` and `now` on `screen`: from top to bottom
+    /// the reply or the thread open, the question or list open, and the
+    /// activity line, which `/tasks` and a thread stand in for.
+    fn view(&self, width: u16, now: Instant, screen: Screen) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
         let prompt = if self.answers_blocked && self.question().is_some() {
             Some(vec![Row::plain("Review the display above.")])
@@ -1115,7 +1115,7 @@ impl App {
                 .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
                 .or_else(|| self.tasks_rows(width, now))
         };
-        let reply = match (self.thread_units(), self.screen) {
+        let reply = match (self.thread_units(), screen) {
             (Some(thread), _) => thread,
             (None, Screen::Scrollback) => self.transcript.live(),
             (None, Screen::Fullscreen) => Vec::new(),
@@ -1141,11 +1141,11 @@ impl App {
         }
     }
 
-    /// Draws the viewport into `area` of `frame`: the rule and the status
-    /// line always, then as much of the input as fits around the cursor,
-    /// and the newest live rows in what is left.
-    pub fn draw(&self, frame: &mut Frame<'_>, area: Rect) {
-        let view = self.view(area.width, Instant::now());
+    /// Draws the viewport into `area` of `frame` on `screen`: the rule and
+    /// the status line always, then as much of the input as fits around
+    /// the cursor, and the newest live rows in what is left.
+    pub fn draw(&self, frame: &mut Frame<'_>, area: Rect, screen: Screen) {
+        let view = self.view(area.width, Instant::now(), screen);
         let height = usize::from(area.height);
         let input_room = height.saturating_sub(FIXED_ROWS).max(1);
         let cursor_row = view.cursor.map_or(0, |cursor| usize::from(cursor.y));

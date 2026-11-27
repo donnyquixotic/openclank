@@ -18,7 +18,8 @@ use super::{Attached, Phone, draw};
 use crate::app::App;
 use crate::remote::{Asking, PhoneScreen, Remote, RemoteState};
 use crate::settings::Screen as Setting;
-use crate::terminal::Screen;
+use crate::terminal::tests::Scripted;
+use crate::terminal::{Screen, unblock};
 use crate::testing::{delta, record, turn_started};
 
 /// What the fake remote says and was sent.
@@ -72,6 +73,9 @@ impl Remote for Fake {
         self.0.borrow_mut().shown.push((attachment, update));
     }
 }
+
+/// What a question shows while answers wait.
+const PLACEHOLDER: &str = "Review the display above.";
 
 const KEY: &str = "provider-key-0123456789";
 
@@ -245,6 +249,38 @@ fn a_phone_that_attaches_mid_turn_or_again_is_sent_its_whole_screen() {
 }
 
 #[test]
+fn beside_a_desk_set_to_scrollback_the_phone_still_gets_the_fullscreen_view() {
+    let streaming = |seen: &Rc<RefCell<Seen>>, setting| {
+        let mut app = app(seen).with_screen(setting);
+        app.apply(&turn_started());
+        app.apply(&delta(1, "paragraph 1\n\nstill stre"));
+        app
+    };
+    let seen = Rc::default();
+    let mut app = streaming(&seen, Setting::Scrollback);
+    let mut phone = None;
+    attach(&seen, 1, 30, 16);
+
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let expected = desk_rows(&desk(
+        &mut streaming(&Rc::default(), Setting::Fullscreen),
+        30,
+        16,
+    ));
+    let shown = painted(&sent(&seen, 1).iter().collect::<Vec<_>>());
+    assert_eq!(shown, expected);
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|row| row.contains("still stre"))
+            .count(),
+        1,
+        "the reply once: {shown:?}"
+    );
+}
+
+#[test]
 fn the_phones_screen_follows_its_own_size_and_is_sent_whole_at_a_new_one() {
     let seen = Rc::default();
     let mut app = approving(&seen);
@@ -353,4 +389,28 @@ fn the_blank_ratatui_hands_over_under_a_wide_symbols_second_half_is_left_out() {
             (3, " ", false)
         ]
     );
+}
+
+#[test]
+fn a_question_that_opens_with_a_phone_attached_is_shown_whole_on_it_once_answers_go_through() {
+    let seen = Rc::default();
+    let mut app = approving(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 40, 16);
+    let backend = Scripted::new(40, 16);
+    let mut desk = Screen::start(&app, backend, Size::new(40, 16), 3, Scripted::clone).unwrap();
+    let mut displayed = None;
+    // As the loop does when a question opens: answers wait, and both
+    // screens are drawn with them waiting.
+    app.block_answers(true);
+    desk.draw(&mut app, Instant::now()).unwrap();
+    draw(&mut app, &mut phone, true).unwrap();
+    let waiting = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+    assert!(waiting.contains(PLACEHOLDER), "{waiting}");
+
+    unblock(&mut app, &mut desk, &mut phone, &mut displayed).unwrap();
+
+    let shown = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+    assert!(!shown.contains(PLACEHOLDER), "{shown}");
+    assert_eq!(displayed, app.question());
 }
