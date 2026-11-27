@@ -6,7 +6,7 @@
   </picture>
 </h1>
 
-**Full-auto coding agents in your terminal.**
+**Automated agentic coding in your terminal.**
 
 OpenClank is a model-agnostic coding harness, written in Rust. In full-auto mode it splits a task among agents that run in parallel, edits files and runs commands without stopping to ask, and keeps every command inside your operating system's sandbox.
 
