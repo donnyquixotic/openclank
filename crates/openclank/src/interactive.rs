@@ -47,10 +47,19 @@ enum InteractiveError {
 /// The keys the panic hook redacts with, once a session holds them.
 type Known = RwLock<Option<Redactor>>;
 
+/// What the command line asks of each session it opens.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Flags {
+    /// `--mode`, over the configuration's.
+    pub(crate) mode: Option<Mode>,
+    pub(crate) sandboxing: Sandboxing,
+    /// `--remote`: remote is turned on as the session starts.
+    pub(crate) remote: bool,
+}
+
 /// Runs the interactive session `opening` names, then each one `/resume`
-/// picks, each starting in the mode `mode` names or the configuration's,
-/// and returns the exit code.
-pub(crate) fn main(opening: Opening, mode: Option<Mode>, sandboxing: Sandboxing) -> ExitCode {
+/// picks, each as `flags` ask, and returns the exit code.
+pub(crate) fn main(opening: Opening, flags: Flags) -> ExitCode {
     // As in `exec`: every key read joins this redactor, and a failure is
     // redacted with what was known when it happened.
     let mut redactor = Redactor::new();
@@ -63,7 +72,7 @@ pub(crate) fn main(opening: Opening, mode: Option<Mode>, sandboxing: Sandboxing)
     if env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
         openclank_tui::use_no_color();
     }
-    match sessions(opening, mode, sandboxing, &mut redactor, &known) {
+    match sessions(opening, flags, &mut redactor, &known) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             report::failure(&error, &redactor);
@@ -92,8 +101,7 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
 /// one ends without a pick or a signal ends the process.
 fn sessions(
     mut opening: Opening,
-    mode: Option<Mode>,
-    sandboxing: Sandboxing,
+    flags: Flags,
     redactor: &mut Redactor,
     known: &Known,
 ) -> Result<(), InteractiveError> {
@@ -102,9 +110,7 @@ fn sessions(
     let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
     let signals = Signals::listen(&runtime).map_err(InteractiveError::Signal)?;
     loop {
-        match run(
-            opening, mode, sandboxing, redactor, known, &runtime, &signals,
-        )? {
+        match run(opening, flags, redactor, known, &runtime, &signals)? {
             Some(_) if signals.quit.is_cancelled() => return Ok(()),
             Some(Next::Resume(picked)) => opening = Opening::Resume(picked),
             Some(Next::New) => opening = Opening::New,
@@ -186,6 +192,8 @@ impl Signals {
     reason = "the interface's thread never returns from a terminal that hung up"
 )]
 fn end_hung_up(failed: bool) -> ! {
+    // The exit drops nothing, so the relay remote runs here is stopped first.
+    crate::remote::stop_local_relay();
     process::exit(i32::from(failed))
 }
 
@@ -232,8 +240,7 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
 /// and returns the session `/resume` picked to open next, if any.
 fn run(
     opening: Opening,
-    mode: Option<Mode>,
-    sandboxing: Sandboxing,
+    flags: Flags,
     redactor: &mut Redactor,
     known: &Known,
     runtime: &Runtime,
@@ -241,6 +248,11 @@ fn run(
 ) -> Result<Option<Next>, InteractiveError> {
     let mut place = launch::place(opening)?;
     let connection = launch::connection_at(&place, None, redactor)?;
+    let Flags {
+        mode,
+        sandboxing,
+        remote,
+    } = flags;
     let mode = launch::mode(mode, connection.mode);
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
@@ -255,6 +267,9 @@ fn run(
     let mut app = App::new(Arc::clone(&connection.redactor));
     if let Some(personal) = place.personal() {
         app = app.with_personal(Box::new(personal));
+    }
+    if let Some(runner) = place.remote(runtime.handle().clone()) {
+        app = app.with_remote(Box::new(runner));
     }
     let app = app
         .with_full_auto(sandboxing.full_auto(connection.network))
@@ -290,6 +305,9 @@ fn run(
     trusted?;
     let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
     let mut app = app.with_start(&started.start);
+    if remote {
+        app.start_remote();
+    }
     // The project's history comes last, so its order wins over a resumed
     // session's own.
     app.history(&started.history);

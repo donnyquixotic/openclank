@@ -31,6 +31,7 @@ use crate::input::{Edit, Input};
 use crate::menu::{Chose, Menu};
 use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
+use crate::remote::Remote;
 use crate::row::Row;
 use crate::screen::{self, Fitted};
 use crate::settings::{Personal, Prompts, Screen, Setting, Values};
@@ -42,6 +43,7 @@ mod agents;
 mod attention;
 mod background_commands;
 mod config;
+mod remote;
 mod start;
 mod tasks;
 
@@ -78,6 +80,9 @@ pub struct App {
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
+    /// The phone remote, which `/remote` turns on; `None` without a
+    /// configuration directory.
+    remote: Option<Box<dyn Remote>>,
     /// Where what you send is kept for later sessions in this project.
     prompts: Option<Box<dyn Prompts>>,
     /// The file's settings as the panel last read them.
@@ -178,6 +183,8 @@ enum Picking {
     Status,
     /// `/mcp`'s list of servers.
     Mcp,
+    /// `/remote`'s panel.
+    Remote,
     /// The confirmation before discarding this writer's checkout.
     Discard(SessionId),
     /// The choices for one of the panel's settings.
@@ -745,6 +752,10 @@ impl App {
                     .and_then(|level| config::EFFORTS.get(level).copied()),
             )),
             Picking::Theme => self.choose_theme(index),
+            Picking::Remote => {
+                self.choose_remote(index);
+                None
+            }
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None
@@ -879,7 +890,11 @@ impl App {
     }
 
     fn submitted(&mut self, text: String) -> Option<Command> {
-        self.keep(&text);
+        if command::carries_a_secret(&text) {
+            self.input.forget(&text);
+        } else {
+            self.keep(&text);
+        }
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
@@ -927,6 +942,10 @@ impl App {
                 None
             }
             Typed::Goal(text) => self.goal_command(text),
+            Typed::Remote(line) => {
+                self.remote_command(&line);
+                None
+            }
             Typed::Plan(task) if task.is_empty() => {
                 self.transcript.notice(&[command::PLAN_USAGE]);
                 None

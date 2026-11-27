@@ -440,6 +440,7 @@ fn try_model(
         tui: openclank_tui::settings::Screen::default(),
         hooks: openclank_core::hooks::Hooks::default(),
         hooks_unsupported: Vec::new(),
+        remote: None,
         theme: openclank_tui::theme::Theme::default(),
         colors: openclank_tui::theme::Overrides::new(),
         network: false,

@@ -1344,10 +1344,11 @@ mod menu {
         )]);
         typing(&mut app, "/re");
         assert_eq!(
-            lines(&app, 80, 9)[..8],
+            lines(&app, 80, 10)[..9],
             [
                 "Session",
-                "❯ /resume [number]  pick one of this folder's other sessions to resume",
+                "❯ /remote [line]    use this session from your phone",
+                "  /resume [number]  pick one of this folder's other sessions to resume",
                 "Skills",
                 "  /review [text]    have the reviewer agent review the current changes",
                 "  /release-notes    draft release notes from the merged pull requests",
@@ -2697,4 +2698,5 @@ fn the_seconds_a_turn_has_run_tick_only_while_it_runs() {
     assert_eq!(app.running_second(later), None);
 }
 
+mod remote;
 mod tasks;

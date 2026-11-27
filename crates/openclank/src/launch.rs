@@ -219,6 +219,18 @@ impl Place {
         self.config.as_deref().map(PersonalFile::new)
     }
 
+    /// The phone remote for a session here, run on `runtime`; `None` without
+    /// a configuration directory to keep its settings in.
+    pub(crate) fn remote(&self, runtime: tokio::runtime::Handle) -> Option<crate::remote::Runner> {
+        let config = self.config.clone()?;
+        Some(crate::remote::Runner::new(
+            config,
+            self.data.clone(),
+            keys::os_keychain(),
+            runtime,
+        ))
+    }
+
     /// The top of the workspace's Git working tree, if it lies in one.
     pub(crate) fn git_root(&self) -> Option<&Path> {
         self.workspace.git_root()
@@ -323,6 +335,9 @@ pub(crate) fn connection(
     flag: Option<&str>,
     redactor: &mut Redactor,
 ) -> Result<Connection, LaunchError> {
+    if let Some(dir) = paths::config_dir() {
+        crate::remote::mask_kept_secrets(keys::os_keychain().as_ref(), &dir, redactor);
+    }
     let chosen = match flag {
         Some(text) => Some(text.parse().map_err(LaunchError::ModelArg)?),
         None => config::model_variable()?,
@@ -330,7 +345,7 @@ pub(crate) fn connection(
     if let Some(model) = chosen.as_ref().filter(|model| connect::is_echo(model)) {
         // The echo needs no configuration, but one there still sets the
         // rest, a resumed echo session's included.
-        let echo = connect::echo(model)?;
+        let echo = connect::echo(model, redactor)?;
         let config = match paths::config_dir() {
             Some(dir) => config::load(&dir, chosen)?,
             None => None,
@@ -346,7 +361,7 @@ pub(crate) fn connection(
         config::load(&dir, chosen)?.ok_or_else(|| LaunchError::NotConfigured(file.clone()))?;
     let model = config.model.take().ok_or(LaunchError::NoModel(file))?;
     if connect::is_echo(&model) {
-        return Ok(connect::echo(&model)?.configured(config));
+        return Ok(connect::echo(&model, redactor)?.configured(config));
     }
     let catalog = models::load(
         paths::data_dir().as_deref(),
@@ -723,7 +738,7 @@ mod tests {
 
     #[test]
     fn shared_startup_supplies_the_literal_behavior_and_the_chosen_mode() {
-        let connection = connect::echo(&"echo/echo".parse().unwrap()).unwrap();
+        let connection = connect::echo(&"echo/echo".parse().unwrap(), &Redactor::new()).unwrap();
         let setup = setup(
             connection,
             "/work".to_owned(),
