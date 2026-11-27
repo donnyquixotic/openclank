@@ -2745,3 +2745,18 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
 }
 
 mod tasks;
+
+#[test]
+fn a_mode_or_a_session_number_that_isnt_one_is_named_in_the_answer() {
+    let mut app = app();
+
+    assert_eq!(submit(&mut app, "/permissions bogus"), None);
+    assert_eq!(submit(&mut app, "/resume 99"), None);
+
+    let said = finished(&mut app).join("\n");
+    assert!(
+        said.contains("`bogus` isn't a mode; switch with /permissions"),
+        "{said}"
+    );
+    assert!(said.contains("there's no session 99"), "{said}");
+}

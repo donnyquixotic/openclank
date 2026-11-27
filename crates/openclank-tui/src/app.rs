@@ -876,7 +876,9 @@ impl App {
                     self.next = Some(Next::Resume(picked));
                     Some(Command::Quit)
                 } else {
-                    self.transcript.notice(&[RESUME_USAGE]);
+                    self.transcript.notice(&[format!(
+                        "there's no session {number}; /resume alone lists this folder's others"
+                    )]);
                     None
                 }
             }
@@ -892,8 +894,11 @@ impl App {
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
-            Typed::Permissions(PermissionCommand::Usage) => {
-                self.transcript.notice(&[command::PERMISSIONS_USAGE]);
+            Typed::Permissions(PermissionCommand::Usage(word)) => {
+                self.transcript.notice(&[format!(
+                    "`{word}` isn't a mode; {}",
+                    command::PERMISSIONS_USAGE
+                )]);
                 None
             }
             Typed::Compact => Some(Command::Compact),
