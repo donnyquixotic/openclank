@@ -105,6 +105,22 @@ fn a_hook_doesnt_see_the_provider_keys_variables() {
     assert_eq!(String::from_utf8_lossy(&exit.stdout), "[][kept]");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hook_that_leaves_a_process_of_another_session_holding_its_output_answers_at_once() {
+    let dir = Scratch::created("hook-detached");
+    let command = "setsid sleep 60 & printf 'no force pushes' >&2; exit 2";
+    let began = Instant::now();
+    let exit = hooks(&dir).run(command, &dir, b"", &within(30)).unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(exit.code, Some(2));
+    assert_eq!(String::from_utf8_lossy(&exit.stderr), "no force pushes");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_child_with_its_output_redirected_ends_when_the_hook_exits() {
