@@ -204,6 +204,9 @@ enum Picking {
 /// height.
 struct View {
     live: Vec<Line<'static>>,
+    /// Where among `live` the open question's rows begin, unless answers
+    /// wait and a placeholder stands in for them.
+    question: Option<usize>,
     input: Vec<Line<'static>>,
     /// Where the cursor sits among the input's lines, if anywhere.
     cursor: Option<Position>,
@@ -1142,13 +1145,13 @@ impl App {
             .then(|| self.activity_line(width, now))
             .flatten()
             .map(|line| vec![line]);
+        let fit = |unit: &Vec<Row>| screen::fit_unit(unit, width);
+        let mut live: Vec<_> = reply.iter().flat_map(fit).collect();
+        let question = (self.question().is_some() && !self.answers_blocked).then_some(live.len());
+        live.extend(prompt.iter().chain(activity.as_ref()).flat_map(fit));
         View {
-            live: reply
-                .iter()
-                .chain(prompt.as_ref())
-                .chain(activity.as_ref())
-                .flat_map(|unit| screen::fit_unit(unit, width))
-                .collect(),
+            live,
+            question,
             input,
             cursor,
             status: if self.again == Some(Again::Exit) {
@@ -1161,8 +1164,9 @@ impl App {
 
     /// Draws the viewport into `area` of `frame` on `screen`: the rule and
     /// the status line always, then as much of the input as fits around
-    /// the cursor, and the newest live rows in what is left.
-    pub fn draw(&self, frame: &mut Frame<'_>, area: Rect, screen: Screen) {
+    /// the cursor, and the newest live rows in what is left; returns
+    /// whether the question open, if any, was drawn whole.
+    pub fn draw(&self, frame: &mut Frame<'_>, area: Rect, screen: Screen) -> bool {
         let view = self.view(area.width, Instant::now(), screen);
         let height = usize::from(area.height);
         let input_room = height.saturating_sub(FIXED_ROWS).max(1);
@@ -1171,6 +1175,7 @@ impl App {
         let input: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
         let live_room = height.saturating_sub(FIXED_ROWS + input.len());
         let older = view.live.len().saturating_sub(live_room);
+        let question_shown = view.question.is_some_and(|first| older <= first);
         let live: Vec<_> = view.live.into_iter().skip(older).collect();
         let rows = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));
         let [live_area, rule_area, input_area, status_area] =
@@ -1191,6 +1196,7 @@ impl App {
         {
             frame.set_cursor_position(Position::new(input_area.x + cursor.x, input_area.y + row));
         }
+        question_shown
     }
 }
 

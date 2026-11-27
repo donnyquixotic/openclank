@@ -90,6 +90,15 @@ fn an_update_too_long_for_one_message_goes_on_as_changes() {
     assert!(messages.len() > 1);
     assert!(messages.iter().all(|message| message.len() <= LONGEST_TEXT));
     let updates = decoded(&messages);
+    let (last, parts) = updates.split_last().unwrap();
+    assert_eq!(
+        last.number, sent.number,
+        "the last part says the update's number"
+    );
+    assert!(
+        parts.iter().all(|part| part.number == sent.number - 1),
+        "the others the one before"
+    );
     assert!(updates[0].whole);
     assert!(updates[1..].iter().all(|update| !update.whole));
     let cells: Vec<Cell> = updates

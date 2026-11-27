@@ -19,8 +19,25 @@ fn every_event_reads_back_as_it_was_sent() {
             text: String::new(),
         },
     ];
-    let codes = [Code::Char('y'), Code::Char('語')].into_iter().chain(NAMED);
-    events.extend(codes.map(|code| Event::Key {
+    let codes = [
+        Code::Char('y'),
+        Code::Char('語'),
+        Code::Enter,
+        Code::Esc,
+        Code::Tab,
+        Code::BackTab,
+        Code::Backspace,
+        Code::Delete,
+        Code::Up,
+        Code::Down,
+        Code::Left,
+        Code::Right,
+        Code::Home,
+        Code::End,
+        Code::PageUp,
+        Code::PageDown,
+    ];
+    events.extend(codes.into_iter().map(|code| Event::Key {
         key: Key {
             code,
             modifiers: SHIFT | CONTROL,

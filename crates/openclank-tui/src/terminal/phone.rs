@@ -89,19 +89,19 @@ pub(super) fn draw(app: &mut App, phone: &mut Option<Attached>, changed: bool) -
     if !(fresh || resized || changed) {
         return Ok(());
     }
-    attached.screen.draw_phone(app)?;
+    let question_shown = attached.screen.draw_phone(app)?;
     let updates = mem::take(&mut attached.screen.terminal.backend_mut().inner_mut().updates);
     for mut update in updates {
         attached.sent += 1;
         update.number = attached.sent;
         app.show_phone(attached.attachment, update);
     }
-    // A screen drawn while answers wait shows a placeholder, not the question.
-    if !app.answers_blocked() {
-        let open = app.question();
-        if attached.question.map(|(question, _)| question) != open {
-            attached.question = open.map(|question| (question, attached.sent));
-        }
+    // A question is shown only once drawn whole: not while answers wait,
+    // when a placeholder stands in for it, nor when the input crowds it
+    // off a small screen.
+    let open = app.question().filter(|_| question_shown);
+    if attached.question.map(|(question, _)| question) != open {
+        attached.question = open.map(|question| (question, attached.sent));
     }
     Ok(())
 }
@@ -232,8 +232,9 @@ impl Screen<Phone> {
     }
 
     /// Draws the fullscreen view at the phone's size; Ctrl+O having
-    /// expanded or collapsed output wraps it again.
-    fn draw_phone(&mut self, app: &App) -> io::Result<()> {
+    /// expanded or collapsed output wraps it again. Returns whether the
+    /// question open, if any, was drawn whole.
+    fn draw_phone(&mut self, app: &App) -> io::Result<bool> {
         let size = self.terminal.backend().measure()?;
         let rewrite = mem::replace(&mut self.expanded, app.expanded()) != app.expanded();
         self.update_fullscreen(app, size, rewrite)

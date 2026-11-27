@@ -74,8 +74,10 @@ pub struct Cell {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Update {
     /// Its place among the updates sent to this connection of the phone,
-    /// from 1; every message carrying it says it, and the page's keys and
-    /// taps name the last it drew.
+    /// from 1. On the wire, each message says the number of the last update
+    /// it completes: the last message of an update says its own, and those
+    /// before it the one before. The page's keys name the number of the
+    /// last message it drew, so they never name an update it drew in part.
     pub number: u64,
     /// Whether the screen is blank before these cells are drawn.
     pub whole: bool,
@@ -135,7 +137,7 @@ struct Run {
 impl Update {
     /// The messages that carry it, each at most [`LONGEST_TEXT`] bytes: one,
     /// unless it's longer, when those after the first carry the rest as
-    /// changes.
+    /// changes and only the last says its number.
     #[must_use]
     pub fn to_messages(&self) -> Vec<Vec<u8>> {
         let mut messages = Vec::new();
@@ -166,6 +168,12 @@ impl Update {
             message.extend_from_slice(symbol.as_bytes());
         }
         messages.push(message);
+        let before = self.number.saturating_sub(1).to_le_bytes();
+        if let Some((_, parts)) = messages.split_last_mut() {
+            for part in parts {
+                part[1..9].copy_from_slice(&before);
+            }
+        }
         messages
     }
 

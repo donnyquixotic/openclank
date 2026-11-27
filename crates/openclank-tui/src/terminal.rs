@@ -586,7 +586,7 @@ impl<B: Surface> Screen<B> {
             (settings::Screen::Fullscreen, true) | (settings::Screen::Scrollback, false) => {}
         }
         if self.conversation.is_some() {
-            return self.update_fullscreen(app, size, rewrite);
+            return self.update_fullscreen(app, size, rewrite).map(drop);
         }
         let previous = self.terminal.size()?;
         if size.width != previous.width {
@@ -631,9 +631,9 @@ impl<B: Surface> Screen<B> {
         if wanted > self.height || (wanted < self.height && !app.working()) {
             self.reopen(wanted)?;
         }
-        let frame = self
-            .terminal
-            .draw(|frame| app.draw(frame, frame.area(), settings::Screen::Scrollback))?;
+        let frame = self.terminal.draw(|frame| {
+            app.draw(frame, frame.area(), settings::Screen::Scrollback);
+        })?;
         self.drawn.clear();
         self.drawn.extend(
             frame

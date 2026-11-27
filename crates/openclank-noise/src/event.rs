@@ -1,8 +1,8 @@
 //! What the page tells the session on the channel, led by a byte for its
 //! kind as the session's messages are: its size, the keys of its key row,
 //! a scroll, a tap, and a prompt from its text box. A key, which could
-//! answer a question, names the last update the page drew, so the session
-//! can tell whether the question was on the phone's screen.
+//! answer a question, names the last update the page drew whole, so the
+//! session can tell whether the question was on the phone's screen.
 
 /// A message's first byte when it's a resize.
 const RESIZE: u8 = 0;
@@ -28,7 +28,7 @@ pub enum Event {
     /// The page's screen is `width` columns by `height` rows, as when it
     /// has just connected.
     Resize { width: u16, height: u16 },
-    /// A key pressed, after the page drew update `seen`.
+    /// A key pressed, after the page drew a message saying update `seen`.
     Key { key: Key, seen: u64 },
     /// The screen scrolled one notch, as a mouse wheel does.
     Scroll { down: bool },
@@ -67,24 +67,6 @@ pub enum Code {
     PageDown,
 }
 
-/// The codes after [`Code::Char`], in the order their bytes number them.
-const NAMED: [Code; 14] = [
-    Code::Enter,
-    Code::Esc,
-    Code::Tab,
-    Code::BackTab,
-    Code::Backspace,
-    Code::Delete,
-    Code::Up,
-    Code::Down,
-    Code::Left,
-    Code::Right,
-    Code::Home,
-    Code::End,
-    Code::PageUp,
-    Code::PageDown,
-];
-
 /// Bytes that aren't an event.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the page sent what isn't an event")]
@@ -101,14 +83,7 @@ impl Event {
             Self::Key { key, seen } => {
                 let code = match key.code {
                     Code::Char(char) => [&[0][..], &u32::from(char).to_le_bytes()].concat(),
-                    // Every code but a character is named.
-                    named => vec![
-                        NAMED
-                            .iter()
-                            .zip(1..)
-                            .find_map(|(&code, byte)| (code == named).then_some(byte))
-                            .unwrap_or_default(),
-                    ],
+                    named => vec![byte(named)],
                 };
                 [&[KEY][..], &code, &[key.modifiers], &seen.to_le_bytes()].concat()
             }
@@ -137,10 +112,7 @@ impl Event {
                 let char = char::from_u32(u32::from_le_bytes(*char)).ok_or(NotAnEvent)?;
                 key(Code::Char(char), rest)
             }
-            (KEY, [byte, rest @ ..]) => {
-                let code = NAMED.get(usize::from(*byte - 1)).ok_or(NotAnEvent)?;
-                key(*code, rest)
-            }
+            (KEY, [byte, rest @ ..]) => key(named(*byte).ok_or(NotAnEvent)?, rest),
             (SCROLL, &[down @ (0 | 1)]) => Ok(Self::Scroll { down: down == 1 }),
             (TAP, &[x0, x1, y0, y1]) => Ok(Self::Tap {
                 x: u16::from_le_bytes([x0, x1]),
@@ -158,6 +130,49 @@ impl Event {
             _ => Err(NotAnEvent),
         }
     }
+}
+
+/// The byte that says `code` on the wire; a character's is 0, followed by
+/// the character.
+const fn byte(code: Code) -> u8 {
+    match code {
+        Code::Char(_) => 0,
+        Code::Enter => 1,
+        Code::Esc => 2,
+        Code::Tab => 3,
+        Code::BackTab => 4,
+        Code::Backspace => 5,
+        Code::Delete => 6,
+        Code::Up => 7,
+        Code::Down => 8,
+        Code::Left => 9,
+        Code::Right => 10,
+        Code::Home => 11,
+        Code::End => 12,
+        Code::PageUp => 13,
+        Code::PageDown => 14,
+    }
+}
+
+/// The key other than a character that `byte` says.
+const fn named(byte: u8) -> Option<Code> {
+    Some(match byte {
+        1 => Code::Enter,
+        2 => Code::Esc,
+        3 => Code::Tab,
+        4 => Code::BackTab,
+        5 => Code::Backspace,
+        6 => Code::Delete,
+        7 => Code::Up,
+        8 => Code::Down,
+        9 => Code::Left,
+        10 => Code::Right,
+        11 => Code::Home,
+        12 => Code::End,
+        13 => Code::PageUp,
+        14 => Code::PageDown,
+        _ => return None,
+    })
 }
 
 /// The key event with `code` whose modifiers and update seen are `rest`.

@@ -612,3 +612,67 @@ fn the_largest_screen_a_phone_gets_is_drawn_at_once() {
     let last = sent(&seen, 1).pop().unwrap();
     assert_eq!((last.width, last.height), (500, 300));
 }
+
+/// The updates the page reads from what was sent: each message of each
+/// update, as the channel carries it.
+fn received(seen: &Rc<RefCell<Seen>>, attachment: u64) -> Vec<Update> {
+    sent(seen, attachment)
+        .iter()
+        .flat_map(Update::to_messages)
+        .map(|message| Update::from_bytes(&message).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_question_in_the_last_part_of_a_split_update_isnt_answered_from_an_earlier_part() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let long = "x".repeat(400);
+    let text: Vec<&str> = (0..300).map(|_| long.as_str()).collect();
+    app.apply(&turn_started());
+    app.apply(&delta(1, &format!("{}\n\nnext", text.join("\n\n"))));
+    ask(&mut app);
+    let mut phone = None;
+    attach(&seen, 1, 500, 300);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let parts = received(&seen, 1);
+    let (last, earlier) = parts.split_last().unwrap();
+    let shows = |part: &Update| part.cells.iter().any(|cell| cell.symbol == "$");
+    let from_earlier = send(&mut app, &mut phone, &seen, 1, key('y', earlier[0].number));
+    let from_last = send(&mut app, &mut phone, &seen, 1, key('y', last.number));
+
+    assert!(!earlier.is_empty(), "the update is split");
+    assert!(
+        !earlier.iter().any(shows) && shows(last),
+        "the question is in the last part"
+    );
+    assert_eq!(from_earlier, Vec::new());
+    assert!(
+        matches!(
+            &from_last[..],
+            [Command::Answer {
+                answer: PromptAnswer::Yes,
+                ..
+            }]
+        ),
+        "{from_last:?}"
+    );
+}
+
+#[test]
+fn a_question_the_input_crowds_off_a_small_phone_screen_isnt_answered() {
+    let seen = Rc::default();
+    let mut app = approving(&seen);
+    app.paste("one\ntwo\nthree\nfour\nfive\nsix");
+    let mut phone = None;
+    attach(&seen, 1, 20, 8);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let number = sent(&seen, 1).last().unwrap().number;
+    let commands = send(&mut app, &mut phone, &seen, 1, key('y', number));
+
+    let screen = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+    assert!(!screen.contains("cargo test"), "{screen}");
+    assert_eq!(commands, Vec::new());
+}
