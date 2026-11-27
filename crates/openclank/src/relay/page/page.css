@@ -2,7 +2,7 @@
 @font-face { font-family: "Hack"; src: url("hack-bold.woff2") format("woff2"); font-weight: bold; }
 :root { --line: 1.25em; --foreground: #d0d0d0; --background: #121212; color-scheme: dark; }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100dvh; background: var(--background); color: var(--foreground); overscroll-behavior: none; }
+html, body { margin: 0; height: var(--height, 100dvh); background: var(--background); color: var(--foreground); overscroll-behavior: none; }
 body { display: flex; flex-direction: column; font: 14px system-ui, sans-serif; }
 #view { flex: 1 1 0; min-height: 80px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
 #screen, #probe {

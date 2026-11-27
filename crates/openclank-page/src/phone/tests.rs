@@ -175,3 +175,82 @@ fn a_computer_other_than_the_links_is_refused() {
         Err(PhoneError::Noise(Error::WrongKey))
     ));
 }
+
+fn enter() -> Key {
+    Key {
+        code: openclank_noise::event::Code::Enter,
+        modifiers: 0,
+    }
+}
+
+#[test]
+fn a_key_names_the_last_update_this_connection_drew_and_none_before_it() {
+    let (mut phone, mut computer, _) = paired();
+    assert_eq!(
+        phone.key(enter()),
+        Event::Key {
+            key: enter(),
+            seen: 0
+        }
+    );
+
+    phone
+        .take(&sealed(&mut computer, &update(7).to_messages()[0]))
+        .unwrap();
+    assert_eq!(
+        phone.key(enter()),
+        Event::Key {
+            key: enter(),
+            seen: 7
+        }
+    );
+
+    // The next connection is a new phone, its numbers from the start.
+    let (again, _, _) = paired();
+    assert_eq!(
+        again.key(enter()),
+        Event::Key {
+            key: enter(),
+            seen: 0
+        }
+    );
+}
+
+#[test]
+fn a_prompt_taken_clears_the_box_only_while_it_holds_what_was_sent() {
+    let mut outbox = Outbox::default();
+    let Some(Event::Prompt { number, text }) = outbox.send("fix the test") else {
+        panic!("not sent")
+    };
+    assert_eq!((number, text.as_str()), (1, "fix the test"));
+    assert_eq!(outbox.send("another"), None, "one at a time");
+    assert!(!outbox.taken(Taken(9), "fix the test"), "another number");
+    assert!(
+        !outbox.taken(Taken(1), "fix the test, and the docs"),
+        "edited since"
+    );
+
+    assert!(matches!(
+        outbox.send("next"),
+        Some(Event::Prompt { number: 2, .. })
+    ));
+    assert!(outbox.taken(Taken(2), "next"));
+    assert_eq!(outbox.send("  \n"), None, "a blank one isn't sent");
+}
+
+#[test]
+fn a_prompt_on_its_way_when_the_connection_drops_is_unconfirmed_and_never_sent_again() {
+    let mut outbox = Outbox::default();
+    outbox.send("fix the test");
+
+    assert!(outbox.dropped());
+    assert!(!outbox.dropped(), "said once");
+    assert!(
+        !outbox.taken(Taken(1), "fix the test"),
+        "a late word changes nothing"
+    );
+    assert!(matches!(
+        outbox.send("fix the test"),
+        Some(Event::Prompt { number: 2, .. })
+    ));
+}

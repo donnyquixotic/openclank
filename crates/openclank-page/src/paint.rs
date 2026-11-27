@@ -5,7 +5,8 @@
 use std::fmt::Write as _;
 
 use openclank_noise::{Color, Style, update};
-use web_sys::{Document, Element};
+use wasm_bindgen::JsCast as _;
+use web_sys::{Document, Element, HtmlElement};
 
 use crate::grid::Run;
 
@@ -14,17 +15,20 @@ use crate::grid::Run;
 pub(crate) fn row(document: &Document, row: &Element, runs: &[Run]) {
     row.set_text_content(None);
     for run in runs {
-        let Ok(span) = document.create_element("span") else {
+        let Some(span) = document
+            .create_element("span")
+            .ok()
+            .and_then(|span| span.dyn_into::<HtmlElement>().ok())
+        else {
             continue;
         };
         span.set_text_content(Some(&run.text));
         if run.wide {
             span.set_class_name("wide");
         }
-        let rules = css(run.style);
-        if !rules.is_empty() {
-            let _ = span.set_attribute("style", &rules);
-        }
+        // Through the element's style, which the page's security policy
+        // allows where it refuses a style attribute.
+        span.style().set_css_text(&css(run.style));
         let _ = row.append_child(&span);
     }
 }

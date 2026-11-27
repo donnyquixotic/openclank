@@ -214,8 +214,6 @@ unwrap_used = "deny"
 # Pedantic lints that cost more than they return.
 module_name_repetitions = "allow"
 
-# The suite runs several times faster with light optimization; debug
-# assertions and overflow checks stay on.
 # The phone's page, which every phone downloads: small over fast.
 [profile.page]
 inherits = "release"
@@ -224,5 +222,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 
+# The suite runs several times faster with light optimization; debug
+# assertions and overflow checks stay on.
 [profile.test]
 opt-level = 1

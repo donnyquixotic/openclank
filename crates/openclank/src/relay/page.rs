@@ -1,5 +1,6 @@
-//! The phone's page as the relay serves it: its HTML, stylesheet, script,
-//! WebAssembly and font, embedded in the binary. The script and the
+//! The phone's page as the relay serves it: its HTML, stylesheet, scripts,
+//! WebAssembly and font, embedded in the binary, under a security policy
+//! that allows its own files alone. The script and the
 //! WebAssembly are kept gzipped and served so; each file carries a tag of
 //! its bytes, so a browser that has it already is told it hasn't changed.
 
@@ -7,6 +8,12 @@ use bytes::Bytes;
 use http_body_util::Full;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
+
+/// The page's security policy: its own files and nothing else, its
+/// WebAssembly allowed to compile.
+const POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
+    style-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; \
+    form-action 'none'; frame-ancestors 'none'";
 
 /// A file of the page.
 struct File {
@@ -43,8 +50,14 @@ macro_rules! file {
     }};
 }
 
-const FILES: [File; 7] = [
+const FILES: [File; 8] = [
     file!("/", "text/html; charset=utf-8", false, "page/index.html"),
+    file!(
+        "/start.js",
+        "text/javascript; charset=utf-8",
+        false,
+        "page/start.js"
+    ),
     file!(
         "/page.css",
         "text/css; charset=utf-8",
@@ -106,6 +119,10 @@ pub(super) fn file<B>(request: &Request<B>) -> Option<Response<Full<Bytes>>> {
     };
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(file.kind));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(POLICY),
+    );
     // Asked again each time, and sent again only when it changed.
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     if let Ok(tag) = HeaderValue::from_str(&tag) {

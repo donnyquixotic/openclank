@@ -214,9 +214,15 @@ async fn the_relay_serves_the_page_its_script_and_webassembly_gzipped_and_says_w
     assert!(html.starts_with("http/1.1 200"), "{html}");
     assert!(html.contains("content-type: text/html"));
     assert!(
+        html.contains(
+            "content-security-policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval';"
+        ),
+        "{html}"
+    );
+    assert!(
         String::from_utf8(body)
             .unwrap()
-            .contains("openclank_page.js")
+            .contains("start.js")
     );
     assert!(wasm.contains("content-type: application/wasm"), "{wasm}");
     assert!(wasm.contains("content-encoding: gzip"));

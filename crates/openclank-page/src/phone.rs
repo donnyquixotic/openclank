@@ -4,6 +4,7 @@
 //! prompt was taken, and sends its events. A pairing is connected once the
 //! desk says yes, which the session's first message on the channel shows.
 
+use openclank_noise::event::Key;
 use openclank_noise::{
     Channel, Error, Event, Frame, Handshake, Hello, KeyPair, Link, PublicKey, ROOM_LENGTH, Refusal,
     Side, Taken, Update, hex, unhex,
@@ -61,11 +62,15 @@ enum Stage {
     Connected(Channel),
 }
 
-/// The phone, talking to the session.
+/// The phone, talking to the session on one connection.
 pub struct Phone {
     paired: Paired,
     /// `None` once a message has ended the connection.
     stage: Option<Stage>,
+    /// The number of the last update message drawn on this connection,
+    /// which its keys name; none at first, since the session numbers each
+    /// connection's updates from 1.
+    drawn: u64,
 }
 
 /// What a message from the session gives the page.
@@ -116,6 +121,7 @@ impl Phone {
         let phone = Self {
             paired,
             stage: Some(Stage::Pairing(handshake, name.to_owned())),
+            drawn: 0,
         };
         Ok((
             phone,
@@ -139,6 +145,7 @@ impl Phone {
         let phone = Self {
             paired,
             stage: Some(Stage::Reconnecting(handshake)),
+            drawn: 0,
         };
         Ok((
             phone,
@@ -197,7 +204,23 @@ impl Phone {
             _ => return Err(PhoneError::Unexpected),
         };
         self.stage = Some(stage);
+        if let Some(number) = heard.iter().rev().find_map(|heard| match heard {
+            Heard::Update(update) => Some(update.number),
+            _ => None,
+        }) {
+            self.drawn = number;
+        }
         Ok(heard)
+    }
+
+    /// `key` as the event to send, naming the last update this connection
+    /// drew.
+    #[must_use]
+    pub const fn key(&self, key: Key) -> Event {
+        Event::Key {
+            key,
+            seen: self.drawn,
+        }
     }
 
     /// `event` sealed for the session as the message to send, once the
@@ -232,3 +255,45 @@ fn opened(channel: &mut Channel, message: &[u8]) -> Result<Vec<Heard>, PhoneErro
 
 #[cfg(test)]
 mod tests;
+
+/// The text box's prompt on its way: what was sent, with its number, until
+/// the session says it took it.
+#[derive(Debug, Default)]
+pub struct Outbox {
+    sent: u64,
+    sending: Option<(u64, String)>,
+}
+
+impl Outbox {
+    /// `text` as the prompt to send; none when it's blank, or while
+    /// another hasn't been taken.
+    pub fn send(&mut self, text: &str) -> Option<Event> {
+        if text.trim().is_empty() || self.sending.is_some() {
+            return None;
+        }
+        self.sent += 1;
+        self.sending = Some((self.sent, text.to_owned()));
+        Some(Event::Prompt {
+            number: self.sent,
+            text: text.to_owned(),
+        })
+    }
+
+    /// The session took prompt `taken`; whether the text box, holding
+    /// `shown`, is cleared: only while it still holds what was sent.
+    pub fn taken(&mut self, taken: Taken, shown: &str) -> bool {
+        match self.sending.take() {
+            Some((number, text)) if number == taken.0 => text == shown,
+            other => {
+                self.sending = other;
+                false
+            }
+        }
+    }
+
+    /// The connection dropped; whether a prompt was on its way, which is
+    /// then not confirmed and never sent again by itself.
+    pub fn dropped(&mut self) -> bool {
+        self.sending.take().is_some()
+    }
+}

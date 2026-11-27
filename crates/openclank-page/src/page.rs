@@ -1,9 +1,8 @@
 //! The page in the browser: its connection to the relay, the screen painted
 //! as rows of text, the key row, the text box, touches, and the line under
 //! the screen that says what the page is waiting for. It pairs from the
-//! link in its address, which it then drops from the address, or reconnects
-//! with what it kept in the page's storage, and opens the connection again
-//! a while after it drops.
+//! link it was opened with, or reconnects with what it kept in the page's
+//! storage, and opens the connection again a while after it drops.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,7 +19,7 @@ use web_sys::{
 
 use crate::grid::Grid;
 use crate::paint;
-use crate::phone::{Heard, Paired, Phone};
+use crate::phone::{Heard, Outbox, Paired, Phone};
 
 /// Where the page keeps a paired phone.
 const KEPT: &str = "openclank-phone";
@@ -50,25 +49,24 @@ struct Page {
     link: Option<Link>,
     socket: Option<WebSocket>,
     phone: Option<Phone>,
-    /// The number of the last update message drawn, which keys name.
-    drawn: u64,
     /// The size last said to the session.
     size: Option<(u16, u16)>,
-    /// The last prompt sent, until the session says it took it.
-    sending: Option<u64>,
-    prompts: u64,
+    /// The text box's prompt on its way.
+    outbox: Outbox,
     wait: i32,
     /// Whether the connection should open again once it drops.
     again: bool,
 }
 
-/// Starts the page.
+/// Starts the page, pairing with `link`, the fragment the page was opened
+/// with, which its bootstrap has already taken out of the address, or
+/// reconnecting with what the page kept.
 ///
 /// # Errors
 ///
 /// Returns what the page lacks to start.
-#[wasm_bindgen(start)]
-pub fn start() -> Result<(), JsValue> {
+#[wasm_bindgen]
+pub fn start(link: &str) -> Result<(), JsValue> {
     let window = web_sys::window().ok_or("no window")?;
     let document = window.document().ok_or("no document")?;
     let element = |id: &str| {
@@ -82,17 +80,7 @@ pub fn start() -> Result<(), JsValue> {
     let notice: HtmlElement = element("notice")?.dyn_into()?;
     let text: HtmlTextAreaElement = element("text")?.dyn_into()?;
     let unconfirmed: HtmlElement = element("unconfirmed")?.dyn_into()?;
-    let hash = window.location().hash().unwrap_or_default();
-    let link = hash
-        .strip_prefix('#')
-        .and_then(|fragment| Link::from_fragment(fragment).ok());
-    if link.is_some() {
-        // The one-time secret goes from the address, and so from history.
-        let address = window.location().pathname().unwrap_or_default();
-        window
-            .history()?
-            .replace_state_with_url(&JsValue::NULL, "", Some(&address))?;
-    }
+    let link = Link::from_fragment(link).ok();
     let page = Rc::new(RefCell::new(Page {
         window: window.clone(),
         document: document.clone(),
@@ -106,10 +94,8 @@ pub fn start() -> Result<(), JsValue> {
         link,
         socket: None,
         phone: None,
-        drawn: 0,
         size: None,
-        sending: None,
-        prompts: 0,
+        outbox: Outbox::default(),
         wait: FIRST_WAIT,
         again: true,
     }));
@@ -358,13 +344,11 @@ impl Page {
                 self.fit();
             }
             Heard::Update(update) => {
-                self.drawn = update.number;
                 let changed = self.grid.apply(&update);
                 self.paint(&changed);
             }
             Heard::Taken(taken) => {
-                if self.sending == Some(taken.0) {
-                    self.sending = None;
+                if self.outbox.taken(taken, &self.text.value()) {
                     self.text.set_value("");
                 }
             }
@@ -397,7 +381,7 @@ impl Page {
         held.socket = None;
         held.phone = None;
         held.size = None;
-        if held.sending.take().is_some() {
+        if held.outbox.dropped() {
             held.unconfirmed.set_hidden(false);
         }
         if code == REPLACED {
@@ -437,8 +421,9 @@ impl Page {
     }
 
     fn key(&mut self, key: Key) {
-        let seen = self.drawn;
-        self.send(&Event::Key { key, seen });
+        if let Some(event) = self.phone.as_ref().map(|phone| phone.key(key)) {
+            self.send(&event);
+        }
     }
 
     fn scroll(&mut self, down: bool) {
@@ -461,17 +446,16 @@ impl Page {
     }
 
     /// Sends the text box's text as a prompt, which stays in the box until
-    /// the session takes it.
+    /// the session takes it; another waits for that.
     fn prompt(&mut self) {
-        let text = self.text.value();
-        if text.trim().is_empty() {
+        if self.phone.is_none() {
             return;
         }
-        self.prompts += 1;
-        let number = self.prompts;
-        if self.send(&Event::Prompt { number, text }) {
-            self.sending = Some(number);
+        if let Some(prompt) = self.outbox.send(&self.text.value()) {
             self.unconfirmed.set_hidden(true);
+            if !self.send(&prompt) {
+                self.outbox.dropped();
+            }
         }
     }
 
@@ -486,6 +470,18 @@ impl Page {
     /// Says the screen's size in cells to the session when it changed: as
     /// many columns and rows of the font as fit.
     fn fit(&mut self) {
+        // The keyboard shrinks the visual viewport and, on an iPhone, not
+        // the layout, so the page takes the visual viewport's height first.
+        if let (Some(viewport), Some(root)) = (
+            self.window.visual_viewport(),
+            self.document
+                .document_element()
+                .and_then(|root| root.dyn_into::<HtmlElement>().ok()),
+        ) {
+            let _ = root
+                .style()
+                .set_property("--height", &format!("{}px", viewport.height()));
+        }
         let Some(probe) = self.document.get_element_by_id("probe") else {
             return;
         };
@@ -535,7 +531,9 @@ impl Page {
             || "display:none".to_owned(),
             |(x, y)| format!("display:block;left:{x}ch;top:calc({y} * var(--line))"),
         );
-        let _ = self.cursor.set_attribute("style", &rule);
+        // Through the element's style, which the page's security policy
+        // allows where it refuses a style attribute.
+        self.cursor.style().set_css_text(&rule);
         if self.size.is_none() {
             self.fit();
         }
