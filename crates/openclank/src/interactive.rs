@@ -192,6 +192,8 @@ impl Signals {
     reason = "the interface's thread never returns from a terminal that hung up"
 )]
 fn end_hung_up(failed: bool) -> ! {
+    // The exit drops nothing, so the relay remote runs here is stopped first.
+    crate::remote::stop_local_relay();
     process::exit(i32::from(failed))
 }
 

@@ -244,3 +244,18 @@ async fn another_session_that_turns_remote_on_takes_it_over() {
         "the first session was told it moved"
     );
 }
+
+#[tokio::test]
+async fn a_session_that_takes_remote_to_another_relay_ends_the_first_ones_connection() {
+    let dir = Scratch::created("remote-two-relays");
+    let (first_relay, second_relay) = (relay(0, &dir).await, relay(0, &dir).await);
+    let data = dir.join("data");
+    let (mut first, _first) = start(&first_relay, RELAYS, Owner::claim(&data).unwrap());
+    assert!(reaches(&mut first, State::Connected).await);
+    let (mut second, _second) = start(&second_relay, RELAYS, Owner::claim(&data).unwrap());
+    assert!(reaches(&mut second, State::Connected).await);
+    assert!(
+        reaches(&mut first, State::Moved).await,
+        "the first session leaves its relay though nothing ended its socket"
+    );
+}

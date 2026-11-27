@@ -150,3 +150,48 @@ fn a_relays_secret_pasted_into_remote_is_never_recorded_and_is_masked_in_later_s
     assert!(!both.contains(&secret), "{both}");
     assert!(both.contains("[REDACTED:credential]"), "{both}");
 }
+
+#[test]
+fn a_hang_up_sent_to_the_session_alone_stops_the_relay_it_runs() {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let dir = scratch("remote-hang-up");
+    let (port, _server) = serve(Vec::<String>::new());
+    let relay = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = format!(
+        "{}\n[remote]\naddress = \"https://tunnel.example.net\"\nrelay = \"local\"\nport = {relay}\n",
+        fixture_config(port)
+    );
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let mut terminal = Terminal::under_a_shell(&dir, &["--remote"]);
+    terminal.trust();
+    terminal.wait_for("· Small ·");
+    let serving = || TcpStream::connect(("127.0.0.1", relay)).is_ok();
+    until(serving, "the relay to serve", || terminal.shown());
+    // The session is the shell's one child.
+    let shell = terminal.child.process_id().unwrap().to_string();
+    let children = std::process::Command::new("pgrep")
+        .args(["-P", &shell])
+        .output()
+        .unwrap();
+    let session: i32 = String::from_utf8(children.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let session = Pid::from_raw(session).unwrap();
+    kill_process(session, Signal::HUP).unwrap();
+    until(
+        || !serving(),
+        "the relay to stop with the session",
+        || terminal.shown(),
+    );
+    // The shell would stay a minute more, holding the terminal.
+    let shell = Pid::from_raw(shell.parse().unwrap()).unwrap();
+    kill_process(shell, Signal::KILL).unwrap();
+    terminal.hang_up();
+}

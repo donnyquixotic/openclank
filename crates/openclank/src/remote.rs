@@ -10,6 +10,7 @@ mod settings;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use openclank_core::redact::Redactor;
 use openclank_tui::{Remote, RemoteState};
@@ -59,51 +60,80 @@ struct On {
     state: watch::Receiver<State>,
 }
 
+/// The relay this process runs for a tunnel, in one place for the whole
+/// process, so that a hang-up's exit, which runs no guard, can stop it.
+static LOCAL_RELAY: Mutex<Option<Child>> = Mutex::new(None);
+
 /// The relay this computer runs for a tunnel while remote is on, started
 /// when it isn't running and stopped when this goes.
 pub(crate) struct LocalRelay {
     port: u16,
-    child: Option<Child>,
+    /// The process this started, the one its guard may stop: a relay a
+    /// newer session started after it is that session's.
+    started: Option<u32>,
 }
 
 impl LocalRelay {
     /// The relay on `port`, not started yet.
     const fn on(port: u16) -> Self {
-        Self { port, child: None }
+        Self {
+            port,
+            started: None,
+        }
     }
 
-    /// Starts `openclank relay --local` on the port unless it's running.
-    /// One that can't take the port, held by another session's relay,
-    /// exits, and is started again at the next attempt.
+    /// Starts `openclank relay --local` on the port unless the one this
+    /// started is running. One that can't take the port, held by another
+    /// session's relay, exits, and is started again at the next attempt.
     ///
     /// # Errors
     ///
     /// Returns why it couldn't be started.
     pub(crate) fn ensure(&mut self) -> std::io::Result<()> {
-        if let Some(child) = &mut self.child
+        let mut slot = LOCAL_RELAY.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(child) = slot.as_mut()
+            && Some(child.id()) == self.started
             && child.try_wait()?.is_none()
         {
             return Ok(());
         }
-        self.child = Some(
-            Command::new(std::env::current_exe()?)
-                .args(["relay", "--local", "--port", &self.port.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?,
-        );
+        end(slot.take());
+        let child = Command::new(std::env::current_exe()?)
+            .args(["relay", "--local", "--port", &self.port.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        self.started = Some(child.id());
+        *slot = Some(child);
         Ok(())
     }
 }
 
 impl Drop for LocalRelay {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
-            // A relay that has already stopped has nothing to end.
-            let _ = child.kill();
-            let _ = child.wait();
+        let mut slot = LOCAL_RELAY.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.as_ref().map(Child::id) == self.started {
+            end(slot.take());
         }
+    }
+}
+
+/// Stops the relay this process runs for a tunnel, if it runs one, as the
+/// process ends on a hang-up without dropping what holds it.
+pub(crate) fn stop_local_relay() {
+    end(LOCAL_RELAY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take());
+}
+
+/// Ends `relay` and waits for it; one that has stopped already has nothing
+/// to end.
+fn end(relay: Option<Child>) {
+    if let Some(mut relay) = relay {
+        let _ = relay.kill();
+        let _ = relay.wait();
     }
 }
 

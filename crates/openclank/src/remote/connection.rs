@@ -31,6 +31,9 @@ const FIRST_WAIT: Duration = Duration::from_secs(1);
 /// The longest wait before opening the connection again.
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
+/// How often a held connection looks at who has remote.
+const OWNED: Duration = Duration::from_secs(1);
+
 /// How long opening the connection may take.
 const OPENING: Duration = Duration::from_secs(15);
 
@@ -98,7 +101,7 @@ pub(crate) async fn run(
             Some(Ok(Ok(socket))) => {
                 state.send_replace(State::Connected);
                 wait = FIRST_WAIT;
-                stop.run_until_cancelled(held(socket)).await;
+                stop.run_until_cancelled(held(socket, &owner)).await;
             }
             Some(Ok(Err(Failure::Refused))) => {
                 state.send_replace(State::Refused);
@@ -119,10 +122,25 @@ pub(crate) async fn run(
     }
 }
 
-/// Holds `socket` open until the relay ends it; what a page sends waits
-/// for pairing.
-async fn held<S: AsyncRead + AsyncWrite + Unpin>(mut socket: WebSocketStream<S>) {
-    while let Some(Ok(_)) = socket.next().await {}
+/// Holds `socket` open until the relay ends it or `owner` has moved, which
+/// is looked at every [`OWNED`], since a session that took remote over may
+/// have joined another relay; what a page sends waits for pairing.
+async fn held<S: AsyncRead + AsyncWrite + Unpin>(mut socket: WebSocketStream<S>, owner: &Owner) {
+    let mut looked = tokio::time::interval(OWNED);
+    loop {
+        tokio::select! {
+            message = socket.next() => {
+                if !matches!(message, Some(Ok(_))) {
+                    return;
+                }
+            }
+            _ = looked.tick() => {
+                if owner.moved() {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// The socket a WebSocket to `joining`'s address opens: over TLS for a
