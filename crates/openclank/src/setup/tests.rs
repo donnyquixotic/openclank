@@ -627,3 +627,24 @@ fn with_its_key_set_context7_sends_it_and_a_no_adds_nothing() {
     assert!(!other.join("config.toml").exists());
     assert!(!other.join("rules.toml").exists());
 }
+
+#[test]
+fn input_ending_at_context7s_question_declines_and_a_bad_rules_file_adds_nothing() {
+    let dir = scratch();
+    let (result, _) = offered(&dir, &[], false);
+    result.unwrap();
+    assert!(!dir.join("config.toml").exists());
+    fs::create_dir_all(&*dir).unwrap();
+    fs::write(dir.join("rules.toml"), "allow = [").unwrap();
+    let (result, script) = offered(&dir, &[""], false);
+    result.unwrap();
+    assert!(
+        script.transcript().contains("Context7 wasn't added"),
+        "{}",
+        script.transcript()
+    );
+    assert!(
+        !dir.join("config.toml").exists(),
+        "no server without its rule"
+    );
+}

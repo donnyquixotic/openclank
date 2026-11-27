@@ -113,9 +113,9 @@ fn run(action: &Action, out: &mut impl Write) -> Result<(), ServersError> {
     writeln!(out, "{said}").map_err(ServersError::Output)
 }
 
-/// Adds Context7 as `context7`, sending the key in [`CONTEXT7_KEY`] when
-/// `keyed`, and allows its tools in your `rules.toml`; says what it did,
-/// and how to add a key later when there's none.
+/// Allows Context7's tools in your `rules.toml`, then adds it as
+/// `context7`, sending the key in [`CONTEXT7_KEY`] when `keyed`; says what
+/// it did, and how to add a key later when there's none.
 ///
 /// # Errors
 ///
@@ -126,8 +126,9 @@ pub(crate) fn add_context7(dir: &Path, keyed: bool) -> Result<String, ServersErr
         url: CONTEXT7_URL,
         bearer: keyed.then_some(CONTEXT7_KEY),
     };
-    let path = add(dir, "context7", &server)?;
+    // The rule first: one whose server couldn't be added allows nothing.
     openclank_core::permissions::allow_in(&dir.join("rules.toml"), "mcp__context7")?;
+    let path = add(dir, "context7", &server)?;
     let mut said = format!(
         "Added Context7 to {}, and allowed its tools; it starts with your next session.",
         path.display()

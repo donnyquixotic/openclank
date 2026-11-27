@@ -227,7 +227,8 @@ pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
 
 /// Asks once whether to add Context7, yes by default, unless a server of
 /// that name is configured already; nothing reaches Context7 unless you
-/// say yes. A failure to add it is said, and setup still succeeds.
+/// say yes. Input that ends is a no, and a failure to add it is said; setup
+/// succeeds either way.
 pub(crate) fn offer_context7(cx: &mut Context<'_>) -> Result<(), SetupError> {
     let configured = config::load(cx.dir, None)
         .ok()
@@ -236,7 +237,12 @@ pub(crate) fn offer_context7(cx: &mut Context<'_>) -> Result<(), SetupError> {
     if configured {
         return Ok(());
     }
-    let answer = ask(cx, &format!("{CONTEXT7_OFFER} [Y/n]: "))?.to_ascii_lowercase();
+    // Setup has saved by now, so input that ends here declines.
+    let answer = match ask(cx, &format!("{CONTEXT7_OFFER} [Y/n]: ")) {
+        Ok(answer) => answer.to_ascii_lowercase(),
+        Err(SetupError::Ended) => return Ok(()),
+        Err(error) => return Err(error),
+    };
     if !matches!(answer.as_str(), "" | "y" | "yes") {
         return Ok(());
     }
