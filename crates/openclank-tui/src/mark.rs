@@ -106,6 +106,18 @@ pub(crate) fn selector() -> &'static str {
     if plain() { "> " } else { "❯ " }
 }
 
+/// OpenClank's name as its wordmark sets it, by weight alone: "Open" in the
+/// normal weight and "Clank" in bold, bold without color too, since weight
+/// isn't color, and unstyled in the plain forms.
+pub(crate) fn wordmark() -> [(&'static str, Style); 2] {
+    let clank = if plain() {
+        Style::new()
+    } else {
+        Style::new().add_modifier(Modifier::BOLD)
+    };
+    [("Open", Style::new()), ("Clank", clank)]
+}
+
 /// What separates the parts of a line OpenClank writes.
 pub(crate) fn separator() -> &'static str {
     if plain() { " | " } else { " · " }
