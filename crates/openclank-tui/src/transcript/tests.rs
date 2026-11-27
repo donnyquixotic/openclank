@@ -519,8 +519,14 @@ fn plans_and_inits_prompts_show_as_you_typed_them() {
 
     let shown = finished(&mut transcript).join("\n");
 
-    assert!(shown.contains("/plan add a command-line entry point"), "{shown}");
-    assert!(shown.contains("/init\n") || shown.contains("/init "), "{shown}");
+    assert!(
+        shown.contains("/plan add a command-line entry point"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("/init\n") || shown.contains("/init "),
+        "{shown}"
+    );
     assert!(shown.contains("/init mention the tests"), "{shown}");
     assert!(!shown.contains("Plan this task"), "{shown}");
 }
