@@ -59,6 +59,50 @@ fn with_the_git_switch_on_origin_still_cant_be_repointed_unasked() {
 }
 
 #[test]
+fn the_push_switch_covers_options_written_before_origin_but_not_others() {
+    let fixture = switched(&[Autonomy::PushOrigin]);
+    for command in [
+        "git push -u origin main",
+        "git push --set-upstream origin feature",
+        "git push --force origin main",
+        "git push -uf origin main",
+        "git push --force-with-lease origin +main:other",
+        "git push --force-with-lease=main:abc --force-if-includes origin main",
+        "git push --delete origin other",
+    ] {
+        assert_eq!(outside(&fixture, command), Allow, "{command}");
+        assert_eq!(
+            fixture.verdict(AskMode, command).decision,
+            Allow,
+            "{command}"
+        );
+    }
+    for command in [
+        "git push -u upstream main",
+        "git push --force https://example.com/other.git main",
+        // An option that takes a value, or names where to push, isn't
+        // read past.
+        "git push --repo=elsewhere origin main",
+        "git push -o ci.skip origin main",
+        "git push --receive-pack=evil origin main",
+        "git push --mirror origin",
+        "git push -- origin main",
+    ] {
+        assert_eq!(fixture.verdict(AskMode, command).decision, Ask, "{command}");
+    }
+}
+
+#[test]
+fn a_deny_rule_for_a_push_to_origin_refuses_it_with_options_before_origin_too() {
+    let fixture = fixture("deny = [\"git push origin\"]\n", None);
+
+    assert_eq!(
+        fixture.verdict(AskMode, "git push -f origin main").decision,
+        Deny
+    );
+}
+
+#[test]
 fn the_push_switch_pushes_to_origin_alone_force_pushes_included() {
     let fixture = switched(&[Autonomy::PushOrigin]);
     assert_eq!(outside(&fixture, "git push origin main"), Allow);
