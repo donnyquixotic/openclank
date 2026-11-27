@@ -226,8 +226,8 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
         (AskMode, "$TOOL --version", Ask),
         (AskMode, "time --version", Ask),
         (AskMode, "exec --version", Ask),
-        (AskMode, "\"time\" git push --force", Deny),
-        (AskMode, "timeout 5 time \"-p\" git push --force", Deny),
+        (AskMode, "\"time\" rm -rf /", Deny),
+        (AskMode, "timeout 5 time \"-p\" rm -rf /", Deny),
     ]);
 }
 
@@ -305,7 +305,7 @@ fn deny_rules_refuse_anywhere_in_the_command() {
 }
 
 #[test]
-fn the_built_in_deny_list_refuses_catastrophes_and_force_pushes() {
+fn the_built_in_deny_list_refuses_catastrophes() {
     fixture(RULES, None).check(&[
         (FullAuto, "rm -rf /", Deny),
         (FullAuto, "rm -fr ~", Deny),
@@ -316,11 +316,6 @@ fn the_built_in_deny_list_refuses_catastrophes_and_force_pushes() {
         (FullAuto, "mkfs.ext4 /dev/sda1", Deny),
         (FullAuto, "dd if=x of=/dev/sda", Deny),
         (FullAuto, "dd if=x of=disk.img", Allow),
-        (FullAuto, "git push --force", Deny),
-        (FullAuto, "git push origin +main", Deny),
-        (FullAuto, "git -C . push -fu origin main", Deny),
-        (FullAuto, "git push --force-with-lease=main origin", Ask),
-        (AskMode, "git push origin feature --force", Deny),
     ]);
 }
 
@@ -333,6 +328,11 @@ fn push_asks_unless_a_rule_allows_it() {
         (FullAuto, "(git push)", Ask),
         (AskMode, "git push origin feature", Allow),
         (FullAuto, "git push origin feature", Allow),
+        // A force push is a push.
+        (FullAuto, "git push --force", Ask),
+        (FullAuto, "git -C . push -fu origin main", Ask),
+        (AskMode, "git push origin feature --force", Allow),
+        (AskMode, "git push origin feature --force-with-lease", Allow),
         (FullAuto, "git fetch && git pull", Allow),
     ]);
 }

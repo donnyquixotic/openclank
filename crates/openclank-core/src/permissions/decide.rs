@@ -118,17 +118,13 @@ const BRANCH_LISTING: [&str; 12] = [
 ];
 
 /// The built-in rules, as `/permissions` lists them.
-pub const BUILT_IN_RULES: [(Decision, &str); 6] = [
+pub const BUILT_IN_RULES: [(Decision, &str); 5] = [
     (Decision::Deny, "rm -rf of / or ~"),
     (Decision::Deny, "mkfs"),
     (Decision::Deny, "dd onto a device"),
     (
-        Decision::Deny,
-        "git push --force, -f, --mirror or +ref; --force-with-lease asks",
-    ),
-    (
         Decision::Ask,
-        "git push, and with --force-with-lease or --force-if-includes to origin's default branch whatever your rules allow",
+        "git push, unless a rule allows it; with --mirror whatever your rules allow",
     ),
     (
         Decision::Ask,
@@ -136,13 +132,8 @@ pub const BUILT_IN_RULES: [(Decision, &str); 6] = [
     ),
 ];
 
-/// What the built-in deny list says it refuses in a force push, in either
-/// shell.
-pub(super) const FORCE_REFUSED: &str =
-    "force pushes; push with --force-with-lease instead, which asks first";
-
-/// Why a push by lease asks.
-const LEASED: &str = "A force push with lease asks, unless a rule allows it and it names a branch of origin's other than the default as its destination, as `git push origin HEAD:refs/heads/<branch> --force-with-lease`.";
+/// Why a mirror push asks.
+const MIRROR: &str = "A mirror push asks whatever your rules allow: it deletes every branch and tag the remote has and this repository doesn't.";
 
 /// Why a git part that names a program for Git to run asks.
 const GIT_RUNS: &str = "It names a program for Git to run, so it asks whatever your rules allow.";
@@ -388,7 +379,6 @@ fn built_in_denial(part: &Part) -> Option<&'static str> {
         "dd" if arguments.iter().any(|w| w.text().starts_with("of=/dev/")) => {
             Some("writing to a device with dd")
         }
-        "git" if force_push(arguments) => Some(FORCE_REFUSED),
         _ => None,
     }
 }
@@ -414,65 +404,9 @@ fn removes_root(arguments: &[Word]) -> bool {
     recursive && force && root
 }
 
-/// Whether `git` is told to push by force.
-pub(super) fn force_push(arguments: &[Word]) -> bool {
-    let Some(("push", rest)) = git_subcommand(arguments) else {
-        return false;
-    };
-    rest.iter().map(Word::text).any(|text| {
-        text == "-f"
-            || spells(text, "--force")
-            || spells(text, "--mirror")
-            || text.starts_with('+')
-            || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
-    })
-}
-
-/// Whether `git` is told to push by force only where the remote branch
-/// hasn't moved since it was fetched: `--force-with-lease` or
-/// `--force-if-includes`, as Git reads either.
-fn leased_push(arguments: &[Word]) -> bool {
-    matches!(git_subcommand(arguments), Some(("push", rest)) if rest.iter().map(Word::text).any(|text| {
-        spells(text, "--force-with-lease") || spells(text, "--force-if-includes")
-    }))
-}
-
-/// The one branch `git push origin <src>:refs/heads/<branch>` sends to,
-/// when that is all the push names, read as literally as it's written:
-/// `push` first, with no global option before it; no word the shell
-/// expands; besides the lease, only `-u`, `-v` or `-q`; and one refspec
-/// naming its destination outright. Anything else is `None`, so the push
-/// asks: a refspec without a destination leaves it to Git, through `HEAD`,
-/// `@` or the configuration's push mapping.
-fn origin_branch(arguments: &[Word]) -> Option<&str> {
-    let (first, rest) = arguments.split_first()?;
-    if first.text() != "push"
-        || rest
-            .iter()
-            .any(|word| word.expanded() || word.braced() || patterned(word))
-    {
-        return None;
-    }
-    let mut named = Vec::new();
-    for text in rest.iter().map(Word::text) {
-        if !text.starts_with('-') {
-            named.push(text);
-        } else if !(spells(text, "--force-with-lease")
-            || spells(text, "--force-if-includes")
-            || matches!(
-                text,
-                "-u" | "--set-upstream" | "-v" | "--verbose" | "-q" | "--quiet"
-            ))
-        {
-            return None;
-        }
-    }
-    let ["origin", refspec] = named[..] else {
-        return None;
-    };
-    let (source, destination) = refspec.split_once(':')?;
-    let branch = destination.strip_prefix("refs/heads/")?;
-    (!branch.is_empty() && !source.starts_with('+')).then_some(branch)
+/// Whether `git` is told to push as a mirror, `--mirror` as Git reads it.
+fn mirror_push(arguments: &[Word]) -> bool {
+    matches!(git_subcommand(arguments), Some(("push", rest)) if rest.iter().any(|word| spells(word.text(), "--mirror")))
 }
 
 /// Whether `text` is the long option `option`, with or without a value, as
@@ -622,16 +556,6 @@ impl Context<'_> {
         }
     }
 
-    /// Origin's default branch, as the workspace repository's `origin/HEAD`
-    /// names it; `None` where it names none or can't be read.
-    fn origin_default(&self) -> Option<String> {
-        let git = self.workspace.git_root()?.join(".git");
-        let head = fs::read_to_string(git.join("refs/remotes/origin/HEAD")).ok()?;
-        head.trim()
-            .strip_prefix("ref: refs/remotes/origin/")
-            .map(str::to_owned)
-    }
-
     /// Whether `part` is `git` naming a program for it to run, which no
     /// allow rule covers.
     fn runs_by_git(&self, part: &Part) -> bool {
@@ -673,22 +597,11 @@ impl Context<'_> {
                 rule: None,
             };
         }
-        // A push by lease asks before anything else could let it run, unless
-        // a rule covers it and it names, outright, a branch of origin's that
-        // isn't the default; then it goes on as any covered command does.
-        if leased_push(part.arguments()) && self.basename(part.program()) == "git" {
-            let default = (!changes_directory)
-                .then(|| self.origin_default())
-                .flatten();
-            let elsewhere = origin_branch(part.arguments())
-                .zip(default)
-                .is_some_and(|(branch, main)| branch.to_lowercase() != main.to_lowercase());
-            if allow.is_none() || !elsewhere {
-                return Need::Asks {
-                    reason: Some(LEASED.to_owned()),
-                    rule: None,
-                };
-            }
+        if mirror_push(part.arguments()) && self.basename(part.program()) == "git" {
+            return Need::Asks {
+                reason: Some(MIRROR.to_owned()),
+                rule: None,
+            };
         }
         if part.words().is_empty() {
             return if safe || self.mode == PermissionMode::FullAuto {

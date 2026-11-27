@@ -59,7 +59,7 @@ fn with_the_git_switch_on_origin_still_cant_be_repointed_unasked() {
 }
 
 #[test]
-fn the_push_switch_pushes_to_origin_alone_and_force_stays_refused() {
+fn the_push_switch_pushes_to_origin_alone_force_pushes_included() {
     let fixture = switched(&[Autonomy::PushOrigin]);
     assert_eq!(outside(&fixture, "git push origin main"), Allow);
     assert_eq!(
@@ -75,10 +75,23 @@ fn the_push_switch_pushes_to_origin_alone_and_force_stays_refused() {
     }
     for command in [
         "git push origin main --force",
-        "git push -f origin main",
+        "git push origin main -f",
         "git push origin +main",
+        "git push origin main --force-with-lease",
+        "git push origin main --force-if-includes --force-with-lease=main:abc",
     ] {
-        assert_eq!(outside(&fixture, command), Deny, "{command}");
+        assert_eq!(outside(&fixture, command), Allow, "{command}");
+        assert_eq!(
+            fixture.verdict(AskMode, command).decision,
+            Allow,
+            "{command}"
+        );
+    }
+    for command in [
+        "git push upstream main --force",
+        "git push https://example.com/other.git +main",
+    ] {
+        assert_eq!(outside(&fixture, command), Ask, "{command}");
     }
 }
 
@@ -204,16 +217,6 @@ fn every_way_git_reads_a_guarded_option_asks_even_under_a_rule_that_allows_all_g
 }
 
 #[test]
-fn an_abbreviated_force_push_is_refused_with_the_push_switch_on() {
-    let fixture = switched(&[Autonomy::PushOrigin]);
-    assert_eq!(outside(&fixture, "git push origin main --forc"), Deny);
-    assert_eq!(
-        outside(&fixture, "git push origin main --follow-tags"),
-        Allow
-    );
-}
-
-#[test]
 fn bundled_options_addresses_with_an_equals_and_unknown_globals_ask_and_everyday_forms_run() {
     let switched = switched(&[Autonomy::Git, Autonomy::PushOrigin]);
     for command in [
@@ -241,169 +244,32 @@ fn bundled_options_addresses_with_an_equals_and_unknown_globals_ask_and_everyday
 }
 
 #[test]
-fn a_mirror_push_is_a_force_push_and_is_refused() {
+fn a_mirror_push_asks_whatever_the_switch_or_your_rules_allow() {
     let switched = switched(&[Autonomy::PushOrigin]);
-    for command in [
-        "git push origin --mirror",
-        "git push origin --mirr",
-        "git --attr-source HEAD push --force origin main",
-    ] {
-        assert_eq!(outside(&switched, command), Deny, "{command}");
-    }
-}
-
-/// A switched fixture whose repository's `origin/HEAD` names `main`.
-fn with_default(switches: &[Autonomy]) -> Fixture {
-    let fixture = switched(switches);
-    let head = fixture
-        .workspace
-        .root()
-        .join(".git/refs/remotes/origin/HEAD");
-    fs::create_dir_all(head.parent().unwrap()).unwrap();
-    fs::write(head, "ref: refs/remotes/origin/main\n").unwrap();
-    let config =
-        "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/repo.git\n";
-    fs::write(fixture.workspace.root().join(".git/config"), config).unwrap();
-    fixture
-}
-
-#[test]
-fn a_push_by_lease_runs_under_the_switch_to_a_branch_it_names_and_asks_for_the_default() {
-    let switched = with_default(&[Autonomy::PushOrigin]);
-    for command in [
-        "git push origin HEAD:refs/heads/feature --force-with-lease",
-        "git push origin feature:refs/heads/feature --force-with-lease=feature:abc",
-        "git push origin HEAD:refs/heads/feature/x --force-if-includes --force-with-lease",
-        "git push origin HEAD:refs/heads/feature -u --force-with-lease",
-    ] {
-        assert_eq!(outside(&switched, command), Allow, "{command}");
-    }
-    for command in [
-        "git push origin HEAD:refs/heads/main --force-with-lease",
-        "git push origin HEAD:refs/heads/MAIN --force-with-lease",
-        // The option before the remote misses the switch's prefix.
-        "git push --force-with-lease origin HEAD:refs/heads/feature",
-    ] {
-        assert_eq!(outside(&switched, command), Ask, "{command}");
-    }
-    let without = with_default(&[]);
-    let command = "git push origin HEAD:refs/heads/feature --force-with-lease";
-    assert_eq!(outside(&without, command), Ask);
-    assert_eq!(
-        without.verdict(FullAuto, command).decision,
-        Ask,
-        "in full-auto too"
-    );
-}
-
-#[test]
-fn a_plain_force_push_is_refused_and_told_to_push_by_lease() {
-    let switched = with_default(&[Autonomy::PushOrigin]);
-    for command in [
-        "git push --force origin feature",
-        "git push -f origin feature",
-        "git push origin +feature",
-        "git push origin --mirror",
-    ] {
-        let verdict = switched.verdict_in(Shell::Posix, FullAuto, command, true);
-        assert_eq!(verdict.decision, Deny, "{command}");
-        assert!(
-            verdict.reason.contains("--force-with-lease"),
-            "{}",
-            verdict.reason
-        );
-    }
-}
-
-#[test]
-fn a_push_by_lease_whose_destination_isnt_named_outright_asks() {
-    let switched = with_default(&[Autonomy::PushOrigin]);
-    for command in [
-        // Git chooses these destinations, through HEAD, `@`, a short name
-        // or the configuration's push mapping.
-        "git push origin feature --force-with-lease",
-        "git push origin @ --force-with-lease",
-        "git push origin HEAD --force-with-lease",
-        "git push origin HEAD:heads/main --force-with-lease",
-        "git push origin HEAD:main --force-with-lease",
-        "git push origin 'refs/heads/*:refs/heads/*' --force-with-lease",
-        "git push origin HEAD:refs/heads/feature --repo feature --all --force-with-lease",
-        "git push origin HEAD:refs/heads/feature --force-with-lease --tags",
-        "git push origin HEAD:refs/heads/feature --force-with-lease --{force,verbose}",
-        "git push origin HEAD:refs/heads/${PWD:+main} --force-with-lease",
-        "git -C nested push origin HEAD:refs/heads/release --force-with-lease",
-        "cd nested && git push origin HEAD:refs/heads/release --force-with-lease",
-    ] {
-        assert_eq!(outside(&switched, command), Ask, "{command}");
-    }
-    // Inside the sandbox in full-auto, too, where an expansion is no
-    // compound command.
-    for command in [
-        "git push origin HEAD:refs/heads/${PWD:+main} --force-with-lease",
-        "git push origin HEAD:$BRANCH --force-with-lease",
-        "cd nested && git push origin HEAD:refs/heads/release --force-with-lease",
-    ] {
-        assert_eq!(
-            switched.verdict(FullAuto, command).decision,
-            Ask,
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn a_projects_exclusion_lets_no_push_by_lease_past_its_guard() {
-    let excluded = fixture("", Some("exclude = [\"origin\"]\n"));
-    excluded.files.switch(Autonomy::PushOrigin, true).unwrap();
-    let head = excluded
-        .workspace
-        .root()
-        .join(".git/refs/remotes/origin/HEAD");
-    fs::create_dir_all(head.parent().unwrap()).unwrap();
-    fs::write(head, "ref: refs/remotes/origin/main\n").unwrap();
-    for command in [
-        "git push origin HEAD:refs/heads/main --force-with-lease",
-        "git push origin HEAD:refs/heads/feature --force-with-lease --{force,verbose}",
-    ] {
-        assert_eq!(outside(&excluded, command), Ask, "{command}");
-        assert_eq!(
-            excluded.verdict(AskMode, command).decision,
-            Ask,
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn in_powershell_too_a_push_by_lease_to_the_default_asks_and_plain_force_is_told_why() {
-    let switched = with_default(&[Autonomy::PushOrigin]);
-    let unicode = with_default(&[Autonomy::PushOrigin]);
-    let head = unicode
-        .workspace
-        .root()
-        .join(".git/refs/remotes/origin/HEAD");
-    fs::write(head, "ref: refs/remotes/origin/MÄIN\n").unwrap();
-    for shell in [Shell::PowerShell, Shell::WindowsPowerShell] {
+    let yours = fixture("allow = [\"git push\"]\n", None);
+    for fixture in [&switched, &yours] {
         for command in [
-            "git push origin HEAD --force-with-lease",
-            "git push origin HEAD:refs/heads/Main --force-with-lease",
+            "git push origin --mirror",
+            "git push origin --mirr",
+            "git -C . push origin --mirror",
         ] {
-            let verdict = switched.verdict_in(shell, FullAuto, command, true);
-            assert_eq!(verdict.decision, Ask, "{shell:?} {command}");
+            assert_eq!(outside(fixture, command), Ask, "{command}");
+            assert_eq!(fixture.verdict(AskMode, command).decision, Ask, "{command}");
+            assert_eq!(
+                fixture.verdict(FullAuto, command).decision,
+                Ask,
+                "{command}"
+            );
         }
-        let verdict = unicode.verdict_in(
-            shell,
-            FullAuto,
-            "git push origin HEAD:refs/heads/MÄIN --force-with-lease",
-            true,
-        );
-        assert_eq!(verdict.decision, Ask, "{shell:?} a non-ASCII default");
-        let verdict = switched.verdict_in(shell, FullAuto, "git push --force origin feature", true);
-        assert_eq!(verdict.decision, Deny);
-        assert!(
-            verdict.reason.contains("--force-with-lease"),
-            "{}",
-            verdict.reason
-        );
+        for shell in [Shell::PowerShell, Shell::WindowsPowerShell] {
+            let verdict = fixture.verdict_in(shell, FullAuto, "git push origin --mirror", true);
+            assert_eq!(verdict.decision, Ask, "{shell:?}");
+        }
     }
+    // Your own rule reaches as far as it says, force pushes included.
+    assert_eq!(outside(&yours, "git push upstream main --force"), Allow);
+    assert_eq!(
+        outside(&yours, "git push origin main --force-with-lease"),
+        Allow
+    );
 }
