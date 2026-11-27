@@ -319,7 +319,7 @@ fn the_built_in_deny_list_refuses_catastrophes_and_force_pushes() {
         (FullAuto, "git push --force", Deny),
         (FullAuto, "git push origin +main", Deny),
         (FullAuto, "git -C . push -fu origin main", Deny),
-        (FullAuto, "git push --force-with-lease=main origin", Deny),
+        (FullAuto, "git push --force-with-lease=main origin", Ask),
         (AskMode, "git push origin feature --force", Deny),
     ]);
 }

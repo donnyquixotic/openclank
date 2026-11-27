@@ -77,7 +77,6 @@ fn the_push_switch_pushes_to_origin_alone_and_force_stays_refused() {
         "git push origin main --force",
         "git push -f origin main",
         "git push origin +main",
-        "git push origin main --force-with-lease",
     ] {
         assert_eq!(outside(&fixture, command), Deny, "{command}");
     }
@@ -207,13 +206,7 @@ fn every_way_git_reads_a_guarded_option_asks_even_under_a_rule_that_allows_all_g
 #[test]
 fn an_abbreviated_force_push_is_refused_with_the_push_switch_on() {
     let fixture = switched(&[Autonomy::PushOrigin]);
-    for command in [
-        "git push origin main --force-with-leas",
-        "git push origin main --forc",
-        "git push origin main --force-with-lease=main:abc",
-    ] {
-        assert_eq!(outside(&fixture, command), Deny, "{command}");
-    }
+    assert_eq!(outside(&fixture, "git push origin main --forc"), Deny);
     assert_eq!(
         outside(&fixture, "git push origin main --follow-tags"),
         Allow
@@ -256,5 +249,75 @@ fn a_mirror_push_is_a_force_push_and_is_refused() {
         "git --attr-source HEAD push --force origin main",
     ] {
         assert_eq!(outside(&switched, command), Deny, "{command}");
+    }
+}
+
+/// A switched fixture whose repository's `origin/HEAD` names `main`.
+fn with_default(switches: &[Autonomy]) -> Fixture {
+    let fixture = switched(switches);
+    let head = fixture
+        .workspace
+        .root()
+        .join(".git/refs/remotes/origin/HEAD");
+    fs::create_dir_all(head.parent().unwrap()).unwrap();
+    fs::write(head, "ref: refs/remotes/origin/main\n").unwrap();
+    fixture
+}
+
+#[test]
+fn a_push_by_lease_runs_to_a_feature_branch_under_the_switch_and_asks_for_the_default_one() {
+    let switched = with_default(&[Autonomy::PushOrigin]);
+    for command in [
+        "git push origin feature --force-with-lease",
+        "git push origin HEAD:feature --force-with-lease=feature:abc",
+        "git push origin feature --force-if-includes --force-with-lease",
+    ] {
+        assert_eq!(outside(&switched, command), Allow, "{command}");
+    }
+    for command in [
+        // The switch's rule is `git push origin`, so, as with any prefix
+        // rule, an option before the remote isn't covered.
+        "git push --force-with-lease origin feature",
+        "git push origin main --force-with-lease",
+        "git push --force-with-lease origin main",
+        "git push --force-with-lease origin HEAD:main",
+        "git push --force-with-lease origin refs/heads/main",
+        "git push --force-with-lease origin",
+        "git push --force-with-lease origin HEAD",
+        "git push --force-with-leas origin feature other",
+        "git push --force-with-lease upstream feature",
+    ] {
+        assert_eq!(outside(&switched, command), Ask, "{command}");
+    }
+    let without = with_default(&[]);
+    assert_eq!(
+        outside(&without, "git push --force-with-lease origin feature"),
+        Ask
+    );
+    assert_eq!(
+        without
+            .verdict(FullAuto, "git push --force-with-lease origin feature")
+            .decision,
+        Ask,
+        "in full-auto too"
+    );
+}
+
+#[test]
+fn a_plain_force_push_is_refused_and_told_to_push_by_lease() {
+    let switched = with_default(&[Autonomy::PushOrigin]);
+    for command in [
+        "git push --force origin feature",
+        "git push -f origin feature",
+        "git push origin +feature",
+        "git push origin --mirror",
+    ] {
+        let verdict = switched.verdict_in(Shell::Posix, FullAuto, command, true);
+        assert_eq!(verdict.decision, Deny, "{command}");
+        assert!(
+            verdict.reason.contains("--force-with-lease"),
+            "{}",
+            verdict.reason
+        );
     }
 }

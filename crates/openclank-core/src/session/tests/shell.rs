@@ -603,7 +603,13 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
         .iter()
         .map(|rule| (rule.decision, rule.rule.as_str(), rule.source.is_some()))
         .collect();
-    assert_eq!(listed[4], (Decision::Ask, "git push", false));
+    assert!(
+        listed[4]
+            .1
+            .starts_with("git push, and with --force-with-lease"),
+        "{}",
+        listed[4].1
+    );
     assert!(
         listed[5].1.starts_with("git naming a program"),
         "{}",

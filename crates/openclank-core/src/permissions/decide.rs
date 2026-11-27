@@ -124,14 +124,20 @@ pub const BUILT_IN_RULES: [(Decision, &str); 6] = [
     (Decision::Deny, "dd onto a device"),
     (
         Decision::Deny,
-        "git push --force, -f, --force-with-lease, --mirror or +ref",
+        "git push --force, -f, --mirror or +ref; --force-with-lease asks",
     ),
-    (Decision::Ask, "git push"),
+    (
+        Decision::Ask,
+        "git push, and with --force-with-lease or --force-if-includes to origin's default branch whatever your rules allow",
+    ),
     (
         Decision::Ask,
         "git naming a program for it to run, whatever your rules allow: any global option but -C and the pager, pathspec, lock and replace options; a <transport>:: address; --upload-pack or -u, --receive-pack or --exec, -s or --strategy",
     ),
 ];
+
+/// Why a push by lease asks.
+const LEASED: &str = "A force push with lease asks, unless a rule allows it to a branch of origin's other than its default branch.";
 
 /// Why a git part that names a program for Git to run asks.
 const GIT_RUNS: &str = "It names a program for Git to run, so it asks whatever your rules allow.";
@@ -377,7 +383,9 @@ fn built_in_denial(part: &Part) -> Option<&'static str> {
         "dd" if arguments.iter().any(|w| w.text().starts_with("of=/dev/")) => {
             Some("writing to a device with dd")
         }
-        "git" if force_push(arguments) => Some("force pushes"),
+        "git" if force_push(arguments) => {
+            Some("force pushes; push with --force-with-lease instead, which asks first")
+        }
         _ => None,
     }
 }
@@ -411,11 +419,38 @@ pub(super) fn force_push(arguments: &[Word]) -> bool {
     rest.iter().map(Word::text).any(|text| {
         text == "-f"
             || spells(text, "--force")
-            || spells(text, "--force-with-lease")
             || spells(text, "--mirror")
             || text.starts_with('+')
             || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
     })
+}
+
+/// Whether `git` is told to push by force only where the remote branch
+/// hasn't moved since it was fetched: `--force-with-lease` or
+/// `--force-if-includes`, as Git reads either.
+fn leased_push(arguments: &[Word]) -> bool {
+    matches!(git_subcommand(arguments), Some(("push", rest)) if rest.iter().map(Word::text).any(|text| {
+        spells(text, "--force-with-lease") || spells(text, "--force-if-includes")
+    }))
+}
+
+/// The one branch `git push origin <refspec>` sends to, by name, when that
+/// is all the push names; `None` when it names another remote, no refspec
+/// or several, or `HEAD`, whose branch isn't read here.
+fn origin_branch(arguments: &[Word]) -> Option<&str> {
+    let Some(("push", rest)) = git_subcommand(arguments) else {
+        return None;
+    };
+    let mut named = rest
+        .iter()
+        .map(Word::text)
+        .filter(|text| !text.starts_with('-'));
+    let (Some("origin"), Some(refspec), None) = (named.next(), named.next(), named.next()) else {
+        return None;
+    };
+    let branch = refspec.rsplit(':').next()?;
+    let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    (!branch.is_empty() && branch != "HEAD").then_some(branch)
 }
 
 /// Whether `text` is the long option `option`, with or without a value, as
@@ -565,6 +600,19 @@ impl Context<'_> {
         }
     }
 
+    /// Origin's default branch, as the repository's `origin/HEAD` names it;
+    /// `None` where it names none or can't be read.
+    fn origin_default(&self) -> Option<String> {
+        let head = self
+            .workspace
+            .git_root()?
+            .join(".git/refs/remotes/origin/HEAD");
+        let text = fs::read_to_string(head).ok()?;
+        text.trim()
+            .strip_prefix("ref: refs/remotes/origin/")
+            .map(str::to_owned)
+    }
+
     /// Whether `part` is `git` naming a program for it to run, which no
     /// allow rule covers.
     fn runs_by_git(&self, part: &Part) -> bool {
@@ -633,12 +681,28 @@ impl Context<'_> {
                 },
             };
         }
+        let git = self.basename(part.program()) == "git";
+        if git && leased_push(part.arguments()) {
+            // A rule covers a push by lease to origin, but never to its
+            // default branch, nor where the branch can't be told.
+            let default = self.origin_default();
+            let branch = origin_branch(part.arguments());
+            return match (allow, branch) {
+                (Some(rule), Some(branch))
+                    if default.as_deref().is_some_and(|main| main != branch) =>
+                {
+                    Need::Runs(allowed(rule))
+                }
+                _ => Need::Asks {
+                    reason: Some(LEASED.to_owned()),
+                    rule: None,
+                },
+            };
+        }
         if let Some(rule) = allow {
             return Need::Runs(allowed(rule));
         }
-        if self.basename(part.program()) == "git"
-            && matches!(git_subcommand(part.arguments()), Some(("push", _)))
-        {
+        if git && matches!(git_subcommand(part.arguments()), Some(("push", _))) {
             return if safe {
                 self.asks(part, Some("Pushing asks unless a rule allows it."))
             } else {
