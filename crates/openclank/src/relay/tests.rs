@@ -83,7 +83,8 @@ async fn a_session_and_its_page_pass_messages_both_ways() {
 }
 
 #[tokio::test]
-async fn a_wrong_token_and_an_empty_room_are_refused_and_failures_are_bounded() {
+async fn a_wrong_token_and_an_empty_room_are_refused_and_failures_are_bounded_but_not_for_the_owner()
+ {
     let dir = Scratch::created("relay-refuse");
     let (address, token) = relay(&dir).await;
     let room = format!("/session?room={ROOM}");
@@ -97,7 +98,14 @@ async fn a_wrong_token_and_an_empty_room_are_refused_and_failures_are_bounded() 
     for _ in 3..20 {
         assert!(connect(address, &room, Some("guess")).await.is_err());
     }
-    assert_eq!(connect(address, &room, Some(&token)).await.err(), Some(429));
+    // Twenty failures from this address: it gets no more tries, but the
+    // owner's session, with the token, joins at once.
+    assert_eq!(
+        connect(address, &room, Some("guess")).await.err(),
+        Some(429)
+    );
+    assert_eq!(connect(address, &empty, None).await.err(), Some(429));
+    assert!(connect(address, &room, Some(&token)).await.is_ok());
     assert_eq!(
         connect(address, "/session?room=short", Some(&token))
             .await
@@ -298,4 +306,28 @@ async fn the_public_listener_takes_ipv4_too() {
     let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
     assert!(matches!(accepted, Ok(Ok(_))), "{accepted:?}");
     connecting.await.unwrap().unwrap();
+}
+
+#[test]
+fn failures_count_for_their_own_address_alone() {
+    let dir = Scratch::created("relay-addresses");
+    let (token, _) = Token::make(&dir.join(token::FILE)).unwrap();
+    let rooms = Rooms::new(token);
+    let room = ROOM.parse().unwrap();
+    let (flooding, other) = ("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap());
+    for _ in 0..20 {
+        assert!(
+            rooms
+                .admit(room, rooms::Side::Page, None, flooding)
+                .is_err()
+        );
+    }
+    assert!(matches!(
+        rooms.admit(room, rooms::Side::Page, None, flooding),
+        Err(rooms::Refused::TooManyFailures)
+    ));
+    assert!(matches!(
+        rooms.admit(room, rooms::Side::Page, None, other),
+        Err(rooms::Refused::NoSuchRoom)
+    ));
 }

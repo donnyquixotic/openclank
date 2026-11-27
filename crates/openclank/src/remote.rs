@@ -5,26 +5,86 @@
 mod connection;
 mod identity;
 mod owner;
+mod page;
+mod phones;
 mod settings;
 
 use std::fmt::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use openclank_core::redact::Redactor;
-use openclank_tui::{Remote, RemoteState};
+use openclank_noise::{Link, PublicKey, ROOM_LENGTH};
+use openclank_tui::{Asking, Remote, RemoteState};
+use qrcode::QrCode;
+use qrcode::render::unicode::Dense1x2;
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
-use self::connection::Joining;
+use self::connection::{Desk, Joining, Pairing, lock};
 use self::identity::Secrets;
 use self::owner::Owner;
+use self::page::Offer;
+use self::phones::Forget;
 use self::settings::Line;
 pub(crate) use self::settings::{RawRemote, Relay, Settings, SettingsError};
 use crate::config;
 use crate::keys::Keychain;
+
+/// What `openclank remote` does.
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum Action {
+    /// Forgets a paired phone, or every one with `--all`; one connected to a
+    /// session is cut off at once.
+    Forget {
+        /// The phone's name, as `/remote` lists it.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        name: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+/// Runs `action` and says what it did.
+pub(crate) fn main(action: &Action) -> ExitCode {
+    let Action::Forget { name, all: _ } = action;
+    let which = name.as_deref().map_or(Forget::All, Forget::Named);
+    let said = crate::paths::config_dir()
+        .ok_or_else(|| {
+            "there is no configuration directory; set OPENCLANK_CONFIG_DIR or HOME".to_owned()
+        })
+        .and_then(|dir| phones::forget(&dir, which).map_err(|error| error.to_string()))
+        .and_then(|gone| forgotten(which, &gone));
+    let written = match &said {
+        Ok(said) => writeln!(io::stdout().lock(), "{said}"),
+        Err(why) => writeln!(io::stderr().lock(), "openclank: {why}"),
+    };
+    if said.is_ok() && written.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// What forgetting `which` says, with `gone` the phones that went; naming
+/// a phone that isn't paired is an error.
+fn forgotten(which: Forget<'_>, gone: &[phones::Phone]) -> Result<String, String> {
+    match (which, gone) {
+        (Forget::Named(name), []) => Err(format!("no paired phone is named `{name}`")),
+        (Forget::All, []) => Ok("No phone is paired.".to_owned()),
+        (_, gone) => {
+            let names: Vec<&str> = gone.iter().map(|phone| phone.name.as_str()).collect();
+            Ok(format!(
+                "Forgot {}; a phone pairs again from /remote.",
+                names.join(", ")
+            ))
+        }
+    }
+}
 
 /// Why remote can't be turned on, as the transcript says it.
 #[derive(Debug, thiserror::Error)]
@@ -38,7 +98,7 @@ enum RemoteError {
     #[error(transparent)]
     Secret(#[from] identity::SecretError),
     #[error("remote: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 }
 
 /// The phone remote of one session.
@@ -56,6 +116,12 @@ pub(crate) struct Runner {
 struct On {
     stop: CancellationToken,
     state: watch::Receiver<RemoteState>,
+    desk: Arc<Mutex<Desk>>,
+    answers: mpsc::UnboundedSender<bool>,
+    /// The page your phone opens, which the QR code links to.
+    address: Url,
+    room: [u8; ROOM_LENGTH],
+    computer: PublicKey,
 }
 
 /// The relay this process runs for a tunnel, in one place for the whole
@@ -87,7 +153,7 @@ impl LocalRelay {
     /// # Errors
     ///
     /// Returns why it couldn't be started.
-    pub(crate) fn ensure(&mut self) -> std::io::Result<()> {
+    pub(crate) fn ensure(&mut self) -> io::Result<()> {
         let mut slot = LOCAL_RELAY.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(child) = slot.as_mut()
             && Some(child.id()) == self.started
@@ -185,9 +251,32 @@ impl Runner {
         };
         let (sender, state) = watch::channel(RemoteState::Connecting);
         let stop = CancellationToken::new();
-        self.runtime
-            .spawn(connection::run(joining, local, owner, sender, stop.clone()));
-        self.on = Some(On { stop, state });
+        let desk = Arc::default();
+        let (answers, answered) = mpsc::unbounded_channel();
+        let computer = *identity.keys.public();
+        let pairing = Pairing {
+            keys: identity.keys,
+            dir: self.config.clone(),
+            desk: Arc::clone(&desk),
+            answers: answered,
+        };
+        self.runtime.spawn(connection::run(
+            joining,
+            local,
+            owner,
+            pairing,
+            sender,
+            stop.clone(),
+        ));
+        self.on = Some(On {
+            stop,
+            state,
+            desk,
+            answers,
+            address: settings.address,
+            room: identity.room,
+            computer,
+        });
         Ok(())
     }
 }
@@ -214,6 +303,53 @@ impl Remote for Runner {
             .as_ref()
             .map_or(RemoteState::Off, |on| *on.state.borrow())
     }
+
+    fn offer(&mut self) -> Result<Vec<String>, String> {
+        let on = self.on.as_ref().ok_or("Remote is off.")?;
+        let offer = Offer::new().map_err(|error| format!("remote: {error}"))?;
+        let link = Link {
+            room: on.room,
+            computer: on.computer,
+            secret: offer.secret.clone(),
+        };
+        let code = qr(&format!("{}#{}", on.address, link.fragment()))?;
+        lock(&on.desk).offer = Some(offer);
+        Ok(code)
+    }
+
+    fn asking(&self) -> Option<Asking> {
+        lock(&self.on.as_ref()?.desk).asking.clone()
+    }
+
+    fn answer(&mut self, yes: bool) {
+        if let Some(on) = &self.on {
+            // A connection that has ended has no phone to answer.
+            let _ = on.answers.send(yes);
+        }
+    }
+
+    fn phones(&self) -> Result<Vec<String>, String> {
+        let phones = phones::read(&self.config).map_err(|error| error.to_string())?;
+        Ok(phones.into_iter().map(|phone| phone.name).collect())
+    }
+
+    fn forget(&mut self, phone: &str) -> Result<(), String> {
+        phones::forget(&self.config, Forget::Named(phone))
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// `text` as a QR code's lines, light on dark, as a terminal's light text
+/// on its dark background draws it, with the quiet zone around it.
+fn qr(text: &str) -> Result<Vec<String>, String> {
+    let code = QrCode::new(text).map_err(|error| format!("remote: the QR code: {error}"))?;
+    let drawn = code
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .build();
+    Ok(drawn.lines().map(str::to_owned).collect())
 }
 
 impl Drop for Runner {

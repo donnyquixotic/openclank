@@ -292,3 +292,17 @@ fn a_phones_name_is_one_short_line() {
         assert!(matches!(phone_name(bad), Err(Error::Name)), "{bad:?}");
     }
 }
+
+#[test]
+fn a_frame_says_its_kind_in_its_first_byte() {
+    for frame in [
+        Frame::Hello(Hello::Pairing.to_bytes()),
+        Frame::Handshake(vec![9; 48]),
+        Frame::Sealed(vec![]),
+    ] {
+        assert_eq!(Frame::from_bytes(&frame.to_bytes()), Ok(frame));
+    }
+    assert_eq!(Frame::Handshake(vec![9]).to_bytes(), [1, 9]);
+    assert_eq!(Frame::from_bytes(&[]), Err(NotAFrame));
+    assert_eq!(Frame::from_bytes(&[3, 1]), Err(NotAFrame));
+}

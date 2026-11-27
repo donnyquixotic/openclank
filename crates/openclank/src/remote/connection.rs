@@ -1,30 +1,35 @@
 //! The session's connection to the relay: a WebSocket to the computer's
 //! room, with the relay's token, opened again a while after it drops, until
 //! remote is turned off, the relay refuses this computer, or another session
-//! on this computer takes remote over.
+//! on this computer takes remote over. While it's open, the page at the
+//! relay pairs or reconnects a phone through it.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use futures_util::StreamExt as _;
+use futures_util::{SinkExt as _, StreamExt as _};
+use openclank_noise::{KeyPair, PublicKey};
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
 use rustls_platform_verifier::ConfigVerifierExt as _;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::StatusCode;
-use tokio_tungstenite::tungstenite::{self, http};
+use tokio_tungstenite::tungstenite::{self, Message, http};
 use tokio_tungstenite::{WebSocketStream, client_async};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use openclank_tui::RemoteState;
+use openclank_tui::{Asking, RemoteState};
 
 use super::LocalRelay;
 use super::owner::Owner;
+use super::page::{Offer, Page, PageError};
+use super::phones::{self, Phone};
 
 /// The first wait before opening the connection again; each failure
 /// doubles it, up to [`LONGEST_WAIT`].
@@ -38,6 +43,35 @@ const OWNED: Duration = Duration::from_secs(1);
 
 /// How long opening the connection may take.
 const OPENING: Duration = Duration::from_secs(15);
+
+/// How often a held connection pings the relay, so that nothing on the way
+/// takes it for idle and closes it.
+const KEEPALIVE: Duration = Duration::from_secs(30);
+
+/// What the session and its connection share while remote is on.
+#[derive(Debug, Default)]
+pub(crate) struct Desk {
+    /// The QR code's secret, until a phone uses it.
+    pub(crate) offer: Option<Offer>,
+    /// The phone that has paired and waits for the desk's answer.
+    pub(crate) asking: Option<Asking>,
+}
+
+/// The desk shared at `desk`, which no panic leaves unusable.
+pub(crate) fn lock(desk: &Mutex<Desk>) -> MutexGuard<'_, Desk> {
+    desk.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a page pairs and reconnects with.
+pub(crate) struct Pairing {
+    pub(crate) keys: KeyPair,
+    /// The configuration directory, whose phones file is read whenever a
+    /// phone is looked up, so that one forgotten from a shell is too.
+    pub(crate) dir: PathBuf,
+    pub(crate) desk: Arc<Mutex<Desk>>,
+    /// The desk's answers to [`Desk::asking`].
+    pub(crate) answers: mpsc::UnboundedReceiver<bool>,
+}
 
 /// Where the session joins its room, and how it proves itself.
 #[derive(Clone, Debug)]
@@ -66,6 +100,7 @@ pub(crate) async fn run(
     joining: Joining,
     mut local: Option<LocalRelay>,
     owner: Owner,
+    mut pairing: Pairing,
     state: watch::Sender<RemoteState>,
     stop: CancellationToken,
 ) {
@@ -89,7 +124,9 @@ pub(crate) async fn run(
             Some(Ok(Ok(socket))) => {
                 state.send_replace(RemoteState::Connected);
                 wait = FIRST_WAIT;
-                stop.run_until_cancelled(held(socket, &owner)).await;
+                stop.run_until_cancelled(held(socket, &owner, &mut pairing, &state))
+                    .await;
+                lock(&pairing.desk).asking = None;
             }
             Some(Ok(Err(Failure::Refused))) => {
                 state.send_replace(RemoteState::Refused);
@@ -115,24 +152,96 @@ pub(crate) async fn run(
     }
 }
 
-/// Holds `socket` open until the relay ends it or `owner` has moved, which
+/// Holds `socket` open until the relay ends it, `owner` has moved, which
 /// is looked at every [`OWNED`], since a session that took remote over may
-/// have joined another relay; what a page sends waits for pairing.
-async fn held<S: AsyncRead + AsyncWrite + Unpin>(mut socket: WebSocketStream<S>, owner: &Owner) {
+/// have joined another relay, or a message from the phone is tampered with.
+/// Meanwhile the page pairs or reconnects a phone, the desk's answers come
+/// in, and a phone forgotten while connected is cut off at the next look;
+/// `state` and the desk show what the page has got to.
+async fn held<S: AsyncRead + AsyncWrite + Unpin>(
+    mut socket: WebSocketStream<S>,
+    owner: &Owner,
+    pairing: &mut Pairing,
+    state: &watch::Sender<RemoteState>,
+) {
+    let mut page = Page::Waiting;
     let mut looked = tokio::time::interval(OWNED);
+    let mut kept_alive = tokio::time::interval(KEEPALIVE);
     loop {
-        tokio::select! {
-            message = socket.next() => {
-                if !matches!(message, Some(Ok(_))) {
-                    return;
-                }
+        let reply = tokio::select! {
+            message = socket.next() => match message {
+                Some(Ok(Message::Binary(bytes))) => match pairing.take(&mut page, &bytes) {
+                    Ok(reply) => reply.map(|reply| Message::Binary(reply.into())),
+                    Err(PageError::Tampered) => return,
+                    // The page starts again with a hello.
+                    Err(_) => None,
+                },
+                Some(Ok(_)) => None,
+                Some(Err(_)) | None => return,
+            },
+            Some(yes) = pairing.answers.recv() => {
+                pairing.answer(&mut page, yes);
+                None
             }
             _ = looked.tick() => {
                 if owner.moved() {
                     return;
                 }
+                pairing.cut_off_forgotten(&mut page);
+                None
             }
+            _ = kept_alive.tick() => Some(Message::Ping(Vec::new().into())),
+        };
+        state.send_replace(if page.phone().is_some() {
+            RemoteState::Attached
+        } else {
+            RemoteState::Connected
+        });
+        lock(&pairing.desk).asking = page.asking().map(|paired| Asking {
+            phone: paired.name.clone(),
+            code: paired.code.to_string(),
+        });
+        if let Some(reply) = reply
+            && socket.send(reply).await.is_err()
+        {
+            return;
         }
+    }
+}
+
+impl Pairing {
+    /// Takes the page's message `bytes` into `page`, with the desk's offer;
+    /// the reply to send.
+    fn take(&self, page: &mut Page, bytes: &[u8]) -> Result<Option<Vec<u8>>, PageError> {
+        let mut desk = lock(&self.desk);
+        page.take(bytes, &self.keys, &mut desk.offer, |key| self.paired(key))
+    }
+
+    /// The desk's answer, `yes` or no, to the phone `page` asks about; a
+    /// phone paired is kept in the phones file.
+    fn answer(&self, page: &mut Page, yes: bool) {
+        if let Some(paired) = page.answer(yes) {
+            // A phone that can't be kept is cut off at the next look, as a
+            // forgotten one is.
+            let _ = phones::add(&self.dir, Phone::new(&paired.name, &paired.key));
+        }
+    }
+
+    /// Drops the phone connected to `page` once it isn't paired any more.
+    fn cut_off_forgotten(&self, page: &mut Page) {
+        if page.key().is_some_and(|key| self.paired(key).is_none()) {
+            *page = Page::Waiting;
+        }
+    }
+
+    /// The name of the paired phone with `key`; a phones file that can't
+    /// be read pairs none.
+    fn paired(&self, key: &PublicKey) -> Option<String> {
+        phones::read(&self.dir)
+            .ok()?
+            .into_iter()
+            .find(|phone| phone.key().as_ref() == Some(key))
+            .map(|phone| phone.name)
     }
 }
 

@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use openclank_tui::RemoteState as State;
 
-use super::connection::{self, Joining};
+use super::connection::{self, Desk, Joining, Pairing};
 use super::identity::{Kept, SecretError, Secrets};
 use super::owner::Owner;
 use super::settings::{Line, RawRemote, Relay, SettingsError};
@@ -166,14 +166,49 @@ fn free_port() -> (u16, String) {
 /// Starts the connection to `address` with `secret`, and hands back what
 /// it says and its task.
 fn start(address: &str, secret: &str, owner: Owner) -> (watch::Receiver<State>, JoinHandle<()>) {
+    let (state, _, task) = start_pairing(address, secret, owner, Scratch::created("remote-desk"));
+    (state, task)
+}
+
+/// What a test keeps of a connection's pairing: the computer's keys, the
+/// desk, the way to answer it, and its configuration directory.
+struct Desked {
+    computer: openclank_noise::KeyPair,
+    desk: std::sync::Arc<std::sync::Mutex<Desk>>,
+    answers: tokio::sync::mpsc::UnboundedSender<bool>,
+    dir: Scratch,
+}
+
+/// As [`start`], with the phones in `dir`, and what pairs with it.
+fn start_pairing(
+    address: &str,
+    secret: &str,
+    owner: Owner,
+    dir: Scratch,
+) -> (watch::Receiver<State>, Desked, JoinHandle<()>) {
     let (sender, state) = watch::channel(State::Connecting);
     let joining = Joining {
         address: address.to_owned(),
         secret: secret.to_owned(),
     };
+    let computer = openclank_noise::KeyPair::generate().unwrap();
+    let desk = std::sync::Arc::default();
+    let (answers, answered) = tokio::sync::mpsc::unbounded_channel();
+    let pairing = Pairing {
+        keys: computer.clone(),
+        dir: dir.to_path_buf(),
+        desk: std::sync::Arc::clone(&desk),
+        answers: answered,
+    };
     let stop = CancellationToken::new();
-    let task = tokio::spawn(connection::run(joining, None, owner, sender, stop));
-    (state, task)
+    let task = tokio::spawn(connection::run(joining, None, owner, pairing, sender, stop));
+    let desked = Desked {
+        computer,
+        desk,
+        answers,
+        dir,
+    };
+    (state, desked, task)
 }
 
 /// Whether `state` comes to `wanted` within ten seconds.
@@ -281,3 +316,5 @@ async fn a_line_that_isnt_one_leaves_a_working_remote_on() {
     assert!(runner.turn_on(Some("https://127.0.0.1:9")).is_err());
     assert_ne!(runner.state(), State::Off, "still on");
 }
+
+mod pairing;

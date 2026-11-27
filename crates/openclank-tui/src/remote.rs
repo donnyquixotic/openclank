@@ -18,6 +18,43 @@ pub trait Remote {
 
     /// What remote is doing now.
     fn state(&self) -> RemoteState;
+
+    /// A new QR code for pairing a phone, as lines to draw: good for five
+    /// minutes and one phone, in place of the one before.
+    ///
+    /// # Errors
+    ///
+    /// Returns why there's none: remote is off, or no secret could be made.
+    fn offer(&mut self) -> Result<Vec<String>, String>;
+
+    /// The phone that has paired and waits for your answer at the desk.
+    fn asking(&self) -> Option<Asking>;
+
+    /// Your answer to the phone [`Remote::asking`] names: yes pairs it.
+    fn answer(&mut self, yes: bool);
+
+    /// The paired phones' names.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the list can't be read.
+    fn phones(&self) -> Result<Vec<String>, String>;
+
+    /// Forgets the phone named `phone`, which is cut off if it's connected.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the list can't be changed.
+    fn forget(&mut self, phone: &str) -> Result<(), String>;
+}
+
+/// A phone that has paired, waiting for the desk to confirm it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asking {
+    /// What the phone calls itself: one line, no control characters.
+    pub phone: String,
+    /// The four digits both screens show.
+    pub code: String,
 }
 
 /// What remote is doing.
@@ -30,6 +67,8 @@ pub enum RemoteState {
     Connecting,
     /// Joined to the relay, waiting for a phone.
     Connected,
+    /// A paired phone is connected.
+    Attached,
     /// The relay can't be reached; it's tried again.
     Unreachable,
     /// The relay refused this computer's token.
@@ -45,6 +84,7 @@ impl RemoteState {
             Self::Off => None,
             Self::Connecting => Some("remote connecting"),
             Self::Connected => Some("remote"),
+            Self::Attached => Some("remote, phone connected"),
             Self::Unreachable => Some("Remote: can't reach the relay"),
             Self::Refused => Some("Remote: the relay refused this computer"),
             Self::Moved => Some("Remote moved to another session"),
