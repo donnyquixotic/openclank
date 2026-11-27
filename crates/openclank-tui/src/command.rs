@@ -1,6 +1,7 @@
 //! The interface's own commands. A submitted line that starts with the name
-//! of one is read here; every other line, a `/` the
-//! interface does not know included, goes to the model as written.
+//! of one is read here; every other line goes to the model as written, but
+//! a `/name` that is neither a command nor a skill, which the interface
+//! refuses.
 
 use std::iter;
 
