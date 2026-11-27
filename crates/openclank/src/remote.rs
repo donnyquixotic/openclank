@@ -34,8 +34,6 @@ enum RemoteError {
     )]
     NoLine,
     #[error(transparent)]
-    Line(#[from] SettingsError),
-    #[error(transparent)]
     Config(#[from] config::ConfigError),
     #[error(transparent)]
     Secret(#[from] identity::SecretError),
