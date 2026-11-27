@@ -1,42 +1,125 @@
-# OpenClank
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/wordmark-light.svg">
+    <img alt="OpenClank" src=".github/assets/wordmark-light.svg" height="44">
+  </picture>
+</h1>
 
-A clean, practical, model-agnostic terminal coding harness, written in Rust.
+**Full-auto coding agents in your terminal.**
 
-OpenClank runs an agentic coding session in your terminal: plan, implement, review, fix and open a pull request, with the model you choose from any OpenAI-compatible or Anthropic endpoint, a hosted gateway such as OpenRouter, or a local server.
+OpenClank is a model-agnostic coding harness, written in Rust. In full-auto mode it splits a task among agents that run in parallel, edits files and runs commands without stopping to ask, and keeps every command inside your operating system's sandbox.
 
-## Status
+[Documentation](https://openclank.ai/docs/) · [Quickstart](https://openclank.ai/docs/quickstart/) · [Install](https://openclank.ai/docs/install/) · [Changelog](https://openclank.ai/changelog/)
 
-Pre-release. The first release runs on Linux, macOS and Windows; on Windows, commands run in PowerShell.
+<!--
+  The recording goes here. For a video, attach the .mp4 in any comment box on
+  GitHub (10 MB at most on a free plan), copy the address it gives, and put
+  that address on a line of its own in place of the picture below. For an
+  image, add a .gif or .webp to .github/assets and point an <img> at it.
+-->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/recording-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/recording-light.svg">
+  <img alt="A recording will go here: full-auto on a real task, with parallel agents in /tasks." src=".github/assets/recording-light.svg">
+</picture>
 
 ## Install
 
-From v0.1.0 on, on Linux (x86_64 or arm64) or macOS:
+On macOS or Linux:
 
 ```sh
 curl -fsSL https://openclank.ai/install.sh | sh
 ```
 
-On Windows (x64 or arm64), in PowerShell:
+On Windows, in PowerShell:
 
 ```powershell
 irm https://openclank.ai/install.ps1 | iex
 ```
 
-The script checks the download against the release's `SHA256SUMS` and puts `openclank` in `~/.local/bin`, or in `OPENCLANK_INSTALL_DIR`. When that folder isn't on your `PATH`, it prints the line that adds it. Run it again to update. The Windows binary isn't signed, so SmartScreen may warn about one downloaded in a browser. To build from source instead:
+The script checks the download against the release's `SHA256SUMS` and puts `openclank` in `~/.local/bin`, or in `OPENCLANK_INSTALL_DIR`. Run it again to update. [Install](https://openclank.ai/docs/install/) has the scripts' choices and what each platform needs.
+
+> [!NOTE]
+> OpenClank is pre-release. The install scripts work from v0.1.0 on; until then, [build from source](#build-from-source).
+
+## Get started
 
 ```sh
-cargo install --locked --path crates/openclank
+openclank setup      # choose an endpoint and a model, and save its key
+cd ~/projects/shop
+openclank            # start a session in the project
 ```
 
-On Windows 11 builds that have it, full-auto runs commands in Microsoft Execution Containers (MXC). OpenClank is built so that MXC's diagnostic events stay on your machine as local Windows events, which nothing uploads; a build outside the repository needs `--config "env.MXC_TELEMETRY_COMPONENT_PATH=''"` for that, and fails without it.
+Ask for what you want. To hand over a whole task, switch to full-auto and say what it is:
+
+```text
+/permissions full-auto
+Add rate limiting to the API, with tests.
+```
+
+To try OpenClank without an account, the built-in echo model repeats what you send and costs nothing:
+
+```sh
+openclank exec --model echo/echo "Hello."
+```
+
+The [quickstart](https://openclank.ai/docs/quickstart/) takes about five minutes.
+
+## What it does
+
+- **Full-auto, inside a sandbox.** Commands run in the operating system's own sandbox, so the system, not a prompt, keeps them in bounds. Writes stay in the project, and there is no network unless you turn it on. [Full-auto](https://openclank.ai/docs/full-auto/)
+- **Agents in parallel.** The model hands parts of a task to as many as six agents at once. Each works in a checkout of its own, and nothing reaches your folder until you apply it. [Agents](https://openclank.ai/docs/agents/)
+- **Any model.** Any endpoint that speaks the OpenAI chat-completions protocol, such as OpenRouter, OpenAI, Google Gemini, DeepSeek, Ollama, LM Studio or a server of your own, or Anthropic's Messages protocol. [Models](https://openclank.ai/docs/models/)
+- **Your rules, not the repository's.** Four permission modes and your own rules decide what the model may do, and nothing in a repository can widen them. [Permissions](https://openclank.ai/docs/permissions/)
+- **No telemetry.** OpenClank reports nothing to its authors: no analytics, no crash reports, no update check. It talks to the model endpoint you chose and to what you add yourself, and a local model keeps everything on your machine. [Privacy and data](https://openclank.ai/docs/privacy/)
+- **Your own tools.** MCP servers, local or remote, add tools. Skills and an `AGENTS.md` teach it your project, and hooks from your own configuration run around tool calls. [MCP servers](https://openclank.ai/docs/mcp/) · [Instructions and skills](https://openclank.ai/docs/instructions-and-skills/)
+- **Scripts and schedules.** `openclank exec` runs one task without the interface, for CI, cron or a timer. [Headless mode](https://openclank.ai/docs/headless/) · [Scheduled runs](https://openclank.ai/docs/scheduled-runs/)
+- **Every session is a record.** Each session is one file of JSON lines. Continue it later, undo a turn's file changes, or read it from a script. [Sessions](https://openclank.ai/docs/sessions/)
+
+Or drive it step by step, with `/plan`, `/test`, `/review`, `/fix`, `/commit` and `/pr`: [a task from plan to pull request](https://openclank.ai/docs/plan-to-pull-request/).
+
+## Platforms
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Architectures | x86_64 and arm64 | Apple silicon and Intel | x64 and arm64 |
+| Commands run in | bash | bash | PowerShell |
+| Full-auto's sandbox | bubblewrap | Seatbelt | Microsoft Execution Containers |
+
+[Platform support](https://openclank.ai/docs/platforms/) has what each sandbox needs.
 
 ## Documentation
 
-User guides and the architecture overview live at [openclank.ai](https://openclank.ai).
+The guides, the reference and the architecture overview are at [openclank.ai/docs](https://openclank.ai/docs/). Some places to start:
+
+- [Full-auto](https://openclank.ai/docs/full-auto/) and [the sandbox](https://openclank.ai/docs/sandbox/)
+- [Models](https://openclank.ai/docs/models/), and [local models](https://openclank.ai/docs/local-models/)
+- [The command line](https://openclank.ai/docs/cli/) and [the commands of a session](https://openclank.ai/docs/commands/)
+- [Coming from another tool](https://openclank.ai/docs/coming-from/)
+
+## Build from source
+
+```sh
+git clone https://github.com/donnyquixotic/openclank
+cd openclank
+cargo install --locked --path crates/openclank
+```
+
+The toolchain pinned in `rust-toolchain.toml` installs itself on the first `cargo` call.
+
+On Windows, build inside the repository. Its Cargo configuration keeps the diagnostic events of Microsoft Execution Containers on your machine, as local Windows events that nothing uploads. A build outside the repository needs `--config "env.MXC_TELEMETRY_COMPONENT_PATH=''"` for that, and fails without it.
+
+| Crate | Holds |
+| --- | --- |
+| `crates/openclank` | The `openclank` binary: arguments, setup, keys, configuration, `doctor`, headless mode, MCP servers and the sandbox |
+| `crates/openclank-core` | The engine: the session loop and its records, tools, permissions, agents and skills |
+| `crates/openclank-providers` | The adapters for model endpoints, and the model catalog |
+| `crates/openclank-tui` | The terminal interface |
 
 ## Contributing and security
 
-Development setup, quality gates and pull request rules are in [CONTRIBUTING.md](CONTRIBUTING.md). The threat model and how to report a vulnerability are in [SECURITY.md](SECURITY.md).
+Setup, the checks a change passes and the pull request rules are in [CONTRIBUTING.md](CONTRIBUTING.md), and the conventions of the code are in [AGENTS.md](AGENTS.md). The threat model and how to report a vulnerability are in [SECURITY.md](SECURITY.md). Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
