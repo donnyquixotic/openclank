@@ -890,7 +890,11 @@ impl App {
     }
 
     fn submitted(&mut self, text: String) -> Option<Command> {
-        self.keep(&text);
+        if command::carries_a_secret(&text) {
+            self.input.forget(&text);
+        } else {
+            self.keep(&text);
+        }
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),

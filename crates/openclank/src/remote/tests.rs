@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::connection::{self, Joining, State};
@@ -72,7 +73,7 @@ fn settings_written_are_read_back_from_the_configuration() {
 }
 
 #[test]
-fn the_computers_identity_is_made_once_and_kept_in_the_keychain_or_a_private_file() {
+fn the_computers_identity_is_made_once_and_kept_in_the_keychain() {
     let dir = Scratch::created("remote-identity");
     let keychain = FakeKeychain::default();
     let secrets = Secrets::new(&keychain, &dir);
@@ -82,13 +83,43 @@ fn the_computers_identity_is_made_once_and_kept_in_the_keychain_or_a_private_fil
     assert_eq!(made.room, again.room);
     assert!(keychain.held("remote.computer").is_some());
     assert!(!dir.join("keys/remote.computer").exists());
+}
 
-    let unreachable = FakeKeychain::unreachable();
-    let secrets = Secrets::new(&unreachable, &dir);
-    assert_eq!(secrets.token().unwrap(), None);
-    secrets.set_token(SECRET).unwrap();
-    assert_eq!(secrets.token().unwrap().as_deref(), Some(SECRET));
+#[test]
+fn a_secret_kept_in_the_file_while_the_keychain_was_away_wins_until_the_keychain_takes_a_newer_one()
+{
+    let dir = Scratch::created("remote-fallback");
+    let older = "11".repeat(32);
+    Secrets::new(&FakeKeychain::with("remote.relay", &older), &dir);
+    // The keychain can't be reached, so the new secret goes to the file.
+    let away = FakeKeychain::unreachable();
+    Secrets::new(&away, &dir).set_token(SECRET).unwrap();
     assert!(dir.join("keys/remote.relay").exists());
+    // Back, the keychain still holds the older one; the file wins.
+    let back = FakeKeychain::with("remote.relay", &older);
+    let secrets = Secrets::new(&back, &dir);
+    assert_eq!(secrets.token().unwrap().as_deref(), Some(SECRET));
+    // A newer one kept in the keychain takes the file's place.
+    let newer = "22".repeat(32);
+    secrets.set_token(&newer).unwrap();
+    assert!(!dir.join("keys/remote.relay").exists());
+    assert_eq!(secrets.token().unwrap(), Some(newer));
+}
+
+#[test]
+fn a_locked_keychain_is_an_error_and_no_keychain_at_all_keeps_the_identity_in_the_file() {
+    let dir = Scratch::created("remote-locked");
+    let locked = FakeKeychain::locked();
+    assert!(Secrets::new(&locked, &dir).identity().is_err());
+    assert!(
+        !dir.join("keys/remote.computer").exists(),
+        "no new identity"
+    );
+    let none = FakeKeychain::unreachable();
+    let secrets = Secrets::new(&none, &dir);
+    let made = secrets.identity().unwrap();
+    assert!(dir.join("keys/remote.computer").exists());
+    assert_eq!(secrets.identity().unwrap().room, made.room);
 }
 
 #[test]
@@ -101,94 +132,105 @@ fn a_later_claim_moves_remote_to_its_session() {
     assert!(!second.moved());
 }
 
-/// A relay on a loopback port, the address of `room` at it, and its secret.
-async fn relay(dir: &Scratch, room: &str) -> (String, String) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+const ROOM: &str = "00112233445566778899aabbccddeeff";
+
+/// The secret of the relays the tests run.
+const RELAYS: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+/// Serves a relay whose secret is [`RELAYS`] on `port`, or on a free one,
+/// and returns the room's address at it.
+async fn relay(port: u16, dir: &Scratch) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let secret = crate::relay::serve_for_tests(listener, dir).unwrap();
-    (Relay::Local(port).session(room), secret)
+    crate::relay::serve_for_tests(listener, dir, RELAYS).unwrap();
+    Relay::Local(port).session(ROOM)
 }
 
-/// Runs the connection to `address` with `secret` until it reaches a
-/// state `until` takes, or ten seconds pass; returns that state and the
-/// handles that keep it running.
-async fn connect(
-    address: String,
-    secret: &str,
-    owner: Owner,
-    until: impl Fn(State) -> bool,
-) -> (State, CancellationToken) {
-    let (sender, mut state) = watch::channel(State::Connecting);
-    let stop = CancellationToken::new();
+/// A loopback port nothing serves yet, and the room's address at it.
+fn free_port() -> (u16, String) {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    (port, Relay::Local(port).session(ROOM))
+}
+
+/// Starts the connection to `address` with `secret`, and hands back what
+/// it says and its task.
+fn start(address: &str, secret: &str, owner: Owner) -> (watch::Receiver<State>, JoinHandle<()>) {
+    let (sender, state) = watch::channel(State::Connecting);
     let joining = Joining {
-        address,
+        address: address.to_owned(),
         secret: secret.to_owned(),
     };
-    tokio::spawn(connection::run(joining, owner, sender, stop.clone()));
-    let reached = tokio::time::timeout(Duration::from_secs(10), state.wait_for(|now| until(*now)))
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(connection::run(joining, None, owner, sender, stop));
+    (state, task)
+}
+
+/// Whether `state` comes to `wanted` within ten seconds.
+async fn reaches(state: &mut watch::Receiver<State>, wanted: State) -> bool {
+    let reached = state.wait_for(|now| *now == wanted);
+    tokio::time::timeout(Duration::from_secs(10), reached)
         .await
-        .expect("the state never came")
-        .map_or(State::Connecting, |now| *now);
-    (reached, stop)
+        .is_ok()
 }
 
 #[tokio::test]
 async fn a_session_joins_its_room_and_a_wrong_secret_is_refused_for_good() {
     let dir = Scratch::created("remote-connect");
-    let (address, secret) = relay(&dir, "00112233445566778899aabbccddeeff").await;
+    let address = relay(0, &dir).await;
     let owner = || Owner::claim(&dir.join("data")).unwrap();
-    let (state, stop) = connect(address.clone(), &secret, owner(), |state| {
-        state != State::Connecting
-    })
-    .await;
-    assert_eq!(state, State::Connected);
-    stop.cancel();
-    let (state, _) = connect(address, SECRET, owner(), |state| state != State::Connecting).await;
-    assert_eq!(state, State::Refused);
+    let (mut joined, _task) = start(&address, RELAYS, owner());
+    assert!(reaches(&mut joined, State::Connected).await);
+    let (mut refused, task) = start(&address, SECRET, owner());
+    assert!(reaches(&mut refused, State::Refused).await);
+    let ended = tokio::time::timeout(Duration::from_secs(2), task).await;
+    assert!(ended.is_ok(), "nothing is tried after a refusal");
 }
 
 #[tokio::test]
-async fn a_relay_that_isnt_there_is_unreachable_and_tried_again() {
+async fn a_relay_that_isnt_there_is_tried_again_until_it_is() {
     let dir = Scratch::created("remote-unreachable");
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let address = Relay::Local(port).session("00112233445566778899aabbccddeeff");
-    let owner = Owner::claim(&dir).unwrap();
-    let (state, stop) = connect(address, SECRET, owner, |state| state == State::Unreachable).await;
-    assert_eq!(state, State::Unreachable);
-    stop.cancel();
+    let (port, address) = free_port();
+    let (mut state, _task) = start(&address, RELAYS, Owner::claim(&dir).unwrap());
+    assert!(reaches(&mut state, State::Unreachable).await);
+    relay(port, &dir).await;
+    assert!(
+        reaches(&mut state, State::Connected).await,
+        "the same session joins"
+    );
+}
+
+#[tokio::test]
+async fn a_session_whose_remote_was_taken_while_it_waited_doesnt_take_the_room_back() {
+    let dir = Scratch::created("remote-backoff");
+    let (port, address) = free_port();
+    // The relay isn't there yet, so the first session waits to try again.
+    let (mut first, _task) = start(&address, RELAYS, Owner::claim(&dir).unwrap());
+    assert!(reaches(&mut first, State::Unreachable).await);
+    let _second = Owner::claim(&dir).unwrap();
+    relay(port, &dir).await;
+    assert!(
+        reaches(&mut first, State::Moved).await,
+        "it stops before trying"
+    );
 }
 
 #[tokio::test]
 async fn another_session_that_turns_remote_on_takes_it_over() {
     let dir = Scratch::created("remote-takeover");
-    let (address, secret) = relay(&dir, "00112233445566778899aabbccddeeff").await;
+    let address = relay(0, &dir).await;
     let data = dir.join("data");
-    let (sender, mut first) = watch::channel(State::Connecting);
-    let joining = Joining {
-        address: address.clone(),
-        secret: secret.clone(),
-    };
-    let owner = Owner::claim(&data).unwrap();
-    tokio::spawn(connection::run(
-        joining,
-        owner,
-        sender,
-        CancellationToken::new(),
-    ));
-    let connected = first.wait_for(|now| *now == State::Connected);
-    tokio::time::timeout(Duration::from_secs(10), connected)
-        .await
-        .unwrap()
-        .unwrap();
+    let (mut first, _first) = start(&address, RELAYS, Owner::claim(&data).unwrap());
+    assert!(reaches(&mut first, State::Connected).await);
     // A second session claims remote and joins the same room, which the
     // relay gives it.
-    let owner = Owner::claim(&data).unwrap();
-    let (state, _second) =
-        connect(address, &secret, owner, |state| state == State::Connected).await;
-    assert_eq!(state, State::Connected);
-    let moved = first.wait_for(|now| *now == State::Moved);
-    let moved = tokio::time::timeout(Duration::from_secs(10), moved).await;
-    assert!(moved.is_ok(), "the first session was told it moved");
+    let (mut second, _second) = start(&address, RELAYS, Owner::claim(&data).unwrap());
+    assert!(reaches(&mut second, State::Connected).await);
+    assert!(
+        reaches(&mut first, State::Moved).await,
+        "the first session was told it moved"
+    );
 }

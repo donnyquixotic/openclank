@@ -180,6 +180,12 @@ pub const COMMANDS: [&str; 19] = [
     "undo",
 ];
 
+/// Whether `text` is `/remote` with a line after it, which may carry the
+/// relay's secret, so it's kept in no history.
+pub(crate) fn carries_a_secret(text: &str) -> bool {
+    matches!(command(text), Some(("remote", rest)) if !rest.trim().is_empty())
+}
+
 /// Reads one submitted line.
 pub(crate) fn parse(text: String) -> Typed {
     match command(&text) {

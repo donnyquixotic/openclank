@@ -94,3 +94,44 @@ fn remote_turned_on_at_the_start_shows_at_once() {
     let said = said(&mut app);
     assert!(said.contains("Paste your relay's line"), "{said}");
 }
+
+#[test]
+fn remote_alone_takes_a_moved_remote_back_and_after_a_refusal_asks_for_the_line_again() {
+    let (mut app, asked, state) = with_fake();
+    *state.borrow_mut() = RemoteState::Moved;
+    app.refresh_remote();
+    submit(&mut app, "/remote");
+    assert_eq!(*asked.borrow(), [None], "taken back with the kept settings");
+    *state.borrow_mut() = RemoteState::Refused;
+    app.refresh_remote();
+    submit(&mut app, "/remote");
+    assert_eq!(asked.borrow().len(), 1, "nothing is turned on");
+    let said = said(&mut app);
+    assert!(
+        said.contains("refused this computer. Paste its line again"),
+        "{said}"
+    );
+    assert!(!screen(&app).contains("Turn off"));
+}
+
+#[test]
+fn a_relays_line_is_kept_in_no_history() {
+    struct Kept(Rc<RefCell<Vec<String>>>);
+    impl crate::settings::Prompts for Kept {
+        fn keep(&self, text: &str) -> Result<(), String> {
+            self.0.borrow_mut().push(text.to_owned());
+            Ok(())
+        }
+    }
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let (app, _, _) = with_fake();
+    let mut app = app.with_prompts(Box::new(Kept(Rc::clone(&kept))), Vec::new());
+    submit(&mut app, "hello");
+    let line = format!("/remote https://phone.example.com {}", "ab".repeat(32));
+    submit(&mut app, &line);
+    assert_eq!(*kept.borrow(), ["hello"]);
+    app.key(key(KeyCode::Up));
+    let shown = screen(&app);
+    assert!(shown.contains("❯ hello"), "Up goes past the line: {shown}");
+    assert!(!shown.contains("abab"), "{shown}");
+}

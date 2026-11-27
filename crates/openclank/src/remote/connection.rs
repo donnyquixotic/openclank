@@ -21,6 +21,7 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use super::LocalRelay;
 use super::owner::Owner;
 
 /// The first wait before opening the connection again; each failure
@@ -65,18 +66,33 @@ enum Failure {
 
 /// Keeps the connection `joining` describes open, saying what it does on
 /// `state`, until `stop` fires, the relay refuses it, or `owner` has moved.
+/// Ownership is checked before every attempt, so a session another has
+/// taken remote from never takes the room back. With `local`, the relay on
+/// this computer is started again before an attempt whenever it isn't
+/// running, as when the session it took remote from has just stopped its
+/// own; it stops when this ends.
 pub(crate) async fn run(
     joining: Joining,
+    mut local: Option<LocalRelay>,
     owner: Owner,
     state: watch::Sender<State>,
     stop: CancellationToken,
 ) {
     let mut wait = FIRST_WAIT;
     loop {
+        if owner.moved() {
+            state.send_replace(State::Moved);
+            return;
+        }
         state.send_replace(State::Connecting);
-        let opened = stop
-            .run_until_cancelled(tokio::time::timeout(OPENING, open(&joining)))
-            .await;
+        let started = local.as_mut().map_or(Ok(()), LocalRelay::ensure);
+        let opened = match started {
+            Ok(()) => {
+                stop.run_until_cancelled(tokio::time::timeout(OPENING, open(&joining)))
+                    .await
+            }
+            Err(_) => Some(Ok(Err(Failure::Unreachable))),
+        };
         match opened {
             None => return,
             Some(Ok(Ok(socket))) => {
@@ -91,13 +107,6 @@ pub(crate) async fn run(
             Some(Ok(Err(Failure::Unreachable)) | Err(_)) => {
                 state.send_replace(State::Unreachable);
             }
-        }
-        if stop.is_cancelled() {
-            return;
-        }
-        if owner.moved() {
-            state.send_replace(State::Moved);
-            return;
         }
         if stop
             .run_until_cancelled(tokio::time::sleep(wait))

@@ -74,3 +74,42 @@ fn remote_at_the_start_runs_a_relay_here_joins_it_and_its_panel_turns_both_off()
     until(|| !serving(), "the relay to stop", || terminal.shown());
     assert!(terminal.quit(), "the session ends cleanly");
 }
+
+#[test]
+fn remote_turned_on_in_a_second_session_takes_the_relay_and_the_room_over() {
+    let dir = scratch("remote-takeover");
+    let (port, _server) = serve(Vec::<String>::new());
+    let relay = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = format!(
+        "{}\n[remote]\naddress = \"https://tunnel.example.net\"\nrelay = \"local\"\nport = {relay}\n",
+        fixture_config(port)
+    );
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let mut first = Terminal::arguments(&dir, &["--remote"]);
+    first.trust();
+    first.wait_for("· Small ·");
+    let serving = || TcpStream::connect(("127.0.0.1", relay)).is_ok();
+    until(serving, "the first session's relay to serve", || {
+        first.shown()
+    });
+    // The folder is trusted now, so the second session asks nothing.
+    let mut second = Terminal::arguments(&dir, &["--remote"]);
+    second.wait_for("· Small ·");
+    // "Remote: can't reach the relay" becomes "Remote moved to another
+    // session", and only the cells that change are written.
+    first.wait_for("moved to");
+    // The first session's relay stops and the second's takes the port; the
+    // room is the second session's there.
+    let room = room(&dir).unwrap();
+    let joined = (0..8).any(|_| {
+        thread::sleep(Duration::from_secs(1));
+        held(relay, &room)
+    });
+    assert!(joined, "the second session holds the room at its relay");
+    assert!(second.quit(), "the second session ends cleanly");
+    assert!(first.quit(), "the first session ends cleanly");
+}

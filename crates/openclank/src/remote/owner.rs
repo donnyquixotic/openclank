@@ -3,7 +3,6 @@
 //! session's; one whose connection drops while another's mark is there has
 //! been taken over.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -27,11 +26,7 @@ impl Owner {
     pub(crate) fn claim(dir: &Path) -> io::Result<Self> {
         let mut bits = [0; 16];
         getrandom::fill(&mut bits).map_err(io::Error::other)?;
-        let mark = bits.iter().fold(String::new(), |mut mark, byte| {
-            // Writing to a `String` cannot fail.
-            let _ = write!(mark, "{byte:02x}");
-            mark
-        });
+        let mark = super::hex(&bits);
         let path = dir.join(FILE);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;

@@ -120,26 +120,26 @@ fn token_for(dir: &Path, address: &str) -> Result<Token, RelayError> {
     Ok(token)
 }
 
-/// A new token for the relay `--local` starts next in the data directory
-/// `data`: its hash is written there, and its secret goes to the session
-/// that starts the relay.
+/// Makes `secret` the token of the relay `--local` starts in the data
+/// directory `data`, by writing its hash there, as the session that starts
+/// the relay keeps the secret.
 ///
 /// # Errors
 ///
-/// Returns why the token couldn't be made or written.
-pub(crate) fn local_secret(data: &Path) -> io::Result<String> {
+/// Returns why the hash couldn't be written.
+pub(crate) fn keep_local_secret(data: &Path, secret: &str) -> io::Result<()> {
     let dir = data.join("relay");
     private_dir(&dir)?;
-    Token::make(&dir.join(token::FILE)).map(|(_, secret)| secret)
+    Token::keep(&dir.join(token::FILE), secret).map(drop)
 }
 
-/// Serves a relay on `listener` with a new token whose hash is kept in
-/// `dir`, for other modules' tests; returns the token's secret.
+/// Serves a relay on `listener` whose token's secret is `secret`, its hash
+/// kept in `dir`, for other modules' tests.
 #[cfg(test)]
-pub(crate) fn serve_for_tests(listener: TcpListener, dir: &Path) -> io::Result<String> {
-    let (token, secret) = Token::make(&dir.join(token::FILE))?;
+pub(crate) fn serve_for_tests(listener: TcpListener, dir: &Path, secret: &str) -> io::Result<()> {
+    let token = Token::keep(&dir.join(token::FILE), secret)?;
     tokio::spawn(http::serve_plain(listener, Arc::new(Rooms::new(token))));
-    Ok(secret)
+    Ok(())
 }
 
 /// `domain` when it is a host name an address can hold, and nothing more.

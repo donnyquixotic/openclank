@@ -45,9 +45,18 @@ impl Token {
             let _ = write!(secret, "{byte:02x}");
             secret
         });
+        Ok((Self::keep(path, &secret)?, secret))
+    }
+
+    /// The token whose secret is `secret`, its hash written to `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the file couldn't be written.
+    pub(super) fn keep(path: &Path, secret: &str) -> io::Result<Self> {
         let token = Self(blake3::hash(secret.as_bytes()));
         fs::write(path, token.0.to_hex().as_str())?;
-        Ok((token, secret))
+        Ok(token)
     }
 
     /// Whether `presented` is the token; `Hash`'s comparison takes the same

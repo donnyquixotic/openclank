@@ -56,8 +56,54 @@ pub(crate) struct Runner {
 struct On {
     stop: CancellationToken,
     state: watch::Receiver<State>,
-    /// The relay this computer runs for a tunnel, if it does.
-    relay: Option<Child>,
+}
+
+/// The relay this computer runs for a tunnel while remote is on, started
+/// when it isn't running and stopped when this goes.
+pub(crate) struct LocalRelay {
+    port: u16,
+    child: Option<Child>,
+}
+
+impl LocalRelay {
+    /// The relay on `port`, not started yet.
+    const fn on(port: u16) -> Self {
+        Self { port, child: None }
+    }
+
+    /// Starts `openclank relay --local` on the port unless it's running.
+    /// One that can't take the port, held by another session's relay,
+    /// exits, and is started again at the next attempt.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it couldn't be started.
+    pub(crate) fn ensure(&mut self) -> std::io::Result<()> {
+        if let Some(child) = &mut self.child
+            && child.try_wait()?.is_none()
+        {
+            return Ok(());
+        }
+        self.child = Some(
+            Command::new(std::env::current_exe()?)
+                .args(["relay", "--local", "--port", &self.port.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+        Ok(())
+    }
+}
+
+impl Drop for LocalRelay {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            // A relay that has already stopped has nothing to end.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 impl Runner {
@@ -93,19 +139,16 @@ impl Runner {
                 .ok_or(RemoteError::NoLine)?,
         };
         let identity = secrets.identity()?;
-        let (secret, relay) = match settings.relay {
+        let (secret, local) = match settings.relay {
             Relay::Server(_) => (secrets.token()?.ok_or(RemoteError::NoLine)?, None),
-            Relay::Local(port) => (
-                crate::relay::local_secret(&self.data)?,
-                Some(local_relay(port)?),
-            ),
+            Relay::Local(port) => {
+                let secret = secrets.local_secret()?;
+                crate::relay::keep_local_secret(&self.data, &secret)?;
+                (secret, Some(LocalRelay::on(port)))
+            }
         };
         let owner = Owner::claim(&self.data)?;
-        let room = identity.room.iter().fold(String::new(), |mut room, byte| {
-            // Writing to a `String` cannot fail.
-            let _ = write!(room, "{byte:02x}");
-            room
-        });
+        let room = hex(&identity.room);
         let joining = Joining {
             address: settings.relay.session(&room),
             secret,
@@ -113,8 +156,8 @@ impl Runner {
         let (sender, state) = watch::channel(State::Connecting);
         let stop = CancellationToken::new();
         self.runtime
-            .spawn(connection::run(joining, owner, sender, stop.clone()));
-        self.on = Some(On { stop, state, relay });
+            .spawn(connection::run(joining, local, owner, sender, stop.clone()));
+        self.on = Some(On { stop, state });
         Ok(())
     }
 }
@@ -128,11 +171,6 @@ impl Remote for Runner {
     fn turn_off(&mut self) {
         if let Some(on) = self.on.take() {
             on.stop.cancel();
-            if let Some(mut relay) = on.relay {
-                // A relay that has already stopped has nothing to end.
-                let _ = relay.kill();
-                let _ = relay.wait();
-            }
         }
     }
 
@@ -155,14 +193,13 @@ impl Drop for Runner {
     }
 }
 
-/// `openclank relay --local` on `port`, for a tunnel in front of it.
-fn local_relay(port: u16) -> std::io::Result<Child> {
-    Command::new(std::env::current_exe()?)
-        .args(["relay", "--local", "--port", &port.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+/// `bytes` in lowercase hex.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a `String` cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 #[cfg(test)]

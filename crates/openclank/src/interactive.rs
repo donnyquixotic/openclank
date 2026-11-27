@@ -47,9 +47,6 @@ enum InteractiveError {
 /// The keys the panic hook redacts with, once a session holds them.
 type Known = RwLock<Option<Redactor>>;
 
-/// Runs the interactive session `opening` names, then each one `/resume`
-/// picks, each starting in the mode `mode` names or the configuration's,
-/// and returns the exit code.
 /// What the command line asks of each session it opens.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Flags {
@@ -60,6 +57,8 @@ pub(crate) struct Flags {
     pub(crate) remote: bool,
 }
 
+/// Runs the interactive session `opening` names, then each one `/resume`
+/// picks, each as `flags` ask, and returns the exit code.
 pub(crate) fn main(opening: Opening, flags: Flags) -> ExitCode {
     // As in `exec`: every key read joins this redactor, and a failure is
     // redacted with what was known when it happened.

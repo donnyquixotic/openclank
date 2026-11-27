@@ -5,6 +5,9 @@ use super::{App, Picking};
 use crate::picker::Picker;
 use crate::remote::{Remote, RemoteState};
 
+/// What `/remote` says once the relay has refused this computer.
+const REFUSED: &str = "The relay refused this computer. Paste its line again after /remote.";
+
 /// What `/remote` says where the program runs no remote.
 const UNAVAILABLE: &str = "Remote needs a configuration folder to keep its settings in.";
 
@@ -22,17 +25,29 @@ impl App {
         self.remote_command("");
     }
 
-    /// `/remote`, with `line`, the relay's, typed after it or empty. While
-    /// remote is on, `/remote` alone opens its panel.
+    /// `/remote`, with `line`, the relay's, typed after it or empty. A line
+    /// turns remote on with it. Alone, `/remote` turns remote on, or takes it
+    /// back from the session it moved to; after a refusal it asks for the
+    /// relay's line again; while remote is on it opens its panel.
     pub(super) fn remote_command(&mut self, line: &str) {
         let Some(remote) = self.remote.as_mut() else {
             self.transcript.notice(&[UNAVAILABLE]);
             return;
         };
-        if line.is_empty() && remote.state() != RemoteState::Off {
-            self.picker = Picker::new("Remote:", vec!["Turn off".to_owned()], 0)
-                .map(|picker| (picker, Picking::Remote));
-            return;
+        let state = remote.state();
+        if line.is_empty() {
+            match state {
+                RemoteState::Off | RemoteState::Moved => {}
+                RemoteState::Refused => {
+                    self.transcript.notice(&[REFUSED]);
+                    return;
+                }
+                RemoteState::Connecting | RemoteState::Connected | RemoteState::Unreachable => {
+                    self.picker = Picker::new("Remote:", vec!["Turn off".to_owned()], 0)
+                        .map(|picker| (picker, Picking::Remote));
+                    return;
+                }
+            }
         }
         if let Err(why) = remote.turn_on((!line.is_empty()).then_some(line)) {
             self.transcript.notice(&[&why]);
