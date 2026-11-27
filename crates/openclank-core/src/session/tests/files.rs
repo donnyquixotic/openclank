@@ -514,3 +514,40 @@ fn every_read_tool_runs_through_its_intent_and_outcome() {
         .count();
     assert_eq!(intents, 4);
 }
+
+#[test]
+fn a_call_with_an_argument_its_tool_doesnt_take_is_refused_naming_it() {
+    let root = Scratch::new();
+    root.file("src/lib.rs", "pub fn f() {}\n");
+    let (bodies, _) = turn(
+        &root,
+        PermissionMode::Ask,
+        &[
+            (
+                "a",
+                "read",
+                r#"{"path":"src/lib.rs","description":"the library"}"#,
+            ),
+            ("b", "read", r#"{"path":7}"#),
+        ],
+        Vec::new(),
+    );
+
+    let [unknown, wrong] = outcomes(&bodies)[..] else {
+        panic!("{bodies:?}");
+    };
+    assert_eq!(unknown.status, ToolStatus::Error);
+    assert_eq!(
+        text(unknown),
+        r#"Invalid arguments for "read": unknown argument `description`; follow the tool's parameter schema."#
+    );
+    assert_eq!(
+        text(wrong),
+        r#"Invalid arguments for "read"; follow the tool's parameter schema."#
+    );
+    assert!(
+        !bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::ToolIntent(_)))
+    );
+}
