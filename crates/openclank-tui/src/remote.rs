@@ -2,7 +2,7 @@
 //! program to do, what the status line shows of it, and the connected
 //! phone's own screen, which the interface draws and remote sends.
 
-use openclank_noise::Update;
+use openclank_noise::{Event, Update};
 
 /// The phone remote, which the program runs.
 pub trait Remote {
@@ -61,6 +61,14 @@ pub trait Remote {
     /// Sends `update` of the phone's screen to the phone attached as
     /// `attachment`; once another phone or none is, it's dropped.
     fn show(&mut self, attachment: u64, update: Update);
+
+    /// What the connected phone sent since the last call, each event with
+    /// the attachment it came from; its size is [`Remote::phone`]'s.
+    fn events(&mut self) -> Vec<(u64, Event)>;
+
+    /// Tells the phone attached as `attachment` that its prompt `number`
+    /// was taken, so its page clears the text box.
+    fn confirm(&mut self, attachment: u64, number: u64);
 }
 
 /// The connected phone's screen, as its page reports it.

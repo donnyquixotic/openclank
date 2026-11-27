@@ -5,11 +5,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use openclank_core::frontend::{Command, PromptAnswer};
 use openclank_core::record::{ApprovalRequested, RecordBody, Seq, ToolCall};
 use openclank_core::redact::{MARKER, Redactor};
-use openclank_noise::Update;
+use openclank_noise::event::{Code, Key};
+use openclank_noise::{Event, Update};
 use ratatui::backend::{Backend, TestBackend};
 use ratatui::buffer::{Buffer, Cell as BufferCell};
 use ratatui::layout::Size;
@@ -27,6 +29,10 @@ use crate::testing::{delta, record, turn_started};
 struct Seen {
     phone: Option<PhoneScreen>,
     shown: Vec<(u64, Update)>,
+    /// What the phone sends next, with its attachment.
+    events: Vec<(u64, Event)>,
+    /// The prompts said to be taken, with their attachment.
+    confirmed: Vec<(u64, u64)>,
 }
 
 /// A remote with a phone connected, or none, as [`Seen::phone`] says.
@@ -71,6 +77,14 @@ impl Remote for Fake {
 
     fn show(&mut self, attachment: u64, update: Update) {
         self.0.borrow_mut().shown.push((attachment, update));
+    }
+
+    fn events(&mut self) -> Vec<(u64, Event)> {
+        std::mem::take(&mut self.0.borrow_mut().events)
+    }
+
+    fn confirm(&mut self, attachment: u64, number: u64) {
+        self.0.borrow_mut().confirmed.push((attachment, number));
     }
 }
 
@@ -207,6 +221,12 @@ fn approving(seen: &Rc<RefCell<Seen>>) -> App {
     let mut app = app(seen);
     app.apply(&turn_started());
     app.apply(&delta(1, "paragraph 1\n\nparagraph 2\n\nstill stre"));
+    ask(&mut app);
+    app
+}
+
+/// A command's approval opening in `app`.
+fn ask(app: &mut App) {
     app.apply(&record(RecordBody::ToolCall(ToolCall {
         op: Seq(5),
         call_id: "c".to_owned(),
@@ -221,7 +241,6 @@ fn approving(seen: &Rc<RefCell<Seen>>) -> App {
         outside_sandbox: false,
         call: 0,
     })));
-    app
 }
 
 #[test]
@@ -413,4 +432,247 @@ fn a_question_that_opens_with_a_phone_attached_is_shown_whole_on_it_once_answers
     let shown = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
     assert!(!shown.contains(PLACEHOLDER), "{shown}");
     assert_eq!(displayed, app.question());
+}
+
+/// The phone sends `event` from `attachment`, and the session takes it in;
+/// the commands it made.
+fn send(
+    app: &mut App,
+    phone: &mut Option<Attached>,
+    seen: &Rc<RefCell<Seen>>,
+    attachment: u64,
+    event: Event,
+) -> Vec<Command> {
+    seen.borrow_mut().events.push((attachment, event));
+    super::input(app, phone).unwrap()
+}
+
+/// The phone's key `char`, sent after it drew update `seen`.
+fn key(char: char, seen: u64) -> Event {
+    Event::Key {
+        key: Key {
+            code: Code::Char(char),
+            modifiers: 0,
+        },
+        seen,
+    }
+}
+
+#[test]
+fn a_prompt_from_the_phone_is_sent_as_typed_into_an_empty_input_and_said_taken() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 40, 12);
+    app.paste("a draft at the desk");
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let commands = send(
+        &mut app,
+        &mut phone,
+        &seen,
+        1,
+        Event::Prompt {
+            number: 5,
+            text: "fix the test".to_owned(),
+        },
+    );
+    draw(&mut app, &mut phone, true).unwrap();
+
+    assert!(
+        matches!(&commands[..], [Command::Submit(submission)] if submission.text == "fix the test"),
+        "{commands:?}"
+    );
+    let blank = send(
+        &mut app,
+        &mut phone,
+        &seen,
+        1,
+        Event::Prompt {
+            number: 6,
+            text: " \n".to_owned(),
+        },
+    );
+    assert_eq!(blank, Vec::new(), "a blank prompt sends nothing");
+    assert_eq!(seen.borrow().confirmed, [(1, 5), (1, 6)]);
+    let screen = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+    assert!(screen.contains("a draft at the desk"), "{screen}");
+}
+
+#[test]
+fn a_phone_key_answers_a_question_only_once_the_page_drew_an_update_showing_it() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 40, 16);
+    app.apply(&turn_started());
+    draw(&mut app, &mut phone, false).unwrap();
+    let before = sent(&seen, 1).last().unwrap().number;
+    ask(&mut app);
+    draw(&mut app, &mut phone, true).unwrap();
+    let showing = sent(&seen, 1).last().unwrap().number;
+
+    let early = send(&mut app, &mut phone, &seen, 1, key('y', before));
+    let late = send(&mut app, &mut phone, &seen, 1, key('y', showing));
+
+    assert!(showing > before);
+    assert_eq!(
+        early,
+        Vec::new(),
+        "typed before the question reached the phone"
+    );
+    assert!(
+        matches!(
+            &late[..],
+            [Command::Answer {
+                answer: PromptAnswer::Yes,
+                ..
+            }]
+        ),
+        "{late:?}"
+    );
+}
+
+#[test]
+fn what_an_earlier_connection_sent_is_dropped() {
+    let seen = Rc::default();
+    let mut app = approving(&seen);
+    let mut phone = None;
+    attach(&seen, 2, 40, 16);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let commands = send(&mut app, &mut phone, &seen, 1, key('y', u64::MAX));
+    let prompt = send(
+        &mut app,
+        &mut phone,
+        &seen,
+        1,
+        Event::Prompt {
+            number: 1,
+            text: "hello".to_owned(),
+        },
+    );
+
+    assert_eq!(commands, Vec::new());
+    assert_eq!(prompt, Vec::new());
+    assert_eq!(seen.borrow().confirmed, Vec::new());
+}
+
+#[test]
+fn the_phone_scrolls_its_own_view_and_the_desk_stays_where_it_is() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let text: Vec<String> = (1..=30).map(|n| format!("paragraph {n}")).collect();
+    app.apply(&turn_started());
+    app.apply(&delta(1, &format!("{}\n\nnext", text.join("\n\n"))));
+    let mut phone = None;
+    attach(&seen, 1, 40, 12);
+    let mut screen = desk(&mut app, 40, 12);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    for _ in 0..3 {
+        send(
+            &mut app,
+            &mut phone,
+            &seen,
+            1,
+            Event::Scroll { down: false },
+        );
+    }
+    draw(&mut app, &mut phone, true).unwrap();
+    screen.draw(&mut app, Instant::now()).unwrap();
+
+    let on_phone = painted(&sent(&seen, 1).iter().collect::<Vec<_>>());
+    assert!(
+        on_phone.iter().any(|row| row.contains("Jump to bottom")),
+        "{on_phone:?}"
+    );
+    assert!(
+        !desk_rows(&screen)
+            .iter()
+            .any(|row| row.contains("Jump to bottom"))
+    );
+}
+
+#[test]
+fn the_largest_screen_a_phone_gets_is_drawn_at_once() {
+    let seen = Rc::default();
+    let mut app = approving(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 500, 300);
+
+    let started = Instant::now();
+    draw(&mut app, &mut phone, false).unwrap();
+
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    let last = sent(&seen, 1).pop().unwrap();
+    assert_eq!((last.width, last.height), (500, 300));
+}
+
+/// The updates the page reads from what was sent: each message of each
+/// update, as the channel carries it.
+fn received(seen: &Rc<RefCell<Seen>>, attachment: u64) -> Vec<Update> {
+    sent(seen, attachment)
+        .iter()
+        .flat_map(Update::to_messages)
+        .map(|message| Update::from_bytes(&message).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_question_in_the_last_part_of_a_split_update_isnt_answered_from_an_earlier_part() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let long = "x".repeat(400);
+    let text: Vec<&str> = (0..300).map(|_| long.as_str()).collect();
+    app.apply(&turn_started());
+    app.apply(&delta(1, &format!("{}\n\nnext", text.join("\n\n"))));
+    ask(&mut app);
+    let mut phone = None;
+    attach(&seen, 1, 500, 300);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let parts = received(&seen, 1);
+    let (last, earlier) = parts.split_last().unwrap();
+    let shows = |part: &Update| part.cells.iter().any(|cell| cell.symbol == "$");
+    let from_earlier = send(&mut app, &mut phone, &seen, 1, key('y', earlier[0].number));
+    let from_last = send(&mut app, &mut phone, &seen, 1, key('y', last.number));
+
+    assert!(!earlier.is_empty(), "the update is split");
+    assert!(
+        !earlier.iter().any(shows) && shows(last),
+        "the question is in the last part"
+    );
+    assert_eq!(from_earlier, Vec::new());
+    assert!(
+        matches!(
+            &from_last[..],
+            [Command::Answer {
+                answer: PromptAnswer::Yes,
+                ..
+            }]
+        ),
+        "{from_last:?}"
+    );
+}
+
+#[test]
+fn a_question_the_input_crowds_off_a_small_phone_screen_isnt_answered() {
+    let seen = Rc::default();
+    let mut app = approving(&seen);
+    app.paste("one\ntwo\nthree\nfour\nfive\nsix");
+    let mut phone = None;
+    attach(&seen, 1, 20, 8);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let number = sent(&seen, 1).last().unwrap().number;
+    let commands = send(&mut app, &mut phone, &seen, 1, key('y', number));
+
+    let screen = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+    assert!(!screen.contains("cargo test"), "{screen}");
+    assert_eq!(commands, Vec::new());
 }

@@ -309,24 +309,6 @@ fn a_frame_says_its_kind_in_its_first_byte() {
 }
 
 #[test]
-fn a_resize_reads_back_and_other_bytes_are_no_event() {
-    let resize = Event::Resize {
-        width: 48,
-        height: 300,
-    };
-
-    assert_eq!(Event::from_bytes(&resize.to_bytes()), Ok(resize));
-    for bytes in [
-        &[][..],
-        &[0, 48, 0, 44],
-        &[0, 48, 0, 44, 1, 0],
-        &[9, 48, 0, 44, 1],
-    ] {
-        assert_eq!(Event::from_bytes(bytes), Err(NotAnEvent), "{bytes:?}");
-    }
-}
-
-#[test]
 fn every_part_of_a_screen_too_long_for_one_message_fits_the_longest_one_sealed() {
     let (mut phone, mut computer, _) = pairing(&SECRET, &SECRET).unwrap();
     let cells: Vec<Cell> = (0..200_u16)
@@ -340,6 +322,7 @@ fn every_part_of_a_screen_too_long_for_one_message_fits_the_longest_one_sealed()
         })
         .collect();
     let update = Update {
+        number: 1,
         whole: true,
         width: 200,
         height: 200,

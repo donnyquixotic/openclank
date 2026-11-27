@@ -3,7 +3,9 @@
 //! the phone's screen sent to the connection it was drawn for.
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use openclank_noise::{Channel, Event, Frame, Handshake, Hello, KeyPair, Secret, Side, Update};
+use openclank_noise::{
+    Channel, Event, Frame, Handshake, Hello, KeyPair, Secret, Side, Taken, Update,
+};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, client_async};
@@ -11,7 +13,7 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 use openclank_tui::{Asking, PhoneScreen};
 
 use super::*;
-use crate::remote::connection::lock;
+use crate::remote::connection::{ToPhone, lock};
 use crate::remote::page::Offer;
 use crate::remote::phones::{self, Forget, Phone};
 
@@ -355,6 +357,7 @@ async fn screen(desked: &Desked, attachment: u64) -> Option<PhoneScreen> {
 /// A whole screen of one cell, drawn for `attachment`.
 fn update(text: &str) -> Update {
     Update {
+        number: 1,
         whole: true,
         width: 48,
         height: 40,
@@ -396,7 +399,10 @@ async fn a_phone_that_says_its_size_while_the_desk_is_asked_is_shown_its_screen_
     desked.answers.send((question, true)).unwrap();
     assert!(reaches(&mut state, State::Attached).await);
     let shown_at = screen(&desked, 1).await.unwrap();
-    desked.updates.send((1, update("a"))).unwrap();
+    desked
+        .to_phone
+        .send((1, ToPhone::Update(update("a"))))
+        .unwrap();
 
     assert_eq!((shown_at.width, shown_at.height), (48, 40));
     assert_eq!(shown(&mut page, &mut channel).await, Some(update("a")));
@@ -417,9 +423,80 @@ async fn a_screen_drawn_for_an_earlier_connection_isnt_sent_to_the_next() {
     let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
     resize(&mut page, &mut channel, 30, 20).await;
     let again = screen(&desked, 2).await.unwrap();
-    desked.updates.send((1, update("old"))).unwrap();
-    desked.updates.send((2, update("new"))).unwrap();
+    desked
+        .to_phone
+        .send((1, ToPhone::Update(update("old"))))
+        .unwrap();
+    desked
+        .to_phone
+        .send((2, ToPhone::Update(update("new"))))
+        .unwrap();
 
     assert_eq!((again.width, again.height), (30, 20));
     assert_eq!(shown(&mut page, &mut channel).await, Some(update("new")));
+}
+
+#[tokio::test]
+async fn a_page_reporting_a_huge_or_tiny_size_is_drawn_at_the_largest_or_smallest() {
+    let (mut state, desked, address) = joined("remote-clamped").await;
+    let phone = KeyPair::generate().unwrap();
+    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
+    assert!(reaches(&mut state, State::Attached).await);
+
+    resize(&mut page, &mut channel, 60_000, 60_000).await;
+    let huge = screen(&desked, 1).await.unwrap();
+    resize(&mut page, &mut channel, 1, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let tiny = lock(&desked.desk).phone.unwrap();
+
+    assert_eq!((huge.width, huge.height), (500, 300));
+    assert_eq!((tiny.width, tiny.height), (20, 8));
+}
+
+/// The next event the session heard from the phone, if one comes within
+/// half a second.
+async fn heard(desked: &mut Desked) -> Option<(u64, Event)> {
+    tokio::time::timeout(Duration::from_millis(500), desked.events.recv())
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tokio::test]
+async fn a_phones_events_reach_the_session_only_once_its_paired_and_its_prompt_is_said_taken() {
+    let (mut state, mut desked, address) = joined("remote-events").await;
+    let secret = offered(&desked);
+    let phone = KeyPair::generate().unwrap();
+    let (mut page, mut channel) = pair(&address, &phone, &secret).await.unwrap();
+    let question = asked(&desked, &channel.code().to_string()).await.unwrap();
+    let prompt = Event::Prompt {
+        number: 1,
+        text: "ls".to_owned(),
+    };
+    send(
+        &mut page,
+        Frame::Sealed(channel.seal(&prompt.to_bytes()).unwrap()),
+    )
+    .await;
+    assert_eq!(heard(&mut desked).await, None, "nothing before yes");
+
+    desked.answers.send((question, true)).unwrap();
+    assert!(reaches(&mut state, State::Attached).await);
+    send(
+        &mut page,
+        Frame::Sealed(channel.seal(&prompt.to_bytes()).unwrap()),
+    )
+    .await;
+    let event = heard(&mut desked).await;
+    desked.to_phone.send((1, ToPhone::Taken(1))).unwrap();
+    let Some(Frame::Sealed(sealed)) = reply(&mut page).await else {
+        panic!("nothing sent")
+    };
+
+    assert_eq!(event, Some((1, prompt)));
+    assert_eq!(
+        Taken::from_bytes(&channel.open(&sealed).unwrap()),
+        Ok(Taken(1))
+    );
 }

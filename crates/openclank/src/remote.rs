@@ -16,14 +16,14 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use openclank_core::redact::Redactor;
-use openclank_noise::{Link, PublicKey, ROOM_LENGTH, Update};
+use openclank_noise::{Event, Link, PublicKey, ROOM_LENGTH, Update};
 use openclank_tui::{Asking, PhoneScreen, Remote, RemoteState};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use self::connection::{Desk, Joining, Pairing, lock};
+use self::connection::{Desk, Joining, Pairing, ToPhone, lock};
 use self::identity::Secrets;
 use self::owner::Owner;
 use self::page::Offer;
@@ -116,7 +116,8 @@ struct On {
     state: watch::Receiver<RemoteState>,
     desk: Arc<Mutex<Desk>>,
     answers: mpsc::UnboundedSender<(Asking, bool)>,
-    updates: mpsc::UnboundedSender<(u64, Update)>,
+    to_phone: mpsc::UnboundedSender<(u64, ToPhone)>,
+    events: mpsc::UnboundedReceiver<(u64, Event)>,
     /// The page your phone opens, which the QR code links to.
     address: Url,
     room: [u8; ROOM_LENGTH],
@@ -201,6 +202,14 @@ fn end(relay: Option<Child>) {
 }
 
 impl Runner {
+    /// Sends `message` to the phone attached as `attachment`.
+    fn send(&self, attachment: u64, message: ToPhone) {
+        if let Some(on) = &self.on {
+            // A connection that has ended has no phone to send it to.
+            let _ = on.to_phone.send((attachment, message));
+        }
+    }
+
     pub(crate) fn new(
         config: PathBuf,
         data: PathBuf,
@@ -252,14 +261,16 @@ impl Runner {
         let stop = CancellationToken::new();
         let desk = Arc::default();
         let (answers, answered) = mpsc::unbounded_channel();
-        let (updates, drawn) = mpsc::unbounded_channel();
+        let (to_phone, for_phone) = mpsc::unbounded_channel();
+        let (sent, events) = mpsc::unbounded_channel();
         let computer = *identity.keys.public();
         let pairing = Pairing {
             keys: identity.keys,
             dir: self.config.clone(),
             desk: Arc::clone(&desk),
             answers: answered,
-            updates: drawn,
+            to_phone: for_phone,
+            events: sent,
             attachments: 0,
         };
         self.runtime.spawn(connection::run(
@@ -275,7 +286,8 @@ impl Runner {
             state,
             desk,
             answers,
-            updates,
+            to_phone,
+            events,
             address: settings.address,
             room: identity.room,
             computer,
@@ -350,10 +362,18 @@ impl Remote for Runner {
     }
 
     fn show(&mut self, attachment: u64, update: Update) {
-        if let Some(on) = &self.on {
-            // A connection that has ended has no phone to show it.
-            let _ = on.updates.send((attachment, update));
-        }
+        self.send(attachment, ToPhone::Update(update));
+    }
+
+    fn events(&mut self) -> Vec<(u64, Event)> {
+        let Some(on) = self.on.as_mut() else {
+            return Vec::new();
+        };
+        std::iter::from_fn(|| on.events.try_recv().ok()).collect()
+    }
+
+    fn confirm(&mut self, attachment: u64, number: u64) {
+        self.send(attachment, ToPhone::Taken(number));
     }
 }
 

@@ -212,6 +212,12 @@ fn tick(
         false
     };
     phone::draw(app, phone, redraw)?;
+    if let Some(commands) = phone::input(app, phone) {
+        *changed = true;
+        if !commands.is_empty() {
+            return Ok(Step::Buffered(commands));
+        }
+    }
     if ended {
         return Ok(Step::Finished);
     }
@@ -233,7 +239,8 @@ fn tick(
             title.clear();
             return Ok(Step::Continue);
         }
-        if let Some(command) = input(app, screen, event) {
+        let blocked = app.answers_blocked();
+        if let Some(command) = input(app, screen, event, blocked) {
             return Ok(Step::Send(command));
         }
     }
@@ -314,20 +321,23 @@ fn drain_buffered<B: Surface>(
         })? {
             return Ok((commands, false));
         }
-        if let Some(command) = input(app, screen, terminal_event::read()?) {
+        let blocked = app.answers_blocked();
+        if let Some(command) = input(app, screen, terminal_event::read()?, blocked) {
             commands.push(command);
         }
     }
     Ok((commands, terminal_event::poll(Duration::ZERO)?))
 }
 
-/// Interprets the real terminal event under the current activation gate:
-/// in the fullscreen view, the view takes its keys and the mouse first,
-/// and sending a message follows it again.
+/// Interprets a terminal event on `screen` under the current activation
+/// gate, its keys kept from answering when `blocked`: in the fullscreen
+/// view, the view takes its keys and the mouse first, and sending a
+/// message follows it again.
 fn input<B: Surface>(
     app: &mut App,
     screen: &mut Screen<B>,
     event: TerminalEvent,
+    blocked: bool,
 ) -> Option<Command> {
     if let Some(view) = screen.conversation.as_mut() {
         let reply = app.reply(view.width());
@@ -358,7 +368,7 @@ fn input<B: Surface>(
             }
         }
     }
-    let command = take(app, event);
+    let command = take(app, event, blocked);
     if matches!(command, Some(Command::Submit(_) | Command::Plan(_)))
         && let Some(view) = screen.conversation.as_mut()
     {
@@ -367,15 +377,16 @@ fn input<B: Surface>(
     command
 }
 
-/// What `event` does to the interface.
-fn take(app: &mut App, event: TerminalEvent) -> Option<Command> {
+/// What `event` does to the interface, its keys kept from answering when
+/// `blocked`.
+fn take(app: &mut App, event: TerminalEvent, blocked: bool) -> Option<Command> {
     match event {
         TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
             #[cfg(feature = "test-support")]
             if key.code == terminal_event::KeyCode::Enter {
                 crate::test_support::at(crate::test_support::Point::Enter);
             }
-            app.key(key)
+            app.key_answering(key, blocked)
         }
         TerminalEvent::Paste(text) => {
             app.paste(&text);
@@ -575,7 +586,7 @@ impl<B: Surface> Screen<B> {
             (settings::Screen::Fullscreen, true) | (settings::Screen::Scrollback, false) => {}
         }
         if self.conversation.is_some() {
-            return self.update_fullscreen(app, size, rewrite);
+            return self.update_fullscreen(app, size, rewrite).map(drop);
         }
         let previous = self.terminal.size()?;
         if size.width != previous.width {
@@ -620,9 +631,9 @@ impl<B: Surface> Screen<B> {
         if wanted > self.height || (wanted < self.height && !app.working()) {
             self.reopen(wanted)?;
         }
-        let frame = self
-            .terminal
-            .draw(|frame| app.draw(frame, frame.area(), settings::Screen::Scrollback))?;
+        let frame = self.terminal.draw(|frame| {
+            app.draw(frame, frame.area(), settings::Screen::Scrollback);
+        })?;
         self.drawn.clear();
         self.drawn.extend(
             frame

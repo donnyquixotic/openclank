@@ -5,8 +5,11 @@
 //! and, compiled to WebAssembly, in the phone's page, so both ends speak it
 //! byte for byte. The phone starts each handshake and the computer answers.
 
-#[expect(missing_docs, reason = "a resize's fields are its width and height")]
-mod event;
+#[expect(
+    missing_docs,
+    reason = "events' fields and the key codes are named for what they hold"
+)]
+pub mod event;
 mod frame;
 mod hello;
 mod link;
@@ -24,7 +27,7 @@ pub use hello::{Hello, HelloError, VERSION};
 pub use link::{Link, NotALink, ROOM_LENGTH};
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 use snow::{Builder, HandshakeState, TransportState};
-pub use update::{Cell, Color, NotAnUpdate, Style, Update};
+pub use update::{Cell, Color, NotFromTheSession, Style, Taken, Update};
 
 /// The pattern that pairs a phone: each end learns the other's key, and the
 /// QR code's one-time secret is mixed in last.

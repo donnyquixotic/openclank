@@ -457,18 +457,19 @@ impl<B: Surface> Screen<B> {
     }
 
     /// Draws the conversation above the viewport's contents, at `size`;
-    /// a new width, or a `rewrite`, wraps every unit to it again.
+    /// a new width, or a `rewrite`, wraps every unit to it again. Returns
+    /// whether the question open, if any, was drawn whole.
     pub(super) fn update_fullscreen(
         &mut self,
         app: &App,
         size: Size,
         rewrite: bool,
-    ) -> Result<(), B::Error> {
+    ) -> Result<bool, B::Error> {
         if size != self.terminal.size()? {
             self.open_fullscreen(size)?;
         }
         let Some(conversation) = self.conversation.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         if size.width == conversation.width() && !rewrite {
             conversation.extend(app.finished_units(conversation.units.len(), size.width));
@@ -480,11 +481,12 @@ impl<B: Surface> Screen<B> {
             app.height(size.width, settings::Screen::Fullscreen),
             size.height,
         ));
+        let mut question_shown = false;
         self.terminal.draw(|frame| {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
             conversation.draw(frame, above, &reply);
-            app.draw(frame, below, settings::Screen::Fullscreen);
+            question_shown = app.draw(frame, below, settings::Screen::Fullscreen);
         })?;
-        Ok(())
+        Ok(question_shown)
     }
 }

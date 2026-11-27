@@ -18,7 +18,7 @@ fn pair(
     computer: &KeyPair,
     phone: &KeyPair,
     offer: &mut Option<Offer>,
-) -> Result<Taken, PageError> {
+) -> Result<FromPage, PageError> {
     let secret = offer
         .as_ref()
         .map_or_else(|| Secret::from_bytes([0; 32]), |offer| offer.secret.clone());
@@ -27,7 +27,7 @@ fn pair(
     let none = |_: &PublicKey| false;
     page.take(&Frame::Hello(hello).to_bytes(), computer, offer, none)?;
     let first = Frame::Handshake(handshake.write(b"").unwrap()).to_bytes();
-    let Taken::Reply(Some(reply)) = page.take(&first, computer, offer, none)? else {
+    let FromPage::Reply(Some(reply)) = page.take(&first, computer, offer, none)? else {
         panic!("no reply")
     };
     let Ok(Frame::Handshake(reply)) = Frame::from_bytes(&reply) else {
@@ -44,7 +44,7 @@ fn a_phone_pairs_with_the_offer_once_and_the_desk_confirms_it() {
     let mut page = Page::Waiting;
     assert!(matches!(
         pair(&mut page, &computer, &phone, &mut offer),
-        Ok(Taken::Reply(None))
+        Ok(FromPage::Reply(None))
     ));
     assert_eq!(
         page.asking().map(|paired| paired.name.as_str()),
@@ -106,7 +106,7 @@ fn only_a_paired_phone_reconnects_and_a_tampered_message_ends_its_channel() {
     )
     .unwrap();
     let first = Frame::Handshake(handshake.write(b"").unwrap()).to_bytes();
-    let Ok(Taken::Reply(Some(reply))) = page.take(&first, &computer, &mut offer, known) else {
+    let Ok(FromPage::Reply(Some(reply))) = page.take(&first, &computer, &mut offer, known) else {
         panic!("no reply")
     };
     let Ok(Frame::Handshake(reply)) = Frame::from_bytes(&reply) else {
@@ -118,7 +118,7 @@ fn only_a_paired_phone_reconnects_and_a_tampered_message_ends_its_channel() {
     let sealed = Frame::Sealed(channel.seal(b"ls").unwrap()).to_bytes();
     assert!(matches!(
         page.take(&sealed, &computer, &mut offer, known),
-        Ok(Taken::Text(text)) if text == b"ls"
+        Ok(FromPage::Text(text)) if text == b"ls"
     ));
     let mut altered = Frame::Sealed(channel.seal(b"ls").unwrap()).to_bytes();
     altered[3] ^= 1;

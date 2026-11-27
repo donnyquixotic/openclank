@@ -40,7 +40,9 @@ fn queued(text: &str) -> RecordBody {
 fn drawn(app: &App, width: u16, height: u16) -> (TestBackend, Position) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
-        .draw(|frame| app.draw(frame, frame.area(), app.screen()))
+        .draw(|frame| {
+            app.draw(frame, frame.area(), app.screen());
+        })
         .unwrap();
     let cursor = terminal.get_cursor_position().unwrap();
     (terminal.backend().clone(), cursor)
