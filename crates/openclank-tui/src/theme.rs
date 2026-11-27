@@ -2,8 +2,9 @@
 //! or a dark or a light one, which `auto` picks from the background the
 //! terminal gave at start. A preset's colours are 24-bit where `COLORTERM` says the
 //! terminal takes them and the nearest of 256 otherwise, and your
-//! `[colors]` recolour roles on top. The background is never set, and
-//! `NO_COLOR` still wins.
+//! `[colors]` recolour roles on top. In the dark and light ones the working
+//! mark fades from their working colour to a faint one and back. The
+//! background is never set, and `NO_COLOR` still wins.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -35,6 +36,9 @@ pub enum Theme {
 pub enum Role {
     /// What ended well: a finished step's mark.
     Finished,
+    /// A working mark, which in the dark and light themes fades toward a
+    /// faint colour and back.
+    Working,
     /// What waits on you, and a missing sandbox.
     NeedsYou,
     /// What failed, and errors.
@@ -166,6 +170,7 @@ pub(crate) fn style(role: Role) -> Style {
     match chosen {
         Some(rgb) => Style::new().fg(depth(rgb, truecolor)),
         None if role == Role::Dim => dim,
+        None if role == Role::Working => Style::new(),
         None => Style::new().fg(terminal_colour(role)),
     }
 }
@@ -177,23 +182,79 @@ const fn terminal_colour(role: Role) -> Color {
         Role::NeedsYou => Color::Yellow,
         Role::Failed | Role::Removed => Color::Red,
         Role::Accent => Color::Cyan,
-        Role::Dim => Color::Reset,
+        Role::Dim | Role::Working => Color::Reset,
     }
 }
 
 const fn preset_colour(preset: Preset, role: Role) -> Rgb {
     match (preset, role) {
+        (Preset::Dark, Role::Working) => Rgb(0xd4, 0xd4, 0xd4),
         (Preset::Dark, Role::Finished | Role::Added) => Rgb(0x6a, 0xbe, 0x78),
         (Preset::Dark, Role::NeedsYou) => Rgb(0xe5, 0xc0, 0x7b),
         (Preset::Dark, Role::Failed | Role::Removed) => Rgb(0xe8, 0x6e, 0x6e),
         (Preset::Dark, Role::Dim) => Rgb(0x8a, 0x8a, 0x8a),
         (Preset::Dark, Role::Accent) => Rgb(0x61, 0xaf, 0xef),
+        (Preset::Light, Role::Working) => Rgb(0x1e, 0x1e, 0x1e),
         (Preset::Light, Role::Finished | Role::Added) => Rgb(0x18, 0x80, 0x38),
         (Preset::Light, Role::NeedsYou) => Rgb(0xa6, 0x68, 0x00),
         (Preset::Light, Role::Failed | Role::Removed) => Rgb(0xbe, 0x28, 0x28),
         (Preset::Light, Role::Dim) => Rgb(0x6e, 0x6e, 0x6e),
         (Preset::Light, Role::Accent) => Rgb(0x00, 0x66, 0xaa),
     }
+}
+
+/// How far toward its faint colour the working mark is, in thousandths, in
+/// each 100 ms of its two seconds: Codex's curve, at full colour for most of
+/// them and faint around the middle.
+const FADE: [u32; 20] = [
+    0, 0, 0, 0, 0, 6, 158, 453, 768, 970, 976, 781, 469, 169, 9, 0, 0, 0, 0, 0,
+];
+
+/// The colour the working mark fades to: nine-tenths of the way from the
+/// preset's working colour to its background.
+const fn faint(preset: Preset) -> Rgb {
+    match preset {
+        Preset::Dark => Rgb(0x30, 0x30, 0x30),
+        Preset::Light => Rgb(0xe8, 0xe8, 0xe8),
+    }
+}
+
+/// The working mark's style in its `tenth` 100 ms of running, in the dark
+/// and light themes, where it fades; `None` where it can't, in the
+/// terminal's own colours and without colour.
+pub(crate) fn working_fade(tenth: u64) -> Option<Style> {
+    if !mark::colored() {
+        return None;
+    }
+    with_palette(|palette| {
+        let preset = palette.preset()?;
+        let colour = palette
+            .overrides
+            .get(&Role::Working)
+            .copied()
+            .unwrap_or_else(|| preset_colour(preset, Role::Working));
+        Some(fade(preset, colour, palette.truecolor, tenth))
+    })
+}
+
+/// `colour`, `preset`'s working colour or yours, faded as [`FADE`] says
+/// for its `tenth` 100 ms, at the depth `truecolor` says, and bold.
+fn fade(preset: Preset, colour: Rgb, truecolor: bool, tenth: u64) -> Style {
+    let share = FADE[usize::try_from(tenth % 20).unwrap_or(0)];
+    let mix = |from: u8, to: u8| {
+        let (from, to) = (u32::from(from), u32::from(to));
+        let mixed = if to > from {
+            from + ((to - from) * share + 500) / 1000
+        } else {
+            from - ((from - to) * share + 500) / 1000
+        };
+        u8::try_from(mixed).unwrap_or(u8::MAX)
+    };
+    let (Rgb(red, green, blue), Rgb(to_red, to_green, to_blue)) = (colour, faint(preset));
+    let faded = Rgb(mix(red, to_red), mix(green, to_green), mix(blue, to_blue));
+    Style::new()
+        .fg(depth(faded, truecolor))
+        .add_modifier(Modifier::BOLD)
 }
 
 /// The levels of each part in the 256 colours' cube.

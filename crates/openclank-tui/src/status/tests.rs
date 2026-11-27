@@ -43,7 +43,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     })));
     assert_eq!(
         shown(&status),
-        "● 0s · esc to stop · vendor/model · $0.01 + price unknown"
+        "• 0s · esc to stop · vendor/model · $0.01 + price unknown"
     );
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(!status.working());
@@ -143,7 +143,7 @@ fn a_summary_outside_a_turn_shows_as_work_until_its_own_end() {
         window: 200_000,
     })));
     status.record(&started);
-    assert_eq!(shown(&status), "● 0s · esc to stop · $0 · 90% of context");
+    assert_eq!(shown(&status), "• 0s · esc to stop · $0 · 90% of context");
     status.record(&error("model"));
     assert!(status.working(), "an unrelated refusal leaves it running");
     status.record(&RecordBody::Compacted(Compacted {
@@ -400,10 +400,10 @@ fn the_line_narrows_as_d92_draws_it() {
     assert_eq!(
         narrowing(&mut auto_edit, &widths)[4..],
         [
-            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context",
-            "● 2m 14s · esc to stop · auto-edit · $0.0412",
-            "● 2m 14s · auto-edit · $0.0412",
+            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context",
+            "• 2m 14s · esc to stop · auto-edit · $0.0412",
+            "• 2m 14s · auto-edit · $0.0412",
         ]
     );
     let widths = [120, 80, 50, 30, 24];
@@ -411,22 +411,22 @@ fn the_line_narrows_as_d92_draws_it() {
     assert_eq!(
         narrowing(&mut unsandboxed, &widths)[5..],
         [
-            "● 2m 14s · esc to stop · full-auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "● 2m 14s · esc to stop · full-auto (no sandbox) · $0.0412 · 12% of context",
-            "● 2m 14s · full-auto (no sandbox) · $0.0412",
-            "● no sandbox · $0.0412",
-            "● no sandbox · $0.0412",
+            "• 2m 14s · esc to stop · full-auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "• 2m 14s · esc to stop · full-auto (no sandbox) · $0.0412 · 12% of context",
+            "• 2m 14s · full-auto (no sandbox) · $0.0412",
+            "• no sandbox · $0.0412",
+            "• no sandbox · $0.0412",
         ]
     );
     let mut network = a7(PermissionMode::FullAuto, FullAuto::SandboxedWithNetwork);
     assert_eq!(
         narrowing(&mut network, &widths)[5..],
         [
-            "● 2m 14s · esc to stop · full-auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "● 2m 14s · esc to stop · full-auto (network) · $0.0412 · 12% of context",
-            "● 2m 14s · full-auto (network) · $0.0412",
-            "● 2m 14s · network · $0.0412",
-            "● network · $0.0412",
+            "• 2m 14s · esc to stop · full-auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "• 2m 14s · esc to stop · full-auto (network) · $0.0412 · 12% of context",
+            "• 2m 14s · full-auto (network) · $0.0412",
+            "• 2m 14s · network · $0.0412",
+            "• network · $0.0412",
         ]
     );
 }
@@ -503,7 +503,7 @@ fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
         screens(80),
         [
             "○ ask · Haiku 5.5 · $0 · main · ? for help",
-            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context",
+            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context",
             "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
             "○ auto-edit · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
             "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
@@ -513,7 +513,7 @@ fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
         screens(120),
         [
             "○ ask · Haiku 5.5 · $0 · main · ? for help",
-            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
+            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
             "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
             "○ auto-edit · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
             "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
@@ -528,7 +528,7 @@ fn every_screens_status_line_is_as_d92_draws_it_without_utf_8() {
         screens(80),
         [
             "o ask | Haiku 5.5 | $0 | main | ? for help",
-            "* 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context",
+            "o 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context",
             "* needs you | ask | Haiku 5.5 | $0.27 | 41% of context | feat/json-status",
             "o auto-edit | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
             "o ask | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
@@ -536,7 +536,7 @@ fn every_screens_status_line_is_as_d92_draws_it_without_utf_8() {
     );
     assert_eq!(
         screens(120)[1],
-        "* 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
+        "o 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
     );
 }
 
@@ -577,8 +577,8 @@ fn the_line_narrows_the_same_in_its_plain_forms() {
     assert_eq!(
         narrowing(&mut unsandboxed, &widths)[2..],
         [
-            "* 2m 14s | esc to stop | full-auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
-            "* no sandbox | $0.0412",
+            "o 2m 14s | esc to stop | full-auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
+            "o no sandbox | $0.0412",
         ]
     );
 }

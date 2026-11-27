@@ -5,7 +5,7 @@
 use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use openclank_core::provider::ModelRef;
@@ -1039,20 +1039,17 @@ impl App {
         lines
     }
 
-    /// The whole seconds the turn, `!command` or summary under way has run
-    /// at `now`, or else the longest-running background agent or command;
-    /// `None` when nothing runs.
+    /// How long the turn, `!command` or summary under way has run at `now`,
+    /// or else the longest-running background agent or command; `None` when
+    /// nothing runs.
     #[must_use]
-    pub(crate) fn running_second(&self, now: Instant) -> Option<u64> {
+    pub(crate) fn running_time(&self, now: Instant) -> Option<Duration> {
         let background = [self.agents_since(), self.commands_since()]
             .into_iter()
             .flatten()
             .min()
             .map(|since| now.saturating_duration_since(since));
-        self.status
-            .running_for(now)
-            .or(background)
-            .map(|time| time.as_secs())
+        self.status.running_for(now).or(background)
     }
 
     /// How many rows the viewport wants at `width`; in fullscreen, the
