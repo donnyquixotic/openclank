@@ -504,7 +504,7 @@ impl App {
     pub(crate) fn question(&self) -> Option<Question> {
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),
-            (None, Some((_, Picking::Undo(_) | Picking::Plan))) => {
+            (None, Some((_, Picking::Undo(_) | Picking::Plan | Picking::Pair))) => {
                 Some(Question::Confirmation(self.confirmations))
             }
             (None, _) => None,

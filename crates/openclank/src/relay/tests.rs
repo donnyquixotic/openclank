@@ -122,7 +122,9 @@ async fn a_message_past_the_bound_ends_its_connection_unforwarded() {
     let mut phone = page(address).await;
     send(&mut phone, &vec![0; http::MOST_BYTES + 1]).await;
     assert_eq!(next(&mut phone).await, None);
-    // The session is still there for a page that behaves.
+    // The session is told the page left, by an empty message, and is still
+    // there for a page that behaves.
+    assert_eq!(next(&mut desk).await.as_deref(), Some(&b""[..]));
     let mut again = page(address).await;
     send(&mut again, b"fits").await;
     assert_eq!(next(&mut desk).await.as_deref(), Some(&b"fits"[..]));
@@ -136,6 +138,12 @@ async fn a_second_page_replaces_the_first_and_a_room_ends_with_its_session() {
     let mut first = page(address).await;
     let mut second = page(address).await;
     assert_eq!(next(&mut first).await, None, "the first is closed");
+    send(&mut second, b"second").await;
+    assert_eq!(
+        next(&mut desk).await.as_deref(),
+        Some(&b"second"[..]),
+        "a page replaced isn't said to have left"
+    );
     send(&mut desk, b"to the second").await;
     assert_eq!(
         next(&mut second).await.as_deref(),

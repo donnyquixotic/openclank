@@ -24,6 +24,7 @@ struct Pairs {
     asking: Option<Asking>,
     answers: Vec<bool>,
     phones: Vec<String>,
+    problem: Option<String>,
 }
 
 impl Remote for Fake {
@@ -45,8 +46,12 @@ impl Remote for Fake {
         *self.state.borrow()
     }
 
-    fn offer(&mut self) -> Result<Vec<String>, String> {
-        Ok(vec!["█▀▀▀▀▀█ QR".to_owned()])
+    fn offer(&mut self) -> Result<String, String> {
+        Ok("https://phone.example.com/#ab.cd.ef".to_owned())
+    }
+
+    fn problem(&self) -> Option<String> {
+        self.pairs.borrow().problem.clone()
     }
 
     fn asking(&self) -> Option<Asking> {
@@ -86,7 +91,10 @@ fn paired_app(phones: &[&str]) -> (App, Rc<RefCell<Pairs>>) {
 fn the_panel_shows_a_qr_code_and_forgets_a_paired_phone() {
     let (mut app, pairs) = paired_app(&["Pixel 9", "iPad"]);
     let said_first = said(&mut app);
-    assert!(said_first.contains("█▀▀▀▀▀█ QR"), "{said_first}");
+    assert!(
+        said_first.contains("▀▀▀▀"),
+        "the code is drawn: {said_first}"
+    );
     assert!(
         said_first.contains("good for five minutes and"),
         "{said_first}"
@@ -255,4 +263,41 @@ fn a_relays_line_goes_to_no_history_no_session_and_off_the_screen() {
     let shown = screen(&app);
     assert!(shown.contains("❯ hello"), "Up goes past the line: {shown}");
     assert!(!shown.contains("abab"), "{shown}");
+}
+
+#[test]
+fn a_key_typed_before_the_pairing_question_appeared_cannot_answer_it() {
+    let (mut app, pairs) = paired_app(&[]);
+    app.key(key(KeyCode::Esc));
+    pairs.borrow_mut().asking = Some(Asking {
+        phone: "Pixel 9".to_owned(),
+        code: "0427".to_owned(),
+    });
+    let before = app.question();
+    app.refresh_remote();
+    let asked = app.question();
+    assert!(
+        matches!(asked, Some(crate::app::Question::Confirmation(_))) && asked != before,
+        "{asked:?}"
+    );
+    app.block_answers(true);
+    assert_eq!(app.key(key(KeyCode::Enter)), None);
+    assert_eq!(pairs.borrow().answers, Vec::<bool>::new());
+    app.block_answers(false);
+    app.key(key(KeyCode::Enter));
+    assert_eq!(pairs.borrow().answers, [true]);
+}
+
+#[test]
+fn a_phone_that_wasnt_paired_says_why_on_the_status_line_and_in_the_panel() {
+    let (mut app, pairs) = paired_app(&[]);
+    app.key(key(KeyCode::Esc));
+    let why = "Remote: Pixel 9 wasn't paired: phones.toml: Is a directory";
+    pairs.borrow_mut().problem = Some(why.to_owned());
+    assert!(app.refresh_remote());
+    let shown = screen(&app);
+    assert!(shown.contains("Pixel 9 wasn't paired"), "{shown}");
+    submit(&mut app, "/remote");
+    let shown = screen(&app);
+    assert!(shown.contains(why), "{shown}");
 }

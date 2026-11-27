@@ -156,7 +156,14 @@ async fn a_paired_phone_reconnects_and_forgetting_it_from_a_shell_cuts_it_off() 
     let (_page, _channel) = reconnect(&address, &phone, &desked).await.unwrap();
     assert!(reaches(&mut state, State::Attached).await);
     phones::forget(&desked.dir, Forget::Named("Pixel 9")).unwrap();
-    assert!(reaches(&mut state, State::Connected).await, "cut off");
+    // The held connection looks at the file once a second.
+    let cut_off = state.wait_for(|now| *now == State::Connected);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), cut_off)
+            .await
+            .is_ok(),
+        "cut off within its look"
+    );
     assert!(reconnect(&address, &phone, &desked).await.is_none());
 }
 
@@ -175,4 +182,106 @@ async fn a_tampered_message_from_the_phone_ends_the_connection() {
         reaches(&mut state, State::Connected).await,
         "and opened again"
     );
+}
+
+#[tokio::test]
+async fn the_phones_page_closing_drops_its_connection_and_its_question() {
+    let (mut state, desked, address) = joined("remote-left").await;
+    let phone = KeyPair::generate().unwrap();
+    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    let (mut page, _channel) = reconnect(&address, &phone, &desked).await.unwrap();
+    assert!(reaches(&mut state, State::Attached).await);
+    page.close(None).await.unwrap();
+    // Sooner than reconnecting could: the session's own connection stays.
+    let gone = state.wait_for(|now| *now == State::Connected);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(800), gone)
+            .await
+            .is_ok(),
+        "phone gone, connection kept"
+    );
+    let secret = offered(&desked);
+    let other = KeyPair::generate().unwrap();
+    let (mut page, channel) = pair(&address, &other, &secret).await.unwrap();
+    assert!(asked(&desked, &channel.code().to_string()).await);
+    page.close(None).await.unwrap();
+    for _ in 0..20 {
+        if lock(&desked.desk).asking.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        lock(&desked.desk).asking.is_none(),
+        "no question for a phone that left"
+    );
+    desked.answers.send(true).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        phones::read(&desked.dir).unwrap().len(),
+        1,
+        "nothing paired"
+    );
+}
+
+#[tokio::test]
+async fn a_phone_that_cant_be_kept_isnt_connected_and_the_desk_says_why() {
+    let (mut state, desked, address) = joined("remote-unkept").await;
+    // A folder where the phones file goes can't be read or replaced.
+    std::fs::create_dir_all(desked.dir.join("phones.toml")).unwrap();
+    let secret = offered(&desked);
+    let phone = KeyPair::generate().unwrap();
+    let (_page, channel) = pair(&address, &phone, &secret).await.unwrap();
+    assert!(asked(&desked, &channel.code().to_string()).await);
+    desked.answers.send(true).unwrap();
+    for _ in 0..20 {
+        if lock(&desked.desk).problem.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let problem = lock(&desked.desk).problem.clone().unwrap_or_default();
+    assert!(
+        problem.starts_with("Remote: Pixel 9 wasn't paired: "),
+        "{problem}"
+    );
+    assert!(problem.contains("phones.toml"), "{problem}");
+    assert_eq!(
+        *state.borrow_and_update(),
+        State::Connected,
+        "not connected"
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_frame_on_an_open_channel_ends_the_connection() {
+    let (mut state, desked, address) = joined("remote-malformed").await;
+    let phone = KeyPair::generate().unwrap();
+    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    let (mut page, _channel) = reconnect(&address, &phone, &desked).await.unwrap();
+    assert!(reaches(&mut state, State::Attached).await);
+    page.send(Message::Binary(vec![9, 1, 2].into()))
+        .await
+        .unwrap();
+    assert!(reaches(&mut state, State::Connecting).await, "closed");
+}
+
+#[tokio::test]
+async fn a_second_paired_phone_replaces_the_first_whose_page_is_closed() {
+    let (mut state, desked, address) = joined("remote-second").await;
+    let (first, second) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
+    phones::add(&desked.dir, Phone::new("Pixel 9", first.public())).unwrap();
+    phones::add(&desked.dir, Phone::new("iPad", second.public())).unwrap();
+    let (mut first_page, _first) = reconnect(&address, &first, &desked).await.unwrap();
+    assert!(reaches(&mut state, State::Attached).await);
+    let (_second_page, _second) = reconnect(&address, &second, &desked).await.unwrap();
+    assert!(reaches(&mut state, State::Attached).await);
+    let ended = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = first_page.next().await {
+            if message.is_close() {
+                break;
+            }
+        }
+    });
+    assert!(ended.await.is_ok(), "the first phone's page is closed");
 }

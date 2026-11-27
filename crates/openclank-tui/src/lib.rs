@@ -13,6 +13,7 @@ mod markdown;
 mod menu;
 mod picker;
 mod prompt;
+mod qr;
 mod remote;
 mod row;
 mod screen;

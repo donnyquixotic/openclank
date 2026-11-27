@@ -19,19 +19,22 @@ pub trait Remote {
     /// What remote is doing now.
     fn state(&self) -> RemoteState;
 
-    /// A new QR code for pairing a phone, as lines to draw: good for five
+    /// A new link that pairs a phone, which the QR code holds: good for five
     /// minutes and one phone, in place of the one before.
     ///
     /// # Errors
     ///
     /// Returns why there's none: remote is off, or no secret could be made.
-    fn offer(&mut self) -> Result<Vec<String>, String>;
+    fn offer(&mut self) -> Result<String, String>;
 
     /// The phone that has paired and waits for your answer at the desk.
     fn asking(&self) -> Option<Asking>;
 
     /// Your answer to the phone [`Remote::asking`] names: yes pairs it.
     fn answer(&mut self, yes: bool);
+
+    /// Why the last phone you said yes to wasn't paired, until one is.
+    fn problem(&self) -> Option<String>;
 
     /// The paired phones' names.
     ///

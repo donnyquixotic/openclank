@@ -30,9 +30,9 @@ impl Offer {
         })
     }
 
-    /// Whether it's still good at `now`.
-    fn good(&self, now: Instant) -> bool {
-        now.duration_since(self.made) < GOOD_FOR
+    /// When it stops being good.
+    fn deadline(&self) -> Instant {
+        self.made + GOOD_FOR
     }
 }
 
@@ -48,14 +48,14 @@ pub(crate) struct Paired {
 pub(crate) enum Page {
     /// Nothing yet, or what it had was dropped: the next message is a hello.
     Waiting,
-    /// Pairing, its next message the handshake's first or last.
-    Pairing(Handshake),
-    /// Reconnecting as the phone named so, its next message the first.
-    Reconnecting(Handshake, String),
+    /// Pairing, its next message the handshake's first or last, which
+    /// must come before the offer's deadline.
+    Pairing(Handshake, Instant),
+    /// Reconnecting a paired phone, its next message the first.
+    Reconnecting(Handshake),
     /// Paired, waiting for the desk to confirm the phone.
     Asking(Paired, Channel),
-    /// Connected to the phone named so.
-    Connected(String, Channel),
+    Connected(Channel),
 }
 
 /// Why a page's message ends what it had.
@@ -80,7 +80,7 @@ pub(crate) enum PageError {
 impl Page {
     /// Takes in `bytes`, the page's next message, with `keys` the
     /// computer's, `offer` the QR code's, taken once used, and `paired`
-    /// finding a paired phone's name by its key; returns the reply to send.
+    /// telling whether a key is a paired phone's; returns the reply to send.
     /// A hello always starts anew, dropping what the page had.
     ///
     /// # Errors
@@ -92,12 +92,23 @@ impl Page {
         bytes: &[u8],
         keys: &KeyPair,
         offer: &mut Option<Offer>,
-        paired: impl Fn(&PublicKey) -> Option<String>,
+        paired: impl Fn(&PublicKey) -> bool,
     ) -> Result<Option<Vec<u8>>, PageError> {
-        let frame = Frame::from_bytes(bytes).map_err(|_| PageError::Unexpected)?;
-        let (page, reply) = match (std::mem::replace(self, Self::Waiting), frame) {
+        let was = std::mem::replace(self, Self::Waiting);
+        let Ok(frame) = Frame::from_bytes(bytes) else {
+            // On an open channel, only the relay could have sent it.
+            return Err(if matches!(was, Self::Connected(_)) {
+                PageError::Tampered
+            } else {
+                PageError::Unexpected
+            });
+        };
+        let (page, reply) = match (was, frame) {
             (_, Frame::Hello(hello)) => (start(&hello, keys, offer, paired)?, None),
-            (Self::Pairing(mut handshake), Frame::Handshake(message)) => {
+            (Self::Pairing(mut handshake, deadline), Frame::Handshake(message)) => {
+                if Instant::now() >= deadline {
+                    return Err(PageError::NoOffer);
+                }
                 let payload = handshake.read(&message)?;
                 if handshake.is_finished() {
                     let name = openclank_noise::phone_name(&payload)?.to_owned();
@@ -110,19 +121,19 @@ impl Page {
                     (Self::Asking(paired, channel), None)
                 } else {
                     let reply = Frame::Handshake(handshake.write(b"")?).to_bytes();
-                    (Self::Pairing(handshake), Some(reply))
+                    (Self::Pairing(handshake, deadline), Some(reply))
                 }
             }
-            (Self::Reconnecting(mut handshake, name), Frame::Handshake(message)) => {
+            (Self::Reconnecting(mut handshake), Frame::Handshake(message)) => {
                 handshake.read(&message)?;
                 let reply = Frame::Handshake(handshake.write(b"")?).to_bytes();
-                (Self::Connected(name, handshake.finish()?), Some(reply))
+                (Self::Connected(handshake.finish()?), Some(reply))
             }
-            (Self::Connected(name, mut channel), Frame::Sealed(message)) => {
+            (Self::Connected(mut channel), Frame::Sealed(message)) => {
                 channel.open(&message).map_err(|_| PageError::Tampered)?;
-                (Self::Connected(name, channel), None)
+                (Self::Connected(channel), None)
             }
-            (Self::Connected(..), Frame::Handshake(_)) => return Err(PageError::Tampered),
+            (Self::Connected(_), Frame::Handshake(_)) => return Err(PageError::Tampered),
             (_, Frame::Handshake(_) | Frame::Sealed(_)) => return Err(PageError::Unexpected),
         };
         *self = page;
@@ -131,28 +142,18 @@ impl Page {
 
     /// The desk's answer to the phone this page asks to pair: on yes, the
     /// page is connected to it; on no, it waits for a hello again.
-    pub(crate) fn answer(&mut self, yes: bool) -> Option<Paired> {
-        match std::mem::replace(self, Self::Waiting) {
-            Self::Asking(paired, channel) if yes => {
-                *self = Self::Connected(paired.name.clone(), channel);
-                Some(paired)
-            }
-            _ => None,
-        }
-    }
-
-    /// The phone connected, by name.
-    pub(crate) fn phone(&self) -> Option<&str> {
-        match self {
-            Self::Connected(name, _) => Some(name),
-            _ => None,
+    pub(crate) fn answer(&mut self, yes: bool) {
+        if let Self::Asking(_, channel) = std::mem::replace(self, Self::Waiting)
+            && yes
+        {
+            *self = Self::Connected(channel);
         }
     }
 
     /// The connected phone's key.
     pub(crate) const fn key(&self) -> Option<&PublicKey> {
         match self {
-            Self::Connected(_, channel) => Some(channel.remote()),
+            Self::Connected(channel) => Some(channel.remote()),
             _ => None,
         }
     }
@@ -172,25 +173,23 @@ fn start(
     hello: &[u8],
     keys: &KeyPair,
     offer: &mut Option<Offer>,
-    paired: impl Fn(&PublicKey) -> Option<String>,
+    paired: impl Fn(&PublicKey) -> bool,
 ) -> Result<Page, PageError> {
     match Hello::from_bytes(hello)? {
         Hello::Pairing => {
             let offer = offer
                 .take()
-                .filter(|offer| offer.good(Instant::now()))
+                .filter(|offer| Instant::now() < offer.deadline())
                 .ok_or(PageError::NoOffer)?;
-            Ok(Page::Pairing(Handshake::pairing(
-                Side::Computer,
-                keys,
-                &offer.secret,
-                hello,
-            )?))
+            let handshake = Handshake::pairing(Side::Computer, keys, &offer.secret, hello)?;
+            Ok(Page::Pairing(handshake, offer.deadline()))
         }
         Hello::Reconnecting(phone) => {
-            let name = paired(&phone).ok_or(PageError::NotPaired)?;
+            if !paired(&phone) {
+                return Err(PageError::NotPaired);
+            }
             let handshake = Handshake::reconnecting(Side::Computer, keys, &phone, hello)?;
-            Ok(Page::Reconnecting(handshake, name))
+            Ok(Page::Reconnecting(handshake))
         }
     }
 }

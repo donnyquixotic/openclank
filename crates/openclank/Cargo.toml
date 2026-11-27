@@ -42,7 +42,6 @@ openclank-noise = { workspace = true }
 openclank-providers = { workspace = true }
 openclank-tui = { workspace = true }
 # The QR code `/remote` shows.
-qrcode = { workspace = true }
 # Your hooks' matchers.
 regex = { workspace = true }
 rpassword = { workspace = true }

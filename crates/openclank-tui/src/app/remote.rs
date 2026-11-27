@@ -5,6 +5,7 @@
 
 use super::{App, Picking};
 use crate::picker::Picker;
+use crate::qr;
 use crate::remote::{Remote, RemoteState};
 use crate::row::Row;
 
@@ -14,8 +15,8 @@ const REFUSED: &str = "The relay refused this computer. Paste its line again aft
 /// What `/remote` says where the program runs no remote.
 const UNAVAILABLE: &str = "Remote needs a configuration folder to keep its settings in.";
 
-/// What the QR code is for, under it.
-const SCAN: &str = "Scan this with your phone's camera to pair it. It's good for five minutes and one phone; /remote makes another.";
+/// How long the QR code is good for, under it.
+const GOOD_FOR: &str = "It's good for five minutes and one phone; /remote makes another.";
 
 impl App {
     /// The interface with `remote`, which `/remote` turns on and off.
@@ -67,9 +68,9 @@ impl App {
             return;
         };
         match remote.offer() {
-            Ok(code) => {
-                let mut rows: Vec<Row> = code.iter().map(|line| Row::plain(line)).collect();
-                rows.push(Row::plain(SCAN));
+            Ok(link) => {
+                let mut rows = qr::rows(&link);
+                rows.push(Row::plain(GOOD_FOR));
                 self.transcript.show(rows);
             }
             Err(why) => self.transcript.notice(&[&why]),
@@ -85,7 +86,8 @@ impl App {
                     .map(|phone| format!("Forget {phone}")),
             )
             .collect();
-        self.picker = Picker::new("Remote:", items, 0).map(|picker| (picker, Picking::Remote));
+        let heading = remote.problem().unwrap_or_else(|| "Remote:".to_owned());
+        self.picker = Picker::new(&heading, items, 0).map(|picker| (picker, Picking::Remote));
     }
 
     /// The panel's choice at `index`: turning remote off, or forgetting
@@ -117,17 +119,19 @@ impl App {
         }
     }
 
-    /// Takes in what remote is doing, asking whether to pair a phone that
-    /// has paired once no other list is open, and says whether that changed.
+    /// Takes in what remote is doing, and why a phone wasn't paired, asking
+    /// whether to pair a phone that has paired once no other list is open,
+    /// and says whether that changed.
     pub(crate) fn refresh_remote(&mut self) -> bool {
-        let (state, asking) = self
+        let (state, asking, problem) = self
             .remote
             .as_ref()
-            .map_or((RemoteState::Off, None), |remote| {
-                (remote.state(), remote.asking())
+            .map_or((RemoteState::Off, None, None), |remote| {
+                (remote.state(), remote.asking(), remote.problem())
             });
-        let mut changed = self.status.remote != state;
+        let mut changed = self.status.remote != state || self.status.remote_problem != problem;
         self.status.remote = state;
+        self.status.remote_problem = problem;
         if asking != self.remote_asked && matches!(self.picker, Some((_, Picking::Pair))) {
             // The question was answered, or the phone went, meanwhile.
             self.picker = None;
@@ -140,6 +144,8 @@ impl App {
                 );
                 let items = vec!["Pair it".to_owned(), "Don't pair it".to_owned()];
                 self.picker = Picker::new(&heading, items, 0).map(|picker| (picker, Picking::Pair));
+                // A key already on its way answers no question it wasn't shown.
+                self.confirmations += 1;
             }
             self.remote_asked = asking;
             changed = true;

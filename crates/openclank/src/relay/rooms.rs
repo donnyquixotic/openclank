@@ -2,7 +2,8 @@
 //! hands each the way to the other. A session takes a room with the token;
 //! a page joins one only while its session is there. A newcomer on either
 //! side replaces the one before, whose connection then ends, and a room ends
-//! with its session.
+//! with its session. A page that leaves, rather than being replaced, is
+//! said to its session by an empty message.
 //! Failed joins are bounded per minute, and rooms in all.
 
 use std::collections::HashMap;
@@ -237,9 +238,19 @@ impl Drop for Joined {
             return;
         }
         *end = None;
-        // The page goes with its session.
-        if self.side == Side::Session {
-            state.rooms.remove(&self.room);
+        match self.side {
+            // The page goes with its session.
+            Side::Session => {
+                state.rooms.remove(&self.room);
+            }
+            // The session is told the phone's connection closed by an empty
+            // message, which no Noise frame is; one it has no room for is
+            // dropped, as the page could close again before it's read.
+            Side::Page => {
+                if let Some(session) = &peers.session {
+                    let _ = session.to.try_send(Bytes::new());
+                }
+            }
         }
     }
 }

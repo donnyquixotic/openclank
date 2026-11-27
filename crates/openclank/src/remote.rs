@@ -18,8 +18,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use openclank_core::redact::Redactor;
 use openclank_noise::{Link, PublicKey, ROOM_LENGTH};
 use openclank_tui::{Asking, Remote, RemoteState};
-use qrcode::QrCode;
-use qrcode::render::unicode::Dense1x2;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -304,7 +302,7 @@ impl Remote for Runner {
             .map_or(RemoteState::Off, |on| *on.state.borrow())
     }
 
-    fn offer(&mut self) -> Result<Vec<String>, String> {
+    fn offer(&mut self) -> Result<String, String> {
         let on = self.on.as_ref().ok_or("Remote is off.")?;
         let offer = Offer::new().map_err(|error| format!("remote: {error}"))?;
         let link = Link {
@@ -312,9 +310,8 @@ impl Remote for Runner {
             computer: on.computer,
             secret: offer.secret.clone(),
         };
-        let code = qr(&format!("{}#{}", on.address, link.fragment()))?;
         lock(&on.desk).offer = Some(offer);
-        Ok(code)
+        Ok(format!("{}#{}", on.address, link.fragment()))
     }
 
     fn asking(&self) -> Option<Asking> {
@@ -328,6 +325,10 @@ impl Remote for Runner {
         }
     }
 
+    fn problem(&self) -> Option<String> {
+        lock(&self.on.as_ref()?.desk).problem.clone()
+    }
+
     fn phones(&self) -> Result<Vec<String>, String> {
         let phones = phones::read(&self.config).map_err(|error| error.to_string())?;
         Ok(phones.into_iter().map(|phone| phone.name).collect())
@@ -338,18 +339,6 @@ impl Remote for Runner {
             .map(drop)
             .map_err(|error| error.to_string())
     }
-}
-
-/// `text` as a QR code's lines, light on dark, as a terminal's light text
-/// on its dark background draws it, with the quiet zone around it.
-fn qr(text: &str) -> Result<Vec<String>, String> {
-    let code = QrCode::new(text).map_err(|error| format!("remote: the QR code: {error}"))?;
-    let drawn = code
-        .render::<Dense1x2>()
-        .dark_color(Dense1x2::Light)
-        .light_color(Dense1x2::Dark)
-        .build();
-    Ok(drawn.lines().map(str::to_owned).collect())
 }
 
 impl Drop for Runner {

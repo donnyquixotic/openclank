@@ -55,6 +55,8 @@ pub(crate) struct Desk {
     pub(crate) offer: Option<Offer>,
     /// The phone that has paired and waits for the desk's answer.
     pub(crate) asking: Option<Asking>,
+    /// Why the last phone the desk said yes to wasn't kept, until one is.
+    pub(crate) problem: Option<String>,
 }
 
 /// The desk shared at `desk`, which no panic leaves unusable.
@@ -170,6 +172,11 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
     loop {
         let reply = tokio::select! {
             message = socket.next() => match message {
+                // The relay's word that the phone's connection closed.
+                Some(Ok(Message::Binary(bytes))) if bytes.is_empty() => {
+                    page = Page::Waiting;
+                    None
+                }
                 Some(Ok(Message::Binary(bytes))) => match pairing.take(&mut page, &bytes) {
                     Ok(reply) => reply.map(|reply| Message::Binary(reply.into())),
                     Err(PageError::Tampered) => return,
@@ -192,7 +199,7 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
             }
             _ = kept_alive.tick() => Some(Message::Ping(Vec::new().into())),
         };
-        state.send_replace(if page.phone().is_some() {
+        state.send_replace(if page.key().is_some() {
             RemoteState::Attached
         } else {
             RemoteState::Connected
@@ -217,31 +224,40 @@ impl Pairing {
         page.take(bytes, &self.keys, &mut desk.offer, |key| self.paired(key))
     }
 
-    /// The desk's answer, `yes` or no, to the phone `page` asks about; a
-    /// phone paired is kept in the phones file.
+    /// The desk's answer, `yes` or no, to the phone `page` asks about. A
+    /// phone is connected only once it's kept in the phones file; one that
+    /// can't be is not, and the desk says why.
     fn answer(&self, page: &mut Page, yes: bool) {
-        if let Some(paired) = page.answer(yes) {
-            // A phone that can't be kept is cut off at the next look, as a
-            // forgotten one is.
-            let _ = phones::add(&self.dir, Phone::new(&paired.name, &paired.key));
-        }
+        let Some(paired) = page.asking() else {
+            return;
+        };
+        let kept = yes
+            && match phones::add(&self.dir, Phone::new(&paired.name, &paired.key)) {
+                Ok(()) => {
+                    lock(&self.desk).problem = None;
+                    true
+                }
+                Err(error) => {
+                    lock(&self.desk).problem =
+                        Some(format!("Remote: {} wasn't paired: {error}", paired.name));
+                    false
+                }
+            };
+        page.answer(kept);
     }
 
     /// Drops the phone connected to `page` once it isn't paired any more.
     fn cut_off_forgotten(&self, page: &mut Page) {
-        if page.key().is_some_and(|key| self.paired(key).is_none()) {
+        if page.key().is_some_and(|key| !self.paired(key)) {
             *page = Page::Waiting;
         }
     }
 
-    /// The name of the paired phone with `key`; a phones file that can't
-    /// be read pairs none.
-    fn paired(&self, key: &PublicKey) -> Option<String> {
+    /// Whether the phone with `key` is paired; a phones file that can't be
+    /// read pairs none.
+    fn paired(&self, key: &PublicKey) -> bool {
         phones::read(&self.dir)
-            .ok()?
-            .into_iter()
-            .find(|phone| phone.key().as_ref() == Some(key))
-            .map(|phone| phone.name)
+            .is_ok_and(|phones| phones.iter().any(|phone| phone.key().as_ref() == Some(key)))
     }
 }
 
