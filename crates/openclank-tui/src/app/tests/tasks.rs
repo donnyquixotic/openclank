@@ -323,13 +323,13 @@ fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_waits_on_t
     };
     // The writer's work waits on the activity line; no question is open.
     assert!(line(&app).starts_with("○ auto-edit · "), "{}", line(&app));
-    let live: Vec<String> = app
+    let rows: Vec<String> = app
         .view(80, start + Duration::from_secs(300))
         .live
         .iter()
         .map(ToString::to_string)
         .collect();
-    assert!(live.iter().any(|row| row.contains("needs you")), "{live:?}");
+    assert!(rows.iter().any(|row| row.contains("needs you")), "{rows:?}");
     app.apply(&in_session(
         PARENT,
         RecordBody::Applied(Applied {
