@@ -204,9 +204,48 @@ fn a_key_names_the_last_update_this_connection_drew_and_none_before_it() {
             seen: 7
         }
     );
+}
 
-    // The next connection is a new phone, its numbers from the start.
-    let (again, _, _) = paired();
+/// A phone kept as `phone_keys` reconnected to the computer with `keys`,
+/// its handshake done.
+fn reconnected(keys: &KeyPair, phone_keys: &KeyPair) -> (Phone, Channel) {
+    let kept = Paired {
+        room: [3; ROOM_LENGTH],
+        computer: *keys.public(),
+        keys: phone_keys.clone(),
+    };
+    let (mut phone, sent) = Phone::reconnect(kept).unwrap();
+    let Frame::Hello(hello) = frame(&sent[0]) else {
+        panic!("no hello")
+    };
+    let Frame::Handshake(first) = frame(&sent[1]) else {
+        panic!("no handshake")
+    };
+    let mut computer =
+        Handshake::reconnecting(Side::Computer, keys, phone_keys.public(), &hello).unwrap();
+    computer.read(&first).unwrap();
+    let answer = Frame::Handshake(computer.write(b"").unwrap()).to_bytes();
+    assert_eq!(phone.take(&answer).unwrap(), [Heard::Connected]);
+    (phone, computer.finish().unwrap())
+}
+
+#[test]
+fn a_reconnected_phones_keys_name_no_update_until_it_draws_one() {
+    let (keys, phone_keys) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
+    let (mut first, mut computer) = reconnected(&keys, &phone_keys);
+    first
+        .take(&sealed(&mut computer, &update(40).to_messages()[0]))
+        .unwrap();
+    assert_eq!(
+        first.key(enter()),
+        Event::Key {
+            key: enter(),
+            seen: 40
+        }
+    );
+
+    let (again, _) = reconnected(&keys, &phone_keys);
+
     assert_eq!(
         again.key(enter()),
         Event::Key {
@@ -217,13 +256,60 @@ fn a_key_names_the_last_update_this_connection_drew_and_none_before_it() {
 }
 
 #[test]
+fn before_the_desks_yes_only_the_phones_size_is_sent() {
+    let (mut phone, mut computer, _) = paired();
+    let prompt = Event::Prompt {
+        number: 1,
+        text: "ls".to_owned(),
+    };
+
+    assert!(!phone.connected());
+    assert!(phone.send(&prompt).is_none());
+    assert!(phone.send(&phone.key(enter())).is_none());
+    assert!(
+        phone
+            .send(&Event::Resize {
+                width: 48,
+                height: 40
+            })
+            .is_some()
+    );
+    phone
+        .take(&sealed(&mut computer, &update(1).to_messages()[0]))
+        .unwrap();
+    assert!(phone.connected());
+    assert!(phone.send(&prompt).is_some());
+}
+
+#[test]
+fn a_prompt_too_long_for_one_message_isnt_sent_and_one_that_just_fits_is() {
+    let mut outbox = Outbox::default();
+    // A prompt's kind and number take nine bytes.
+    let fits = "a".repeat(LONGEST_TEXT - 9);
+
+    assert_eq!(outbox.send(&format!("{fits}a")), Err(Unsent::TooLong));
+    let Ok(prompt) = outbox.send(&fits) else {
+        panic!("not sent")
+    };
+    let (mut phone, mut computer, _) = paired();
+    phone
+        .take(&sealed(&mut computer, &update(1).to_messages()[0]))
+        .unwrap();
+    assert!(matches!(phone.send(&prompt), Some(Ok(_))));
+}
+
+#[test]
 fn a_prompt_taken_clears_the_box_only_while_it_holds_what_was_sent() {
     let mut outbox = Outbox::default();
-    let Some(Event::Prompt { number, text }) = outbox.send("fix the test") else {
+    let Ok(Event::Prompt { number, text }) = outbox.send("fix the test") else {
         panic!("not sent")
     };
     assert_eq!((number, text.as_str()), (1, "fix the test"));
-    assert_eq!(outbox.send("another"), None, "one at a time");
+    assert_eq!(
+        outbox.send("another"),
+        Err(Unsent::Waiting),
+        "one at a time"
+    );
     assert!(!outbox.taken(Taken(9), "fix the test"), "another number");
     assert!(
         !outbox.taken(Taken(1), "fix the test, and the docs"),
@@ -232,16 +318,16 @@ fn a_prompt_taken_clears_the_box_only_while_it_holds_what_was_sent() {
 
     assert!(matches!(
         outbox.send("next"),
-        Some(Event::Prompt { number: 2, .. })
+        Ok(Event::Prompt { number: 2, .. })
     ));
     assert!(outbox.taken(Taken(2), "next"));
-    assert_eq!(outbox.send("  \n"), None, "a blank one isn't sent");
+    assert_eq!(outbox.send("  \n"), Err(Unsent::Blank));
 }
 
 #[test]
 fn a_prompt_on_its_way_when_the_connection_drops_is_unconfirmed_and_never_sent_again() {
     let mut outbox = Outbox::default();
-    outbox.send("fix the test");
+    outbox.send("fix the test").unwrap();
 
     assert!(outbox.dropped());
     assert!(!outbox.dropped(), "said once");
@@ -251,6 +337,6 @@ fn a_prompt_on_its_way_when_the_connection_drops_is_unconfirmed_and_never_sent_a
     );
     assert!(matches!(
         outbox.send("fix the test"),
-        Some(Event::Prompt { number: 2, .. })
+        Ok(Event::Prompt { number: 2, .. })
     ));
 }

@@ -6,8 +6,8 @@
 
 use openclank_noise::event::Key;
 use openclank_noise::{
-    Channel, Error, Event, Frame, Handshake, Hello, KeyPair, Link, PublicKey, ROOM_LENGTH, Refusal,
-    Side, Taken, Update, hex, unhex,
+    Channel, Error, Event, Frame, Handshake, Hello, KeyPair, LONGEST_TEXT, Link, PublicKey,
+    ROOM_LENGTH, Refusal, Side, Taken, Update, hex, unhex,
 };
 
 /// What the page keeps of a paired phone, to reconnect it.
@@ -224,21 +224,31 @@ impl Phone {
     }
 
     /// `event` sealed for the session as the message to send, once the
-    /// phone has a channel; the session acts on all but its size only once
-    /// you've said yes at the desk.
+    /// phone has a channel: only its size while the desk is still asked
+    /// about it, since the session takes nothing else before your yes.
     ///
     /// # Errors
     ///
     /// Returns why the channel couldn't seal it.
     pub fn send(&mut self, event: &Event) -> Option<Result<Vec<u8>, Error>> {
-        match self.stage.as_mut()? {
-            Stage::Asked(channel) | Stage::Connected(channel) => Some(
+        let channel = match (self.stage.as_mut()?, event) {
+            (Stage::Asked(channel), Event::Resize { .. }) | (Stage::Connected(channel), _) => {
                 channel
-                    .seal(&event.to_bytes())
-                    .map(|sealed| Frame::Sealed(sealed).to_bytes()),
-            ),
-            Stage::Pairing(..) | Stage::Reconnecting(_) => None,
-        }
+            }
+            (Stage::Asked(_) | Stage::Pairing(..) | Stage::Reconnecting(_), _) => return None,
+        };
+        Some(
+            channel
+                .seal(&event.to_bytes())
+                .map(|sealed| Frame::Sealed(sealed).to_bytes()),
+        )
+    }
+
+    /// Whether the phone is connected: you said yes at the desk, or it
+    /// reconnected.
+    #[must_use]
+    pub const fn connected(&self) -> bool {
+        matches!(self.stage, Some(Stage::Connected(_)))
     }
 }
 
@@ -264,19 +274,40 @@ pub struct Outbox {
     sending: Option<(u64, String)>,
 }
 
+/// Why the text box's text isn't sent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unsent {
+    /// There's nothing in it.
+    Blank,
+    /// Another prompt hasn't been taken yet.
+    Waiting,
+    /// It's longer than one message on the channel carries.
+    TooLong,
+}
+
 impl Outbox {
-    /// `text` as the prompt to send; none when it's blank, or while
-    /// another hasn't been taken.
-    pub fn send(&mut self, text: &str) -> Option<Event> {
-        if text.trim().is_empty() || self.sending.is_some() {
-            return None;
+    /// `text` as the prompt to send, which is then on its way.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it isn't sent.
+    pub fn send(&mut self, text: &str) -> Result<Event, Unsent> {
+        if text.trim().is_empty() {
+            return Err(Unsent::Blank);
+        }
+        if self.sending.is_some() {
+            return Err(Unsent::Waiting);
+        }
+        let prompt = Event::Prompt {
+            number: self.sent + 1,
+            text: text.to_owned(),
+        };
+        if prompt.to_bytes().len() > LONGEST_TEXT {
+            return Err(Unsent::TooLong);
         }
         self.sent += 1;
         self.sending = Some((self.sent, text.to_owned()));
-        Some(Event::Prompt {
-            number: self.sent,
-            text: text.to_owned(),
-        })
+        Ok(prompt)
     }
 
     /// The session took prompt `taken`; whether the text box, holding

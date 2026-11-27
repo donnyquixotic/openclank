@@ -19,7 +19,7 @@ use web_sys::{
 
 use crate::grid::Grid;
 use crate::paint;
-use crate::phone::{Heard, Outbox, Paired, Phone};
+use crate::phone::{Heard, Outbox, Paired, Phone, Unsent};
 
 /// Where the page keeps a paired phone.
 const KEPT: &str = "openclank-phone";
@@ -445,17 +445,24 @@ impl Page {
         }
     }
 
-    /// Sends the text box's text as a prompt, which stays in the box until
-    /// the session takes it; another waits for that.
+    /// Sends the text box's text as a prompt, once the phone is connected;
+    /// it stays in the box until the session takes it, and another waits
+    /// for that. One too long to send stays, and the page says so.
     fn prompt(&mut self) {
-        if self.phone.is_none() {
+        if !self.phone.as_ref().is_some_and(Phone::connected) {
             return;
         }
-        if let Some(prompt) = self.outbox.send(&self.text.value()) {
-            self.unconfirmed.set_hidden(true);
-            if !self.send(&prompt) {
-                self.outbox.dropped();
+        match self.outbox.send(&self.text.value()) {
+            Ok(prompt) => {
+                self.unconfirmed.set_hidden(true);
+                if !self.send(&prompt) {
+                    // The channel failed: the page starts again.
+                    self.outbox.dropped();
+                    self.drop_socket();
+                }
             }
+            Err(Unsent::TooLong) => self.say("This is too long to send at once; send it in parts."),
+            Err(Unsent::Blank | Unsent::Waiting) => {}
         }
     }
 

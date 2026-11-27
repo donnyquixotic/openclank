@@ -219,11 +219,7 @@ async fn the_relay_serves_the_page_its_script_and_webassembly_gzipped_and_says_w
         ),
         "{html}"
     );
-    assert!(
-        String::from_utf8(body)
-            .unwrap()
-            .contains("start.js")
-    );
+    assert!(String::from_utf8(body).unwrap().contains("start.js"));
     assert!(wasm.contains("content-type: application/wasm"), "{wasm}");
     assert!(wasm.contains("content-encoding: gzip"));
     assert!(again.starts_with("http/1.1 304"), "{again}");
