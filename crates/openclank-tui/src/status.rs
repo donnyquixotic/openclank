@@ -329,7 +329,10 @@ impl Status {
                 part.shorten();
             }
         }
-        if !fits(&state, &parts) {
+        // "needs you" outranks every part that may be left out: without room
+        // for it, none of them shows.
+        let crowded = !fits(&state, &parts);
+        if crowded {
             state.label = None;
         }
         // The effort belongs to the session's model, not to another one a
@@ -384,7 +387,7 @@ impl Status {
                 (running.is_none() && !needs_you).then(|| dim("? for help")),
             ),
         ];
-        for (place, span) in optional {
+        for (place, span) in optional.into_iter().filter(|_| !(crowded && needs_you)) {
             if let Some(span) = span {
                 let mut tried = parts.clone();
                 tried.push(Part {

@@ -731,3 +731,21 @@ fn a_judges_request_after_a_turn_ends_with_its_verdict_or_its_stop() {
     }));
     assert!(!status.working());
 }
+
+#[test]
+fn needs_you_outranks_the_branch_and_every_part_that_may_be_left_out() {
+    let asking = session(
+        PermissionMode::Ask,
+        FullAuto::Sandboxed,
+        "0.000548525",
+        Some(1),
+        "main",
+    );
+    let text = |width| asking.line(width, true, Instant::now()).to_string();
+
+    assert!(text(60).starts_with("● needs you · ask"), "{}", text(60));
+    // Too narrow for "needs you", nothing that may be left out shows
+    // in its place.
+    assert!(!text(30).contains("main"), "{}", text(30));
+    assert!(!text(30).contains("context"), "{}", text(30));
+}
