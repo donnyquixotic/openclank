@@ -2745,3 +2745,31 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
 }
 
 mod tasks;
+
+#[test]
+fn exit_and_quit_quit_and_an_unknown_command_says_so_instead_of_going_to_the_model() {
+    let mut app = app();
+    app.menu = crate::menu::Menu::new(vec![("release-notes".to_owned(), "draft them".to_owned())]);
+    let sent = |command: Option<Command>| match command {
+        Some(Command::Submit(submission)) => Some(submission.text),
+        _ => None,
+    };
+
+    assert_eq!(submit(&mut app, "/exit"), Some(Command::Quit));
+    assert_eq!(submit(&mut app, "/quit"), Some(Command::Quit));
+    assert_eq!(submit(&mut app, "/bogus now"), None);
+    let said = finished(&mut app).join("\n");
+    assert!(
+        said.contains("/bogus isn't a command; /help lists them."),
+        "{said}"
+    );
+    // A path, a skill and a line led by a space still go to the model.
+    for text in [
+        "/var/log/app.log is empty",
+        "/review",
+        "/release-notes",
+        " /bogus",
+    ] {
+        assert!(sent(submit(&mut app, text)).is_some(), "{text}");
+    }
+}

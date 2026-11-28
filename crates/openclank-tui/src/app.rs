@@ -967,10 +967,19 @@ impl App {
                 text: command::init_prompt(&extra),
                 source: InputSource::Tui,
             })),
-            Typed::Input(text) => Some(Command::Submit(Submission {
-                text,
-                source: InputSource::Tui,
-            })),
+            Typed::Input(text) => match command::named(&text) {
+                Some(name) if !self.menu.knows(name) => {
+                    self.transcript.notice(&[format!(
+                        "/{name} isn't a command; /help lists them. Start with a space to send it as a message."
+                    )]);
+                    None
+                }
+                _ => Some(Command::Submit(Submission {
+                    text,
+                    source: InputSource::Tui,
+                })),
+            },
+            Typed::Quit => Some(Command::Quit),
             Typed::Resume(resume) => self.resume_command(&resume),
             Typed::Model(ModelCommand::Switch(model)) => Some(Command::SetModel(Binding {
                 endpoint: model.endpoint.into(),
