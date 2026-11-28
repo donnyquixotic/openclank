@@ -78,6 +78,19 @@ pub struct InvalidMoney;
 pub struct Money(Decimal);
 
 impl Money {
+    /// The amount as a person reads it, in dollars: to at most four
+    /// decimal places, without trailing zeros, and `<$0.0001` for less
+    /// than that but more than nothing. Records keep every digit.
+    #[must_use]
+    pub fn shown(self) -> String {
+        let rounded = self.0.round_dp(4).normalize();
+        if rounded.is_zero() && !self.0.is_zero() {
+            "<$0.0001".to_owned()
+        } else {
+            format!("${rounded}")
+        }
+    }
+
     /// Nothing at all.
     pub const ZERO: Self = Self(Decimal::ZERO);
 

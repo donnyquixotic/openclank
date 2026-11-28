@@ -168,12 +168,17 @@ impl Rule {
     /// Whether `part` starts with the rule's words.
     #[must_use]
     pub fn matches(&self, part: &Part) -> bool {
-        part.words().len() >= self.prefix.len()
+        self.starts(part.words().iter().map(Word::text))
+    }
+
+    /// Whether `words` start with the rule's words.
+    fn starts<'w>(&self, words: impl ExactSizeIterator<Item = &'w str>) -> bool {
+        words.len() >= self.prefix.len()
             && self
                 .prefix
                 .iter()
-                .zip(part.words())
-                .all(|(rule, word)| rule.text() == word.text())
+                .zip(words)
+                .all(|(rule, word)| rule.text() == word)
     }
 }
 
@@ -197,6 +202,14 @@ impl Rules {
         self.entries
             .iter()
             .find(|rule| rule.decision == decision && rule.matches(part))
+    }
+
+    /// The first rule with `decision` that `words` start with.
+    #[must_use]
+    pub(super) fn matching_words(&self, decision: Decision, words: &[&str]) -> Option<&Rule> {
+        self.entries
+            .iter()
+            .find(|rule| rule.decision == decision && rule.starts(words.iter().copied()))
     }
 
     /// The first rule with `decision` that names the MCP tool `name`
