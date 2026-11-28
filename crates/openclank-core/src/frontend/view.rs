@@ -9,7 +9,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::record::{
-    Exit, HookRan, HookResult, Op, RecordBody, RequestOutcome, ToolIntent, ToolOutcome, ToolStatus,
+    Exit, HookRan, HookResult, Money, Op, RecordBody, RequestOutcome, ToolIntent, ToolOutcome,
+    ToolStatus,
 };
 use crate::tools::DelegateArgs;
 
@@ -291,7 +292,7 @@ fn usage(outcome: &RequestOutcome) -> String {
     let usage = &outcome.usage;
     let cost = outcome
         .cost_usd
-        .map_or_else(|| "price unknown".to_owned(), |cost| format!("${cost}"));
+        .map_or_else(|| "price unknown".to_owned(), Money::shown);
     format!(
         "request: {} input, {} output, {} read from cache, {} written to cache tokens, {cost}",
         usage.input, usage.output, usage.cache_read, usage.cache_write

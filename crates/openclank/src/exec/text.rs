@@ -27,6 +27,9 @@ pub(super) struct Text {
     terminals: Terminals,
     /// Whether reasoning was printed since standard error's last line ended.
     reasoning: bool,
+    /// Whether the answer was printed since standard output's last line
+    /// ended.
+    answering: bool,
 }
 
 impl Text {
@@ -36,6 +39,7 @@ impl Text {
             activity: Activity::new(view),
             terminals,
             reasoning: false,
+            answering: false,
         }
     }
 
@@ -51,6 +55,7 @@ impl Text {
         match &event.kind {
             EventKind::TextDelta { text, .. } => {
                 self.end_reasoning(err)?;
+                self.answering |= !text.is_empty();
                 out.write_all(shown(text, self.terminals.out).as_bytes())?;
                 out.flush()
             }
@@ -60,7 +65,7 @@ impl Text {
             }
             EventKind::Change { op, display } => {
                 let shown = self.activity.change(*op, display);
-                self.shown(shown, err)
+                self.shown(shown, out, err)
             }
             EventKind::Record(appended) => self.record(&appended.record.body, redactor, out, err),
             EventKind::ReasoningDelta { .. }
@@ -84,37 +89,40 @@ impl Text {
         match body {
             RecordBody::TurnFinished(_) => {
                 self.end_reasoning(err)?;
-                writeln!(out)
+                self.end_answer(out)
             }
             RecordBody::Error(error) => self.line(
+                out,
                 err,
                 &redactor.redact(&format!("openclank: {}", error.message)),
             ),
             RecordBody::HookRan(ran) => match hook_line(ran, self.activity.view()) {
-                Some(line) => self.line(err, &redactor.redact(&format!("openclank: {line}"))),
+                Some(line) => self.line(out, err, &redactor.redact(&format!("openclank: {line}"))),
                 None => Ok(()),
             },
             // How it ended is said once the run ends.
             RecordBody::Goal(Goal::Verdict {
                 verdict, reason, ..
             }) => self.line(
+                out,
                 err,
                 &redactor.redact(&format!("openclank: goal {verdict}: {reason}")),
             ),
             RecordBody::RequestOutcome(outcome) => {
                 if let Some(error) = &outcome.error {
                     self.line(
+                        out,
                         err,
                         &redactor.redact(&format!("openclank: {}", error.message)),
                     )?;
                 }
                 let shown = self.activity.record(body);
-                self.shown(shown, err)
+                self.shown(shown, out, err)
             }
             RecordBody::ToolIntent(intent) => {
                 self.activity.record(body);
                 match delegation_line(intent) {
-                    Some(line) => self.line(err, &line),
+                    Some(line) => self.line(out, err, &line),
                     None => Ok(()),
                 }
             }
@@ -122,7 +130,7 @@ impl Text {
             | RecordBody::ApprovalRequested(_)
             | RecordBody::ToolOutcome(_) => {
                 let shown = self.activity.record(body);
-                self.shown(shown, err)
+                self.shown(shown, out, err)
             }
             RecordBody::Header(_)
             | RecordBody::Repair(_)
@@ -158,20 +166,36 @@ impl Text {
         }
     }
 
-    fn shown(&mut self, shown: Option<Shown>, err: &mut impl Write) -> io::Result<()> {
+    fn shown(
+        &mut self,
+        shown: Option<Shown>,
+        out: &mut impl Write,
+        err: &mut impl Write,
+    ) -> io::Result<()> {
         match shown {
             Some(Shown::Display(text) | Shown::Line(text) | Shown::Result { text, .. }) => {
-                self.line(err, &text)
+                self.line(out, err, &text)
             }
             None => Ok(()),
         }
     }
 
-    /// Writes `text` as whole lines, after the reasoning before it.
-    fn line(&mut self, err: &mut impl Write, text: &str) -> io::Result<()> {
+    /// Writes `text` to `err` as whole lines, after the reasoning before
+    /// it, and after the answer's line on `out` ends, so the two never run
+    /// together where both streams go to one place.
+    fn line(&mut self, out: &mut impl Write, err: &mut impl Write, text: &str) -> io::Result<()> {
+        self.end_answer(out)?;
         self.end_reasoning(err)?;
         let text = shown(text, self.terminals.err);
         writeln!(err, "{}", text.trim_end_matches('\n'))
+    }
+
+    fn end_answer(&mut self, out: &mut impl Write) -> io::Result<()> {
+        if std::mem::take(&mut self.answering) {
+            writeln!(out)?;
+            out.flush()?;
+        }
+        Ok(())
     }
 
     fn end_reasoning(&mut self, err: &mut impl Write) -> io::Result<()> {
