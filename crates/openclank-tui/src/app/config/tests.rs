@@ -65,6 +65,7 @@ impl Personal for File {
             Change::MaxAgents(count) => values.max_agents = count,
             Change::Screen(screen) => values.screen = screen,
             Change::Theme(theme) => values.theme = theme,
+            Change::Usage(usage) => values.usage = usage,
         }
         Ok(())
     }
@@ -122,7 +123,7 @@ fn notices(app: &mut App) -> Vec<String> {
 }
 
 #[test]
-fn config_opens_its_config_tab_of_the_eleven_settings_ten_at_a_time_printing_nothing() {
+fn config_opens_its_config_tab_of_the_twelve_settings_ten_at_a_time_printing_nothing() {
     let file = File::holding(Values {
         model: Some(model(MODEL)),
         agents: Some(model(NEXT)),
@@ -145,7 +146,7 @@ fn config_opens_its_config_tab_of_the_eleven_settings_ten_at_a_time_printing_not
             "  Sandbox network  off",
             "  Screen           fullscreen",
             "  Theme            auto",
-            "↑↓ to move, Enter to pick, Esc to close (1 of 11)",
+            "↑↓ to move, Enter to pick, Esc to close (1 of 12)",
         ]
     );
     assert_eq!(press(&mut app, KeyCode::End), None);
@@ -153,7 +154,7 @@ fn config_opens_its_config_tab_of_the_eleven_settings_ten_at_a_time_printing_not
     assert_eq!(shown[10], "❯ Agents at once   6");
     assert_eq!(
         shown[11],
-        "↑↓ to move, Enter to pick, Esc to close (11 of 11)"
+        "↑↓ to move, Enter to pick, Esc to close (12 of 12)"
     );
     assert_eq!(press(&mut app, KeyCode::Enter), None);
     assert_eq!(press(&mut app, KeyCode::Home), None);
@@ -368,7 +369,11 @@ fn a_failed_save_changes_nothing_and_says_why() {
         notices(&mut app),
         ["Not saved: config.toml: Permission denied"]
     );
-    assert_eq!(list(&app)[7], "❯ Sandbox network  off");
+    assert!(
+        list(&app).contains(&"❯ Sandbox network  off".to_owned()),
+        "{:?}",
+        list(&app)
+    );
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(pick(&mut app, 2), None);
     app.apply(&event(EventKind::ReasoningDelta {

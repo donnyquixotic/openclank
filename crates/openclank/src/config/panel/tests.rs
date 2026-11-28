@@ -2,7 +2,7 @@ use std::fs;
 
 use openclank_core::frontend::View;
 use openclank_core::record::{Effort, PermissionMode};
-use openclank_tui::settings::{Change, Personal, Screen, Values};
+use openclank_tui::settings::{Change, Personal, Screen, UsageShown, Values};
 use std::num::NonZeroUsize;
 
 use super::PersonalFile;
@@ -64,6 +64,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         Change::Agents(Some("openrouter/vendor/model".parse().unwrap())),
         Change::Network(true),
         Change::Screen(Screen::Fullscreen),
+        Change::Usage(UsageShown::Both),
         Change::MaxAgents(NonZeroUsize::new(3).unwrap()),
     ] {
         file.save(&change).unwrap();
@@ -85,6 +86,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         "output = \"verbose\"",
         "reviewer = \"openrouter/vendor/model\"",
         "tui = \"fullscreen\"",
+        "usage = \"both\"",
         "max_agents = 3",
     ] {
         assert!(text.contains(saved), "{saved}: {text}");
@@ -94,6 +96,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
     assert_eq!(values.output, View::Verbose);
     assert!(values.network);
     assert_eq!(values.screen, Screen::Fullscreen);
+    assert_eq!(values.usage, UsageShown::Both);
     assert_eq!(values.max_agents.get(), 3);
 }
 
