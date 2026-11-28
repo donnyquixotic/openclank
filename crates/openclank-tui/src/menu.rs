@@ -54,7 +54,7 @@ impl Entry<'_> {
 }
 
 /// The interface's commands and the built-in skills, in the menu's order.
-pub(crate) const ENTRIES: [Entry<'static>; 23] = [
+pub(crate) const ENTRIES: [Entry<'static>; 24] = [
     entry(
         Group::Session,
         "plan",
@@ -110,6 +110,7 @@ pub(crate) const ENTRIES: [Entry<'static>; 23] = [
         "what needs you, the agents and commands in the background, the todo list",
     ),
     entry(Group::Session, "cost", "", "what this session has spent"),
+    entry(Group::Session, "exit", "", "quit; /quit does too"),
     entry(
         Group::Settings,
         "model",
@@ -259,6 +260,12 @@ impl Menu {
             .chain(yours)
             .filter(|entry| entry.name.starts_with(name))
             .collect()
+    }
+
+    /// Whether `name` is a command or a skill, the menu's or yours.
+    pub(crate) fn knows(&self, name: &str) -> bool {
+        ENTRIES.iter().any(|entry| entry.name == name)
+            || self.skills.iter().any(|(yours, _)| yours == name)
     }
 
     /// Whether the menu shows over `typed`.
