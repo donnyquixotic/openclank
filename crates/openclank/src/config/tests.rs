@@ -315,6 +315,26 @@ fn the_interface_draws_fullscreen_unless_the_file_says_scrollback() {
 }
 
 #[test]
+fn the_status_line_shows_cost_unless_the_file_says_tokens_or_both() {
+    use openclank_tui::settings::UsageShown;
+
+    assert_eq!(
+        load_text("", None).unwrap().unwrap().usage,
+        UsageShown::Cost
+    );
+    for (text, usage) in [("tokens", UsageShown::Tokens), ("both", UsageShown::Both)] {
+        let config = load_text(&format!("usage = \"{text}\"\n"), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.usage, usage, "{text}");
+    }
+    assert!(matches!(
+        load_text("usage = \"money\"\n", None),
+        Err(ConfigError::Parse { .. })
+    ));
+}
+
+#[test]
 fn the_sandbox_has_the_network_only_when_the_file_turns_it_on() {
     assert!(!load_text("", None).unwrap().unwrap().network);
     let on = load_text("[sandbox]\nnetwork = true\n", None)

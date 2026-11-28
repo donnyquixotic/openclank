@@ -17,9 +17,10 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-      --resume <SESSION_ID>  Continues a session of this directory, by its id
-      --continue             Continues the newest session of this directory
-      --mode <MODE>          The permission mode to start in, over the configured `mode`; ask by default [possible values: read-only, ask, auto-edit, full-auto]
-      --no-sandbox           Runs full-auto's commands as you, without the sandbox or asking
-  -h, --help                 Print help
-  -V, --version              Print version
+      --resume <SESSION_ID>     Continues a session of this directory, by its id
+      --continue                Continues the newest session of this directory
+      --mode <MODE>             The permission mode to start in, over the configured `mode`; ask by default [possible values: read-only, ask, auto-edit, full-auto]
+      --model <ENDPOINT/MODEL>  The model, as endpoint/model; it wins over the model variable and the configured model
+      --no-sandbox              Runs full-auto's commands as you, without the sandbox or asking
+  -h, --help                    Print help
+  -V, --version                 Print version

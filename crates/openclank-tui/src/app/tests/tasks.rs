@@ -5,7 +5,7 @@ use openclank_core::frontend::{ContextUse, Event, EventKind};
 use openclank_core::record::{
     Answer, Applied, ApprovalAnswered, CommandEnding, Exit, ModeSet, Money, PermissionMode,
     RequestOutcome, RequestStarted, RequestStatus, Spending, ToolIntent, ToolStatus, TurnEnd,
-    TurnFinished, Usage,
+    TurnFinished, Undone, Usage,
 };
 use ratatui::style::{Color, Modifier};
 use serde_json::json;
@@ -313,7 +313,7 @@ fn each_row_of_tasks_has_its_states_mark_and_the_running_ones_move_each_second()
 }
 
 #[test]
-fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_as_a5_draws_it() {
+fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_waits_on_the_activity_line() {
     let start = Instant::now();
     let mut app = a5(start);
     let line = |app: &App| {
@@ -321,11 +321,15 @@ fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_as_a5_draw
             .status
             .to_string()
     };
-    // The writer's work needs you.
-    assert_eq!(
-        line(&app),
-        "● needs you · auto-edit · Haiku 5.5 · $0.24 · 33% of context · feat/json-status"
-    );
+    // The writer's work waits on the activity line; no question is open.
+    assert!(line(&app).starts_with("○ auto-edit · "), "{}", line(&app));
+    let rows: Vec<String> = app
+        .view(80, start + Duration::from_secs(300))
+        .live
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(rows.iter().any(|row| row.contains("needs you")), "{rows:?}");
     app.apply(&in_session(
         PARENT,
         RecordBody::Applied(Applied {
@@ -678,6 +682,54 @@ fn a_in_tasks_applies_a_finished_writers_work_and_only_then() {
     app.submitted("/tasks".to_owned());
     assert!(screen(&app).contains("· applied"));
     assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+}
+
+#[test]
+fn an_apply_that_undo_took_back_is_listed_as_undone() {
+    let mut app = app();
+    app.apply(&in_background(CHILD, "worker-1"));
+    app.apply(&writer_report(CHILD, "worker-1", &["a.txt"]));
+    app.apply(&in_session(PARENT, turn_body()));
+    app.apply(&in_session(
+        PARENT,
+        RecordBody::Applied(Applied {
+            child: id(CHILD),
+            label: "worker-1".to_owned(),
+            files: vec!["a.txt".to_owned()],
+        }),
+    ));
+    let undone = |failed: Vec<String>| {
+        in_session(
+            PARENT,
+            RecordBody::Undone(Undone {
+                turn: 1,
+                input: "applying worker-1's changes".to_owned(),
+                restored: vec!["a.txt".to_owned()],
+                deleted: Vec::new(),
+                skipped: Vec::new(),
+                failed,
+                commands: 0,
+                agents: Vec::new(),
+            }),
+        )
+    };
+
+    // An undo that couldn't change a file leaves the apply as it was.
+    app.apply(&undone(vec!["a.txt: busy".to_owned()]));
+    app.submitted("/tasks".to_owned());
+    assert!(
+        task_lines(&app)[0].ends_with("· applied"),
+        "{:?}",
+        task_lines(&app)
+    );
+    app.apply(&undone(Vec::new()));
+    app.submitted("/tasks".to_owned());
+
+    assert!(
+        task_lines(&app)[0].contains("· applied, then undone"),
+        "{:?}",
+        task_lines(&app)
+    );
 }
 
 #[test]
