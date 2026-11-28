@@ -1138,7 +1138,9 @@ impl App {
             status: if self.again == Some(Again::Exit) {
                 Line::styled(EXIT_AGAIN, theme::style(Role::Dim))
             } else {
-                self.status.line(width, self.needs_you() > 0, now)
+                // The status line says "needs you" for a question open; work
+                // waiting to be applied shows on the activity line.
+                self.status.line(width, self.prompt.is_some(), now)
             },
         }
     }
