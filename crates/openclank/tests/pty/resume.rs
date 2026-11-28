@@ -157,4 +157,11 @@ fn clear_opens_a_new_session_and_leaves_the_old_one_to_resume() {
         || terminal.shown(),
     );
     assert!(terminal.quit(), "the new session ends cleanly");
+    let continue_line = "Continue this conversation with openclank --continue.";
+    assert_eq!(
+        terminal.shown().matches(continue_line).count(),
+        1,
+        "only the last session says how to continue it: {}",
+        terminal.shown()
+    );
 }

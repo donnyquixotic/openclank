@@ -397,3 +397,24 @@ fn the_configured_effort_binds_the_session_model() {
         Some(openclank_core::record::Effort::High)
     );
 }
+
+#[test]
+fn an_endpoint_at_this_computers_loopback_address_is_local() {
+    for local in [
+        "http://localhost:11434/v1",
+        "http://LOCALHOST:1234/v1",
+        "http://127.0.0.1:1234/v1",
+        "http://127.8.0.1:8080",
+        "http://[::1]:8080/v1",
+    ] {
+        assert!(loopback(local), "{local}");
+    }
+    for remote in [
+        "https://openrouter.ai/api/v1",
+        "http://192.168.1.5:11434/v1",
+        "http://localhost.example.com/v1",
+        "not a url",
+    ] {
+        assert!(!loopback(remote), "{remote}");
+    }
+}

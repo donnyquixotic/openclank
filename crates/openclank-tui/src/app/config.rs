@@ -22,7 +22,8 @@ use super::{App, McpStart, Picking, SandboxCheck};
 use crate::mark;
 use crate::picker::Picker;
 use crate::settings::{
-    Change, Screen, Setting, effort_name, mode_name, screen_name, theme_name, view_name,
+    Change, Screen, Setting, UsageShown, effort_name, mode_name, screen_name, theme_name,
+    usage_name, view_name,
 };
 use crate::theme::{self, Theme};
 
@@ -39,6 +40,9 @@ pub(super) const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::Hi
 const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
 
 const SCREENS: [Screen; 2] = [Screen::Fullscreen, Screen::Scrollback];
+
+/// What the status line can show of the session's use, in the list's order.
+const USAGES: [UsageShown; 3] = [UsageShown::Cost, UsageShown::Tokens, UsageShown::Both];
 
 const THEMES: [Theme; 4] = [Theme::Auto, Theme::Dark, Theme::Light, Theme::Terminal];
 
@@ -283,6 +287,10 @@ impl App {
                 self.screen = screen;
                 None
             }
+            Change::Usage(usage) => {
+                self.status.usage = usage;
+                None
+            }
             Change::Theme(chosen) => {
                 theme::switch(chosen);
                 None
@@ -315,6 +323,7 @@ impl App {
             Setting::Agents => roles().map(Change::Agents).collect(),
             Setting::Network => [false, true].map(Change::Network).to_vec(),
             Setting::Screen => SCREENS.map(Change::Screen).to_vec(),
+            Setting::Usage => USAGES.map(Change::Usage).to_vec(),
             Setting::Theme => THEMES.map(Change::Theme).to_vec(),
             Setting::MaxAgents => (1..=MOST_AGENTS)
                 .filter_map(NonZeroUsize::new)
@@ -337,6 +346,7 @@ impl App {
             Setting::Agents => Change::Agents(values.agents.clone()),
             Setting::Network => Change::Network(values.network),
             Setting::Screen => Change::Screen(values.screen),
+            Setting::Usage => Change::Usage(values.usage),
             Setting::Theme => Change::Theme(values.theme),
             Setting::MaxAgents => Change::MaxAgents(values.max_agents),
         })
@@ -365,6 +375,7 @@ impl App {
             Change::Network(true) => "on".to_owned(),
             Change::Network(false) => "off".to_owned(),
             Change::Screen(screen) => screen_name(*screen).to_owned(),
+            Change::Usage(usage) => usage_name(*usage).to_owned(),
             Change::Theme(theme) => theme_name(*theme).to_owned(),
             Change::MaxAgents(count) => count.to_string(),
         }

@@ -34,7 +34,7 @@ impl Session {
         let call = match WebFetchArgs::validate(&args) {
             Ok(call) => call,
             Err(Refused::Arguments) => {
-                self.invalid_arguments(op, WebFetchArgs::NAME)?;
+                self.invalid_arguments(op, WebFetchArgs::NAME, None)?;
                 return Ok(Ran::Finished);
             }
             Err(refused) => {

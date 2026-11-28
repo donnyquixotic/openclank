@@ -1,6 +1,7 @@
 use openclank_core::frontend::{Event, EventKind, View};
 use openclank_core::record::{
-    Appended, Exit, Record, RecordBody, Seq, SessionId, ToolCall, ToolOutcome, ToolStatus,
+    Appended, Exit, HookRan, HookResult, Record, RecordBody, Seq, SessionId, ToolCall, ToolOutcome,
+    ToolStatus,
 };
 use openclank_core::redact::Redactor;
 
@@ -147,5 +148,59 @@ fn a_terminal_shows_control_characters_as_placeholders_and_a_pipe_as_written() {
     assert_eq!(
         printed(false),
         ("Done.\u{7}\n".to_owned(), "\u{1b}[2Jcleared\n".to_owned())
+    );
+}
+
+/// One place both streams are written to, as when they're piped together.
+#[derive(Clone, Default)]
+struct Joined(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+impl std::io::Write for Joined {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_line_on_standard_error_starts_on_its_own_after_the_answer_so_far() {
+    let joined = Joined::default();
+    let (mut out, mut err) = (joined.clone(), joined.clone());
+    let mut text = Text::new(
+        View::Normal,
+        Terminals {
+            out: false,
+            err: false,
+        },
+    );
+    let stop = record(RecordBody::HookRan(HookRan {
+        op: None,
+        event: "Stop".to_owned(),
+        command: "check".to_owned(),
+        result: HookResult::Continued {
+            reason: "lint first".to_owned(),
+        },
+        duration_ms: 1,
+    }));
+    let answer = |words: &str| {
+        event(EventKind::TextDelta {
+            op: Seq(4),
+            attempt: 1,
+            text: words.to_owned(),
+        })
+    };
+
+    for event in [answer("say fix and I'll do it."), stop, answer("Done.")] {
+        text.print(&event, &Redactor::new(), &mut out, &mut err)
+            .unwrap();
+    }
+
+    assert_eq!(
+        String::from_utf8(joined.0.take()).unwrap(),
+        "say fix and I'll do it.\nopenclank: Stop hook `check`: lint first\nDone."
     );
 }
