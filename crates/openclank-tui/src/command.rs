@@ -1,7 +1,9 @@
 //! The interface's own commands. A submitted line that starts with the name
-//! of one is read here; every other line, a `/` the
-//! interface does not know included, goes to the model as written.
+//! of one is read here; every other line goes to the model as written, but
+//! a `/name` that is neither a command nor a skill, which the interface
+//! refuses.
 
+use std::borrow::Cow;
 use std::iter;
 
 use openclank_core::provider::ModelRef;
@@ -15,6 +17,8 @@ use crate::menu::ENTRIES;
 pub(crate) enum Typed {
     /// Text for the model.
     Input(String),
+    /// `/exit` or `/quit`.
+    Quit,
     Model(ModelCommand),
     Permissions(PermissionCommand),
     Resume(ResumeCommand),
@@ -155,13 +159,14 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 18] = [
+pub const COMMANDS: [&str; 19] = [
     "clear",
     "compact",
     "config",
     "cost",
     "diff",
     "effort",
+    "exit",
     "goal",
     "help",
     "init",
@@ -183,6 +188,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("permissions", rest)) => Typed::Permissions(permissions(rest)),
         Some(("resume", rest)) => Typed::Resume(resume(rest)),
         Some(("help", _)) => Typed::Help,
+        Some(("exit" | "quit", _)) => Typed::Quit,
         Some(("cost", _)) => Typed::Cost,
         Some(("models", _)) => Typed::Models,
         Some(("config", _)) => Typed::Config,
@@ -199,6 +205,14 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("goal", rest)) => Typed::Goal(rest.trim().to_owned()),
         _ => Typed::Input(text),
     }
+}
+
+/// The name `text` gives a command or a skill: a `/` at its very start,
+/// then a name with no other `/` or `.`, as a path such as `/home/…` has;
+/// `None` for anything else.
+pub(crate) fn named(text: &str) -> Option<&str> {
+    let (name, _) = command(text)?;
+    (!name.is_empty() && !name.contains(['/', '.'])).then_some(name)
 }
 
 /// The name of the command `text` starts with, and the rest of it: a `/`
@@ -240,6 +254,27 @@ pub(crate) fn init_prompt(extra: &str) -> String {
         INIT_PROMPT.to_owned()
     } else {
         format!("{INIT_PROMPT}\n\nThe user adds: {extra}")
+    }
+}
+
+/// `text` as you typed it: `/plan <task>` or `/init [text]` for the
+/// prompt either sends, which the conversation shows in its place, and any
+/// other text as it is.
+pub(crate) fn as_typed(text: &str) -> Cow<'_, str> {
+    if let Some(task) = text
+        .strip_prefix(PLAN_PROMPT)
+        .and_then(|rest| rest.strip_prefix("\n\nThe task: "))
+    {
+        return Cow::Owned(format!("/plan {task}"));
+    }
+    match text.strip_prefix(INIT_PROMPT) {
+        Some("") => Cow::Borrowed("/init"),
+        Some(rest) => rest
+            .strip_prefix("\n\nThe user adds: ")
+            .map_or(Cow::Borrowed(text), |extra| {
+                Cow::Owned(format!("/init {extra}"))
+            }),
+        None => Cow::Borrowed(text),
     }
 }
 
