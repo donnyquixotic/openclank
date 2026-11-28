@@ -11,8 +11,10 @@ use tokio_util::sync::CancellationToken;
 use super::admit::Ran;
 use super::approval::Offer;
 use super::{Session, SessionError, error_message};
-use crate::permissions::fetch_allowed;
-use crate::record::{ErrorClass, ErrorInfo, JsonObject, Op, RecordBody, ToolIntent, ToolStatus};
+use crate::permissions::{ANY_HOST, fetch_allowed};
+use crate::record::{
+    ErrorClass, ErrorInfo, JsonObject, Op, PermissionMode, RecordBody, ToolIntent, ToolStatus,
+};
 use crate::tools::web_fetch::{FetchError, Fetcher, Refused, result};
 use crate::tools::{Stop, WebFetchArgs};
 
@@ -32,7 +34,7 @@ impl Session {
         let call = match WebFetchArgs::validate(&args) {
             Ok(call) => call,
             Err(Refused::Arguments) => {
-                self.invalid_arguments(op, WebFetchArgs::NAME)?;
+                self.invalid_arguments(op, WebFetchArgs::NAME, None)?;
                 return Ok(Ran::Finished);
             }
             Err(refused) => {
@@ -40,7 +42,8 @@ impl Session {
                 return Ok(Ran::Finished);
             }
         };
-        if !fetch_allowed(call.host()) && !self.rules.allows_fetch(call.host()) {
+        let anywhere = self.mode() == PermissionMode::FullAuto && self.rules.allows_fetch(ANY_HOST);
+        if !fetch_allowed(call.host()) && !self.rules.allows_fetch(call.host()) && !anywhere {
             let display = format!("Fetch {}", call.url());
             let why = format!("{} is not on the documentation list.", call.host());
             let offer = if self.rule_files.is_some() {

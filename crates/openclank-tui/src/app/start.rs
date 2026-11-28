@@ -112,8 +112,13 @@ fn start_rows(start: &Start) -> Vec<Row> {
             Mark::NeedsYou.style(),
         ),
     };
+    let mut first = Row::default();
+    for (text, style) in mark::wordmark() {
+        first.push(text, style);
+    }
+    first.push(&format!(" {version}{sep}{}", start.folder), Style::new());
     vec![
-        Row::plain(&format!("OpenClank {version}{sep}{}", start.folder)),
+        first,
         check(Mark::Finished, "model", &model, found),
         check(Mark::Finished, "project", &project, found),
         sandbox,
@@ -184,12 +189,28 @@ mod tests {
             ]
         );
         let buffer = draw(&rows, 80);
+        let bold = |x| buffer[(x, 0)].modifier.contains(Modifier::BOLD);
+        assert_eq!((0..11).map(bold).collect::<Vec<_>>(), wordmark_bold());
         assert_eq!(buffer[(0, 1)].fg, Color::Green);
         assert_eq!(buffer[(0, 2)].fg, Color::Green);
         assert_eq!(buffer[(2, 1)].fg, Color::Reset);
         for x in [0, 2, 11] {
             assert!(buffer[(x, 3)].modifier.contains(Modifier::DIM), "{x}");
         }
+    }
+
+    /// Which of the first line's first eleven cells are bold: "Clank" alone,
+    /// not "Open" or the space and version after it.
+    fn wordmark_bold() -> Vec<bool> {
+        (0..11).map(|x| (4..9).contains(&x)).collect()
+    }
+
+    #[test]
+    fn without_color_the_wordmark_keeps_its_bold() {
+        mark::use_no_color();
+        let buffer = draw(&start_rows(&a1()), 80);
+        let bold = |x| buffer[(x, 0)].modifier.contains(Modifier::BOLD);
+        assert_eq!((0..11).map(bold).collect::<Vec<_>>(), wordmark_bold());
     }
 
     #[test]
@@ -237,8 +258,23 @@ mod tests {
                 "  files  started, 14 tools",
                 "  notes  not started here: its folders leave this one out",
                 "  jira   didn't start: npx: not found",
+                "  Add Context7, up-to-date library documentation for agents? Your library questions are sent to Context7 (Upstash): https://upstash.com/privacy",
+                "  Add it with: openclank mcp context7",
                 "Esc to close",
             ]
+        );
+        // Once configured, Context7 isn't offered.
+        let mut offered = App::new(std::sync::Arc::default()).with_start(&Start {
+            mcp: vec![("context7".to_owned(), McpStart::Started(2))],
+            ..a1()
+        });
+        offered.paste("/mcp");
+        offered.key(enter);
+        let (picker, _) = offered.picker.as_ref().unwrap();
+        let rows: Vec<String> = picker.rows().iter().map(Row::text).collect();
+        assert!(
+            !rows.iter().any(|row| row.contains("Add Context7")),
+            "{rows:?}"
         );
         let mut none = App::new(std::sync::Arc::default()).with_start(&Start {
             mcp: Vec::new(),
@@ -280,5 +316,7 @@ mod tests {
                 "o sandbox  not checked | openclank doctor checks it",
             ]
         );
+        let buffer = draw(&start_rows(&a1()), 80);
+        assert!((0..20).all(|x| buffer[(x, 0)].modifier.is_empty()));
     }
 }

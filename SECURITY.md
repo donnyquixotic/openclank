@@ -24,7 +24,7 @@ OpenClank runs model-directed actions against a repository on your machine. Four
 - Permission modes (read-only, ask, auto-edit, full-auto) and structured rules decide what the model may do. Every tool call passes through the same policy, and nothing in a repository, a skill or an instruction file can widen it.
 - Full-auto runs commands inside an operating-system sandbox: bubblewrap on Linux, Seatbelt on macOS and Microsoft's process containers on Windows 11, with writes kept to the project and temporary files, `.git` and project configuration read-only, and no network unless approved or turned on in your own configuration. What you approve on a prompt runs outside the sandbox, as you. Without a sandbox, full-auto refuses to start unless `--no-sandbox` is passed, which the status line then shows. On Windows the sandbox can't read a drive without NTFS-style permissions, such as a disc or a FAT or exFAT stick; approve the command to run outside.
 - Secret files are excluded from the file tools. OpenClank's own provider keys are kept out of the shell environment, bound to their endpoints, and replaced by a marker in session records, on screen, in `exec` output and in requests; nothing else is rewritten.
-- `git push` asks by default, and a rule of your own can allow it; a force push is denied by a built-in rule that no rule lifts.
+- `git push` asks by default, force pushes included, and a rule of your own or the push switch in `/permissions` can allow it; the switch covers pushes to origin alone. `git push --mirror` asks whatever your rules allow. Protect the branches you never want rewritten in your Git host's settings.
 - A visible meter shows the spend, computed from the usage each provider reports; a model without a known price shows its spend as unknown.
 
 ## Not covered
@@ -36,4 +36,4 @@ OpenClank runs model-directed actions against a repository on your machine. Four
 
 ## Implementation status
 
-Pre-release. The controls above are the design the implementation follows; until v0.1.0 ships, no security guarantee is made for any build.
+Pre-release. The controls above are the design the implementation follows; until v1.0.0 ships, no security guarantee is made for any build.

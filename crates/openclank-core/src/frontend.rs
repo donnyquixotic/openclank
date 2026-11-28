@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::permissions::Decision;
+use crate::permissions::{Autonomy, Decision};
 use crate::record::{
     Appended, Binding, Effort, InputSource, Op, PermissionMode, SessionId, Spending,
 };
@@ -66,6 +66,9 @@ pub enum Command {
     SetNetwork(bool),
     /// Asks for the mode and the rules in force.
     ShowPermissions,
+    /// Turns an autonomy switch on or off in your global `rules.toml`, then
+    /// shows the rules again.
+    SetAutonomy { switch: Autonomy, on: bool },
     /// Asks for the working tree's changes, shown once no turn runs.
     ShowDiff,
     /// Gives the input still queued for the running turn back to the input
@@ -177,6 +180,9 @@ pub struct Permissions {
     /// What is wrong with a rules file; while there is any, every command
     /// asks.
     pub problems: Vec<String>,
+    /// Each autonomy switch and whether it's on; none without a
+    /// configuration directory to keep them in.
+    pub switches: Vec<(Autonomy, bool)>,
 }
 
 /// One rule as `/permissions` lists it.

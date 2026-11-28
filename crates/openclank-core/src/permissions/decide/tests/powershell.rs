@@ -38,7 +38,11 @@ fn allowing_git_push_lifts_the_prompt_for_a_plain_push_only() {
     }
     assert_eq!(
         allowed.powershell(AskMode, "git push --force").decision,
-        Deny
+        Allow
+    );
+    assert_eq!(
+        allowed.powershell(AskMode, "git push --mirror").decision,
+        Ask
     );
     let without = fixture("", None);
     assert_eq!(without.powershell(AskMode, "git push").decision, Ask);
@@ -111,7 +115,6 @@ fn a_deny_rule_catches_every_alias_and_spelling_and_no_rule_lifts_a_built_in_den
         "format C: /q",
         "Format-Volume -DriveLetter C",
         "Clear-Disk -Number 0",
-        "git push -f",
     ] {
         assert_eq!(
             allowing.powershell(AskMode, command).decision,

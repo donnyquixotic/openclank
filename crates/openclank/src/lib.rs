@@ -54,6 +54,10 @@ struct Cli {
     /// default.
     #[arg(long, value_enum)]
     mode: Option<Mode>,
+    /// The model, as endpoint/model; it wins over the model variable and the
+    /// configured model.
+    #[arg(long, value_name = "ENDPOINT/MODEL")]
+    model: Option<String>,
     /// Runs full-auto's commands as you, without the sandbox or asking.
     #[arg(long)]
     no_sandbox: bool,
@@ -114,6 +118,7 @@ pub fn run() -> ExitCode {
     let opening = cli.opening();
     let flags = interactive::Flags {
         mode: cli.mode,
+        model: cli.model.clone(),
         sandboxing: Sandboxing::from_flag(cli.no_sandbox),
         remote: cli.remote,
     };
@@ -121,7 +126,7 @@ pub fn run() -> ExitCode {
         // A session to resume was set up already, so a missing
         // configuration is the error the launch reports, not a setup.
         return match bare(Streams::now(), true) {
-            Bare::Session => interactive::main(opening, flags),
+            Bare::Session => interactive::main(opening, &flags),
             Bare::Setup | Bare::NeedsTerminal => needs_terminal(),
         };
     }
@@ -135,8 +140,8 @@ pub fn run() -> ExitCode {
         Some(Commands::Remote { action }) => remote::main(&action),
         Some(Commands::Completion { shell }) => completion(shell),
         None => match bare(Streams::now(), configured()) {
-            Bare::Setup => first_run(flags),
-            Bare::Session => interactive::main(Opening::New, flags),
+            Bare::Setup => first_run(&flags),
+            Bare::Session => interactive::main(Opening::New, &flags),
             Bare::NeedsTerminal => needs_terminal(),
         },
     }
@@ -226,8 +231,8 @@ const fn bare(streams: Streams, configured: bool) -> Bare {
 
 /// The first `openclank` at a terminal: setup, then the session it set up in
 /// this directory, as other coding assistants open one after their first
-/// sign-in, in `mode` when one was named.
-fn first_run(flags: interactive::Flags) -> ExitCode {
+/// sign-in, as `flags` set it.
+fn first_run(flags: &interactive::Flags) -> ExitCode {
     set_up_then_open(
         || setup::main(setup::Then::OpenSession),
         || bare(Streams::now(), configured()),

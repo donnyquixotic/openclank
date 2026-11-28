@@ -16,6 +16,7 @@ use toml_edit::{Array, DocumentMut};
 
 use super::Decision;
 use super::Exclusions;
+use super::autonomy::{ANY_HOST, Autonomy};
 use super::command::{Part, Word, join, word_lists, words};
 use crate::hash::ContentHash;
 use crate::staged;
@@ -60,7 +61,7 @@ pub struct RuleFiles {
 #[error("a rule is a command prefix: plain words, no operators or assignments")]
 pub struct InvalidRule;
 
-/// Why rules could not be saved; each names the project's file.
+/// Why rules could not be saved; each names the file.
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
     #[error("{}: {source}", path.display())]
@@ -71,6 +72,8 @@ pub enum SaveError {
     },
     #[error("{}: {message}", path.display())]
     Invalid { path: PathBuf, message: String },
+    #[error("there's no configuration directory to keep your rules in")]
+    NoGlobal,
 }
 
 /// A rules file: the global one or a project's.
@@ -165,12 +168,17 @@ impl Rule {
     /// Whether `part` starts with the rule's words.
     #[must_use]
     pub fn matches(&self, part: &Part) -> bool {
-        part.words().len() >= self.prefix.len()
+        self.starts(part.words().iter().map(Word::text))
+    }
+
+    /// Whether `words` start with the rule's words.
+    fn starts<'w>(&self, words: impl ExactSizeIterator<Item = &'w str>) -> bool {
+        words.len() >= self.prefix.len()
             && self
                 .prefix
                 .iter()
-                .zip(part.words())
-                .all(|(rule, word)| rule.text() == word.text())
+                .zip(words)
+                .all(|(rule, word)| rule.text() == word)
     }
 }
 
@@ -194,6 +202,14 @@ impl Rules {
         self.entries
             .iter()
             .find(|rule| rule.decision == decision && rule.matches(part))
+    }
+
+    /// The first rule with `decision` that `words` start with.
+    #[must_use]
+    pub(super) fn matching_words(&self, decision: Decision, words: &[&str]) -> Option<&Rule> {
+        self.entries
+            .iter()
+            .find(|rule| rule.decision == decision && rule.starts(words.iter().copied()))
     }
 
     /// The first rule with `decision` that names the MCP tool `name`
@@ -250,6 +266,24 @@ impl Rules {
         self.entries.extend(rules);
     }
 
+    /// Whether `switch` is on: `global` holds every rule and host it adds.
+    #[must_use]
+    pub fn switched_on(&self, switch: Autonomy, global: &Path) -> bool {
+        let allowed = |prefix: &&str| {
+            self.entries.iter().any(|rule| {
+                rule.decision == Decision::Allow
+                    && rule.source == global
+                    && rule.to_string() == *prefix
+            })
+        };
+        let fetched = |host: &&str| {
+            self.fetch
+                .iter()
+                .any(|(listed, source)| listed == host && source == global)
+        };
+        switch.allow().iter().all(allowed) && switch.fetch().iter().all(fetched)
+    }
+
     /// Whether a file lists `host` for `web_fetch`.
     #[must_use]
     pub fn allows_fetch(&self, host: &str) -> bool {
@@ -274,6 +308,7 @@ impl Rules {
     fn add_hosts(&mut self, path: &Path, hosts: &[String]) {
         for host in hosts {
             match url::Host::parse(host) {
+                _ if host == ANY_HOST => self.fetch.push((host.clone(), path.to_owned())),
                 Ok(parsed) if parsed.to_string() == *host => {
                     self.fetch.push((host.clone(), path.to_owned()));
                 }
@@ -376,7 +411,12 @@ impl RuleFiles {
     ///
     /// Returns the failure to read, parse or write the file.
     pub fn save(&self, rules: &[Rule]) -> Result<(), SaveError> {
-        self.append("allow", rules.iter().map(ToString::to_string))
+        edit(
+            &self.project,
+            "allow",
+            rules.iter().map(ToString::to_string).collect(),
+            true,
+        )
     }
 
     /// Adds `host` to the hosts the project's file lets `web_fetch` reach,
@@ -386,40 +426,87 @@ impl RuleFiles {
     ///
     /// Returns the failure to read, parse or write the file.
     pub fn save_fetch(&self, host: &str) -> Result<(), SaveError> {
-        self.append("fetch", [host.to_owned()])
+        edit(&self.project, "fetch", vec![host.to_owned()], true)
     }
 
-    /// Adds each of `texts` the list `key` lacks, keeping what the file
-    /// holds, comments included.
-    fn append(&self, key: &str, texts: impl IntoIterator<Item = String>) -> Result<(), SaveError> {
-        let path = &self.project;
-        let io = |source| SaveError::Io {
-            path: path.clone(),
-            source,
+    /// Turns `switch` on or off in your global `rules.toml`: adds the rules
+    /// and hosts it lists, or takes out exactly those, keeping the rest of
+    /// the file, comments included.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to read, parse or write the file, and
+    /// [`SaveError::NoGlobal`] without a configuration directory.
+    pub fn switch(&self, switch: Autonomy, on: bool) -> Result<(), SaveError> {
+        let path = self.global.as_deref().ok_or(SaveError::NoGlobal)?;
+        let texts = |list: &[&str]| {
+            list.iter()
+                .map(|text| (*text).to_owned())
+                .collect::<Vec<_>>()
         };
-        let invalid = |message: String| SaveError::Invalid {
-            path: path.clone(),
-            message,
-        };
-        let mut document = match fs::read_to_string(path) {
-            Ok(text) => text
-                .parse::<DocumentMut>()
-                .map_err(|error| invalid(error.message().to_owned()))?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
-            Err(error) => return Err(io(error)),
-        };
-        let list = document
-            .entry(key)
-            .or_insert_with(|| toml_edit::value(Array::new()))
-            .as_array_mut()
-            .ok_or_else(|| invalid(format!("`{key}` is not a list")))?;
-        for text in texts {
-            if !list.iter().any(|value| value.as_str() == Some(&text)) {
+        edit(path, "allow", texts(switch.allow()), on)?;
+        edit(path, "fetch", texts(switch.fetch()), on)
+    }
+}
+
+/// Adds `rule` to the allow list of the rules file at `path`, your global
+/// `rules.toml`, as a switch adds its rules.
+///
+/// # Errors
+///
+/// Returns the failure to read, parse or write the file.
+pub fn allow_in(path: &Path, rule: &str) -> Result<(), SaveError> {
+    edit(path, "allow", vec![rule.to_owned()], true)
+}
+
+/// Adds to the list `key` in the file at `path` each of `texts` it lacks, or
+/// with `add` false takes out every entry that is one of them, keeping what
+/// the file holds, comments included; with nothing in `texts`, the file is
+/// left as it is.
+fn edit(path: &Path, key: &str, texts: Vec<String>, add: bool) -> Result<(), SaveError> {
+    if texts.is_empty() {
+        return Ok(());
+    }
+    let io = |source| SaveError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let invalid = |message: String| SaveError::Invalid {
+        path: path.to_owned(),
+        message,
+    };
+    let mut document = match fs::read_to_string(path) {
+        Ok(text) => text
+            .parse::<DocumentMut>()
+            .map_err(|error| invalid(error.message().to_owned()))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
+        Err(error) => return Err(io(error)),
+    };
+    let list = document
+        .entry(key)
+        .or_insert_with(|| toml_edit::value(Array::new()))
+        .as_array_mut()
+        .ok_or_else(|| invalid(format!("`{key}` is not a list")))?;
+    // A rule is the same rule however its words are spaced, so an entry is
+    // known by what it reads as, as matching knows it.
+    let identity = |text: &str| match key {
+        "allow" => Rule::parse(Decision::Allow, text, path)
+            .map_or_else(|_| text.to_owned(), |rule| rule.to_string()),
+        _ => text.to_owned(),
+    };
+    for text in texts {
+        let wanted = identity(&text);
+        let same =
+            |value: &toml_edit::Value| value.as_str().is_some_and(|held| identity(held) == wanted);
+        if add {
+            if !list.iter().any(same) {
                 list.push(text);
             }
+        } else {
+            list.retain(|value| !same(value));
         }
-        staged::replace(path, document.to_string().as_bytes(), None).map_err(io)
     }
+    staged::replace(path, document.to_string().as_bytes(), None).map_err(io)
 }
 
 /// The file at `path` parsed, `None` when it is missing, or when it is a

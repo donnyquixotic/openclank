@@ -123,11 +123,20 @@ pub const BUILT_IN_RULES: [(Decision, &str); 5] = [
     (Decision::Deny, "mkfs"),
     (Decision::Deny, "dd onto a device"),
     (
-        Decision::Deny,
-        "git push --force, -f, --force-with-lease or +ref",
+        Decision::Ask,
+        "git push, unless a rule allows it; with --mirror whatever your rules allow",
     ),
-    (Decision::Ask, "git push"),
+    (
+        Decision::Ask,
+        "git naming a program for it to run, whatever your rules allow: any global option but -C and the pager, pathspec, lock and replace options; a <transport>:: address; --upload-pack or -u, --receive-pack or --exec, -s or --strategy",
+    ),
 ];
+
+/// Why a mirror push asks.
+const MIRROR: &str = "A mirror push asks whatever your rules allow: it deletes every branch and tag the remote has and this repository doesn't.";
+
+/// Why a git part that names a program for Git to run asks.
+const GIT_RUNS: &str = "It names a program for Git to run, so it asks whatever your rules allow.";
 
 /// What a command needs before it runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,6 +294,12 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
     if verdict.decision == Decision::Allow && !covered {
         return asks("Only your allow rules run a command outside the sandbox without asking.");
     }
+    if verdict.decision != Decision::Deny
+        && read(command, context.shell)
+            .is_some_and(|line| line.all().any(|part| context.runs_by_git(part)))
+    {
+        return asks(GIT_RUNS);
+    }
     verdict
 }
 
@@ -364,7 +379,6 @@ fn built_in_denial(part: &Part) -> Option<&'static str> {
         "dd" if arguments.iter().any(|w| w.text().starts_with("of=/dev/")) => {
             Some("writing to a device with dd")
         }
-        "git" if force_push(arguments) => Some("force pushes"),
         _ => None,
     }
 }
@@ -390,16 +404,129 @@ fn removes_root(arguments: &[Word]) -> bool {
     recursive && force && root
 }
 
-/// Whether `git` is told to push by force.
-pub(super) fn force_push(arguments: &[Word]) -> bool {
-    let Some(("push", rest)) = git_subcommand(arguments) else {
+/// Whether `git` is told to push as a mirror, `--mirror` as Git reads it.
+fn mirror_push(arguments: &[Word]) -> bool {
+    matches!(git_subcommand(arguments), Some(("push", rest)) if rest.iter().any(|word| spells(word.text(), "--mirror")))
+}
+
+/// Whether `text` is the long option `option`, with or without a value, as
+/// Git reads it: whole, or cut to any shorter start, since Git takes an
+/// abbreviation it can tell apart. One it can't is refused by Git anyway.
+fn spells(text: &str, option: &str) -> bool {
+    let name = text.split_once('=').map_or(text, |(name, _)| name);
+    name.len() > 2 && name.starts_with("--") && option.starts_with(name)
+}
+
+/// The options Git reads before its subcommand that take the next word as
+/// their value.
+const GLOBAL_VALUES: [&str; 7] = [
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--attr-source",
+    "--config-env",
+];
+
+/// The options before Git's subcommand known not to change what it runs:
+/// its folder, the pager, how pathspecs read, locks and replace objects,
+/// and asking its version or help. Any other asks.
+const HARMLESS_GLOBALS: [&str; 15] = [
+    "-C",
+    "-p",
+    "--paginate",
+    "-P",
+    "--no-pager",
+    "--no-optional-locks",
+    "--no-replace-objects",
+    "--literal-pathspecs",
+    "--glob-pathspecs",
+    "--noglob-pathspecs",
+    "--icase-pathspecs",
+    "--version",
+    "-v",
+    "--help",
+    "-h",
+];
+
+/// Whether `git` is told to run a program of the caller's naming: by a
+/// global option before the subcommand that sets configuration or where Git
+/// finds itself and its repository; by a remote-helper address, such as
+/// `ext::`, where a subcommand takes a repository; or by an option of the
+/// subcommand that names the program run on the other end or a merge
+/// strategy's. Git's documentation names these; a version that adds
+/// another isn't followed.
+pub(super) fn runs_a_program(arguments: &[Word]) -> bool {
+    // Before the subcommand, only what's known to be harmless is read past.
+    let mut index = 0;
+    while let Some(text) = arguments.get(index).map(Word::text) {
+        if !text.starts_with('-') {
+            break;
+        }
+        if !HARMLESS_GLOBALS.contains(&text) {
+            return true;
+        }
+        index += if text == "-C" { 2 } else { 1 };
+    }
+    let Some((subcommand, rest)) = git_subcommand(arguments) else {
         return false;
     };
+    // After it, every word is read every way Git could read it, so a word
+    // is read for more than it is, never for less.
     rest.iter().map(Word::text).any(|text| {
-        matches!(text, "--force" | "-f")
-            || text.starts_with("--force-with-lease")
-            || text.starts_with('+')
-            || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
+        let short = text.starts_with('-') && !text.starts_with("--");
+        let address = helper_address(text)
+            || (text.starts_with('-')
+                && text
+                    .split_once('=')
+                    .is_some_and(|(_, value)| helper_address(value)));
+        match subcommand {
+            "fetch" | "pull" | "clone" | "ls-remote" | "push" if address => true,
+            "fetch" | "pull" | "clone" | "ls-remote"
+                if spells(text, "--upload-pack") || (short && text.contains('u')) =>
+            {
+                true
+            }
+            "push" => spells(text, "--receive-pack") || spells(text, "--exec"),
+            "merge" | "pull" => spells(text, "--strategy") || (short && text.contains('s')),
+            _ => false,
+        }
+    })
+}
+
+/// Options `git push` takes before its remote that take no value of
+/// their own, which a rule naming the remote covers there as it does
+/// written after it.
+const PUSH_FLAGS: [&str; 18] = [
+    "-u",
+    "--set-upstream",
+    "-f",
+    "--force",
+    "--force-with-lease",
+    "--force-if-includes",
+    "-d",
+    "--delete",
+    "-n",
+    "--dry-run",
+    "-v",
+    "--verbose",
+    "-q",
+    "--quiet",
+    "--tags",
+    "--follow-tags",
+    "--no-verify",
+    "--atomic",
+];
+
+/// Whether `text` is a remote-helper address, `<transport>::<address>`,
+/// which runs `git remote-<transport>`.
+fn helper_address(text: &str) -> bool {
+    text.split_once("::").is_some_and(|(transport, _)| {
+        !transport.is_empty()
+            && transport
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     })
 }
 
@@ -410,14 +537,7 @@ fn git_subcommand(arguments: &[Word]) -> Option<(&str, &[Word])> {
         if !text.starts_with('-') {
             return Some((text, &arguments[index + 1..]));
         }
-        index += if matches!(
-            text,
-            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace"
-        ) {
-            2
-        } else {
-            1
-        };
+        index += if GLOBAL_VALUES.contains(&text) { 2 } else { 1 };
     }
     None
 }
@@ -447,14 +567,66 @@ impl Context<'_> {
     /// The first rule with `decision` that `part` starts with, words read
     /// as the shell reads them.
     fn matching(&self, decision: Decision, part: &Part) -> Option<&Rule> {
-        match self.shell {
-            Shell::Posix => self.rules.matching(decision, part),
-            Shell::PowerShell | Shell::WindowsPowerShell => self
-                .rules
-                .rules()
-                .iter()
-                .find(|rule| rule.decision() == decision && powershell::matches(rule, part)),
+        if decision == Decision::Allow && self.runs_by_git(part) {
+            return None;
         }
+        let reordered = self.push_options_after(part);
+        match self.shell {
+            Shell::Posix => self.rules.matching(decision, part).or_else(|| {
+                reordered
+                    .as_deref()
+                    .and_then(|words| self.rules.matching_words(decision, words))
+            }),
+            Shell::PowerShell | Shell::WindowsPowerShell => {
+                self.rules.rules().iter().find(|rule| {
+                    rule.decision() == decision
+                        && (powershell::matches(rule, part)
+                            || reordered.as_deref().is_some_and(|words| {
+                                powershell::starts(rule, words.iter().copied())
+                            }))
+                })
+            }
+        }
+    }
+
+    /// `part`'s words with the options of a `git push` written before its
+    /// remote moved after its other arguments, where a rule already covers
+    /// them, as `git push -u origin main` reads as `git push origin main -u`;
+    /// `None` when it isn't a push or an option there isn't one of
+    /// [`PUSH_FLAGS`], such as one that takes a value or names a remote.
+    fn push_options_after<'p>(&self, part: &'p Part) -> Option<Vec<&'p str>> {
+        let words = part.words();
+        let (subcommand, rest) = git_subcommand(part.arguments())?;
+        if subcommand != "push" || self.basename(part.program()) != "git" {
+            return None;
+        }
+        let options = rest
+            .iter()
+            .take_while(|word| word.text().starts_with('-'))
+            .count();
+        if options == 0
+            || !rest[..options].iter().all(|word| {
+                let text = word.text();
+                PUSH_FLAGS.contains(&text)
+                    || text.starts_with("--force-with-lease=")
+                    || (text.len() > 2
+                        && !text.starts_with("--")
+                        && text[1..].chars().all(|c| "ufdnvq".contains(c)))
+            })
+        {
+            return None;
+        }
+        let push = words.len() - rest.len();
+        let mut reordered: Vec<&str> = words[..push].iter().map(Word::text).collect();
+        reordered.extend(rest[options..].iter().map(Word::text));
+        reordered.extend(rest[..options].iter().map(Word::text));
+        Some(reordered)
+    }
+
+    /// Whether `part` is `git` naming a program for it to run, which no
+    /// allow rule covers.
+    fn runs_by_git(&self, part: &Part) -> bool {
+        self.basename(part.program()) == "git" && runs_a_program(part.arguments())
     }
 
     /// Whether `part` changes the directory later parts run in.
@@ -486,6 +658,18 @@ impl Context<'_> {
             reason: Some("It sets a variable that can change what runs.".to_owned()),
             rule: None,
         };
+        if self.runs_by_git(part) && self.mode != PermissionMode::FullAuto {
+            return Need::Asks {
+                reason: Some(GIT_RUNS.to_owned()),
+                rule: None,
+            };
+        }
+        if mirror_push(part.arguments()) && self.basename(part.program()) == "git" {
+            return Need::Asks {
+                reason: Some(MIRROR.to_owned()),
+                rule: None,
+            };
+        }
         if part.words().is_empty() {
             return if safe || self.mode == PermissionMode::FullAuto {
                 Need::Runs("It sets only safe variables.".to_owned())
@@ -513,12 +697,11 @@ impl Context<'_> {
                 },
             };
         }
+        let git = self.basename(part.program()) == "git";
         if let Some(rule) = allow {
             return Need::Runs(allowed(rule));
         }
-        if self.basename(part.program()) == "git"
-            && matches!(git_subcommand(part.arguments()), Some(("push", _)))
-        {
+        if git && matches!(git_subcommand(part.arguments()), Some(("push", _))) {
             return if safe {
                 self.asks(part, Some("Pushing asks unless a rule allows it."))
             } else {

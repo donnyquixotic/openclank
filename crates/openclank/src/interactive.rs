@@ -47,19 +47,22 @@ enum InteractiveError {
 /// The keys the panic hook redacts with, once a session holds them.
 type Known = RwLock<Option<Redactor>>;
 
-/// What the command line asks of each session it opens.
-#[derive(Clone, Copy, Debug)]
+/// What the command line sets for every session it opens.
+#[derive(Clone, Debug)]
 pub(crate) struct Flags {
-    /// `--mode`, over the configuration's.
+    /// The mode to start in, over the configuration's.
     pub(crate) mode: Option<Mode>,
+    /// The model, as `endpoint/model`, over the model variable and the
+    /// configuration's.
+    pub(crate) model: Option<String>,
     pub(crate) sandboxing: Sandboxing,
     /// `--remote`: remote is turned on as the session starts.
     pub(crate) remote: bool,
 }
 
 /// Runs the interactive session `opening` names, then each one `/resume`
-/// picks, each as `flags` ask, and returns the exit code.
-pub(crate) fn main(opening: Opening, flags: Flags) -> ExitCode {
+/// picks, each as `flags` set it, and returns the exit code.
+pub(crate) fn main(opening: Opening, flags: &Flags) -> ExitCode {
     // As in `exec`: every key read joins this redactor, and a failure is
     // redacted with what was known when it happened.
     let mut redactor = Redactor::new();
@@ -101,7 +104,7 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
 /// one ends without a pick or a signal ends the process.
 fn sessions(
     mut opening: Opening,
-    flags: Flags,
+    flags: &Flags,
     redactor: &mut Redactor,
     known: &Known,
 ) -> Result<(), InteractiveError> {
@@ -240,20 +243,16 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
 /// and returns the session `/resume` picked to open next, if any.
 fn run(
     opening: Opening,
-    flags: Flags,
+    flags: &Flags,
     redactor: &mut Redactor,
     known: &Known,
     runtime: &Runtime,
     signals: &Signals,
 ) -> Result<Option<Next>, InteractiveError> {
     let mut place = launch::place(opening)?;
-    let connection = launch::connection_at(&place, None, redactor)?;
-    let Flags {
-        mode,
-        sandboxing,
-        remote,
-    } = flags;
-    let mode = launch::mode(mode, connection.mode);
+    let connection = launch::connection_at(&place, flags.model.as_deref(), redactor)?;
+    let mode = launch::mode(flags.mode, connection.mode);
+    let sandboxing = flags.sandboxing;
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
     // No key is read after this until the next session, so the hook's copy
@@ -276,9 +275,11 @@ fn run(
         .with_models(connection.models.names())
         .with_reasoning(connection.models.reasoning())
         .with_model_names(connection.models.short_names())
+        .with_model_prices(connection.models.prices())
         .with_listing(connection.models.listing())
         .with_view(connection.view)
         .with_screen(connection.tui)
+        .with_usage(connection.usage)
         .with_details(place.details())
         .with_git_root(place.git_root().map(Path::to_owned))
         .with_sessions(std::mem::take(&mut place.others));
@@ -305,7 +306,7 @@ fn run(
     trusted?;
     let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
     let mut app = app.with_start(&started.start);
-    if remote {
+    if flags.remote {
         app.start_remote();
     }
     // The project's history comes last, so its order wins over a resumed

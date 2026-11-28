@@ -30,7 +30,9 @@ use crate::config::{
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, Kept, Key, KeyError, KeyStore, Keychain};
 use crate::models::{self, LoadError};
+use crate::servers;
 use crate::{paths, report};
+use openclank_core::tools::mcp::{CONTEXT7_KEY, CONTEXT7_OFFER};
 
 pub(crate) use console::{Console, Terminal};
 
@@ -142,7 +144,9 @@ pub(crate) fn main(then: Then) -> ExitCode {
         probe: &probe::probe,
         redactor: Redactor::new(),
     };
-    let done = run(&mut context).and_then(|()| match then {
+    let done = run(&mut context)
+        .and_then(|()| offer_context7(&mut context))
+        .and_then(|()| match then {
         Then::Exit => Ok(context.say(
             "`openclank` in a repository opens a session there; `openclank doctor` checks the setup.",
         )?),
@@ -219,6 +223,35 @@ pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
     }
     cx.say(&format!("Saved {}.", committed.path.display()))?;
     Ok(())
+}
+
+/// Asks once whether to add Context7, yes by default, unless a server of
+/// that name is configured already; nothing reaches Context7 unless you
+/// say yes. Input that ends is a no, and a failure to add it is said; setup
+/// succeeds either way.
+pub(crate) fn offer_context7(cx: &mut Context<'_>) -> Result<(), SetupError> {
+    let configured = config::load(cx.dir, None)
+        .ok()
+        .flatten()
+        .is_some_and(|config| config.mcp_servers.contains_key("context7"));
+    if configured {
+        return Ok(());
+    }
+    // Setup has saved by now, so input that ends here declines.
+    let answer = match ask(cx, &format!("{CONTEXT7_OFFER} [Y/n]: ")) {
+        Ok(answer) => answer.to_ascii_lowercase(),
+        Err(SetupError::Ended) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !matches!(answer.as_str(), "" | "y" | "yes") {
+        return Ok(());
+    }
+    let keyed = (cx.variable)(CONTEXT7_KEY).is_some();
+    let said = match servers::add_context7(cx.dir, keyed) {
+        Ok(said) => said,
+        Err(error) => format!("Context7 wasn't added: {error}"),
+    };
+    Ok(cx.say(&said)?)
 }
 
 /// The answer to `prompt`, trimmed; the input ending is an error.
@@ -438,6 +471,7 @@ fn try_model(
         effort: None,
         view: openclank_core::frontend::View::default(),
         tui: openclank_tui::settings::Screen::default(),
+        usage: openclank_tui::settings::UsageShown::default(),
         hooks: openclank_core::hooks::Hooks::default(),
         hooks_unsupported: Vec::new(),
         remote: None,

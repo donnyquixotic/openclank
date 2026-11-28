@@ -29,7 +29,7 @@ use openclank_providers::catalog::{CatalogEntry, CatalogError};
 use openclank_providers::http::{Credential, EndpointError};
 use openclank_providers::openai::{Dialect, OpenAiCompatible};
 use openclank_providers::{Echo, Proxy, anthropic, openai};
-use openclank_tui::settings::Screen;
+use openclank_tui::settings::{Screen, UsageShown};
 use openclank_tui::theme::{Overrides, Rgb, Role, Theme};
 use regex::Regex;
 use serde::Deserialize;
@@ -68,6 +68,8 @@ pub(crate) struct Config {
     pub(crate) view: View,
     /// Where the interface draws: `tui`.
     pub(crate) tui: Screen,
+    /// What the status line shows of the session's use.
+    pub(crate) usage: UsageShown,
     pub(crate) theme: Theme,
     /// The roles `[colors]` recolours.
     pub(crate) colors: Overrides,
@@ -334,6 +336,8 @@ struct RawConfig {
     view: Option<View>,
     #[serde(default)]
     tui: Screen,
+    #[serde(default)]
+    usage: UsageShown,
     max_agents: Option<usize>,
     #[serde(default)]
     theme: Theme,
@@ -594,6 +598,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         effort: raw.effort,
         view: raw.output.or(raw.view).unwrap_or_default(),
         tui: raw.tui,
+        usage: raw.usage,
         theme: raw.theme,
         colors: raw
             .colors

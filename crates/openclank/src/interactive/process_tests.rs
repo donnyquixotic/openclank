@@ -186,8 +186,9 @@ fn child() {
     let result = panic::catch_unwind(|| {
         super::main(
             crate::launch::Opening::New,
-            super::Flags {
+            &super::Flags {
                 mode: None,
+                model: None,
                 sandboxing: crate::launch::Sandboxing::On,
                 remote: false,
             },

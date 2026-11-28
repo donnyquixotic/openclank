@@ -95,7 +95,10 @@ pub fn run(
     };
     let (_restore, mut screen) = started?;
     let result = drive(app, &mut screen, events, send);
-    let leave = activity::run(|| screen.leave(Some(CONTINUE))).unwrap_or(Ok(()));
+    // A session that opens another, as /clear and /resume do, leaves the
+    // line to the last one.
+    let line = app.next().is_none().then_some(CONTINUE);
+    let leave = activity::run(|| screen.leave(line)).unwrap_or(Ok(()));
     result.and(leave)
 }
 
@@ -110,7 +113,7 @@ fn drive(
         // nothing.
         changed: true,
         question: None,
-        second: None,
+        step: None,
         title: String::new(),
         phone: None,
     };
@@ -154,8 +157,9 @@ struct Drawn {
     changed: bool,
     /// The question last drawn whole.
     question: Option<Question>,
-    /// The running turn's second last drawn.
-    second: Option<u64>,
+    /// The working mark's step last drawn, as [`crate::mark::working_step`]
+    /// counts them.
+    step: Option<u64>,
     /// The tab title last written.
     title: String,
     /// The connected phone's screen.
@@ -171,7 +175,7 @@ fn tick(
     let Drawn {
         changed,
         question: displayed,
-        second,
+        step,
         title,
         phone,
     } = drawn;
@@ -193,11 +197,11 @@ fn tick(
         app.block_answers(true);
     }
     let now = Instant::now();
-    // A running turn's time and mark move once a second; nothing running,
-    // nothing redraws.
-    let running = app.running_second(now);
-    if running != *second {
-        *second = running;
+    // A running turn's mark moves each 100 ms where it fades, and its mark
+    // and time once a second elsewhere; nothing running, nothing redraws.
+    let running = app.running_time(now).map(crate::mark::working_step);
+    if running != *step {
+        *step = running;
         *changed = true;
     }
     let redraw = *changed || ended || app.answers_blocked() || screen.settled(now);

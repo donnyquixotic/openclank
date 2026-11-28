@@ -1120,7 +1120,7 @@ mod prompt {
     }
 
     #[test]
-    fn a_servers_tool_asks_to_be_used_and_always_saves_its_rule() {
+    fn a_servers_tool_asks_to_be_used_and_always_saves_its_servers_rule() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("mcp__github__search")));
@@ -1128,14 +1128,14 @@ mod prompt {
             op: Seq(5),
             display: "mcp__github__search {\"query\":\"bug\"}".to_owned(),
             for_session: None,
-            always: vec!["mcp__github__search".to_owned()],
+            always: vec!["mcp__github".to_owned()],
             outside_sandbox: false,
             call: 0,
         })));
         let menu = screen(&app);
         assert!(menu.contains("Use this tool?"), "{menu}");
         assert!(
-            menu.contains("Yes, and don't ask again for `mcp__github__search`"),
+            menu.contains("Yes, and don't ask again for this server's tools (`mcp__github`)"),
             "{menu}"
         );
         assert_eq!(
@@ -1143,7 +1143,7 @@ mod prompt {
             Some(Command::AnswerAlways {
                 session: None,
                 op: Seq(5),
-                rules: "mcp__github__search".to_owned(),
+                rules: "mcp__github".to_owned(),
             })
         );
     }
@@ -1551,6 +1551,7 @@ mod permissions {
             problems: vec![
                 "/repo/.openclank/config.toml, line 2: unknown field `allow`".to_owned(),
             ],
+            switches: vec![],
         })));
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("Mode: ask"), "{shown}");
@@ -1562,6 +1563,51 @@ mod permissions {
         assert!(
             shown.contains("! /repo/.openclank/config.toml, line 2"),
             "{shown}"
+        );
+        assert!(
+            !shown.contains("Autonomy"),
+            "none without a configuration directory"
+        );
+    }
+
+    #[test]
+    fn the_listing_names_the_rules_and_warning_of_each_switch_and_enter_turns_one_on_or_off() {
+        use openclank_core::permissions::Autonomy;
+
+        let mut app = app();
+        app.apply(&event(EventKind::Permissions(Permissions {
+            mode: PermissionMode::FullAuto,
+            rules: vec![],
+            problems: vec![],
+            switches: vec![
+                (Autonomy::Git, false),
+                (Autonomy::PushOrigin, true),
+                (Autonomy::FetchAny, false),
+            ],
+        })));
+        let shown = finished(&mut app).join("\n");
+        assert!(
+            shown.contains("off  Git without asking: allow `git add`, allow `git commit`"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("on   Push to origin without asking: allow `git push origin`"),
+            "{shown}"
+        );
+        assert!(shown.contains("fetch `*`"), "{shown}");
+        assert!(shown.contains("with the repository's hooks"), "{shown}");
+        let screen = screen(&app);
+        assert!(screen.contains("Turn on: Git without asking"), "{screen}");
+        assert!(
+            screen.contains("Turn off: Push to origin without asking"),
+            "{screen}"
+        );
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::SetAutonomy {
+                switch: Autonomy::Git,
+                on: true
+            })
         );
     }
 }
@@ -2689,16 +2735,60 @@ fn a_question_mark_on_an_empty_input_shows_help_and_otherwise_is_typed() {
 }
 
 #[test]
-fn the_seconds_a_turn_has_run_tick_only_while_it_runs() {
+fn the_time_a_turn_has_run_counts_only_while_it_runs() {
     let mut app = App::new(Arc::default());
     let now = std::time::Instant::now();
-    assert_eq!(app.running_second(now), None);
+    let seconds = |app: &App, at| app.running_time(at).map(|time| time.as_secs());
+    assert_eq!(seconds(&app, now), None);
     app.apply(&turn_started());
     let later = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    assert_eq!(app.running_second(later), Some(3));
+    assert_eq!(seconds(&app, later), Some(3));
     app.apply(&turn_finished(TurnEnd::Completed));
-    assert_eq!(app.running_second(later), None);
+    assert_eq!(seconds(&app, later), None);
 }
 
 mod remote;
 mod tasks;
+
+#[test]
+fn a_mode_or_a_session_number_that_isnt_one_is_named_in_the_answer() {
+    let mut app = app();
+
+    assert_eq!(submit(&mut app, "/permissions bogus"), None);
+    assert_eq!(submit(&mut app, "/resume 99"), None);
+
+    let said = finished(&mut app).join("\n");
+    assert!(
+        said.contains("`bogus` isn't a mode; switch with /permissions"),
+        "{said}"
+    );
+    assert!(said.contains("there's no session 99"), "{said}");
+}
+
+#[test]
+fn exit_and_quit_quit_and_an_unknown_command_says_so_instead_of_going_to_the_model() {
+    let mut app = app();
+    app.menu = crate::menu::Menu::new(vec![("release-notes".to_owned(), "draft them".to_owned())]);
+    let sent = |command: Option<Command>| match command {
+        Some(Command::Submit(submission)) => Some(submission.text),
+        _ => None,
+    };
+
+    assert_eq!(submit(&mut app, "/exit"), Some(Command::Quit));
+    assert_eq!(submit(&mut app, "/quit"), Some(Command::Quit));
+    assert_eq!(submit(&mut app, "/bogus now"), None);
+    let said = finished(&mut app).join("\n");
+    assert!(
+        said.contains("/bogus isn't a command; /help lists them."),
+        "{said}"
+    );
+    // A path, a skill and a line led by a space still go to the model.
+    for text in [
+        "/var/log/app.log is empty",
+        "/review",
+        "/release-notes",
+        " /bogus",
+    ] {
+        assert!(sent(submit(&mut app, text)).is_some(), "{text}");
+    }
+}

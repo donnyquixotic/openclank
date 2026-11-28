@@ -444,17 +444,44 @@ fn the_first_openclank_sets_up_and_then_opens_the_session_it_set_up() {
     terminal.answer("y");
     terminal.wait_for("Saved ");
     assert!(dir.join("config/config.toml").exists());
+    terminal.wait_for("Add Context7");
+    terminal.answer("n");
     terminal.trust();
     until(
         || records(&dir).iter().any(|record| record["type"] == "mode"),
         "the session to start",
         || terminal.shown(),
     );
-    // The status line names the model by its short name.
-    terminal.wait_for("○ ask · qwen3-coder · $0");
+    // The status line names the model by its short name, and shows tokens
+    // in place of a cost for a server on this computer.
+    terminal.wait_for("○ ask · qwen3-coder · 0 tokens");
     assert!(terminal.quit(), "the session ends cleanly");
     assert!(terminal.cooked());
     assert!(has(&records(&dir), "shutdown", "reason", &json!("quit")));
+}
+
+#[test]
+fn model_names_the_sessions_model_over_the_configured_one() {
+    let dir = scratch("model-flag");
+    fs::write(
+        dir.join("config/config.toml"),
+        "model = \"echo/configured\"\n",
+    )
+    .unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--model", "echo/echo"]);
+    terminal.trust();
+    terminal.wait_for("○ ask · echo · $0");
+    assert!(
+        has(
+            &records(&dir),
+            "header",
+            "model",
+            &json!({"endpoint": "echo", "model": "echo", "effort": null})
+        ),
+        "{:?}",
+        records(&dir)
+    );
+    assert!(terminal.quit(), "the session ends cleanly");
 }
 
 #[test]

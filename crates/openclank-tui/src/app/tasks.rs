@@ -94,7 +94,7 @@ impl App {
     /// and the keys.
     pub(super) fn tasks_rows(&self, width: u16, now: Instant) -> Option<Vec<Row>> {
         let selected = self.tasks.as_ref()?.selected;
-        let working = mark::working_at(self.running_second(now).unwrap_or(0));
+        let working = mark::working_at(self.running_time(now).unwrap_or_default());
         let order = self.task_order(now);
         let widest = |cells: fn(&TaskRow) -> &str| {
             order
@@ -232,7 +232,7 @@ impl App {
         let lead = match needs_you {
             0 if running || self.working() => Span::styled(
                 Mark::Working.glyph(),
-                mark::working_at(self.running_second(now).unwrap_or(0)),
+                mark::working_at(self.running_time(now).unwrap_or_default()),
             ),
             0 => Span::styled(Mark::Waiting.glyph(), Mark::Waiting.style()),
             _ => Span::styled(Mark::NeedsYou.glyph(), Mark::NeedsYou.style()),

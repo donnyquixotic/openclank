@@ -12,15 +12,18 @@ use std::num::NonZeroUsize;
 use openclank_core::session::MOST_AGENTS;
 
 use openclank_core::frontend::{Command, View};
+use openclank_core::permissions::Autonomy;
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, PermissionMode};
 use openclank_core::tools::command::FullAuto;
+use openclank_core::tools::mcp::CONTEXT7_OFFER;
 
 use super::{App, McpStart, Picking, SandboxCheck};
 use crate::mark;
 use crate::picker::Picker;
 use crate::settings::{
-    Change, Screen, Setting, effort_name, mode_name, screen_name, theme_name, view_name,
+    Change, Screen, Setting, UsageShown, effort_name, mode_name, screen_name, theme_name,
+    usage_name, view_name,
 };
 use crate::theme::{self, Theme};
 
@@ -37,6 +40,9 @@ pub(super) const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::Hi
 const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
 
 const SCREENS: [Screen; 2] = [Screen::Fullscreen, Screen::Scrollback];
+
+/// What the status line can show of the session's use, in the list's order.
+const USAGES: [UsageShown; 3] = [UsageShown::Cost, UsageShown::Tokens, UsageShown::Both];
 
 const THEMES: [Theme; 4] = [Theme::Auto, Theme::Dark, Theme::Light, Theme::Terminal];
 
@@ -137,6 +143,23 @@ impl App {
             .map(|picker| (picker.tabbed(&TABS, 1).read_only(), Picking::Status));
     }
 
+    /// After `/permissions`' listing, the autonomy switches to turn on or
+    /// off, when the program can keep them.
+    pub(super) fn offer_switches(&mut self, switches: &[(Autonomy, bool)]) {
+        let Ok(switches) = <[(Autonomy, bool); 3]>::try_from(switches) else {
+            return;
+        };
+        let lines = switches
+            .iter()
+            .map(|(switch, on)| {
+                let turn = if *on { "Turn off" } else { "Turn on" };
+                format!("{turn}: {}", switch.label())
+            })
+            .collect();
+        self.picker =
+            Picker::new("Autonomy:", lines, 0).map(|picker| (picker, Picking::Autonomy(switches)));
+    }
+
     /// Lists the MCP servers in your configuration and what the start found
     /// of each, or how to add one.
     pub(super) fn list_mcp(&mut self) {
@@ -147,7 +170,7 @@ impl App {
             .max()
             .unwrap_or(0)
             + 2;
-        let lines: Vec<String> = if self.mcp.is_empty() {
+        let mut lines: Vec<String> = if self.mcp.is_empty() {
             vec![
                 "None yet. Add one with: openclank mcp add <name> -- <command> [args...]"
                     .to_owned(),
@@ -168,6 +191,10 @@ impl App {
                 })
                 .collect()
         };
+        if !self.mcp.iter().any(|(name, _)| name == "context7") {
+            lines.push(CONTEXT7_OFFER.to_owned());
+            lines.push("Add it with: openclank mcp context7".to_owned());
+        }
         self.picker =
             Picker::new("MCP servers:", lines, 0).map(|picker| (picker.read_only(), Picking::Mcp));
     }
@@ -260,6 +287,10 @@ impl App {
                 self.screen = screen;
                 None
             }
+            Change::Usage(usage) => {
+                self.status.usage = usage;
+                None
+            }
             Change::Theme(chosen) => {
                 theme::switch(chosen);
                 None
@@ -292,6 +323,7 @@ impl App {
             Setting::Agents => roles().map(Change::Agents).collect(),
             Setting::Network => [false, true].map(Change::Network).to_vec(),
             Setting::Screen => SCREENS.map(Change::Screen).to_vec(),
+            Setting::Usage => USAGES.map(Change::Usage).to_vec(),
             Setting::Theme => THEMES.map(Change::Theme).to_vec(),
             Setting::MaxAgents => (1..=MOST_AGENTS)
                 .filter_map(NonZeroUsize::new)
@@ -314,6 +346,7 @@ impl App {
             Setting::Agents => Change::Agents(values.agents.clone()),
             Setting::Network => Change::Network(values.network),
             Setting::Screen => Change::Screen(values.screen),
+            Setting::Usage => Change::Usage(values.usage),
             Setting::Theme => Change::Theme(values.theme),
             Setting::MaxAgents => Change::MaxAgents(values.max_agents),
         })
@@ -342,6 +375,7 @@ impl App {
             Change::Network(true) => "on".to_owned(),
             Change::Network(false) => "off".to_owned(),
             Change::Screen(screen) => screen_name(*screen).to_owned(),
+            Change::Usage(usage) => usage_name(*usage).to_owned(),
             Change::Theme(theme) => theme_name(*theme).to_owned(),
             Change::MaxAgents(count) => count.to_string(),
         }

@@ -224,7 +224,7 @@ fn an_allow_rule_for_the_tool_or_its_server_removes_the_prompt_but_not_in_read_o
 }
 
 #[test]
-fn always_is_offered_for_the_tool_except_in_read_only() {
+fn always_is_offered_for_the_whole_server_except_in_read_only() {
     let scratch = Scratch::new();
     let files = || {
         let workspace = Workspace::open(&scratch, &[]).unwrap();
@@ -237,7 +237,7 @@ fn always_is_offered_for_the_tool_except_in_read_only() {
         servers(found),
         files(),
     );
-    assert_eq!(ask.prompts[0].always, [TOOL]);
+    assert_eq!(ask.prompts[0].always, ["mcp__github"]);
     let read_only = call(
         PermissionMode::ReadOnly,
         rules(&[]),

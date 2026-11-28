@@ -85,3 +85,61 @@ fn a_role_draws_in_its_preset_its_override_or_the_terminals_own_colour() {
     );
     assert_eq!(style(Role::Failed), Style::new().fg(Color::Red));
 }
+
+#[test]
+fn the_working_mark_fades_from_its_colour_to_the_faint_one_and_back_in_two_seconds() {
+    let grey = |level| Some(Color::Rgb(level, level, level));
+    let dark = |tenth| {
+        fade(
+            Preset::Dark,
+            preset_colour(Preset::Dark, Role::Working),
+            true,
+            tenth,
+        )
+        .fg
+    };
+    assert_eq!(
+        [dark(0), dark(10), dark(19), dark(20)],
+        [grey(0xd4), grey(52), grey(0xd4), grey(0xd4)]
+    );
+    let light = |tenth| {
+        fade(
+            Preset::Light,
+            preset_colour(Preset::Light, Role::Working),
+            true,
+            tenth,
+        )
+        .fg
+    };
+    assert_eq!(
+        [light(0), light(10), light(19)],
+        [grey(0x1e), grey(227), grey(0x1e)]
+    );
+    // With 256 colours, the nearest of them.
+    let coarse = fade(
+        Preset::Dark,
+        preset_colour(Preset::Dark, Role::Working),
+        false,
+        10,
+    )
+    .fg;
+    assert_eq!(coarse, Some(depth(Rgb(52, 52, 52), false)));
+    assert!(matches!(coarse, Some(Color::Indexed(_))));
+}
+
+#[test]
+fn a_working_colour_in_colors_is_the_one_that_fades_and_the_terminal_theme_doesnt_fade() {
+    let orange = Rgb(0xff, 0x80, 0x00);
+    use_theme(Theme::Dark, Overrides::from([(Role::Working, orange)]));
+    let truecolor = with_palette(|palette| palette.truecolor);
+    assert_eq!(
+        working_fade(0),
+        Some(fade(Preset::Dark, orange, truecolor, 0))
+    );
+    assert_eq!(
+        working_fade(0).and_then(|style| style.fg),
+        Some(depth(orange, truecolor))
+    );
+    switch(Theme::Terminal);
+    assert_eq!(working_fade(0), None);
+}

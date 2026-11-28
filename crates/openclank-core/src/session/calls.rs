@@ -199,6 +199,18 @@ impl Offering {
         &self.specs
     }
 
+    /// The first of `args` the built-in tool `name` doesn't take, by the
+    /// schema offered for it; a server's tool is left to its server.
+    fn unknown_argument(&self, name: &str, args: &JsonObject) -> Option<String> {
+        let spec = self.specs[..self.tools.len()]
+            .iter()
+            .find(|spec| spec.name == name)?;
+        let properties = spec.parameters.get("properties")?.as_object()?;
+        args.keys()
+            .find(|key| !properties.contains_key(*key))
+            .cloned()
+    }
+
     /// The offered tool named exactly `name`, with the backend it runs on.
     fn offered(&self, name: &str) -> Option<Offered> {
         if self.specs[self.tools.len()..]
@@ -274,6 +286,9 @@ enum Route {
     NotOffered(String),
     /// The turn is stopping, so the offered call does not run.
     Stopping,
+    /// A call to the built-in tool named first carries the argument named
+    /// second, which the tool doesn't take.
+    UnknownArgument(String, String),
     Read(ReadTool, Arc<FileTools>, JsonObject),
     Write(WriteTool, Arc<FileTools>, JsonObject),
     Todo(JsonObject),
@@ -316,7 +331,13 @@ pub(super) fn tool_uses(
                         (String::new(), Route::Stopping)
                     }
                     (Disposition::Executable, Some(offered)) => {
-                        (String::new(), offered.route(args.clone()))
+                        let unknown =
+                            offering.and_then(|offering| offering.unknown_argument(name, args));
+                        let route = match unknown {
+                            Some(argument) => Route::UnknownArgument(name.clone(), argument),
+                            None => offered.route(args.clone()),
+                        };
+                        (String::new(), route)
                     }
                 };
                 Some(ToolUse {
@@ -417,7 +438,7 @@ impl Session {
                             .await?,
                     ));
                 }
-                Err(_) => self.invalid_arguments(op, "shell")?,
+                Err(_) => self.invalid_arguments(op, "shell", None)?,
             },
             Route::Rejected(reason) => {
                 self.not_executed(op, Some(DenyReason::Rejected), rejected(reason))?;
@@ -426,6 +447,9 @@ impl Session {
                 self.not_executed(op, Some(DenyReason::NotOffered), &text)?;
             }
             Route::Stopping => self.not_executed(op, None, STOPPING)?,
+            Route::UnknownArgument(tool, argument) => {
+                self.invalid_arguments(op, &tool, Some(&argument))?;
+            }
             Route::Read(tool, backend, args) => match tool.validate(&args) {
                 Ok(call) => {
                     let admitted = Admitted {
@@ -436,19 +460,19 @@ impl Session {
                     };
                     return Ok(Some(self.run_read(backend, admitted, cancel).await?));
                 }
-                Err(_) => self.invalid_arguments(op, tool.name())?,
+                Err(_) => self.invalid_arguments(op, tool.name(), None)?,
             },
             Route::Todo(args) => match TodoArgs::validate(&args) {
                 Ok(todo) => self.set_todo(op, args, &todo)?,
-                Err(_) => self.invalid_arguments(op, TodoArgs::NAME)?,
+                Err(_) => self.invalid_arguments(op, TodoArgs::NAME, None)?,
             },
             Route::ReadOutput(args) => match ReadOutputArgs::validate(&args) {
                 Ok(call) => self.read_output(op, args, &call)?,
-                Err(_) => self.invalid_arguments(op, ReadOutputArgs::NAME)?,
+                Err(_) => self.invalid_arguments(op, ReadOutputArgs::NAME, None)?,
             },
             Route::StopCommand(args) => match StopCommandArgs::validate(&args) {
                 Ok(call) => self.stop_command(op, args, call).await?,
-                Err(_) => self.invalid_arguments(op, StopCommandArgs::NAME)?,
+                Err(_) => self.invalid_arguments(op, StopCommandArgs::NAME, None)?,
             },
             Route::WebFetch(fetcher, args) => {
                 return Ok(Some(self.web_fetch(op, fetcher, args, cancel).await?));
@@ -458,21 +482,19 @@ impl Session {
             }
             Route::Delegate(args) => match DelegateArgs::validate(&args) {
                 Ok(call) => self.delegate(op, args, call, cancel).await?,
-                Err(_) => self.invalid_arguments(op, DelegateArgs::NAME)?,
+                Err(_) => self.invalid_arguments(op, DelegateArgs::NAME, None)?,
             },
             Route::Write(tool, backend, args) => match tool.validate(&args) {
                 Ok(call) => {
                     let admitted = AdmittedWrite { op, args, call };
                     return Ok(Some(self.run_write(backend, admitted, cancel).await?));
                 }
-                Err(_) => self.invalid_arguments(op, tool.name())?,
+                Err(_) => self.invalid_arguments(op, tool.name(), None)?,
             },
         }
         Ok(None)
     }
 
-    /// Answers a call whose arguments fail its tool's schema, before any
-    /// permission is decided.
     /// Replaces the model's list of steps with `todo`, shows it, and
     /// records the call.
     fn set_todo(&mut self, op: Op, args: JsonObject, todo: &TodoArgs) -> Result<(), SessionError> {
@@ -490,8 +512,24 @@ impl Session {
         self.finish_call(op, ToolStatus::Ok, None, None, 0, &display)
     }
 
-    pub(super) fn invalid_arguments(&mut self, op: Op, name: &str) -> Result<(), SessionError> {
-        let text = format!("Invalid arguments for \"{name}\"; follow the tool's parameter schema.");
+    /// Answers a call to `name` whose arguments fail its schema, before any
+    /// permission is decided, naming
+    /// the `unknown` argument it carries, if that's why, so the model can
+    /// leave it out next time.
+    pub(super) fn invalid_arguments(
+        &mut self,
+        op: Op,
+        name: &str,
+        unknown: Option<&str>,
+    ) -> Result<(), SessionError> {
+        let text = match unknown {
+            Some(argument) => format!(
+                "Invalid arguments for \"{name}\": unknown argument `{argument}`; follow the tool's parameter schema."
+            ),
+            None => {
+                format!("Invalid arguments for \"{name}\"; follow the tool's parameter schema.")
+            }
+        };
         let error = ErrorInfo {
             class: ErrorClass::PreExecution,
             message: text.clone(),
@@ -500,14 +538,20 @@ impl Session {
     }
 }
 
-/// A digest of a call to `name` with `args`: the same for the same call.
+/// A digest of a call to `name` with `args`: the same for the same call,
+/// which "don't ask again" answers with the one it was given for. A
+/// command's timeout is left out, since how long it may run changes
+/// nothing its approval decides.
 fn call_digest(name: &str, args: &JsonObject) -> u64 {
     let mut hasher = DefaultHasher::new();
     name.hash(&mut hasher);
-    // A map with string keys always serializes.
-    serde_json::to_string(args)
-        .unwrap_or_default()
-        .hash(&mut hasher);
+    for (key, value) in args {
+        if name == Tool::Shell.name() && key == "timeout_s" {
+            continue;
+        }
+        key.hash(&mut hasher);
+        value.to_string().hash(&mut hasher);
+    }
     hasher.finish()
 }
 
@@ -565,6 +609,38 @@ mod tests {
         assert_ne!(
             call_digest("mcp__fs__write", &args("a")),
             call_digest("mcp__fs__edit", &args("a"))
+        );
+    }
+
+    #[test]
+    fn a_commands_digest_leaves_out_its_timeout_and_nothing_else() {
+        let shell =
+            |args: serde_json::Value| call_digest(Tool::Shell.name(), args.as_object().unwrap());
+        let plain = shell(json!({ "command": "sleep 20" }));
+
+        assert_eq!(
+            plain,
+            shell(json!({ "command": "sleep 20", "timeout_s": 60 }))
+        );
+        assert_ne!(
+            plain,
+            shell(json!({ "command": "sleep 20", "outside_sandbox": true }))
+        );
+        assert_ne!(
+            plain,
+            shell(json!({ "command": "sleep 20", "background": true }))
+        );
+        assert_ne!(plain, shell(json!({ "command": "sleep 21" })));
+        assert_ne!(
+            call_digest(
+                "mcp__x__run",
+                json!({ "timeout_s": 1 }).as_object().unwrap()
+            ),
+            call_digest(
+                "mcp__x__run",
+                json!({ "timeout_s": 2 }).as_object().unwrap()
+            ),
+            "another tool's timeout is its own argument"
         );
     }
 }

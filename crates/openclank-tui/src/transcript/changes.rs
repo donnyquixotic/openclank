@@ -207,6 +207,24 @@ impl Transcript {
                 .iter()
                 .map(|problem| format!("  ! {problem}")),
         );
+        if !permissions.switches.is_empty() {
+            lines.push("Autonomy, off by default, written to your own rules.toml:".to_owned());
+        }
+        for &(switch, on) in &permissions.switches {
+            let state = if on { "on " } else { "off" };
+            let adds: Vec<String> = switch
+                .allow()
+                .iter()
+                .map(|rule| format!("allow `{rule}`"))
+                .chain(switch.fetch().iter().map(|host| format!("fetch `{host}`")))
+                .collect();
+            lines.push(format!(
+                "  {state}  {}: {}",
+                switch.label(),
+                adds.join(", ")
+            ));
+            lines.push(format!("       {}", switch.warning()));
+        }
         lines.push(crate::command::PERMISSIONS_USAGE.to_owned());
         self.notice(&lines);
     }

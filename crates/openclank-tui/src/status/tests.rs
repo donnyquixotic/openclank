@@ -10,7 +10,12 @@ use ratatui::widgets::{Paragraph, Widget};
 
 use std::time::{Duration, Instant};
 
-use super::{FullAuto, Status};
+use openclank_core::provider::ModelRef;
+
+use openclank_core::record::{RequestOutcome, RequestStatus, Usage};
+
+use super::{FullAuto, Price, Status};
+use crate::settings::UsageShown;
 use crate::testing::{event, header, record, turn_finished, turn_started};
 
 fn money(text: &str) -> Money {
@@ -32,7 +37,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     })));
     assert_eq!(
         shown(&status),
-        "○ anthropic/claude-haiku-5.5 · $0.0000038 · ? for help"
+        "○ anthropic/claude-haiku-5.5 · <$0.0001 · ? for help"
     );
     // A turn shows the model it runs on, which a planner makes another.
     status.apply(&turn_started());
@@ -43,7 +48,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     })));
     assert_eq!(
         shown(&status),
-        "● 0s · esc to stop · vendor/model · $0.01 + price unknown"
+        "• 0s · esc to stop · vendor/model · $0.01 + price unknown"
     );
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(!status.working());
@@ -59,6 +64,87 @@ fn a_model_without_a_price_shows_its_spending_as_unknown() {
     assert_eq!(shown(&status), "○ price unknown · ? for help");
 }
 
+/// A status line on `model`, where `on-this-computer` runs locally and
+/// `priced` alone has a price.
+fn priced(model: &str) -> Status {
+    let mut status = Status {
+        prices: Some(Box::new(|model: &ModelRef| match model.model.as_str() {
+            "on-this-computer" => Price::Local,
+            "priced" => Price::Known,
+            _ => Price::Unknown,
+        })),
+        ..Status::default()
+    };
+    status.apply(&record(header(model)));
+    status
+}
+
+/// The tokens of one request.
+fn tokens(input: u64, output: u64) -> RequestOutcome {
+    RequestOutcome {
+        op: Seq(1),
+        attempt: 1,
+        status: RequestStatus::Completed,
+        error: None,
+        usage: Usage {
+            input,
+            output,
+            cache_read: 0,
+            cache_write: 0,
+        },
+        cost_usd: None,
+        stop_reason: None,
+    }
+}
+
+#[test]
+fn the_usage_part_shows_cost_tokens_or_both_tokens_on_a_local_model_and_an_unknown_price_from_the_start()
+ {
+    let mut local = priced("on-this-computer");
+    let unknown = priced("unlisted");
+    let mut known = priced("priced");
+
+    assert_eq!(shown(&local), "○ on-this-computer · 0 tokens · ? for help");
+    assert_eq!(
+        shown(&unknown),
+        "○ unlisted · price unknown · 0 tokens · ? for help"
+    );
+    assert_eq!(shown(&known), "○ priced · $0 · ? for help");
+    for status in [&mut local, &mut known] {
+        status.apply(&record(RecordBody::RequestOutcome(tokens(40_000, 8_200))));
+        status.apply(&event(EventKind::Meter(Spending {
+            usd: money("0.31"),
+            unpriced: false,
+        })));
+    }
+    // A local model shows its tokens whatever the setting.
+    local.usage = UsageShown::Both;
+    assert_eq!(
+        shown(&local),
+        "○ on-this-computer · 48.2k tokens · ? for help"
+    );
+    let mut shows = |usage| {
+        known.usage = usage;
+        shown(&known)
+    };
+    assert_eq!(shows(UsageShown::Cost), "○ priced · $0.31 · ? for help");
+    assert_eq!(
+        shows(UsageShown::Tokens),
+        "○ priced · 48.2k tokens · ? for help"
+    );
+    assert_eq!(
+        shows(UsageShown::Both),
+        "○ priced · $0.31 · 48.2k tokens · ? for help"
+    );
+}
+
+#[test]
+fn tokens_read_as_a_person_counts_them() {
+    assert_eq!(super::tokens(512), "512 tokens");
+    assert_eq!(super::tokens(48_200), "48.2k tokens");
+    assert_eq!(super::tokens(1_250_000), "1.2M tokens");
+}
+
 #[test]
 fn a_line_too_narrow_is_cut_without_skipping_a_grapheme_too_wide_for_it() {
     let spans = vec![ratatui::text::Span::raw("○ abcd\u{754C}efgh")];
@@ -72,7 +158,6 @@ fn a_line_too_narrow_is_cut_without_skipping_a_grapheme_too_wide_for_it() {
 
 #[test]
 fn cost_sums_every_request_and_shows_the_meter() {
-    use openclank_core::record::{RecordBody, RequestOutcome, RequestStatus, Seq, Usage};
     let mut status = Status::default();
     for (input, cache_read) in [(100, 0), (20, 900)] {
         status.record(&RecordBody::RequestOutcome(RequestOutcome {
@@ -143,7 +228,7 @@ fn a_summary_outside_a_turn_shows_as_work_until_its_own_end() {
         window: 200_000,
     })));
     status.record(&started);
-    assert_eq!(shown(&status), "● 0s · esc to stop · $0 · 90% of context");
+    assert_eq!(shown(&status), "• 0s · esc to stop · $0 · 90% of context");
     status.record(&error("model"));
     assert!(status.working(), "an unrelated refusal leaves it running");
     status.record(&RecordBody::Compacted(Compacted {
@@ -400,10 +485,10 @@ fn the_line_narrows_as_d92_draws_it() {
     assert_eq!(
         narrowing(&mut auto_edit, &widths)[4..],
         [
-            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context",
-            "● 2m 14s · esc to stop · auto-edit · $0.0412",
-            "● 2m 14s · auto-edit · $0.0412",
+            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context",
+            "• 2m 14s · esc to stop · auto-edit · $0.0412",
+            "• 2m 14s · auto-edit · $0.0412",
         ]
     );
     let widths = [120, 80, 50, 30, 24];
@@ -411,22 +496,22 @@ fn the_line_narrows_as_d92_draws_it() {
     assert_eq!(
         narrowing(&mut unsandboxed, &widths)[5..],
         [
-            "● 2m 14s · esc to stop · full-auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "● 2m 14s · esc to stop · full-auto (no sandbox) · $0.0412 · 12% of context",
-            "● 2m 14s · full-auto (no sandbox) · $0.0412",
-            "● no sandbox · $0.0412",
-            "● no sandbox · $0.0412",
+            "• 2m 14s · esc to stop · full-auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "• 2m 14s · esc to stop · full-auto (no sandbox) · $0.0412 · 12% of context",
+            "• 2m 14s · full-auto (no sandbox) · $0.0412",
+            "• no sandbox · $0.0412",
+            "• no sandbox · $0.0412",
         ]
     );
     let mut network = a7(PermissionMode::FullAuto, FullAuto::SandboxedWithNetwork);
     assert_eq!(
         narrowing(&mut network, &widths)[5..],
         [
-            "● 2m 14s · esc to stop · full-auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "● 2m 14s · esc to stop · full-auto (network) · $0.0412 · 12% of context",
-            "● 2m 14s · full-auto (network) · $0.0412",
-            "● 2m 14s · network · $0.0412",
-            "● network · $0.0412",
+            "• 2m 14s · esc to stop · full-auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "• 2m 14s · esc to stop · full-auto (network) · $0.0412 · 12% of context",
+            "• 2m 14s · full-auto (network) · $0.0412",
+            "• 2m 14s · network · $0.0412",
+            "• network · $0.0412",
         ]
     );
 }
@@ -503,7 +588,7 @@ fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
         screens(80),
         [
             "○ ask · Haiku 5.5 · $0 · main · ? for help",
-            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context",
+            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context",
             "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
             "○ auto-edit · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
             "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
@@ -513,7 +598,7 @@ fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
         screens(120),
         [
             "○ ask · Haiku 5.5 · $0 · main · ? for help",
-            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
+            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
             "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
             "○ auto-edit · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
             "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
@@ -528,7 +613,7 @@ fn every_screens_status_line_is_as_d92_draws_it_without_utf_8() {
         screens(80),
         [
             "o ask | Haiku 5.5 | $0 | main | ? for help",
-            "* 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context",
+            "o 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context",
             "* needs you | ask | Haiku 5.5 | $0.27 | 41% of context | feat/json-status",
             "o auto-edit | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
             "o ask | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
@@ -536,7 +621,7 @@ fn every_screens_status_line_is_as_d92_draws_it_without_utf_8() {
     );
     assert_eq!(
         screens(120)[1],
-        "* 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
+        "o 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
     );
 }
 
@@ -577,8 +662,8 @@ fn the_line_narrows_the_same_in_its_plain_forms() {
     assert_eq!(
         narrowing(&mut unsandboxed, &widths)[2..],
         [
-            "* 2m 14s | esc to stop | full-auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
-            "* no sandbox | $0.0412",
+            "o 2m 14s | esc to stop | full-auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
+            "o no sandbox | $0.0412",
         ]
     );
 }
@@ -645,4 +730,22 @@ fn a_judges_request_after_a_turn_ends_with_its_verdict_or_its_stop() {
         why: GoalStop::Unclear,
     }));
     assert!(!status.working());
+}
+
+#[test]
+fn needs_you_outranks_the_branch_and_every_part_that_may_be_left_out() {
+    let asking = session(
+        PermissionMode::Ask,
+        FullAuto::Sandboxed,
+        "0.000548525",
+        Some(1),
+        "main",
+    );
+    let text = |width| asking.line(width, true, Instant::now()).to_string();
+
+    assert!(text(60).starts_with("● needs you · ask"), "{}", text(60));
+    // Too narrow for "needs you", nothing that may be left out shows
+    // in its place.
+    assert!(!text(30).contains("main"), "{}", text(30));
+    assert!(!text(30).contains("context"), "{}", text(30));
 }

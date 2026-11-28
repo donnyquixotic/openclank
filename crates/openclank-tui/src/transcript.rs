@@ -22,6 +22,7 @@ use openclank_core::tools::TodoArgs;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
+use crate::command;
 use crate::mark::{self, Mark};
 use crate::markdown;
 use crate::row::{self, Row};
@@ -252,14 +253,16 @@ impl Transcript {
         if matches!(input.source, InputSource::Goal | InputSource::Hook) {
             return;
         }
+        // `/plan`'s and `/init`'s prompts show as you typed them.
+        let text = command::as_typed(&input.text);
         match input.state {
             InputState::Immediate => {
                 self.end_reply();
-                self.finish(sent_rows(&input.text));
+                self.finish(sent_rows(&text));
             }
             InputState::Queued => self.queued.push(Held::Input {
-                waiting: waiting_rows(&input.text),
-                sent: sent_rows(&input.text),
+                waiting: waiting_rows(&text),
+                sent: sent_rows(&text),
             }),
         }
     }

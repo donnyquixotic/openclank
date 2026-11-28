@@ -4,6 +4,7 @@
 //! configuration can only narrow. Secret exclusions name the files the
 //! tools treat as secret.
 
+mod autonomy;
 mod command;
 #[expect(
     missing_docs,
@@ -20,6 +21,7 @@ mod powershell;
 mod rules;
 mod secret_names;
 
+pub use autonomy::{ANY_HOST, Autonomy};
 pub use command::{CommandLine, Part, Word};
 pub use decide::{
     BUILT_IN_RULES, Context, Decision, MAX_ALWAYS_RULES, Verdict, Written, decide,
@@ -27,5 +29,5 @@ pub use decide::{
 };
 pub use exclusions::Exclusions;
 pub use fetch::{DOCUMENTATION_HOSTS, fetch_allowed};
-pub use rules::{InvalidRule, Rule, RuleFiles, Rules, SaveError};
+pub use rules::{InvalidRule, Rule, RuleFiles, Rules, SaveError, allow_in};
 pub use secret_names::matches_builtin_secret_name;

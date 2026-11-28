@@ -318,6 +318,7 @@ impl Session {
                 self.show_permissions();
                 Ok(())
             }
+            Command::SetAutonomy { switch, on } => self.set_autonomy(switch, on),
             Command::Compact => {
                 self.compact_asked = true;
                 Ok(())

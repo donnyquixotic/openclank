@@ -293,16 +293,24 @@ impl Session {
 }
 
 /// The verdict and its reason in the judge's `text`: its first line,
-/// `met`, `not met` or `impossible`, then a colon and the reason.
+/// `met`, `not met` or `impossible`, then a colon and the reason. The word
+/// may be in backticks, or the whole line; the reason's own backticks,
+/// such as one around the file it starts with, are kept.
 fn verdict_in(text: &str) -> Option<(Verdict, String)> {
-    let (word, reason) = text.trim().lines().next()?.split_once(':')?;
+    let line = text.trim().lines().next()?.trim();
+    let line = line
+        .strip_prefix('`')
+        .and_then(|inner| inner.strip_suffix('`'))
+        .filter(|inner| !inner.contains('`'))
+        .unwrap_or(line);
+    let (word, reason) = line.split_once(':')?;
     let verdict = match word.trim().trim_matches('`').to_ascii_lowercase().as_str() {
         "met" => Verdict::Met,
         "not met" => Verdict::NotMet,
         "impossible" => Verdict::Impossible,
         _ => return None,
     };
-    let reason = reason.trim().trim_matches('`').trim();
+    let reason = reason.trim();
     (!reason.is_empty()).then(|| (verdict, reason.to_owned()))
 }
 
@@ -323,6 +331,19 @@ mod tests {
         assert_eq!(
             verdict_in("impossible: the API was removed"),
             Some((Verdict::Impossible, "the API was removed".to_owned()))
+        );
+        // A reason that starts or ends with a backtick keeps it.
+        assert_eq!(
+            verdict_in("not met: `done.txt` does not exist"),
+            Some((Verdict::NotMet, "`done.txt` does not exist".to_owned()))
+        );
+        assert_eq!(
+            verdict_in("`Met`: `cargo test` exits 0 under `make`"),
+            Some((Verdict::Met, "`cargo test` exits 0 under `make`".to_owned()))
+        );
+        assert_eq!(
+            verdict_in("`not met: two tests fail`"),
+            Some((Verdict::NotMet, "two tests fail".to_owned()))
         );
         for unclear in ["met", "maybe: soon", "not met:", "I think it's done."] {
             assert_eq!(verdict_in(unclear), None, "{unclear}");

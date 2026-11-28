@@ -603,7 +603,16 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
         .iter()
         .map(|rule| (rule.decision, rule.rule.as_str(), rule.source.is_some()))
         .collect();
-    assert_eq!(listed[4], (Decision::Ask, "git push", false));
+    assert!(
+        listed[3].1.starts_with("git push, unless a rule allows it"),
+        "{}",
+        listed[3].1
+    );
+    assert!(
+        listed[4].1.starts_with("git naming a program"),
+        "{}",
+        listed[4].1
+    );
     assert!(
         listed[5].1.starts_with("web_fetch from docs.rs, "),
         "{}",
@@ -1051,4 +1060,41 @@ fn a_sandboxed_command_that_fails_says_it_ran_in_the_sandbox() {
         failing(),
     );
     assert_eq!(outside.outcomes()[0].result, "Exit code 1. No output.");
+}
+
+#[test]
+fn an_autonomy_switch_turned_on_is_written_to_your_rules_and_listed_on() {
+    use crate::permissions::Autonomy;
+
+    let project = Project::new("allow = [\"cargo test\"]\n");
+    let ran = turn_with(
+        &project,
+        PermissionMode::FullAuto,
+        Ending::Interactive,
+        &[],
+        Vec::new(),
+        &[Command::SetAutonomy {
+            switch: Autonomy::PushOrigin,
+            on: true,
+        }],
+        &|| {},
+        Backend::default(),
+    );
+    let [shown] = ran.permissions()[..] else {
+        panic!("{:?}", ran.permissions());
+    };
+    assert!(
+        shown.switches.contains(&(Autonomy::PushOrigin, true)),
+        "{:?}",
+        shown.switches
+    );
+    assert!(
+        shown.switches.contains(&(Autonomy::Git, false)),
+        "{:?}",
+        shown.switches
+    );
+    let global = fs::read_to_string(project.files.global().unwrap()).unwrap();
+    assert!(global.contains("\"cargo test\""), "kept: {global}");
+    assert!(global.contains("\"git push origin\""), "{global}");
+    assert!(project.saved().is_empty(), "not the project's file");
 }
