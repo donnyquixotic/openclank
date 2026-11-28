@@ -23,7 +23,10 @@ abort() {
     exit 2
 }
 
-# One label and one case-insensitive extended regular expression per check.
+# One label, one extended regular expression and its case rule per check.
+# Credentials are matched with their own case, since every key format has a
+# fixed one, and an `sk-` key only where it starts a token, so that words
+# such as "ask-again-..." pass.
 labels=(
     "private filesystem paths"
     "credential-looking strings"
@@ -32,10 +35,11 @@ labels=(
 )
 patterns=(
     '(/home/[a-z][a-z0-9_.-]*/|/Users/[A-Za-z][A-Za-z0-9_.-]*/|[A-Za-z]:\\Users\\)'
-    '(sk-[A-Za-z0-9_-]{20,}|sk-or-v1-[0-9a-f]{16,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
+    '((^|[^A-Za-z0-9])sk-(or-v1-[0-9a-f]{16,}|[A-Za-z0-9_-]{20,})|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
     '(^(co-authored-by|generated[- ](with|by)|reviewed-by|signed-off-by)|🤖)'
     '(openclank-notes|review outcome|closure review|acceptance review)'
 )
+cases=(--ignore-case --no-ignore-case --ignore-case --ignore-case)
 
 DEPENDABOT_SIGNOFF='Signed-off-by: dependabot[bot] <support@github.com>'
 
@@ -64,7 +68,7 @@ report() {
 scan_files() {
     local i hits
     for i in "${!patterns[@]}"; do
-        hits=$(git grep -n -I -i -E -e "${patterns[$i]}" -- ':(exclude)ci/hygiene.sh' ':(exclude)ci/hygiene_test.sh')
+        hits=$(git grep -n -I "${cases[$i]}" -E -e "${patterns[$i]}" -- ':(exclude)ci/hygiene.sh' ':(exclude)ci/hygiene_test.sh')
         report "tracked files" "$?" "$hits" "${labels[$i]}" files
     done
 }
@@ -73,7 +77,7 @@ scan_files() {
 scan_text() {
     local i hits
     for i in "${!patterns[@]}"; do
-        hits=$(grep -n -i -E -e "${patterns[$i]}" <<< "$2")
+        hits=$(grep -n "${cases[$i]}" -E -e "${patterns[$i]}" <<< "$2")
         report "$1" "$?" "$hits" "${labels[$i]}" text
     done
 }
