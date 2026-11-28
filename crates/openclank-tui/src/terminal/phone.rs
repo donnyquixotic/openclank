@@ -62,10 +62,7 @@ pub(super) struct Attached {
 ///
 /// Returns a failure to draw, which a phone's screen never has.
 pub(super) fn draw(app: &mut App, phone: &mut Option<Attached>, changed: bool) -> io::Result<()> {
-    let Some(shown) = app
-        .phone()
-        .filter(|shown| shown.width > 0 && shown.height > 0)
-    else {
+    let Some(shown) = app.phone() else {
         *phone = None;
         return Ok(());
     };

@@ -26,7 +26,7 @@ impl Owner {
     pub(crate) fn claim(dir: &Path) -> io::Result<Self> {
         let mut bits = [0; 16];
         getrandom::fill(&mut bits).map_err(io::Error::other)?;
-        let mark = super::hex(&bits);
+        let mark = openclank_noise::hex(&bits);
         let path = dir.join(FILE);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;

@@ -146,7 +146,7 @@ impl<'a> Secrets<'a> {
         }
         let mut bits = [0; 32];
         getrandom::fill(&mut bits)?;
-        let secret = super::hex(&bits);
+        let secret = openclank_noise::hex(&bits);
         self.write(LOCAL, &secret)?;
         Ok(secret)
     }

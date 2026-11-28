@@ -39,7 +39,7 @@ impl Token {
     pub(super) fn make(path: &Path) -> io::Result<(Self, String)> {
         let mut bits = [0; 32];
         getrandom::fill(&mut bits).map_err(io::Error::other)?;
-        let secret = crate::remote::hex(&bits);
+        let secret = openclank_noise::hex(&bits);
         Ok((Self::keep(path, &secret)?, secret))
     }
 

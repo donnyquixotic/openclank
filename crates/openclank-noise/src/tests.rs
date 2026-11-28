@@ -20,11 +20,7 @@ fn computer_keys() -> KeyPair {
 const SECRET: Secret = Secret::from_bytes([7; KEY_LENGTH]);
 
 fn bytes(hex: &str) -> [u8; KEY_LENGTH] {
-    let mut out = [0; KEY_LENGTH];
-    for (byte, pair) in out.iter_mut().zip(hex.as_bytes().chunks(2)) {
-        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
-    }
-    out
+    unhex(hex).unwrap()
 }
 
 /// Runs `phone`'s handshake against `computer`'s, writing each message to

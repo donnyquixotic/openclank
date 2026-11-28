@@ -12,6 +12,7 @@ use openclank_core::record::{ApprovalRequested, RecordBody, Seq, ToolCall};
 use openclank_core::redact::{MARKER, Redactor};
 use openclank_noise::event::{Code, Key};
 use openclank_noise::{Event, Update};
+use openclank_page::grid::Grid;
 use ratatui::backend::{Backend, TestBackend};
 use ratatui::buffer::{Buffer, Cell as BufferCell};
 use ratatui::layout::Size;
@@ -132,29 +133,17 @@ fn desk_rows(screen: &Screen<TestBackend>) -> Vec<String> {
     shown
 }
 
-/// The screen a page shows after `updates`, as a page that keeps a grid
-/// draws them: blank before a whole one, a wide symbol covering the next
-/// column.
+/// The screen the page's own grid shows after `updates`, a row a line.
 fn painted(updates: &[&Update]) -> Vec<String> {
-    let Some(last) = updates.last() else {
-        return Vec::new();
-    };
-    let (width, height) = (usize::from(last.width), usize::from(last.height));
-    let mut grid = vec![vec![" ".to_owned(); width]; height];
+    let mut grid = Grid::default();
     for update in updates {
-        if update.whole {
-            grid = vec![vec![" ".to_owned(); width]; height];
-        }
-        for cell in &update.cells {
-            let (x, y) = (usize::from(cell.x), usize::from(cell.y));
-            grid[y][x].clone_from(&cell.symbol);
-            if cell.wide {
-                grid[y][x + 1] = String::new();
-            }
-        }
+        grid.apply(update);
     }
-    grid.into_iter()
-        .map(|row| row.concat().trim_end().to_owned())
+    (0..grid.height())
+        .map(|y| {
+            let row: String = grid.runs(y).into_iter().map(|run| run.text).collect();
+            row.trim_end().to_owned()
+        })
         .collect()
 }
 

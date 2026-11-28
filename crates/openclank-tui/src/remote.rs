@@ -76,9 +76,10 @@ pub trait Remote {
 pub struct PhoneScreen {
     /// Which connection of a phone this is: each one is drawn anew, whole.
     pub attachment: u64,
-    /// In columns.
+    /// In columns, from 20, since remote holds a page's size between
+    /// 20 × 8 and 500 × 300.
     pub width: u16,
-    /// In rows.
+    /// In rows, from 8.
     pub height: u16,
 }
 
