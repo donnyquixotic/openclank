@@ -136,8 +136,8 @@ pub(crate) enum PermissionCommand {
     Show,
     /// `/permissions` and a mode's name.
     Switch(PermissionMode),
-    /// `/permissions` followed by something that names no mode.
-    Usage,
+    /// `/permissions` followed by this, which names no mode.
+    Usage(String),
 }
 
 /// How `/permissions` switches the mode, for the note that teaches it.
@@ -229,7 +229,7 @@ fn permissions(rest: &str) -> PermissionCommand {
         "ask" => PermissionCommand::Switch(PermissionMode::Ask),
         "auto-edit" => PermissionCommand::Switch(PermissionMode::AutoEdit),
         "full-auto" => PermissionCommand::Switch(PermissionMode::FullAuto),
-        _ => PermissionCommand::Usage,
+        other => PermissionCommand::Usage(other.to_owned()),
     }
 }
 
@@ -538,10 +538,13 @@ mod tests {
                 Typed::Permissions(PermissionCommand::Switch(mode))
             );
         }
-        for text in ["/permissions --yes", "/permissions ask now"] {
+        for (text, word) in [
+            ("/permissions --yes", "--yes"),
+            ("/permissions ask now", "ask now"),
+        ] {
             assert_eq!(
                 parse(text.to_owned()),
-                Typed::Permissions(PermissionCommand::Usage)
+                Typed::Permissions(PermissionCommand::Usage(word.to_owned()))
             );
         }
         for text in ["/permissionsx", " /permissions", "permissions"] {
