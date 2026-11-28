@@ -31,6 +31,8 @@ rustix = { workspace = true, features = ["event", "process"] }
 
 [dev-dependencies]
 insta = { workspace = true }
+# The phone's tests paint what the session sends on the page's own grid.
+openclank-page = { workspace = true }
 
 [lints]
 workspace = true

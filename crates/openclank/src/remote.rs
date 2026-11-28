@@ -9,14 +9,13 @@ mod page;
 mod phones;
 mod settings;
 
-use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use openclank_core::redact::Redactor;
-use openclank_noise::{Event, Link, PublicKey, ROOM_LENGTH, Update};
+use openclank_noise::{Event, Link, PublicKey, ROOM_LENGTH, Update, hex};
 use openclank_tui::{Asking, PhoneScreen, Remote, RemoteState};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
@@ -397,15 +396,6 @@ pub(crate) fn mask_kept_secrets(keychain: &dyn Keychain, dir: &Path, redactor: &
     for secret in Secrets::new(keychain, dir, kept).kept() {
         let _ = redactor.add_key(&secret);
     }
-}
-
-/// `bytes` in lowercase hex.
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        // Writing to a `String` cannot fail.
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
 }
 
 #[cfg(test)]

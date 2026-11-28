@@ -2476,6 +2476,7 @@ dependencies = [
  "insta",
  "openclank-core",
  "openclank-noise",
+ "openclank-page",
  "parking_lot 0.13.0",
  "pulldown-cmark",
  "qrcode",
