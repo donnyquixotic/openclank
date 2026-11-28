@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use openclank_core::frontend::{Command, Event, EventKind, PromptAnswer};
 use openclank_core::record::{
-    AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent,
+    AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent, Undone,
 };
 use openclank_core::tools::WebFetchArgs;
 use serde_json::Value;
@@ -25,6 +25,16 @@ use crate::prompt::Prompt;
 use crate::row::Row;
 use crate::status;
 use crate::transcript::Transcript;
+
+/// What became of a writer's work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Settled {
+    /// Applied to your folder in this turn.
+    Applied(u32),
+    Discarded,
+    /// Applied, then taken back by `/undo`.
+    Undone,
+}
 
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
@@ -50,8 +60,8 @@ pub(super) struct Agent {
     thread: Option<Transcript>,
     /// For a writer that ended, how many files its checkout changed.
     changed: usize,
-    /// Whether its work was applied (`true`) or discarded.
-    settled: Option<bool>,
+    /// What became of its work, once applied or discarded.
+    settled: Option<Settled>,
     /// When it started, as the interface saw it; `None` from a resumed
     /// session's history.
     started: Option<Instant>,
@@ -278,8 +288,9 @@ impl App {
             ),
             Some(ending) => {
                 let settled = match agent.settled {
-                    Some(true) => format!("{sep}applied"),
-                    Some(false) => format!("{sep}discarded"),
+                    Some(Settled::Applied(_)) => format!("{sep}applied"),
+                    Some(Settled::Discarded) => format!("{sep}discarded"),
+                    Some(Settled::Undone) => format!("{sep}applied, then undone"),
                     None => String::new(),
                 };
                 (
@@ -358,7 +369,7 @@ impl App {
         let Some(agent) = self.agents.get_mut(&child) else {
             return;
         };
-        agent.settled = Some(true);
+        agent.settled = Some(Settled::Applied(self.status.last_turn()));
         let files = if files == 1 {
             "1 file".to_owned()
         } else {
@@ -371,12 +382,25 @@ impl App {
         self.transcript.notice(&[line]);
     }
 
+    /// Notes that `/undo` took back the turn `undone` names, and with it
+    /// the work of each writer applied in it.
+    pub(super) fn undone_apply(&mut self, undone: &Undone) {
+        if !undone.failed.is_empty() {
+            return;
+        }
+        for agent in self.agents.values_mut() {
+            if agent.settled == Some(Settled::Applied(undone.turn)) {
+                agent.settled = Some(Settled::Undone);
+            }
+        }
+    }
+
     /// Notes that the writer `child`'s work was discarded.
     pub(super) fn discarded(&mut self, child: SessionId) {
         let Some(agent) = self.agents.get_mut(&child) else {
             return;
         };
-        agent.settled = Some(false);
+        agent.settled = Some(Settled::Discarded);
         let line = format!("Discarded {}'s checkout and its changes", agent.name);
         self.transcript.notice(&[line]);
     }

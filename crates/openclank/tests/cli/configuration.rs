@@ -536,3 +536,45 @@ fn a_continued_session_starts_in_the_configured_mode_too() {
         "{modes:?}"
     );
 }
+
+/// `exec` on the echo with its standard input piped, `task` written to it
+/// after `wait`; standard error and standard output.
+fn exec_reading(label: &str, wait: std::time::Duration, task: &str) -> (String, String) {
+    let data = data_dir(label);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_openclank"))
+        .current_dir(worktree())
+        .args(["exec", "--model", "echo/echo"])
+        .env("OPENCLANK_DATA_DIR", &data)
+        .env("OPENCLANK_CONFIG_DIR", data.join("config"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    std::thread::sleep(wait);
+    input.write_all(task.as_bytes()).unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    (
+        String::from_utf8(output.stderr).unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn exec_says_it_reads_the_task_from_standard_input_once_it_has_waited_a_while() {
+    let line = "openclank: reading the task from standard input until it ends";
+
+    let (quiet, answered) = exec_reading(
+        "exec-stdin-late",
+        std::time::Duration::from_secs(4),
+        "Hello.",
+    );
+    let (prompt, _) = exec_reading("exec-stdin-now", std::time::Duration::ZERO, "Hello.");
+
+    assert!(quiet.contains(line), "{quiet}");
+    assert_eq!(answered, "Hello.\n");
+    assert!(!prompt.contains(line), "{prompt}");
+}

@@ -18,12 +18,26 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::mark::{self, Mark};
-use crate::settings::effort_name;
+use crate::settings::{UsageShown, effort_name};
 use crate::theme::{self, Role};
 use crate::{row, screen};
 
 /// Gives a model's short name, as the catalog has it.
 pub(crate) type Names = Box<dyn Fn(&ModelRef) -> Option<String>>;
+
+/// Says what a model's requests cost.
+pub(crate) type Prices = Box<dyn Fn(&ModelRef) -> Price>;
+
+/// What a model's requests cost, as the status line shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Price {
+    /// The catalog prices it.
+    Known,
+    /// It may cost something no price says.
+    Unknown,
+    /// It runs on this computer, so it costs nothing.
+    Local,
+}
 
 /// What the status line shows.
 #[derive(Default)]
@@ -61,6 +75,8 @@ pub(crate) struct Status {
     requesting: Option<String>,
     /// A turn is open.
     turn: bool,
+    /// The number of the last turn that started, from 1.
+    last_turn: u32,
     /// A `!command` or a compaction's summary is running outside a turn.
     working: bool,
     /// When the turn, `!command` or summary under way began.
@@ -68,6 +84,10 @@ pub(crate) struct Status {
     /// The catalog's short name of a model, such as `Haiku 5.5`; `None`
     /// for a model it doesn't know.
     pub(crate) names: Option<Names>,
+    /// What each model costs; without it, every price is known.
+    pub(crate) prices: Option<Prices>,
+    /// What the line shows of the session's use.
+    pub(crate) usage: UsageShown,
     /// The top of the workspace's Git working tree; `None` outside Git.
     pub(crate) git_root: Option<PathBuf>,
     /// As `HEAD` named it when the session opened, or when the last turn or
@@ -76,6 +96,11 @@ pub(crate) struct Status {
 }
 
 impl Status {
+    /// The number of the last turn that started, from 1; 0 before one.
+    pub(crate) const fn last_turn(&self) -> u32 {
+        self.last_turn
+    }
+
     /// Takes in one event.
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
@@ -129,6 +154,7 @@ impl Status {
             }
             RecordBody::TurnStarted(started) => {
                 self.turn = true;
+                self.last_turn = started.turn;
                 self.running = Some(started.model.to_string());
                 if let Some(goal) = &mut self.goal {
                     goal.turns += 1;
@@ -264,8 +290,8 @@ impl Status {
     }
 
     /// The line at `width` at `now`: the state first, ● needs you while
-    /// `needs_you`. The state's mark, the mode and the cost are always
-    /// there. Too narrow for them, a full-auto warning shortens, then the
+    /// `needs_you`. The state's mark, the mode and what the session has
+    /// used are always there. Too narrow for them, a full-auto warning shortens, then the
     /// time goes. Each other part is kept by importance, only if it fits
     /// beside those kept: a retry's wait, "esc to stop", the context, the
     /// model, the branch, the hint. Under the fewest columns the line is cut
@@ -294,7 +320,7 @@ impl Status {
         }
         parts.push(Part {
             place: Place::Cost,
-            span: dim(&spent(self.total())),
+            span: dim(&self.usage_part()),
             short: None,
         });
         let fits = |state: &State, parts: &[Part]| state.width(parts) <= width;
@@ -376,6 +402,55 @@ impl Status {
         }
         parts.sort_by_key(|part| part.place);
         cut(state.spans(&parts), width)
+    }
+
+    /// What the line says of the session's use: what was spent, the tokens
+    /// its requests read and wrote, or both, as `usage` says; the tokens
+    /// alone for a model on this computer, which spends nothing; and "price
+    /// unknown" with the tokens, from the start, for one without a price.
+    fn usage_part(&self) -> String {
+        let total = self.total();
+        let Usage {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        } = self.used;
+        let tokens = tokens(
+            input
+                .saturating_add(output)
+                .saturating_add(cache_read)
+                .saturating_add(cache_write),
+        );
+        let separator = mark::separator();
+        match self
+            .model
+            .as_deref()
+            .map_or(Price::Known, |model| self.price(model))
+        {
+            Price::Local => tokens,
+            Price::Unknown => {
+                let spent = spent(Spending {
+                    unpriced: true,
+                    ..total
+                });
+                format!("{spent}{separator}{tokens}")
+            }
+            Price::Known => match self.usage {
+                UsageShown::Cost => spent(total),
+                UsageShown::Tokens => tokens,
+                UsageShown::Both => format!("{}{separator}{tokens}", spent(total)),
+            },
+        }
+    }
+
+    /// What `model`, an `endpoint/model`, costs; known when `prices` can't
+    /// say.
+    fn price(&self, model: &str) -> Price {
+        match (&self.prices, model.parse::<ModelRef>()) {
+            (Some(prices), Ok(model)) => prices(&model),
+            _ => Price::Known,
+        }
     }
 
     /// The short name of `model`, an `endpoint/model`: the catalog's name
@@ -680,6 +755,18 @@ pub(crate) fn between(began: Option<u64>, ended: Option<u64>) -> Option<Duration
     Some(Duration::from_millis(ended.saturating_sub(began)))
 }
 
+/// `count` tokens, as the line shows them: `512 tokens`, `48.2k tokens`,
+/// `1.3M tokens`.
+fn tokens(count: u64) -> String {
+    #[expect(clippy::cast_precision_loss, reason = "shown to one decimal place")]
+    let shown = count as f64;
+    match count {
+        0..1_000 => format!("{count} tokens"),
+        1_000..1_000_000 => format!("{:.1}k tokens", shown / 1_000.0),
+        _ => format!("{:.1}M tokens", shown / 1_000_000.0),
+    }
+}
+
 /// `count` files changed: `1 file changed`, `5 files changed`.
 pub(crate) fn files_changed(count: usize) -> String {
     match count {
@@ -694,7 +781,7 @@ pub(crate) fn spent(spent: Spending) -> String {
         Spending {
             unpriced: false,
             usd,
-        } => format!("${usd}"),
+        } => usd.shown(),
         Spending {
             unpriced: true,
             usd,
@@ -702,7 +789,7 @@ pub(crate) fn spent(spent: Spending) -> String {
         Spending {
             unpriced: true,
             usd,
-        } => format!("${usd} + price unknown"),
+        } => format!("{} + price unknown", usd.shown()),
     }
 }
 

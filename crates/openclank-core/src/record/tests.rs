@@ -594,3 +594,17 @@ fn a_command_intent_says_where_it_runs_and_an_older_one_reads_as_outside() {
             .contains(r#""sandbox":"sandboxed_with_network""#)
     );
 }
+
+#[test]
+fn money_shows_to_at_most_four_decimal_places_and_records_keep_every_digit() {
+    let money = |text: &str| text.parse::<Money>().unwrap();
+
+    assert_eq!(money("0.0009239").shown(), "$0.0009");
+    assert_eq!(money("0.000548525").shown(), "$0.0005");
+    assert_eq!(money("0.004022300").shown(), "$0.004");
+    assert_eq!(money("1.23456").shown(), "$1.2346");
+    assert_eq!(money("12").shown(), "$12");
+    assert_eq!(money("0.0000038").shown(), "<$0.0001");
+    assert_eq!(Money::ZERO.shown(), "$0");
+    assert_eq!(money("0.0009239").to_string(), "0.0009239");
+}

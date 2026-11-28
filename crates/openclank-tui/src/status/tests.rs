@@ -10,7 +10,12 @@ use ratatui::widgets::{Paragraph, Widget};
 
 use std::time::{Duration, Instant};
 
-use super::{FullAuto, Status};
+use openclank_core::provider::ModelRef;
+
+use openclank_core::record::{RequestOutcome, RequestStatus, Usage};
+
+use super::{FullAuto, Price, Status};
+use crate::settings::UsageShown;
 use crate::testing::{event, header, record, turn_finished, turn_started};
 
 fn money(text: &str) -> Money {
@@ -32,7 +37,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     })));
     assert_eq!(
         shown(&status),
-        "○ anthropic/claude-haiku-5.5 · $0.0000038 · ? for help"
+        "○ anthropic/claude-haiku-5.5 · <$0.0001 · ? for help"
     );
     // A turn shows the model it runs on, which a planner makes another.
     status.apply(&turn_started());
@@ -59,6 +64,87 @@ fn a_model_without_a_price_shows_its_spending_as_unknown() {
     assert_eq!(shown(&status), "○ price unknown · ? for help");
 }
 
+/// A status line on `model`, where `on-this-computer` runs locally and
+/// `priced` alone has a price.
+fn priced(model: &str) -> Status {
+    let mut status = Status {
+        prices: Some(Box::new(|model: &ModelRef| match model.model.as_str() {
+            "on-this-computer" => Price::Local,
+            "priced" => Price::Known,
+            _ => Price::Unknown,
+        })),
+        ..Status::default()
+    };
+    status.apply(&record(header(model)));
+    status
+}
+
+/// The tokens of one request.
+fn tokens(input: u64, output: u64) -> RequestOutcome {
+    RequestOutcome {
+        op: Seq(1),
+        attempt: 1,
+        status: RequestStatus::Completed,
+        error: None,
+        usage: Usage {
+            input,
+            output,
+            cache_read: 0,
+            cache_write: 0,
+        },
+        cost_usd: None,
+        stop_reason: None,
+    }
+}
+
+#[test]
+fn the_usage_part_shows_cost_tokens_or_both_tokens_on_a_local_model_and_an_unknown_price_from_the_start()
+ {
+    let mut local = priced("on-this-computer");
+    let unknown = priced("unlisted");
+    let mut known = priced("priced");
+
+    assert_eq!(shown(&local), "○ on-this-computer · 0 tokens · ? for help");
+    assert_eq!(
+        shown(&unknown),
+        "○ unlisted · price unknown · 0 tokens · ? for help"
+    );
+    assert_eq!(shown(&known), "○ priced · $0 · ? for help");
+    for status in [&mut local, &mut known] {
+        status.apply(&record(RecordBody::RequestOutcome(tokens(40_000, 8_200))));
+        status.apply(&event(EventKind::Meter(Spending {
+            usd: money("0.31"),
+            unpriced: false,
+        })));
+    }
+    // A local model shows its tokens whatever the setting.
+    local.usage = UsageShown::Both;
+    assert_eq!(
+        shown(&local),
+        "○ on-this-computer · 48.2k tokens · ? for help"
+    );
+    let mut shows = |usage| {
+        known.usage = usage;
+        shown(&known)
+    };
+    assert_eq!(shows(UsageShown::Cost), "○ priced · $0.31 · ? for help");
+    assert_eq!(
+        shows(UsageShown::Tokens),
+        "○ priced · 48.2k tokens · ? for help"
+    );
+    assert_eq!(
+        shows(UsageShown::Both),
+        "○ priced · $0.31 · 48.2k tokens · ? for help"
+    );
+}
+
+#[test]
+fn tokens_read_as_a_person_counts_them() {
+    assert_eq!(super::tokens(512), "512 tokens");
+    assert_eq!(super::tokens(48_200), "48.2k tokens");
+    assert_eq!(super::tokens(1_250_000), "1.2M tokens");
+}
+
 #[test]
 fn a_line_too_narrow_is_cut_without_skipping_a_grapheme_too_wide_for_it() {
     let spans = vec![ratatui::text::Span::raw("○ abcd\u{754C}efgh")];
@@ -72,7 +158,6 @@ fn a_line_too_narrow_is_cut_without_skipping_a_grapheme_too_wide_for_it() {
 
 #[test]
 fn cost_sums_every_request_and_shows_the_meter() {
-    use openclank_core::record::{RecordBody, RequestOutcome, RequestStatus, Seq, Usage};
     let mut status = Status::default();
     for (input, cache_read) in [(100, 0), (20, 900)] {
         status.record(&RecordBody::RequestOutcome(RequestOutcome {
