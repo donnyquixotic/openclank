@@ -34,8 +34,8 @@ use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
-use crate::settings::{Personal, Prompts, Screen, Setting, Values};
-use crate::status::{self, Status};
+use crate::settings::{Personal, Prompts, Screen, Setting, UsageShown, Values};
+use crate::status::{self, Price, Status};
 use crate::theme::{self, Role};
 use crate::transcript::Transcript;
 
@@ -293,6 +293,23 @@ impl App {
         self
     }
 
+    /// The interface for models whose cost `prices` says: the status line
+    /// leaves the cost out for one on this computer, and says "price
+    /// unknown" from the start for one without a price.
+    #[must_use]
+    pub fn with_model_prices(mut self, prices: impl Fn(&ModelRef) -> Price + 'static) -> Self {
+        self.status.prices = Some(Box::new(prices));
+        self
+    }
+
+    /// The interface whose status line shows what `usage` says of the
+    /// session's use.
+    #[must_use]
+    pub const fn with_usage(mut self, usage: UsageShown) -> Self {
+        self.status.usage = usage;
+        self
+    }
+
     /// The interface drawn on `screen`.
     #[must_use]
     pub const fn with_screen(mut self, screen: Screen) -> Self {
@@ -363,6 +380,7 @@ impl App {
                 RecordBody::AgentReport(report) => self.reported(report, record.millis()),
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
+                RecordBody::Undone(undone) => self.undone_apply(undone),
                 // Up and Ctrl+R reach what you sent before the session ended.
                 RecordBody::UserInput(input)
                     if input.source == InputSource::Tui
@@ -445,6 +463,7 @@ impl App {
                 }
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
+                RecordBody::Undone(undone) => self.undone_apply(undone),
                 RecordBody::TurnFinished(finished) => {
                     self.close_prompt(None, None);
                     if self.planning && finished.reason == TurnEnd::Completed {
@@ -527,6 +546,11 @@ impl App {
         let again = self.again.take();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
+        // A question that opened over /tasks leaves the list's Esc to it:
+        // it closes the list, and the question waits for its own answer.
+        if key.code == KeyCode::Esc && self.prompt.is_some() && self.tasks.take().is_some() {
+            return None;
+        }
         if self.answers_blocked && !interrupt {
             let safe = match key.code {
                 KeyCode::Esc => true,
@@ -876,7 +900,9 @@ impl App {
                     self.next = Some(Next::Resume(picked));
                     Some(Command::Quit)
                 } else {
-                    self.transcript.notice(&[RESUME_USAGE]);
+                    self.transcript.notice(&[format!(
+                        "there's no session {number}; /resume alone lists this folder's others"
+                    )]);
                     None
                 }
             }
@@ -892,8 +918,11 @@ impl App {
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
-            Typed::Permissions(PermissionCommand::Usage) => {
-                self.transcript.notice(&[command::PERMISSIONS_USAGE]);
+            Typed::Permissions(PermissionCommand::Usage(word)) => {
+                self.transcript.notice(&[format!(
+                    "`{word}` isn't a mode; {}",
+                    command::PERMISSIONS_USAGE
+                )]);
                 None
             }
             Typed::Compact => Some(Command::Compact),
@@ -948,10 +977,19 @@ impl App {
                 text: command::init_prompt(&extra),
                 source: InputSource::Tui,
             })),
-            Typed::Input(text) => Some(Command::Submit(Submission {
-                text,
-                source: InputSource::Tui,
-            })),
+            Typed::Input(text) => match command::named(&text) {
+                Some(name) if !self.menu.knows(name) => {
+                    self.transcript.notice(&[format!(
+                        "/{name} isn't a command; /help lists them. Start with a space to send it as a message."
+                    )]);
+                    None
+                }
+                _ => Some(Command::Submit(Submission {
+                    text,
+                    source: InputSource::Tui,
+                })),
+            },
+            Typed::Quit => Some(Command::Quit),
             Typed::Resume(resume) => self.resume_command(&resume),
             Typed::Model(ModelCommand::Switch(model)) => Some(Command::SetModel(Binding {
                 endpoint: model.endpoint.into(),
@@ -1105,7 +1143,9 @@ impl App {
             status: if self.again == Some(Again::Exit) {
                 Line::styled(EXIT_AGAIN, theme::style(Role::Dim))
             } else {
-                self.status.line(width, self.needs_you() > 0, now)
+                // The status line says "needs you" for a question open; work
+                // waiting to be applied shows on the activity line.
+                self.status.line(width, self.prompt.is_some(), now)
             },
         }
     }

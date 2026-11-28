@@ -11,8 +11,9 @@
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::Duration;
 
 use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission, View};
 use openclank_core::record::{Goal, GoalStop, InputSource, PermissionMode, RecordBody};
@@ -113,16 +114,35 @@ pub(crate) fn main(args: &Args) -> ExitCode {
     }
 }
 
+/// How long standard input is read before exec says it's waiting for it.
+const QUIET_INPUT: Duration = Duration::from_secs(3);
+
+/// Standard input, read to its end; once [`QUIET_INPUT`] has passed with
+/// it still open, standard error says the task is being read from it, so
+/// an input nothing closes doesn't wait unexplained.
+fn piped() -> io::Result<String> {
+    let (done, read) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut text = String::new();
+        let result = io::stdin().lock().read_to_string(&mut text).map(|_| text);
+        let _ = done.send(result);
+    });
+    if let Ok(result) = read.recv_timeout(QUIET_INPUT) {
+        return result;
+    }
+    let _ = writeln!(
+        io::stderr().lock(),
+        "openclank: reading the task from standard input until it ends"
+    );
+    read.recv()
+        .unwrap_or_else(|_| Err(io::ErrorKind::BrokenPipe.into()))
+}
+
 fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let piped = if io::stdin().is_terminal() {
         None
     } else {
-        let mut text = String::new();
-        io::stdin()
-            .lock()
-            .read_to_string(&mut text)
-            .map_err(ExecError::Stdin)?;
-        Some(text)
+        Some(piped().map_err(ExecError::Stdin)?)
     };
     let (text, source) = prompt(args.prompt.as_deref(), piped).ok_or(ExecError::NoPrompt)?;
     let opening = if args.continue_session {

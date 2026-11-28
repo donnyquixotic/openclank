@@ -12,11 +12,17 @@ use super::rules::Rule;
 /// Whether `part`, a PowerShell command's, starts with `rule`'s words, its
 /// program read as a program is.
 pub(super) fn matches(rule: &Rule, part: &Part) -> bool {
-    let words = rule.words();
-    part.words().len() >= words.len()
-        && words
+    starts(rule, part.words().iter().map(Word::text))
+}
+
+/// Whether `words`, as a part's read in PowerShell, start with `rule`'s,
+/// as [`matches`] compares them.
+pub(super) fn starts<'w>(rule: &Rule, words: impl ExactSizeIterator<Item = &'w str>) -> bool {
+    let prefix = rule.words();
+    words.len() >= prefix.len()
+        && prefix
             .iter()
-            .zip(part.words())
+            .zip(words)
             .enumerate()
             .all(|(at, (rule, word))| {
                 let rule = if at == 0 {
@@ -24,7 +30,7 @@ pub(super) fn matches(rule: &Rule, part: &Part) -> bool {
                 } else {
                     rule.text().to_lowercase()
                 };
-                rule == word.text()
+                rule == word
             })
 }
 
