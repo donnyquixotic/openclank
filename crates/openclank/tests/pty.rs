@@ -436,6 +436,30 @@ fn the_first_openclank_sets_up_and_then_opens_the_session_it_set_up() {
 }
 
 #[test]
+fn model_names_the_sessions_model_over_the_configured_one() {
+    let dir = scratch("model-flag");
+    fs::write(
+        dir.join("config/config.toml"),
+        "model = \"echo/configured\"\n",
+    )
+    .unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--model", "echo/echo"]);
+    terminal.trust();
+    terminal.wait_for("○ ask · echo · $0");
+    assert!(
+        has(
+            &records(&dir),
+            "header",
+            "model",
+            &json!({"endpoint": "echo", "model": "echo", "effort": null})
+        ),
+        "{:?}",
+        records(&dir)
+    );
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+#[test]
 fn a_folder_you_do_not_trust_starts_no_session_and_is_asked_again() {
     let dir = scratch("untrusted");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();

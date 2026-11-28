@@ -47,10 +47,20 @@ enum InteractiveError {
 /// The keys the panic hook redacts with, once a session holds them.
 type Known = RwLock<Option<Redactor>>;
 
+/// What the command line sets for every session it opens.
+#[derive(Clone, Debug)]
+pub(crate) struct Flags {
+    /// The mode to start in, over the configuration's.
+    pub(crate) mode: Option<Mode>,
+    /// The model, as `endpoint/model`, over the model variable and the
+    /// configuration's.
+    pub(crate) model: Option<String>,
+    pub(crate) sandboxing: Sandboxing,
+}
+
 /// Runs the interactive session `opening` names, then each one `/resume`
-/// picks, each starting in the mode `mode` names or the configuration's,
-/// and returns the exit code.
-pub(crate) fn main(opening: Opening, mode: Option<Mode>, sandboxing: Sandboxing) -> ExitCode {
+/// picks, each as `flags` set it, and returns the exit code.
+pub(crate) fn main(opening: Opening, flags: &Flags) -> ExitCode {
     // As in `exec`: every key read joins this redactor, and a failure is
     // redacted with what was known when it happened.
     let mut redactor = Redactor::new();
@@ -63,7 +73,7 @@ pub(crate) fn main(opening: Opening, mode: Option<Mode>, sandboxing: Sandboxing)
     if env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
         openclank_tui::use_no_color();
     }
-    match sessions(opening, mode, sandboxing, &mut redactor, &known) {
+    match sessions(opening, flags, &mut redactor, &known) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             report::failure(&error, &redactor);
@@ -92,8 +102,7 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
 /// one ends without a pick or a signal ends the process.
 fn sessions(
     mut opening: Opening,
-    mode: Option<Mode>,
-    sandboxing: Sandboxing,
+    flags: &Flags,
     redactor: &mut Redactor,
     known: &Known,
 ) -> Result<(), InteractiveError> {
@@ -102,9 +111,7 @@ fn sessions(
     let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
     let signals = Signals::listen(&runtime).map_err(InteractiveError::Signal)?;
     loop {
-        match run(
-            opening, mode, sandboxing, redactor, known, &runtime, &signals,
-        )? {
+        match run(opening, flags, redactor, known, &runtime, &signals)? {
             Some(_) if signals.quit.is_cancelled() => return Ok(()),
             Some(Next::Resume(picked)) => opening = Opening::Resume(picked),
             Some(Next::New) => opening = Opening::New,
@@ -232,16 +239,16 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
 /// and returns the session `/resume` picked to open next, if any.
 fn run(
     opening: Opening,
-    mode: Option<Mode>,
-    sandboxing: Sandboxing,
+    flags: &Flags,
     redactor: &mut Redactor,
     known: &Known,
     runtime: &Runtime,
     signals: &Signals,
 ) -> Result<Option<Next>, InteractiveError> {
     let mut place = launch::place(opening)?;
-    let connection = launch::connection_at(&place, None, redactor)?;
-    let mode = launch::mode(mode, connection.mode);
+    let connection = launch::connection_at(&place, flags.model.as_deref(), redactor)?;
+    let mode = launch::mode(flags.mode, connection.mode);
+    let sandboxing = flags.sandboxing;
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
     // No key is read after this until the next session, so the hook's copy
