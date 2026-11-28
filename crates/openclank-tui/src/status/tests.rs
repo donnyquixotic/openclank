@@ -37,7 +37,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     })));
     assert_eq!(
         shown(&status),
-        "○ anthropic/claude-haiku-5.5 · $0.0000038 · ? for help"
+        "○ anthropic/claude-haiku-5.5 · <$0.0001 · ? for help"
     );
     // A turn shows the model it runs on, which a planner makes another.
     status.apply(&turn_started());

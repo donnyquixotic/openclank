@@ -778,7 +778,7 @@ pub(crate) fn spent(spent: Spending) -> String {
         Spending {
             unpriced: false,
             usd,
-        } => format!("${usd}"),
+        } => usd.shown(),
         Spending {
             unpriced: true,
             usd,
@@ -786,7 +786,7 @@ pub(crate) fn spent(spent: Spending) -> String {
         Spending {
             unpriced: true,
             usd,
-        } => format!("${usd} + price unknown"),
+        } => format!("{} + price unknown", usd.shown()),
     }
 }
 
