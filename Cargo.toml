@@ -68,7 +68,7 @@ regex = { version = "1.13.1", default-features = false, features = ["std", "unic
 ignore = { version = "0.4.34", default-features = false }
 # The `name` and `description` of a skill's YAML frontmatter, read as YAML
 # reads them.
-saphyr = { version = "0.3.4", default-features = false }
+saphyr = { version = "0.4.1", default-features = false }
 # Exact decimal money, as the provider contract requires.
 rust_decimal = { version = "1.43.0", default-features = false, features = ["std"] }
 # The durable record is JSON lines.
