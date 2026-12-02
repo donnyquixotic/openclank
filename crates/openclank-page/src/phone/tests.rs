@@ -350,3 +350,16 @@ fn a_prompt_on_its_way_when_the_connection_drops_is_unconfirmed_and_never_sent_a
         Ok(Event::Prompt { number: 2, .. })
     ));
 }
+
+#[test]
+fn only_the_sessions_sealed_word_makes_the_page_forget_its_keys() {
+    assert!(Heard::Closing(Closing::Forgotten).forgets());
+    for heard in [
+        Heard::Refused(Refusal::NotPaired),
+        Heard::Refused(Refusal::Expired),
+        Heard::Closing(Closing::TurnedOff),
+        Heard::Connected,
+    ] {
+        assert!(!heard.forgets(), "{heard:?}");
+    }
+}

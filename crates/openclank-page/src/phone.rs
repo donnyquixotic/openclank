@@ -93,6 +93,16 @@ pub enum Heard {
     Refused(Refusal),
 }
 
+impl Heard {
+    /// Whether the page forgets the keys it kept on hearing this: only on
+    /// the session's sealed word that the phone was forgotten, never on a
+    /// refusal in the clear, which the relay could send.
+    #[must_use]
+    pub const fn forgets(&self) -> bool {
+        matches!(self, Self::Closing(Closing::Forgotten))
+    }
+}
+
 /// Why the page drops its connection and starts again.
 #[derive(Debug, thiserror::Error)]
 pub enum PhoneError {
