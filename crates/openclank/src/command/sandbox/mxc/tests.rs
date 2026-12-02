@@ -3,8 +3,8 @@ use super::*;
 mod escape;
 
 /// A request with `network`, reading the drives a container can read on a
-/// host with an empty DVD drive at `D:`, a disc at `E:` and a second disk at
-/// `T:`, and writing `C:\work` and its temp folder.
+/// host with an empty DVD drive at `D:`, a disc at `E:`, a second disk at
+/// `T:` and a Dev Drive at `V:`, and writing `C:\work` and its temp folder.
 fn request(network: bool) -> Request {
     Request {
         command: "cmd.exe /d /c exit 0".to_owned(),
@@ -14,6 +14,7 @@ fn request(network: bool) -> Request {
             (r"D:\".to_owned(), Drive::NotReady),
             (r"E:\".to_owned(), Drive::WithoutPermissions),
             (r"T:\".to_owned(), Drive::Ready),
+            (r"V:\".to_owned(), Drive::ReFs),
             (r"Z:\".to_owned(), Drive::Remote),
         ]),
         writable: vec![r"C:\work".to_owned(), r"C:\temp\openclank-1".to_owned()],
