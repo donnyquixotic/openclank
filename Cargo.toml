@@ -64,10 +64,10 @@ clap_complete = "4.6.12"
 # The base64 an attached image, an OSC 52 copy and the remote's pairing link
 # travel in, already in the tree through the HTTP stack.
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
-# The Noise handshakes of the remote, without `std`, which would pull in
-# `ring` and an older `getrandom` that can't build for the phone's page. Its
-# AES-GCM, SHA-256 and 25519 need its whole default set in 0.10.0.
-snow = { version = "=0.10.0", default-features = false, features = ["default-resolver-crypto"] }
+# The Noise handshakes of the remote, natively and in the phone's page, with
+# its own AES-GCM, SHA-256 and 25519, which come in its default crypto set,
+# and without `std`, which neither end needs.
+snow = { version = "=0.10.2", default-features = false, features = ["default-resolver-crypto"] }
 # The content hash of the session record.
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 # The relay's HTTP: the page's requests and the WebSocket upgrades, already in
