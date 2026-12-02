@@ -312,7 +312,7 @@ fn a_key_typed_before_the_pairing_question_appeared_cannot_answer_it() {
     app.refresh_remote();
     let asked = app.question();
     assert!(
-        matches!(asked, Some(crate::app::Question::Confirmation(_))) && asked != before,
+        matches!(asked, Some(crate::app::Question::Pairing(_))) && asked != before,
         "{asked:?}"
     );
     app.block_answers(true);
@@ -377,6 +377,7 @@ fn a_pairing_question_shows_over_a_question_already_open_which_comes_back_after(
         shown.contains("Pair the phone") && !shown.contains("Accept the plan?"),
         "{shown}"
     );
+    let pairing = app.question();
     app.key(key(KeyCode::Esc));
     assert_eq!(yeses(&pairs), [false]);
     app.refresh_remote();
@@ -384,6 +385,42 @@ fn a_pairing_question_shows_over_a_question_already_open_which_comes_back_after(
         screen(&app).contains("Accept the plan?"),
         "the plan's question is back"
     );
+    let plan = app.question();
+    assert!(
+        matches!(plan, Some(crate::app::Question::Confirmation(_))) && plan != pairing,
+        "as a new question, which keys typed before it can't answer: {plan:?}"
+    );
+}
+
+#[test]
+fn a_question_that_opens_under_the_pairing_question_is_new_once_that_closes() {
+    let (mut app, pairs) = paired_app(&[]);
+    pairs.borrow_mut().asking = Some(Asking {
+        phone: "Pixel 9".to_owned(),
+        code: "0427".to_owned(),
+        key: [0; 32],
+    });
+    app.refresh_remote();
+    let pairing = app.question();
+    // A plan finishes behind it.
+    app.planning = true;
+    app.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(
+        app.question(),
+        pairing,
+        "the pairing question keeps the keys"
+    );
+    app.key(key(KeyCode::Enter));
+    assert_eq!(yeses(&pairs), [true]);
+    app.refresh_remote();
+    let plan = app.question();
+    assert!(
+        matches!(plan, Some(crate::app::Question::Confirmation(_))) && plan != pairing,
+        "{plan:?}"
+    );
+    app.block_answers(true);
+    assert_eq!(app.key(key(KeyCode::Enter)), None, "a buffered Enter waits");
+    assert!(screen(&app).contains("Review the display above."));
 }
 
 #[test]

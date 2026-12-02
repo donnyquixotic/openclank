@@ -395,7 +395,6 @@ impl Page {
                 }
                 self.link = None;
                 self.wait = FIRST_WAIT;
-                self.live(true);
                 self.say(CONNECTED);
                 self.fit();
             }
@@ -443,7 +442,6 @@ impl Page {
         held.socket = None;
         held.phone = None;
         held.size = None;
-        held.live(false);
         if held.outbox.dropped() {
             held.unconfirmed.set_hidden(false);
         }
@@ -458,14 +456,6 @@ impl Page {
         held.say("Reconnecting…");
         drop(held);
         retry(page);
-    }
-
-    /// Marks the page live while the phone is connected, which dims the
-    /// screen left from a connection that ended.
-    fn live(&self, live: bool) {
-        if let Some(body) = self.document.body() {
-            body.set_class_name(if live { "live" } else { "" });
-        }
     }
 
     fn drop_socket(&self) {

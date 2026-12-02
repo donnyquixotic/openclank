@@ -1,6 +1,9 @@
 use openclank_noise::{Channel, Frame, Handshake, Hello, Side};
 
+use tokio_tungstenite::tungstenite::protocol::Role;
+
 use super::*;
+use crate::fixture::Scratch;
 
 /// A page with a paired phone connected, and the phone's end of its
 /// channel.
@@ -52,4 +55,54 @@ fn a_phone_heard_nothing_from_for_thirty_seconds_is_taken_to_be_gone() {
     assert!(page.key().is_some());
     assert!(say_still_here(&mut page, silent).unwrap().is_none());
     assert!(page.key().is_none(), "the phone is gone");
+}
+
+/// A WebSocket whose writes never finish once one byte is waiting, as on
+/// a network that has gone; the other end is kept, unread.
+async fn stalled() -> (
+    WebSocketStream<tokio::io::DuplexStream>,
+    tokio::io::DuplexStream,
+) {
+    let (here, there) = tokio::io::duplex(1);
+    let socket = WebSocketStream::from_raw_socket(here, Role::Client, None).await;
+    (socket, there)
+}
+
+#[tokio::test]
+async fn telling_a_phone_on_a_stalled_connection_gives_up_after_its_wait() {
+    let (mut page, _phone) = connected();
+    let (mut socket, _there) = stalled().await;
+    let told = tell(&mut socket, &mut page, Closing::TurnedOff);
+    let within = tokio::time::timeout(TOLD + Duration::from_secs(1), told);
+    assert!(within.await.is_ok());
+}
+
+#[tokio::test]
+async fn turning_off_ends_a_connection_whose_writes_have_stalled() {
+    let dir = Scratch::created("remote-stalled");
+    let owner = Owner::claim(&dir.join("data")).unwrap();
+    let (_answers, answered) = mpsc::unbounded_channel();
+    let (_to_phone, for_phone) = mpsc::unbounded_channel();
+    let (sent, _events) = mpsc::unbounded_channel();
+    let mut pairing = Pairing {
+        keys: KeyPair::generate().unwrap(),
+        dir: dir.to_path_buf(),
+        desk: Arc::default(),
+        answers: answered,
+        to_phone: for_phone,
+        events: sent,
+        attachments: 0,
+    };
+    let (state, _watched) = watch::channel(RemoteState::Connected);
+    let stop = CancellationToken::new();
+    let (socket, _there) = stalled().await;
+    // The first ping, at once, is more than the transport holds.
+    let holding = held(socket, &owner, &mut pairing, &state, &stop);
+    let stopping = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.cancel();
+    };
+    let both = async { tokio::join!(holding, stopping) };
+    let within = tokio::time::timeout(Duration::from_secs(1), both);
+    assert!(within.await.is_ok(), "ended soon after turning off");
 }

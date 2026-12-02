@@ -278,8 +278,14 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
             desk.phone = screen;
         }
         for reply in replies {
-            if socket.send(reply).await.is_err() {
-                return;
+            // A write the network holds up doesn't hold up turning off.
+            match stop.run_until_cancelled(socket.send(reply)).await {
+                Some(Ok(())) => {}
+                Some(Err(_)) => return,
+                None => {
+                    tell(&mut socket, &mut page, Closing::TurnedOff).await;
+                    return;
+                }
             }
         }
     }
@@ -308,8 +314,9 @@ fn say_still_here(
 }
 
 /// Tells the phone connected to `page`, if one is, why its connection is
-/// ending, and waits up to [`TOLD`] for its page to close, as the relay
-/// says it has, so the word isn't lost with the connection.
+/// ending, and waits for its page to close, as the relay says it has, so
+/// the word isn't lost with the connection: [`TOLD`] at most for both, so a
+/// stalled connection doesn't keep remote on.
 async fn tell<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
     page: &mut Page,
@@ -318,17 +325,17 @@ async fn tell<S: AsyncRead + AsyncWrite + Unpin>(
     let Some(Ok(sealed)) = page.seal(&closing.to_bytes()) else {
         return;
     };
-    if socket.send(binary(sealed)).await.is_err() {
-        return;
-    }
-    let closed = async {
+    let told = async {
+        if socket.send(binary(sealed)).await.is_err() {
+            return;
+        }
         while let Some(Ok(message)) = socket.next().await {
             if matches!(message, Message::Binary(bytes) if bytes.is_empty()) {
                 return;
             }
         }
     };
-    let _ = tokio::time::timeout(TOLD, closed).await;
+    let _ = tokio::time::timeout(TOLD, told).await;
 }
 
 /// What the page is told when `error` ends its hello or handshake: that it

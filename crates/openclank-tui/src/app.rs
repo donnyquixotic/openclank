@@ -89,6 +89,8 @@ pub struct App {
     /// The question whether to pair the phone remote asks about, with that
     /// phone: it shows above anything else open and takes the keys first.
     pairing: Option<(Picker, Asking)>,
+    /// How many pairing questions have been asked.
+    pairings: u32,
     /// The phone whose pairing the desk last answered, so its question
     /// isn't asked again before remote takes the answer in.
     remote_answered: Option<Asking>,
@@ -172,6 +174,9 @@ pub(crate) enum Question {
     /// A confirmation a list asks, `/undo`'s or the offer to accept a
     /// plan, counted from 1.
     Confirmation(u32),
+    /// Whether to pair a phone, counted from 1 apart from the others, so
+    /// a question it covered is a new one once it closes.
+    Pairing(u32),
 }
 
 /// Which command's list is open.
@@ -534,7 +539,7 @@ impl App {
     /// The question the keys answer now, if any.
     pub(crate) fn question(&self) -> Option<Question> {
         if self.pairing.is_some() {
-            return Some(Question::Confirmation(self.confirmations));
+            return Some(Question::Pairing(self.pairings));
         }
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),

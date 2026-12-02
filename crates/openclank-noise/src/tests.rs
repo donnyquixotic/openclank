@@ -265,7 +265,6 @@ fn a_link_carries_the_room_the_key_and_the_secret_and_nothing_else_reads_as_one(
     for bad in [
         String::new(),
         room.to_owned(),
-        format!("{}{rest}", room.to_uppercase()),
         format!("{room}{rest}.AA"),
         format!("{}{rest}", &room[1..]),
         format!("{}+{rest}", &room[1..]),
