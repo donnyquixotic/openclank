@@ -183,7 +183,8 @@ jobs:
           tool: cargo-nextest
       - name: Each drive's file system, since a ReFS drive's root is left out of what commands read
         if: steps.touched.outputs.run == 'true'
-        run: Get-Volume | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter): $($_.FileSystem)" }
+        run: |
+          Get-Volume | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter): $($_.FileSystem)" }
       - name: The escape tests
         if: steps.touched.outputs.run == 'true'
         run: |
