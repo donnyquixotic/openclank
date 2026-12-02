@@ -9,5 +9,6 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 
-# Product and provider names that documentation may use without backticks.
-doc-valid-idents = ["OpenClank", "OpenRouter", "OpenAI", ".."]
+# Product, provider and file system names that documentation may use
+# without backticks.
+doc-valid-idents = ["OpenClank", "OpenRouter", "OpenAI", "ReFS", ".."]
