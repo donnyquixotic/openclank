@@ -185,6 +185,9 @@ jobs:
         if: steps.touched.outputs.run == 'true'
         run: |
           Get-Volume | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter): $($_.FileSystem)" }
+          fsutil devdrv query D:
+          fltmc instances -v D:
+          exit 0
       - name: The escape tests
         if: steps.touched.outputs.run == 'true'
         run: |
