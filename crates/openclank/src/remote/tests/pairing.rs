@@ -218,6 +218,35 @@ async fn turning_remote_off_tells_the_connected_phone_and_ends_once_its_page_clo
 }
 
 #[tokio::test]
+async fn turning_off_while_the_screen_goes_out_tells_the_phone_in_a_word_it_can_open() {
+    // Turning off and an update are ready at once, and either may be taken
+    // first, so it's tried a few times.
+    for round in 0..6 {
+        let (mut state, desked, address) = joined(&format!("remote-off-busy-{round}")).await;
+        let phone = KeyPair::generate().unwrap();
+        phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+        let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
+        assert!(reaches(&mut state, State::Attached).await);
+        desked
+            .to_phone
+            .send((1, ToPhone::Update(update("ls"))))
+            .unwrap();
+        desked.stop.cancel();
+        let closing = Closing::TurnedOff.to_bytes().to_vec();
+        let mut last = None;
+        // Each message opens in turn, or `said` fails.
+        while let Some(text) = said(&mut page, &mut channel).await {
+            let done = text == closing;
+            last = Some(text);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(last, Some(closing), "round {round}");
+    }
+}
+
+#[tokio::test]
 async fn a_tampered_message_from_the_phone_ends_the_connection() {
     let (mut state, desked, address) = joined("remote-tampered").await;
     let phone = KeyPair::generate().unwrap();

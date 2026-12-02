@@ -69,15 +69,6 @@ async fn stalled() -> (
 }
 
 #[tokio::test]
-async fn telling_a_phone_on_a_stalled_connection_gives_up_after_its_wait() {
-    let (mut page, _phone) = connected();
-    let (mut socket, _there) = stalled().await;
-    let told = tell(&mut socket, &mut page, Closing::TurnedOff);
-    let within = tokio::time::timeout(TOLD + Duration::from_secs(1), told);
-    assert!(within.await.is_ok());
-}
-
-#[tokio::test]
 async fn turning_off_ends_a_connection_whose_writes_have_stalled() {
     let dir = Scratch::created("remote-stalled");
     let owner = Owner::claim(&dir.join("data")).unwrap();
@@ -103,6 +94,9 @@ async fn turning_off_ends_a_connection_whose_writes_have_stalled() {
         stop.cancel();
     };
     let both = async { tokio::join!(holding, stopping) };
-    let within = tokio::time::timeout(Duration::from_secs(1), both);
-    assert!(within.await.is_ok(), "ended soon after turning off");
+    let within = tokio::time::timeout(TOLD + Duration::from_secs(1), both);
+    assert!(
+        within.await.is_ok(),
+        "ended within its wait after turning off"
+    );
 }

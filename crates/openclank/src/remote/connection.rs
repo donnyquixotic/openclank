@@ -196,7 +196,30 @@ pub(crate) async fn run(
 /// the next look, and turning remote off cuts it off at once, each telling
 /// it why first; a phone heard nothing from for [`GONE_AFTER`] is taken to
 /// be gone. `state` and the desk show what the page has got to.
+///
+/// Once `stop` fires, what's being written and the word to the phone have
+/// [`TOLD`] between them, so a stalled connection doesn't keep remote on.
+/// Nothing sealed is dropped before that, which would leave the phone
+/// unable to open the word.
 async fn held<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: WebSocketStream<S>,
+    owner: &Owner,
+    pairing: &mut Pairing,
+    state: &watch::Sender<RemoteState>,
+    stop: &CancellationToken,
+) {
+    let deadline = async {
+        stop.cancelled().await;
+        tokio::time::sleep(TOLD).await;
+    };
+    tokio::select! {
+        () = holding(socket, owner, pairing, state, stop) => {}
+        () = deadline => {}
+    }
+}
+
+/// [`held`]'s connection, without its deadline once `stop` fires.
+async fn holding<S: AsyncRead + AsyncWrite + Unpin>(
     mut socket: WebSocketStream<S>,
     owner: &Owner,
     pairing: &mut Pairing,
@@ -278,14 +301,8 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
             desk.phone = screen;
         }
         for reply in replies {
-            // A write the network holds up doesn't hold up turning off.
-            match stop.run_until_cancelled(socket.send(reply)).await {
-                Some(Ok(())) => {}
-                Some(Err(_)) => return,
-                None => {
-                    tell(&mut socket, &mut page, Closing::TurnedOff).await;
-                    return;
-                }
+            if socket.send(reply).await.is_err() {
+                return;
             }
         }
     }
@@ -315,8 +332,7 @@ fn say_still_here(
 
 /// Tells the phone connected to `page`, if one is, why its connection is
 /// ending, and waits for its page to close, as the relay says it has, so
-/// the word isn't lost with the connection: [`TOLD`] at most for both, so a
-/// stalled connection doesn't keep remote on.
+/// the word isn't lost with the connection.
 async fn tell<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
     page: &mut Page,
@@ -325,17 +341,14 @@ async fn tell<S: AsyncRead + AsyncWrite + Unpin>(
     let Some(Ok(sealed)) = page.seal(&closing.to_bytes()) else {
         return;
     };
-    let told = async {
-        if socket.send(binary(sealed)).await.is_err() {
+    if socket.send(binary(sealed)).await.is_err() {
+        return;
+    }
+    while let Some(Ok(message)) = socket.next().await {
+        if matches!(message, Message::Binary(bytes) if bytes.is_empty()) {
             return;
         }
-        while let Some(Ok(message)) = socket.next().await {
-            if matches!(message, Message::Binary(bytes) if bytes.is_empty()) {
-                return;
-            }
-        }
-    };
-    let _ = tokio::time::timeout(TOLD, told).await;
+    }
 }
 
 /// What the page is told when `error` ends its hello or handshake: that it
