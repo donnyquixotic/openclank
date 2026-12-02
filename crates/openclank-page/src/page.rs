@@ -380,6 +380,11 @@ impl Page {
     }
 
     fn hear(&mut self, heard: Heard) {
+        if heard.forgets()
+            && let Ok(Some(storage)) = self.window.local_storage()
+        {
+            let _ = storage.remove_item(KEPT);
+        }
         match heard {
             Heard::Reply(message) => self.send_bytes(&message),
             Heard::Code(code) => {
@@ -425,9 +430,6 @@ impl Page {
             }
             Refusal::Expired => "This code has expired. /remote shows a new one.",
             Refusal::NotPaired => {
-                if let Ok(Some(storage)) = self.window.local_storage() {
-                    let _ = storage.remove_item(KEPT);
-                }
                 "This phone isn't paired. Scan the code /remote shows to pair it."
             }
         });
