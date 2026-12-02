@@ -19,9 +19,7 @@ page="$root/crates/openclank/src/relay/page"
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 
-# RUSTFLAGS replaces the target's flags in .cargo/config.toml, so the flag
-# that picks the browser's random source is given again.
-export RUSTFLAGS="--cfg getrandom_backend=\"wasm_js\" --remap-path-prefix=$root=/openclank --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$build=/build"
+export RUSTFLAGS="--remap-path-prefix=$root=/openclank --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$build=/build"
 cargo build -p openclank-page --target wasm32-unknown-unknown --profile page --locked \
     --target-dir "$build/target"
 wasm-bindgen --target web --no-typescript --remove-producers-section --out-dir "$build/pkg" \

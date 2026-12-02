@@ -13,10 +13,9 @@ publish.workspace = true
 snow = { workspace = true }
 thiserror = { workspace = true }
 
-# The browser's random source for the phone's page; `.cargo/config.toml`
-# selects it for that target, as `getrandom` asks.
+# The browser's random source for the phone's page, which `snow` draws on.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3.4", features = ["wasm_js"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3.58"
