@@ -123,6 +123,13 @@ pub(crate) enum Unavailable {
         .0.display()
     )]
     Replaceable(PathBuf),
+    /// The workspace or its temp folder is on this ReFS drive, named by its
+    /// root.
+    #[cfg(windows)]
+    #[error(
+        "{0} is a ReFS drive, such as a Dev Drive, and Windows won't run a sandboxed command in a folder on one; open the workspace on an NTFS drive"
+    )]
+    ReFs(String),
     #[error(transparent)]
     NotRun(#[from] NotRun),
 }

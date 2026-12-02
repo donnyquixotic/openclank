@@ -52,6 +52,22 @@ fn an_argument_is_quoted_as_a_c_runtime_splits_it_back() {
 }
 
 #[test]
+fn a_workspace_or_temp_folder_on_a_refs_drive_is_named_and_others_are_not() {
+    let drives = [
+        (r"C:\".to_owned(), Drive::Ready),
+        (r"V:\".to_owned(), Drive::ReFs),
+    ];
+    let on = |paths: &[&str]| {
+        let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
+        on_refs(&paths, &drives)
+    };
+    assert_eq!(on(&[r"C:\work", r"C:\temp"]), None);
+    assert_eq!(on(&[r"v:\work", r"C:\temp"]).as_deref(), Some(r"V:\"));
+    assert_eq!(on(&[r"C:\work", r"\\?\V:\temp"]).as_deref(), Some(r"V:\"));
+    assert_eq!(on(&[r"\\server\share\work"]), None);
+}
+
+#[test]
 fn the_container_reads_the_local_drives_it_can_and_writes_only_its_places() {
     let container = container(&request(false), vec![("Path".to_owned(), "x".to_owned())]);
     let filesystem = container.filesystem.unwrap();

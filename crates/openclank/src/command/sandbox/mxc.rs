@@ -11,7 +11,7 @@
 
 use std::ffi::OsStr;
 use std::iter;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
 
 use mxc_sdk::v1::configs::ProcessContainerConfig;
@@ -61,9 +61,10 @@ impl Sandbox {
     ///
     /// # Errors
     ///
-    /// Returns [`Unavailable::NoMxc`] where MXC's probe finds none, and
-    /// [`Unavailable::Mxc`] when OpenClank can't find its own executable to
-    /// launch commands with.
+    /// Returns [`Unavailable::NoMxc`] where MXC's probe finds none,
+    /// [`Unavailable::ReFs`] when the workspace or its temp folder is on a
+    /// ReFS drive, and [`Unavailable::Mxc`] when OpenClank can't find its
+    /// own executable to launch commands with.
     pub(crate) fn find(
         _path: Option<&OsStr>,
         workspace: &Path,
@@ -76,11 +77,15 @@ impl Sandbox {
             return Err(Unavailable::NoMxc(error));
         }
         let (workspace, temp) = (real(workspace), real(temp));
+        let drives = drives();
+        if let Some(root) = on_refs(&[&workspace, &temp], &drives) {
+            return Err(Unavailable::ReFs(root));
+        }
         let here = std::env::current_exe().map_err(|error| Unavailable::Mxc(error.to_string()))?;
         let launcher = launcher(&here, &[&workspace, &temp])?;
         Ok(Self {
             launcher,
-            drives: readable(drives()),
+            drives: readable(drives),
             workspace,
             temp,
             own: own.to_vec(),
@@ -337,6 +342,30 @@ fn readable(drives: impl IntoIterator<Item = (String, Drive)>) -> Vec<String> {
         .filter(|(_, drive)| *drive == Drive::Ready)
         .map(|(root, _)| root)
         .collect()
+}
+
+/// The root of the first ReFS drive among `drives` that one of `paths` is
+/// on, if any.
+fn on_refs(paths: &[&Path], drives: &[(String, Drive)]) -> Option<String> {
+    paths.iter().copied().filter_map(root).find(|root| {
+        drives
+            .iter()
+            .any(|(drive, kind)| drive == root && *kind == Drive::ReFs)
+    })
+}
+
+/// The root of the drive `path` names, as [`drives`] spells it: `V:\` for
+/// both `v:\work` and `\\?\V:\work`.
+fn root(path: &Path) -> Option<String> {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            Some(format!("{}:\\", char::from(letter.to_ascii_uppercase())))
+        }
+        _ => None,
+    }
 }
 
 /// Each of Windows's drive letters, as its root, and what Windows says of
