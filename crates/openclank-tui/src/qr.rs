@@ -3,7 +3,7 @@
 //! half blocks, with the link written under it; a screen too narrow for the
 //! code shows the link alone.
 
-use qrcode::{Color as Module, QrCode};
+use qrcode::{Color as Module, EcLevel, QrCode};
 use ratatui::style::{Color, Style};
 
 use crate::row::Row;
@@ -29,7 +29,9 @@ pub(crate) fn rows(link: &str) -> Vec<Row> {
 /// The code's rows and the line that says to scan it, each drawn only where
 /// the code fits; none for a link no code holds.
 fn code(link: &str) -> Vec<Row> {
-    let Ok(code) = QrCode::new(link) else {
+    // The lowest error correction, for the fewest modules: the code is read
+    // off a screen, not a worn label.
+    let Ok(code) = QrCode::with_error_correction_level(link, EcLevel::L) else {
         return Vec::new();
     };
     let side = code.width() + 2 * QUIET;
@@ -73,7 +75,7 @@ mod tests {
     use super::*;
     use crate::testing::draw;
 
-    const LINK: &str = "https://phone.example.com/#00112233445566778899aabbccddeeff.0011223344556677889900112233445566778899001122334455667788990011.ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+    const LINK: &str = "https://phone.example.com/#ABEiM0RVZneImaq7zN3u_w.ABEiM0RVZneImaq7zN3u_wARIjNEVWZ3iJmqu8zd7v8.7v_dzLuqmYh3ZlVEMyIRAO7_3cy7qpmId2ZVRDMiEQA";
 
     /// The rows as a screen `width` wide shows them, one string a line.
     fn shown(width: u16) -> Vec<String> {
@@ -87,7 +89,10 @@ mod tests {
     #[test]
     fn a_wide_screen_draws_the_code_dark_on_white_in_a_white_quiet_zone_two_modules_a_cell() {
         let rows = rows(LINK);
-        let code = QrCode::new(LINK).unwrap();
+        let code = QrCode::with_error_correction_level(LINK, EcLevel::L).unwrap();
+        // At the lowest correction this link, 137 characters, fits a version
+        // 7 code, 45 modules a side, where the default takes 49.
+        assert_eq!(code.width(), 45);
         let side = code.width() + 2 * QUIET;
         let buffer = draw(&rows, 120);
         let at =
@@ -108,7 +113,7 @@ mod tests {
 
     #[test]
     fn a_wide_screen_writes_the_link_under_the_code_and_a_narrow_one_shows_the_link_alone() {
-        let side = QrCode::new(LINK).unwrap().width() + 2 * QUIET;
+        let side = 45 + 2 * QUIET;
         let wide = shown(120);
         assert!(wide[0].starts_with('▀'), "{wide:?}");
         assert_eq!(
@@ -120,18 +125,15 @@ mod tests {
             link.starts_with("Open this on your phone to pair it:"),
             "{link}"
         );
-        assert!(link.contains("https://phone.example.com/#0011"), "{link}");
-        assert!(link.ends_with("ffeeddccbbaa99887766554433221100"), "{link}");
+        assert!(link.contains("https://phone.example.com/#ABEi"), "{link}");
+        assert!(link.ends_with("VRDMiEQA"), "{link}");
 
         let narrow = shown(40).concat();
         assert!(
             narrow.starts_with("Open this on your phone to pair it:"),
             "{narrow}"
         );
-        assert!(
-            narrow.ends_with("ffeeddccbbaa99887766554433221100"),
-            "{narrow}"
-        );
+        assert!(narrow.ends_with("VRDMiEQA"), "{narrow}");
         assert!(
             !narrow.contains('▀') && !narrow.contains("Scan this"),
             "{narrow}"

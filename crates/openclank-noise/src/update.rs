@@ -1,8 +1,8 @@
 //! What the session sends the page: the phone's screen, as updates of its
 //! cells, whole when the phone attaches or its size changes and the cells
-//! that changed after that, and its word that it took a prompt. Each
-//! message on the channel is led by a byte for its kind; the hello's
-//! version covers the format.
+//! that changed after that, its word that it took a prompt, and its word
+//! that it's ending the phone's connection. Each message on the channel is
+//! led by a byte for its kind; the hello's version covers the format.
 
 use crate::LONGEST_TEXT;
 
@@ -24,6 +24,9 @@ const UPDATE: u8 = 0;
 
 /// When it says a prompt was taken.
 const TAKEN: u8 = 1;
+
+/// When it says the session is ending the phone's connection.
+const CLOSING: u8 = 2;
 
 /// The longest symbol a cell carries, in bytes; a longer one is sent as
 /// [`REPLACED`].
@@ -117,6 +120,40 @@ impl Taken {
                 .try_into()
                 .map(|number| Self(u64::from_le_bytes(number)))
                 .map_err(|_| NotFromTheSession),
+            _ => Err(NotFromTheSession),
+        }
+    }
+}
+
+/// The session's word that it's ending the phone's connection, and why,
+/// so the page says so at once rather than when it next hears nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    /// Remote was turned off at the computer.
+    TurnedOff,
+    /// The phone was forgotten, so it isn't paired any more.
+    Forgotten,
+}
+
+impl Closing {
+    /// The bytes sent.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 2] {
+        match self {
+            Self::TurnedOff => [CLOSING, 0],
+            Self::Forgotten => [CLOSING, 1],
+        }
+    }
+
+    /// The word `bytes` are.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotFromTheSession`] for bytes that aren't one.
+    pub const fn from_bytes(bytes: &[u8]) -> Result<Self, NotFromTheSession> {
+        match bytes {
+            [CLOSING, 0] => Ok(Self::TurnedOff),
+            [CLOSING, 1] => Ok(Self::Forgotten),
             _ => Err(NotFromTheSession),
         }
     }

@@ -86,6 +86,13 @@ fn a_pairing_shows_the_desks_code_and_connects_on_the_sessions_first_message() {
         [Heard::Connected, Heard::Update(update(1))]
     );
     assert_eq!(phone.take(&taken).unwrap(), [Heard::Taken(Taken(4))]);
+    let still_here = sealed(&mut computer, &STILL_HERE);
+    assert_eq!(phone.take(&still_here).unwrap(), []);
+    let closing = sealed(&mut computer, &Closing::Forgotten.to_bytes());
+    assert_eq!(
+        phone.take(&closing).unwrap(),
+        [Heard::Closing(Closing::Forgotten)]
+    );
 }
 
 #[test]
@@ -266,6 +273,7 @@ fn before_the_desks_yes_only_the_phones_size_is_sent() {
     assert!(!phone.connected());
     assert!(phone.send(&prompt).is_none());
     assert!(phone.send(&phone.key(enter())).is_none());
+    assert!(phone.still_here().is_none());
     assert!(
         phone
             .send(&Event::Resize {
@@ -279,6 +287,8 @@ fn before_the_desks_yes_only_the_phones_size_is_sent() {
         .unwrap();
     assert!(phone.connected());
     assert!(phone.send(&prompt).is_some());
+    let still_here = phone.still_here().unwrap().unwrap();
+    assert!(matches!(frame(&still_here), Frame::Sealed(_)));
 }
 
 #[test]

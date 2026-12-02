@@ -1,12 +1,14 @@
 //! `/remote`: turning the phone remote on, with the relay's line the first
-//! time; its panel, with the QR code that pairs a phone, the paired phones
-//! to forget, and turning it off; and the desk's question when a phone has
-//! paired; and what the connected phone's screen is drawn at and sent to.
+//! time, which shows the QR code that pairs a phone; its panel once it's on,
+//! with the code again, the paired phones to forget, and turning it off;
+//! the desk's question when a phone has paired, above anything else open;
+//! and what the connected phone's screen is drawn at and sent to.
 
 use openclank_noise::{Event, Update};
+use ratatui::crossterm::event::KeyCode;
 
 use super::{App, Picking};
-use crate::picker::Picker;
+use crate::picker::{Picked, Picker};
 use crate::qr;
 use crate::remote::{PhoneScreen, Remote, RemoteState};
 use crate::row::Row;
@@ -37,7 +39,8 @@ impl App {
     /// `/remote`, with `line`, the relay's, typed after it or empty. A line
     /// turns remote on with it. Alone, `/remote` turns remote on, or takes it
     /// back from the session it moved to; after a refusal it asks for the
-    /// relay's line again. Once remote is on, it shows the panel.
+    /// relay's line again. Turning it on shows the QR code; `/remote` alone
+    /// while it's on shows the code and opens the panel.
     pub(super) fn remote_command(&mut self, line: &str) {
         let Some(remote) = self.remote.as_mut() else {
             self.transcript.notice(&[UNAVAILABLE]);
@@ -60,12 +63,14 @@ impl App {
             return;
         }
         self.refresh_remote();
-        self.open_remote();
+        self.show_code();
+        if on {
+            self.open_remote();
+        }
     }
 
-    /// Shows a new QR code, then the panel: "Turn off", and each paired
-    /// phone to forget.
-    fn open_remote(&mut self) {
+    /// Shows a new QR code, with the link written under it.
+    fn show_code(&mut self) {
         let Some(remote) = self.remote.as_mut() else {
             return;
         };
@@ -77,56 +82,78 @@ impl App {
             }
             Err(why) => self.transcript.notice(&[&why]),
         }
+    }
+
+    /// Opens the panel: keeping remote on, chosen to start with, each
+    /// paired phone to forget, and turning it off.
+    fn open_remote(&mut self) {
+        let Some(remote) = self.remote.as_ref() else {
+            return;
+        };
         self.remote_phones = remote.phones().unwrap_or_else(|why| {
             self.transcript.notice(&[&why]);
             Vec::new()
         });
-        let items = std::iter::once("Turn off".to_owned())
+        let items = std::iter::once("Keep remote on".to_owned())
             .chain(
                 self.remote_phones
                     .iter()
                     .map(|phone| format!("Forget {phone}")),
             )
+            .chain(std::iter::once("Turn off".to_owned()))
             .collect();
         let heading = remote.problem().unwrap_or_else(|| "Remote:".to_owned());
         self.picker = Picker::new(&heading, items, 0).map(|picker| (picker, Picking::Remote));
     }
 
-    /// The panel's choice at `index`: turning remote off, or forgetting
-    /// the phone listed there.
+    /// The panel's choice at `index`: keeping remote on, forgetting the
+    /// phone listed there, or turning remote off.
     pub(super) fn choose_remote(&mut self, index: usize) {
         let Some(remote) = self.remote.as_mut() else {
             return;
         };
-        match index.checked_sub(1) {
-            None => remote.turn_off(),
+        let Some(at) = index.checked_sub(1) else {
+            return;
+        };
+        match self.remote_phones.get(at) {
             Some(phone) => {
-                let Some(phone) = self.remote_phones.get(phone) else {
-                    return;
-                };
                 let said = match remote.forget(phone) {
                     Ok(()) => format!("Forgot {phone}; it can't connect until it pairs again."),
                     Err(why) => why,
                 };
                 self.transcript.notice(&[said]);
             }
+            None => remote.turn_off(),
         }
         self.refresh_remote();
     }
 
-    /// Your answer to the phone remote asks about.
+    /// Takes `code` into the pairing question, if one is open: choosing
+    /// answers it, and closing it is a no. Says whether it took the key.
+    pub(super) fn pairing_key(&mut self, code: KeyCode) -> bool {
+        let Some((picker, _)) = &mut self.pairing else {
+            return false;
+        };
+        match picker.key(code) {
+            Picked::Open => {}
+            Picked::Closed => self.answer_pairing(false),
+            Picked::Chosen(index) => self.answer_pairing(index == 0),
+        }
+        true
+    }
+
+    /// Your answer to the phone remote asks about: the one the question
+    /// was drawn for, never one remote has come to ask about since.
     pub(super) fn answer_pairing(&mut self, yes: bool) {
-        // The question the list was drawn from, never the one remote has
-        // come to ask since.
-        if let (Some(remote), Some(asked)) = (self.remote.as_mut(), &self.remote_asked) {
-            remote.answer(asked, yes);
-            self.remote_answered.clone_from(&self.remote_asked);
+        if let (Some(remote), Some((_, asked))) = (self.remote.as_mut(), self.pairing.take()) {
+            remote.answer(&asked, yes);
+            self.remote_answered = Some(asked);
         }
     }
 
     /// Takes in what remote is doing, and why a phone wasn't paired, asking
-    /// whether to pair a phone that has paired once no other list is open,
-    /// and says whether that changed.
+    /// at once whether to pair a phone that has paired, above anything else
+    /// open, and says whether that changed.
     pub(crate) fn refresh_remote(&mut self) -> bool {
         let (state, asking, problem) = self
             .remote
@@ -137,19 +164,20 @@ impl App {
         let mut changed = self.status.remote != state || self.status.remote_problem != problem;
         self.status.remote = state;
         self.status.remote_problem = problem;
-        let showing = matches!(self.picker, Some((_, Picking::Pair)));
-        if showing && asking != self.remote_asked {
+        if self
+            .pairing
+            .as_ref()
+            .is_some_and(|(_, asked)| asking.as_ref() != Some(asked))
+        {
             // The question was answered, or the phone went, meanwhile.
-            self.picker = None;
+            self.pairing = None;
             changed = true;
         }
         if asking.is_none() {
             // Remote has taken the answer in.
             self.remote_answered = None;
         }
-        // A question another list took the place of comes back once it's
-        // closed, until it's answered.
-        if self.picker.is_none()
+        if self.pairing.is_none()
             && asking != self.remote_answered
             && let Some(asking) = asking
         {
@@ -158,10 +186,9 @@ impl App {
                 asking.phone, asking.code
             );
             let items = vec!["Pair it".to_owned(), "Don't pair it".to_owned()];
-            self.picker = Picker::new(&heading, items, 0).map(|picker| (picker, Picking::Pair));
+            self.pairing = Picker::new(&heading, items, 0).map(|picker| (picker, asking));
             // A key already on its way answers no question it wasn't shown.
             self.confirmations += 1;
-            self.remote_asked = Some(asking);
             changed = true;
         }
         changed

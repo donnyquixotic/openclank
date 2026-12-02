@@ -84,10 +84,11 @@ pub struct App {
     /// The phone remote, which `/remote` turns on; `None` without a
     /// configuration directory.
     remote: Option<Box<dyn Remote>>,
-    /// The paired phones `/remote`'s panel lists after "Turn off", in order.
+    /// The paired phones `/remote`'s panel lists to forget, in order.
     remote_phones: Vec<String>,
-    /// The phone whose pairing the desk was last asked to confirm.
-    remote_asked: Option<Asking>,
+    /// The question whether to pair the phone remote asks about, with that
+    /// phone: it shows above anything else open and takes the keys first.
+    pairing: Option<(Picker, Asking)>,
     /// The phone whose pairing the desk last answered, so its question
     /// isn't asked again before remote takes the answer in.
     remote_answered: Option<Asking>,
@@ -193,8 +194,6 @@ enum Picking {
     Mcp,
     /// `/remote`'s panel.
     Remote,
-    /// Whether to pair the phone remote asks about.
-    Pair,
     /// `/permissions`' autonomy switches, each with whether it's on.
     Autonomy([(Autonomy, bool); 3]),
     /// The confirmation before discarding this writer's checkout.
@@ -518,7 +517,8 @@ impl App {
     /// open, which Esc closes before the fullscreen view jumps or a turn
     /// stops.
     pub(crate) fn overlay_open(&self) -> bool {
-        self.prompt.is_some()
+        self.pairing.is_some()
+            || self.prompt.is_some()
             || self.picker.is_some()
             || self.tasks.is_some()
             || self.viewing.is_some()
@@ -533,9 +533,12 @@ impl App {
 
     /// The question the keys answer now, if any.
     pub(crate) fn question(&self) -> Option<Question> {
+        if self.pairing.is_some() {
+            return Some(Question::Confirmation(self.confirmations));
+        }
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),
-            (None, Some((_, Picking::Undo(_) | Picking::Plan | Picking::Pair))) => {
+            (None, Some((_, Picking::Undo(_) | Picking::Plan))) => {
                 Some(Question::Confirmation(self.confirmations))
             }
             (None, _) => None,
@@ -574,7 +577,11 @@ impl App {
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
         // A question that opened over /tasks leaves the list's Esc to it:
         // it closes the list, and the question waits for its own answer.
-        if key.code == KeyCode::Esc && self.prompt.is_some() && self.tasks.take().is_some() {
+        if key.code == KeyCode::Esc
+            && self.pairing.is_none()
+            && self.prompt.is_some()
+            && self.tasks.take().is_some()
+        {
             return None;
         }
         if blocked && !interrupt {
@@ -586,6 +593,9 @@ impl App {
             if !safe {
                 return None;
             }
+        }
+        if !ctrl && self.pairing_key(key.code) {
+            return None;
         }
         if let Some(asker) = self.prompt.as_ref().and_then(Prompt::agent_session)
             && key.code == KeyCode::Char('o')
@@ -803,10 +813,6 @@ impl App {
                 self.choose_remote(index);
                 None
             }
-            Picking::Pair => {
-                self.answer_pairing(index == 0);
-                None
-            }
             Picking::Autonomy(switches) => switches
                 .get(index)
                 .map(|&(switch, on)| Command::SetAutonomy { switch, on: !on }),
@@ -819,13 +825,10 @@ impl App {
     }
 
     /// What closing the list `picking` does: a setting's choices go back
-    /// to the panel, and closing the pairing question is a no.
+    /// to the panel.
     fn closed(&mut self, picking: Picking) {
         if let Picking::Setting(setting) = picking {
             self.open_panel(setting);
-        }
-        if matches!(picking, Picking::Pair) {
-            self.answer_pairing(false);
         }
     }
 
@@ -1173,9 +1176,10 @@ impl App {
         let prompt = if self.answers_blocked && self.question().is_some() {
             Some(vec![Row::plain("Review the display above.")])
         } else {
-            self.prompt
+            self.pairing
                 .as_ref()
-                .map(|prompt| prompt.rows(width))
+                .map(|(picker, _)| picker.rows())
+                .or_else(|| self.prompt.as_ref().map(|prompt| prompt.rows(width)))
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
                 .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
                 .or_else(|| self.tasks_rows(width, now))

@@ -1,12 +1,15 @@
 //! `--remote` with a relay on this computer, for a tunnel in front of it:
 //! the session starts `openclank relay --local`, joins its room and says so
-//! on the status line, and `/remote`'s panel turns it off, which stops the
-//! relay.
+//! on the status line, a phone pairs over `/remote`'s panel, and the panel
+//! turns remote off, which stops the relay.
 
 use std::io::{BufRead as _, BufReader};
 use std::net::{TcpListener, TcpStream};
 
 use base64::Engine as _;
+use openclank_noise::{Event, Link};
+use openclank_page::phone::{Heard, Phone};
+use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::*;
 use crate::endpoint::{fixture_config, serve};
@@ -70,10 +73,107 @@ fn remote_at_the_start_runs_a_relay_here_joins_it_and_its_panel_turns_both_off()
         held(relay, &room)
     });
     assert!(joined, "the session joined its room at the relay");
-    // Turned on, remote shows its QR code and its panel.
+    // Turned on, remote shows its QR code; `/remote` again opens its panel.
+    terminal.wait_for("camera");
+    terminal.submit("/remote");
     terminal.wait_for("Turn off");
-    terminal.send(b"\r");
+    terminal.send(b"\x1b[B\r");
     until(|| !serving(), "the relay to stop", || terminal.shown());
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+/// The fragment of the last pairing link written to `shown`, scrollback's
+/// lines joined again: the room, the key and the secret, 110 characters.
+fn last_fragment(shown: &str) -> Option<String> {
+    let (_, after) = shown.rsplit_once("tunnel.example.net/#")?;
+    let fragment: String = after
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n'))
+        .take(110)
+        .collect();
+    (fragment.len() == 110).then_some(fragment)
+}
+
+#[test]
+fn a_phone_pairing_while_the_panel_is_open_is_asked_about_and_enter_pairs_it() {
+    let dir = scratch("remote-pair");
+    let (port, _server) = serve(Vec::<String>::new());
+    let relay = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = format!(
+        "{SCROLLBACK}{}\n[remote]\naddress = \"https://tunnel.example.net\"\nrelay = \"local\"\nport = {relay}\n",
+        fixture_config(port)
+    );
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--remote"]);
+    terminal.trust();
+    terminal.wait_for("· Small ·");
+    let serving = || TcpStream::connect(("127.0.0.1", relay)).is_ok();
+    until(serving, "the relay to serve", || terminal.shown());
+    let room = room(&dir).unwrap();
+    let joined = (0..5).any(|_| {
+        thread::sleep(Duration::from_secs(1));
+        held(relay, &room)
+    });
+    assert!(joined, "the session joined its room at the relay");
+    // Cells the screen already showed are skipped over, so words may come
+    // without the spaces between them.
+    let shows = |text: &str| {
+        let text = text.replace(' ', "");
+        until(
+            || terminal.shown().replace(' ', "").contains(&text),
+            &format!("the output to show {text:?}"),
+            || terminal.shown(),
+        );
+    };
+    terminal.submit("/remote");
+    shows("Turn off");
+    let link = Link::from_fragment(&last_fragment(&terminal.shown()).unwrap()).unwrap();
+
+    // The phone's page pairs with the panel's code.
+    let stream = TcpStream::connect(("127.0.0.1", relay)).unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    let address = format!("ws://127.0.0.1:{relay}/page?room={room}");
+    let (mut page, _) = tungstenite::client(address.as_str(), stream).unwrap();
+    let (mut phone, first) = Phone::pair(&link, "Pixel 9").unwrap();
+    for message in first {
+        page.send(Message::Binary(message.into())).unwrap();
+    }
+    let mut heard = || {
+        let Message::Binary(bytes) = page.read().unwrap() else {
+            panic!("not binary")
+        };
+        phone.take(&bytes).unwrap()
+    };
+    let [Heard::Reply(last), Heard::Code(code)] = &heard()[..] else {
+        panic!("no code")
+    };
+    let (last, code) = (last.clone(), code.clone());
+    page.send(Message::Binary(last.into())).unwrap();
+    let size = Event::Resize {
+        width: 40,
+        height: 12,
+    };
+    let size = phone.send(&size).unwrap().unwrap();
+    page.send(Message::Binary(size.into())).unwrap();
+
+    // The question shows over the panel and takes Enter.
+    shows(&format!("Pair it only if it shows {code}."));
+    terminal.send(b"\r");
+    let connected = loop {
+        let Message::Binary(bytes) = page.read().unwrap() else {
+            continue;
+        };
+        if phone.take(&bytes).unwrap().contains(&Heard::Connected) {
+            break true;
+        }
+    };
+    assert!(connected);
+    shows("phone connected");
+    assert!(serving(), "remote stays on");
     assert!(terminal.quit(), "the session ends cleanly");
 }
 
@@ -133,8 +233,7 @@ fn a_relays_secret_pasted_into_remote_is_never_recorded_and_is_masked_in_later_s
     terminal.trust();
     terminal.wait_for("· Small ·");
     terminal.submit(&format!("/remote https://127.0.0.1:9 {secret}"));
-    terminal.wait_for("Turn off");
-    terminal.send(b"\x1b");
+    terminal.wait_for("minutes");
     terminal.submit("Hello.");
     terminal.wait_for("First.");
     assert!(terminal.quit(), "the first session ends cleanly");

@@ -179,6 +179,8 @@ struct Desked {
     answers: tokio::sync::mpsc::UnboundedSender<(openclank_tui::Asking, bool)>,
     to_phone: tokio::sync::mpsc::UnboundedSender<(u64, connection::ToPhone)>,
     events: tokio::sync::mpsc::UnboundedReceiver<(u64, openclank_noise::Event)>,
+    /// Turns remote off.
+    stop: CancellationToken,
     dir: Scratch,
 }
 
@@ -209,13 +211,21 @@ fn start_pairing(
         attachments: 0,
     };
     let stop = CancellationToken::new();
-    let task = tokio::spawn(connection::run(joining, None, owner, pairing, sender, stop));
+    let task = tokio::spawn(connection::run(
+        joining,
+        None,
+        owner,
+        pairing,
+        sender,
+        stop.clone(),
+    ));
     let desked = Desked {
         computer,
         desk,
         answers,
         to_phone,
         events,
+        stop,
         dir,
     };
     (state, desked, task)
