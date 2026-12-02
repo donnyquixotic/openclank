@@ -68,6 +68,14 @@ impl Fixture {
         )
         .expect("this Windows has MXC's process container");
         sandbox.launcher = openclank();
+        // GitHub's Windows runners have a ReFS D:, whose root Windows won't
+        // give a container; the job names it here so the tests read the rest.
+        if let Some(left_out) = std::env::var_os("OPENCLANK_TEST_DRIVES_LEFT_OUT") {
+            let left_out = left_out.to_string_lossy().into_owned();
+            sandbox
+                .drives
+                .retain(|root| !left_out.split(';').any(|out| out == root));
+        }
         let (shell, _) =
             crate::command::shell(std::env::var_os("PATH").as_deref(), &workspace).unwrap();
         Self {

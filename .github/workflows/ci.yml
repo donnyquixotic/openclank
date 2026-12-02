@@ -184,6 +184,10 @@ jobs:
       - name: The escape tests
         if: steps.touched.outputs.run == 'true'
         run: |
+          # A ReFS drive's root stops every container (actions/runner-images#15315).
+          $refs = Get-Volume | Where-Object { $_.DriveLetter -and $_.FileSystem -eq 'ReFS' } | ForEach-Object { "$($_.DriveLetter):\" }
+          $env:OPENCLANK_TEST_DRIVES_LEFT_OUT = $refs -join ';'
+          "drives left out: $env:OPENCLANK_TEST_DRIVES_LEFT_OUT"
           cargo build -p openclank --bin openclank --locked
           cargo nextest run -p openclank --locked --no-fail-fast --no-capture --run-ignored only -E 'test(/mxc::tests::escape::/)'
       - name: A build outside the repository keeps MXC's events local or fails
