@@ -1,8 +1,12 @@
 //! What the QR code adds to the page's address, after a `#` so the page's
 //! server never sees it: the computer's room at the relay, its public key
-//! and the pairing's one-time secret, in hex, joined by dots.
+//! and the pairing's one-time secret, in unpadded base64url, joined by dots,
+//! the shortest the QR code can carry them in.
 
 use std::fmt::Write as _;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use crate::{KEY_LENGTH, PublicKey, Secret};
 
@@ -30,12 +34,13 @@ impl Link {
     /// The fragment, without its `#`.
     #[must_use]
     pub fn fragment(&self) -> String {
-        format!(
-            "{}.{}.{}",
-            hex(&self.room),
-            hex(&self.computer),
-            hex(self.secret.bytes())
-        )
+        [
+            self.room.as_slice(),
+            self.computer.as_slice(),
+            self.secret.bytes(),
+        ]
+        .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
+        .join(".")
     }
 
     /// The link `fragment`, without its `#`, carries.
@@ -43,7 +48,7 @@ impl Link {
     /// # Errors
     ///
     /// Returns [`NotALink`] when it isn't three parts of the right lengths in
-    /// lowercase hex.
+    /// unpadded base64url, each spelled as [`Link::fragment`] spells it.
     pub fn from_fragment(fragment: &str) -> Result<Self, NotALink> {
         let mut parts = fragment.split('.');
         let mut next = || parts.next().ok_or(NotALink);
@@ -52,14 +57,24 @@ impl Link {
             return Err(NotALink);
         }
         Ok(Self {
-            room: unhex(room)?,
-            computer: unhex(computer)?,
-            secret: Secret::from_bytes(unhex::<KEY_LENGTH>(secret)?),
+            room: decoded(room)?,
+            computer: decoded(computer)?,
+            secret: Secret::from_bytes(decoded::<KEY_LENGTH>(secret)?),
         })
     }
 }
 
-/// `bytes` in lowercase hex, as a link spells them.
+/// The `N` bytes `text`, in unpadded base64url, spells.
+fn decoded<const N: usize>(text: &str) -> Result<[u8; N], NotALink> {
+    URL_SAFE_NO_PAD
+        .decode(text)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(NotALink)
+}
+
+/// `bytes` in lowercase hex, as the relay's addresses and the page's storage
+/// spell them.
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut text, byte| {

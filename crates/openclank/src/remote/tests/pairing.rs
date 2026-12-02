@@ -4,7 +4,8 @@
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use openclank_noise::{
-    Channel, Event, Frame, Handshake, Hello, KeyPair, Link, Refusal, Secret, Side, Taken, Update,
+    Channel, Closing, Event, Frame, Handshake, Hello, KeyPair, Link, Refusal, STILL_HERE, Secret,
+    Side, Taken, Update,
 };
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -160,7 +161,7 @@ async fn a_paired_phone_reconnects_and_forgetting_it_from_a_shell_cuts_it_off() 
     let (mut state, desked, address) = joined("remote-forget").await;
     let phone = KeyPair::generate().unwrap();
     phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
-    let (_page, _channel) = reconnect(&address, &phone, &desked).await.unwrap();
+    let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
     assert!(reaches(&mut state, State::Attached).await);
     phones::forget(&desked.dir, Forget::Named("Pixel 9")).unwrap();
     // The held connection looks at the file once a second.
@@ -172,7 +173,77 @@ async fn a_paired_phone_reconnects_and_forgetting_it_from_a_shell_cuts_it_off() 
         ),
         "cut off within its look, a second, with room for a slow machine"
     );
+    assert_eq!(
+        said(&mut page, &mut channel).await,
+        Some(Closing::Forgotten.to_bytes().to_vec()),
+        "told why first"
+    );
     assert!(reconnect(&address, &phone, &desked).await.is_none());
+}
+
+/// What the session next says on `channel` but that it's still here, if
+/// it says anything within half a second.
+async fn said(page: &mut WebSocketStream<TcpStream>, channel: &mut Channel) -> Option<Vec<u8>> {
+    loop {
+        let Some(Frame::Sealed(sealed)) = reply(page).await else {
+            return None;
+        };
+        let text = channel.open(&sealed).unwrap();
+        if text != STILL_HERE {
+            return Some(text);
+        }
+    }
+}
+
+#[tokio::test]
+async fn turning_remote_off_tells_the_connected_phone_and_ends_once_its_page_closes() {
+    let (mut state, desked, address) = joined("remote-off").await;
+    let phone = KeyPair::generate().unwrap();
+    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
+    assert!(reaches(&mut state, State::Attached).await);
+    desked.stop.cancel();
+    assert_eq!(
+        said(&mut page, &mut channel).await,
+        Some(Closing::TurnedOff.to_bytes().to_vec())
+    );
+    // The connection waits for the page, which closes as the word asks; it
+    // ends, dropping the state's sender, sooner than it would wait for a
+    // page that stays.
+    let held = tokio::time::timeout(Duration::from_millis(300), state.wait_for(|_| false));
+    assert!(held.await.is_err(), "still held");
+    page.close(None).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(1), state.wait_for(|_| false));
+    assert!(matches!(ended.await, Ok(Err(_))), "ended");
+}
+
+#[tokio::test]
+async fn turning_off_while_the_screen_goes_out_tells_the_phone_in_a_word_it_can_open() {
+    // Turning off and an update are ready at once, and either may be taken
+    // first, so it's tried a few times.
+    for round in 0..6 {
+        let (mut state, desked, address) = joined(&format!("remote-off-busy-{round}")).await;
+        let phone = KeyPair::generate().unwrap();
+        phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+        let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
+        assert!(reaches(&mut state, State::Attached).await);
+        desked
+            .to_phone
+            .send((1, ToPhone::Update(update("ls"))))
+            .unwrap();
+        desked.stop.cancel();
+        let closing = Closing::TurnedOff.to_bytes().to_vec();
+        let mut last = None;
+        // Each message opens in turn, or `said` fails.
+        while let Some(text) = said(&mut page, &mut channel).await {
+            let done = text == closing;
+            last = Some(text);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(last, Some(closing), "round {round}");
+    }
 }
 
 #[tokio::test]

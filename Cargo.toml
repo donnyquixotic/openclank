@@ -61,8 +61,8 @@ encoding_rs = "0.8.44"
 clap = { version = "4.6.7", features = ["derive"] }
 # Shell completion scripts generated from the command line's definition.
 clap_complete = "4.6.12"
-# The base64 an attached image and an OSC 52 copy travel in, already in the
-# tree through the HTTP stack.
+# The base64 an attached image, an OSC 52 copy and the remote's pairing link
+# travel in, already in the tree through the HTTP stack.
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # The Noise handshakes of the remote, natively and in the phone's page, with
 # its own AES-GCM, SHA-256 and 25519, which come in its default crypto set,

@@ -255,16 +255,22 @@ fn a_link_carries_the_room_the_key_and_the_secret_and_nothing_else_reads_as_one(
         secret: SECRET,
     };
     let fragment = link.fragment();
-    assert_eq!(fragment.len(), 32 + 1 + 64 + 1 + 64);
+    assert_eq!(fragment.len(), 22 + 1 + 43 + 1 + 43);
+    assert!(
+        fragment.starts_with("q6urq6urq6urq6urq6urqw."),
+        "{fragment}"
+    );
     assert_eq!(Link::from_fragment(&fragment), Ok(link));
-    let (room, rest) = fragment.split_at(32);
+    let (room, rest) = fragment.split_at(22);
     for bad in [
         String::new(),
         room.to_owned(),
-        format!("{}{rest}", room.to_uppercase()),
-        format!("{room}{rest}.00"),
+        format!("{room}{rest}.AA"),
         format!("{}{rest}", &room[1..]),
-        format!("{}g{rest}", &room[1..]),
+        format!("{}+{rest}", &room[1..]),
+        format!("{}={rest}", &room[1..]),
+        // The same bytes, but with bits past the last byte set.
+        format!("{}x{rest}", &room[..21]),
     ] {
         assert_eq!(Link::from_fragment(&bad), Err(NotALink), "{bad}");
     }
@@ -349,4 +355,12 @@ fn every_part_of_a_screen_too_long_for_one_message_fits_the_longest_one_sealed()
     }
 
     assert_eq!(received, update.cells);
+}
+
+#[test]
+fn still_here_is_neither_an_event_nor_anything_the_session_says() {
+    assert_eq!(Event::from_bytes(&STILL_HERE), Err(NotAnEvent));
+    assert_eq!(Update::from_bytes(&STILL_HERE), Err(NotFromTheSession));
+    assert_eq!(Taken::from_bytes(&STILL_HERE), Err(NotFromTheSession));
+    assert_eq!(Closing::from_bytes(&STILL_HERE), Err(NotFromTheSession));
 }

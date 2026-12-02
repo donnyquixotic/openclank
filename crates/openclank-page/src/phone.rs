@@ -1,13 +1,14 @@
 //! The phone's side of the remote's protocol: the hello and handshake that
 //! pair it from a QR code's link or reconnect it with the keys it kept, then
-//! the channel, on which it hears the session's updates and its word that a
-//! prompt was taken, and sends its events. A pairing is connected once the
-//! desk says yes, which the session's first message on the channel shows.
+//! the channel, on which it hears the session's updates, its word that a
+//! prompt was taken and its word that it's ending the connection, and sends
+//! its events. A pairing is connected once the desk says yes, which the
+//! session's first message on the channel shows.
 
 use openclank_noise::event::Key;
 use openclank_noise::{
-    Channel, Error, Event, Frame, Handshake, Hello, KeyPair, LONGEST_TEXT, Link, PublicKey,
-    ROOM_LENGTH, Refusal, Side, Taken, Update, hex, unhex,
+    Channel, Closing, Error, Event, Frame, Handshake, Hello, KeyPair, LONGEST_TEXT, Link,
+    PublicKey, ROOM_LENGTH, Refusal, STILL_HERE, Side, Taken, Update, hex, unhex,
 };
 
 /// What the page keeps of a paired phone, to reconnect it.
@@ -86,6 +87,8 @@ pub enum Heard {
     Update(Update),
     /// The session took the prompt with this number.
     Taken(Taken),
+    /// The session is ending the connection, and why.
+    Closing(Closing),
     /// The session won't go on with this page, and why.
     Refused(Refusal),
 }
@@ -237,11 +240,20 @@ impl Phone {
             }
             (Stage::Asked(_) | Stage::Pairing(..) | Stage::Reconnecting(_), _) => return None,
         };
-        Some(
-            channel
-                .seal(&event.to_bytes())
-                .map(|sealed| Frame::Sealed(sealed).to_bytes()),
-        )
+        Some(sealed(channel, &event.to_bytes()))
+    }
+
+    /// [`STILL_HERE`] sealed for the session as the message to send, once
+    /// the phone is connected.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the channel couldn't seal it.
+    pub fn still_here(&mut self) -> Option<Result<Vec<u8>, Error>> {
+        match self.stage.as_mut()? {
+            Stage::Connected(channel) => Some(sealed(channel, &STILL_HERE)),
+            _ => None,
+        }
     }
 
     /// Whether the phone is connected: you said yes at the desk, or it
@@ -252,13 +264,22 @@ impl Phone {
     }
 }
 
-/// What the session's channel message `message` says: an update, or its
-/// word that a prompt was taken. Anything else is left unread.
+/// `text` sealed on `channel`, as the frame to send it in.
+fn sealed(channel: &mut Channel, text: &[u8]) -> Result<Vec<u8>, Error> {
+    channel
+        .seal(text)
+        .map(|sealed| Frame::Sealed(sealed).to_bytes())
+}
+
+/// What the session's channel message `message` says: an update, its word
+/// that a prompt was taken, or its word that it's ending the connection.
+/// Anything else, as [`STILL_HERE`], is left unread.
 fn opened(channel: &mut Channel, message: &[u8]) -> Result<Vec<Heard>, PhoneError> {
     let text = channel.open(message)?;
     Ok(Update::from_bytes(&text)
         .map(Heard::Update)
         .or_else(|_| Taken::from_bytes(&text).map(Heard::Taken))
+        .or_else(|_| Closing::from_bytes(&text).map(Heard::Closing))
         .into_iter()
         .collect())
 }

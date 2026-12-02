@@ -20,6 +20,7 @@ mod link;
 pub mod update;
 
 use std::fmt;
+use std::time::Duration;
 
 pub use event::{Event, NotAnEvent};
 pub use frame::{Frame, NotAFrame, REPLACED, Refusal};
@@ -27,7 +28,7 @@ pub use hello::{Hello, HelloError, VERSION};
 pub use link::{Link, NotALink, ROOM_LENGTH, hex, unhex};
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 use snow::{Builder, HandshakeState, TransportState};
-pub use update::{Cell, Color, NotFromTheSession, Style, Taken, Update};
+pub use update::{Cell, Closing, Color, NotFromTheSession, Style, Taken, Update};
 
 /// The pattern that pairs a phone: each end learns the other's key, and the
 /// QR code's one-time secret is mixed in last.
@@ -46,6 +47,18 @@ const TAG: usize = 16;
 /// The longest plaintext a channel message carries: what fits, with its
 /// tag and its frame's kind, in the longest message.
 pub const LONGEST_TEXT: usize = LONGEST_MESSAGE - TAG - 1;
+
+/// The message each end sends on the channel every [`STILL_HERE_EVERY`]
+/// while the phone is connected, which says nothing but that it is; no
+/// event or word from the session starts with its byte.
+pub const STILL_HERE: [u8; 1] = [0xff];
+
+/// How often each end says it's still here.
+pub const STILL_HERE_EVERY: Duration = Duration::from_secs(10);
+
+/// How long an end hears nothing from a connected other before it takes
+/// that end to be gone: three of its messages missed.
+pub const GONE_AFTER: Duration = Duration::from_secs(30);
 
 /// The length of a key, either half of a key pair, and of a pairing secret.
 pub const KEY_LENGTH: usize = 32;

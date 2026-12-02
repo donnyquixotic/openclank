@@ -1,15 +1,16 @@
 //! The page in the browser: its connection to the relay, the screen painted
 //! as rows of text, the key row, the text box, touches, and the line under
-//! the screen that says what the page is waiting for. It pairs from the
-//! link it was opened with, or reconnects with what it kept in the page's
-//! storage, and opens the connection again a while after it drops.
+//! the screen that says whether the phone is connected or what the page is
+//! waiting for. It pairs from the link it was opened with, or reconnects
+//! with what it kept in the page's storage, and opens the connection again
+//! a while after it drops or the session has said nothing for a while.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use js_sys::{ArrayBuffer, Uint8Array};
+use js_sys::{ArrayBuffer, Date, Uint8Array};
 use openclank_noise::event::{CONTROL, Code, Key, SHIFT};
-use openclank_noise::{Event, Link, REPLACED, Refusal, hex};
+use openclank_noise::{Closing, Event, GONE_AFTER, Link, REPLACED, Refusal, STILL_HERE_EVERY, hex};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::*;
 use web_sys::{
@@ -34,6 +35,9 @@ const LONGEST_WAIT: i32 = 30_000;
 /// How far a drag moves for one scroll notch, in pixels.
 const NOTCH: i32 = 24;
 
+/// What the line under the screen says while the phone is connected.
+const CONNECTED: &str = "Connected";
+
 /// The page and all it holds.
 struct Page {
     window: Window,
@@ -53,6 +57,8 @@ struct Page {
     size: Option<(u16, u16)>,
     /// The text box's prompt on its way.
     outbox: Outbox,
+    /// When the session last said anything, in milliseconds since the epoch.
+    heard_at: f64,
     wait: i32,
     /// Whether the connection should open again once it drops.
     again: bool,
@@ -96,6 +102,7 @@ pub fn start(link: &str) -> Result<(), JsValue> {
         phone: None,
         size: None,
         outbox: Outbox::default(),
+        heard_at: 0.0,
         wait: FIRST_WAIT,
         again: true,
     }));
@@ -109,8 +116,47 @@ pub fn start(link: &str) -> Result<(), JsValue> {
     if let Some(viewport) = window.visual_viewport() {
         on::<web_sys::Event>(&viewport, "resize", resized);
     }
+    {
+        // A phone coming back from its lock screen looks at once, since
+        // its timers were held meanwhile.
+        let page = Rc::clone(&page);
+        on::<web_sys::Event>(&document, "visibilitychange", move |_| tick(&page));
+    }
+    let ticking = Closure::<dyn FnMut()>::new({
+        let page = Rc::clone(&page);
+        move || tick(&page)
+    });
+    let every = i32::try_from(STILL_HERE_EVERY.as_millis()).unwrap_or(i32::MAX);
+    window.set_interval_with_callback_and_timeout_and_arguments_0(
+        ticking.as_ref().unchecked_ref(),
+        every,
+    )?;
+    ticking.forget();
     connect(&page);
     Ok(())
+}
+
+/// Tells the session the phone is still here, once it's connected, or
+/// gives the connection up once the session has said nothing for
+/// [`GONE_AFTER`], and opens it again.
+fn tick(page: &Rc<RefCell<Page>>) {
+    let mut held = page.borrow_mut();
+    if !held.phone.as_ref().is_some_and(Phone::connected) {
+        return;
+    }
+    if Date::now() - held.heard_at < GONE_AFTER.as_secs_f64() * 1000.0 {
+        if let Some(Ok(message)) = held.phone.as_mut().and_then(Phone::still_here) {
+            held.send_bytes(&message);
+        }
+        return;
+    }
+    // A socket whose network has gone can take minutes to say it closed,
+    // so the page doesn't wait for it: its close is no longer this page's.
+    if let Some(socket) = held.socket.take() {
+        let _ = socket.close();
+    }
+    drop(held);
+    Page::ended(page, false);
 }
 
 /// Calls `act` on each `name` event of `target`, for as long as the page
@@ -244,10 +290,16 @@ fn connect(page: &Rc<RefCell<Page>>) {
             }
         });
     }
+    // A socket the page gave up on may still say something; only the
+    // current one is heard.
+    let current = {
+        let (page, this) = (Rc::clone(page), socket.clone());
+        move || page.borrow().socket.as_ref() == Some(&this)
+    };
     {
-        let page = Rc::clone(page);
+        let (page, current) = (Rc::clone(page), current.clone());
         on::<MessageEvent>(&socket, "message", move |event| {
-            if let Ok(buffer) = event.data().dyn_into::<ArrayBuffer>() {
+            if let (true, Ok(buffer)) = (current(), event.data().dyn_into::<ArrayBuffer>()) {
                 Page::heard(&page, &Uint8Array::new(&buffer).to_vec());
             }
         });
@@ -255,7 +307,9 @@ fn connect(page: &Rc<RefCell<Page>>) {
     {
         let page = Rc::clone(page);
         on::<CloseEvent>(&socket, "close", move |event| {
-            Page::closed(&page, event.code());
+            if current() {
+                Page::ended(&page, event.code() == REPLACED);
+            }
         });
     }
     held.say(if held.link.is_some() {
@@ -313,6 +367,7 @@ impl Page {
     /// Takes in `bytes`, the session's next message.
     fn heard(page: &Rc<RefCell<Self>>, bytes: &[u8]) {
         let mut held = page.borrow_mut();
+        held.heard_at = Date::now();
         let heard = match held.phone.as_mut().map(|phone| phone.take(bytes)) {
             Some(Ok(heard)) => heard,
             // The page starts again.
@@ -340,7 +395,7 @@ impl Page {
                 }
                 self.link = None;
                 self.wait = FIRST_WAIT;
-                self.say("");
+                self.say(CONNECTED);
                 self.fit();
             }
             Heard::Update(update) => {
@@ -353,6 +408,12 @@ impl Page {
                 }
             }
             Heard::Refused(refusal) => self.refused(refusal),
+            Heard::Closing(Closing::Forgotten) => self.refused(Refusal::NotPaired),
+            Heard::Closing(Closing::TurnedOff) => {
+                self.again = false;
+                self.say("Disconnected: remote was turned off at your computer. Tap here once it's on again.");
+                self.drop_socket();
+            }
         }
     }
 
@@ -373,10 +434,10 @@ impl Page {
         self.drop_socket();
     }
 
-    /// The connection closed with `code`: another device took the phone's
-    /// place, or it's opened again after a wait. A prompt the session
-    /// hadn't taken is marked, never sent again by itself.
-    fn closed(page: &Rc<RefCell<Self>>, code: u16) {
+    /// The connection ended, `replaced` when another device took the
+    /// phone's place, or it's opened again after a wait. A prompt the
+    /// session hadn't taken is marked, never sent again by itself.
+    fn ended(page: &Rc<RefCell<Self>>, replaced: bool) {
         let mut held = page.borrow_mut();
         held.socket = None;
         held.phone = None;
@@ -384,7 +445,7 @@ impl Page {
         if held.outbox.dropped() {
             held.unconfirmed.set_hidden(false);
         }
-        if code == REPLACED {
+        if replaced {
             held.again = false;
             held.say("Opened on another device. Tap here to take it back.");
             return;
@@ -456,7 +517,7 @@ impl Page {
             Ok(prompt) => {
                 self.unconfirmed.set_hidden(true);
                 // A notice that the last one was too long is done with.
-                self.say("");
+                self.say(CONNECTED);
                 if !self.send(&prompt) {
                     // The channel failed: the page starts again.
                     self.outbox.dropped();

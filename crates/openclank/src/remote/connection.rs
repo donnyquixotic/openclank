@@ -2,16 +2,18 @@
 //! room, with the relay's token, opened again a while after it drops, until
 //! remote is turned off, the relay refuses this computer, or another session
 //! on this computer takes remote over. While it's open, the page at the
-//! relay pairs or reconnects a phone through it, and the phone's screen
-//! goes out on it.
+//! relay pairs or reconnects a phone through it, the phone's screen goes
+//! out on it, and the phone and the session tell each other they're still
+//! there; a phone that's cut off is told why first.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use openclank_noise::{
-    Event, Frame, HelloError, KeyPair, PublicKey, Refusal, Taken, Update, VERSION,
+    Closing, Event, Frame, GONE_AFTER, HelloError, KeyPair, PublicKey, Refusal, STILL_HERE,
+    STILL_HERE_EVERY, Taken, Update, VERSION,
 };
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
@@ -54,9 +56,10 @@ const SMALLEST: (u16, u16) = (20, 8);
 /// The largest, so a page can't have the session draw a screen of any size.
 const LARGEST: (u16, u16) = (500, 300);
 
-/// How often a held connection pings the relay, so that nothing on the way
-/// takes it for idle and closes it.
-const KEEPALIVE: Duration = Duration::from_secs(30);
+/// How long turning remote off waits for the connected phone's page to
+/// close once it's told why, before the connection, and a relay on this
+/// computer, go.
+const TOLD: Duration = Duration::from_secs(2);
 
 /// What the session and its connection share while remote is on.
 #[derive(Debug, Default)]
@@ -154,8 +157,7 @@ pub(crate) async fn run(
             Some(Ok(Ok(socket))) => {
                 state.send_replace(RemoteState::Connected);
                 wait = FIRST_WAIT;
-                stop.run_until_cancelled(held(socket, &owner, &mut pairing, &state))
-                    .await;
+                held(socket, &owner, &mut pairing, &state, &stop).await;
                 let mut desk = lock(&pairing.desk);
                 (desk.asking, desk.phone) = (None, None);
             }
@@ -183,52 +185,90 @@ pub(crate) async fn run(
     }
 }
 
-/// Holds `socket` open until the relay ends it, `owner` has moved, which
-/// is looked at every [`OWNED`], since a session that took remote over may
-/// have joined another relay, or a message from the phone is tampered with.
-/// Meanwhile the page pairs or reconnects a phone, the desk's answers come
-/// in, the phone's screen goes out, and a phone forgotten while connected
-/// is cut off at the next look; `state` and the desk show what the page has
-/// got to.
+/// Holds `socket` open until the relay ends it, `stop` fires, or `owner`
+/// has moved, which is looked at every [`OWNED`], since a session that took
+/// remote over may have joined another relay, or a message from the phone
+/// is tampered with. Meanwhile the page pairs or reconnects a phone, the
+/// desk's answers come in, the phone's screen goes out, and every
+/// [`STILL_HERE_EVERY`] the connected phone is told the session is still
+/// here, or the relay pinged when there's none, so nothing on the way takes
+/// the connection for idle. A phone forgotten while connected is cut off at
+/// the next look, and turning remote off cuts it off at once, each telling
+/// it why first; a phone heard nothing from for [`GONE_AFTER`] is taken to
+/// be gone. `state` and the desk show what the page has got to.
+///
+/// Once `stop` fires, what's being written and the word to the phone have
+/// [`TOLD`] between them, so a stalled connection doesn't keep remote on.
+/// Nothing sealed is dropped before that, which would leave the phone
+/// unable to open the word.
 async fn held<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: WebSocketStream<S>,
+    owner: &Owner,
+    pairing: &mut Pairing,
+    state: &watch::Sender<RemoteState>,
+    stop: &CancellationToken,
+) {
+    let deadline = async {
+        stop.cancelled().await;
+        tokio::time::sleep(TOLD).await;
+    };
+    tokio::select! {
+        () = holding(socket, owner, pairing, state, stop) => {}
+        () = deadline => {}
+    }
+}
+
+/// [`held`]'s connection, without its deadline once `stop` fires.
+async fn holding<S: AsyncRead + AsyncWrite + Unpin>(
     mut socket: WebSocketStream<S>,
     owner: &Owner,
     pairing: &mut Pairing,
     state: &watch::Sender<RemoteState>,
+    stop: &CancellationToken,
 ) {
     let mut page = Page::Waiting;
     let mut phone = Attachment::default();
     let mut looked = tokio::time::interval(OWNED);
-    let mut kept_alive = tokio::time::interval(KEEPALIVE);
+    let mut still_here = tokio::time::interval(STILL_HERE_EVERY);
+    // When the page last sent anything, or the desk let its phone in.
+    let mut heard = Instant::now();
     loop {
         let replies = tokio::select! {
+            () = stop.cancelled() => {
+                tell(&mut socket, &mut page, Closing::TurnedOff).await;
+                return;
+            }
             message = socket.next() => match message {
                 // The relay's word that the phone's connection closed.
                 Some(Ok(Message::Binary(bytes))) if bytes.is_empty() => {
                     page = Page::Waiting;
                     Vec::new()
                 }
-                Some(Ok(Message::Binary(bytes))) => match pairing.take(&mut page, &bytes) {
-                    Ok(FromPage::Reply(reply)) => reply.into_iter().map(binary).collect(),
-                    Ok(FromPage::Text(text)) => {
-                        if let Some(event) = phone.take(&text) {
-                            // A session that has stopped listening has no use for it.
-                            let _ = pairing.events.send((pairing.attachments, event));
+                Some(Ok(Message::Binary(bytes))) => {
+                    heard = Instant::now();
+                    match pairing.take(&mut page, &bytes) {
+                        Ok(FromPage::Reply(reply)) => reply.into_iter().map(binary).collect(),
+                        Ok(FromPage::Text(text)) => {
+                            if let Some(event) = phone.take(&text) {
+                                // A session that has stopped listening has no use for it.
+                                let _ = pairing.events.send((pairing.attachments, event));
+                            }
+                            Vec::new()
                         }
-                        Vec::new()
+                        Err(PageError::Tampered) => return,
+                        // The page starts again with a hello, told why when it
+                        // can do something about it.
+                        Err(error) => refusal(&error)
+                            .map(|refusal| binary(Frame::Refused(refusal).to_bytes()))
+                            .into_iter()
+                            .collect(),
                     }
-                    Err(PageError::Tampered) => return,
-                    // The page starts again with a hello, told why when it
-                    // can do something about it.
-                    Err(error) => refusal(&error)
-                        .map(|refusal| binary(Frame::Refused(refusal).to_bytes()))
-                        .into_iter()
-                        .collect(),
-                },
+                }
                 Some(Ok(_)) => Vec::new(),
                 Some(Err(_)) | None => return,
             },
             Some((asked, yes)) = pairing.answers.recv() => {
+                heard = Instant::now();
                 pairing.answer(&mut page, &asked, yes);
                 Vec::new()
             }
@@ -242,10 +282,12 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
                 if owner.moved() {
                     return;
                 }
-                pairing.cut_off_forgotten(&mut page);
-                Vec::new()
+                pairing.cut_off_forgotten(&mut page)
             }
-            _ = kept_alive.tick() => vec![Message::Ping(Vec::new().into())],
+            _ = still_here.tick() => match say_still_here(&mut page, heard) {
+                Ok(message) => message.into_iter().collect(),
+                Err(_) => return,
+            },
         };
         let screen = phone.follow(&page, &mut pairing.attachments);
         state.send_replace(if page.key().is_some() {
@@ -262,6 +304,49 @@ async fn held<S: AsyncRead + AsyncWrite + Unpin>(
             if socket.send(reply).await.is_err() {
                 return;
             }
+        }
+    }
+}
+
+/// What the session says every [`STILL_HERE_EVERY`]: [`STILL_HERE`] to the
+/// phone connected to `page`, or a ping to the relay when there's none.
+/// A phone last `heard` from [`GONE_AFTER`] ago or more is taken to be
+/// gone instead, and nothing is said.
+///
+/// # Errors
+///
+/// Returns why the channel couldn't seal it.
+fn say_still_here(
+    page: &mut Page,
+    heard: Instant,
+) -> Result<Option<Message>, openclank_noise::Error> {
+    if page.key().is_some() && heard.elapsed() >= GONE_AFTER {
+        *page = Page::Waiting;
+        return Ok(None);
+    }
+    Ok(Some(match page.seal(&STILL_HERE) {
+        Some(sealed) => binary(sealed?),
+        None => Message::Ping(Vec::new().into()),
+    }))
+}
+
+/// Tells the phone connected to `page`, if one is, why its connection is
+/// ending, and waits for its page to close, as the relay says it has, so
+/// the word isn't lost with the connection.
+async fn tell<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut WebSocketStream<S>,
+    page: &mut Page,
+    closing: Closing,
+) {
+    let Some(Ok(sealed)) = page.seal(&closing.to_bytes()) else {
+        return;
+    };
+    if socket.send(binary(sealed)).await.is_err() {
+        return;
+    }
+    while let Some(Ok(message)) = socket.next().await {
+        if matches!(message, Message::Binary(bytes) if bytes.is_empty()) {
+            return;
         }
     }
 }
@@ -398,11 +483,15 @@ impl Pairing {
         page.answer(kept);
     }
 
-    /// Drops the phone connected to `page` once it isn't paired any more.
-    fn cut_off_forgotten(&self, page: &mut Page) {
-        if page.key().is_some_and(|key| !self.paired(key)) {
-            *page = Page::Waiting;
+    /// Drops the phone connected to `page` once it isn't paired any more;
+    /// the word that tells it so, to send.
+    fn cut_off_forgotten(&self, page: &mut Page) -> Vec<Message> {
+        if page.key().is_none_or(|key| self.paired(key)) {
+            return Vec::new();
         }
+        let told = page.seal(&Closing::Forgotten.to_bytes());
+        *page = Page::Waiting;
+        told.and_then(Result::ok).map(binary).into_iter().collect()
     }
 
     /// Whether the phone with `key` is paired; a phones file that can't be
@@ -455,3 +544,6 @@ async fn open(
         Err(_) => Err(Failure::Unreachable),
     }
 }
+
+#[cfg(test)]
+mod tests;

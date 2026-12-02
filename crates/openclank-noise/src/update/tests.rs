@@ -152,3 +152,16 @@ fn the_word_that_a_prompt_was_taken_reads_back_and_is_no_update() {
     assert_eq!(Taken::from_bytes(&update), Err(NotFromTheSession));
     assert_eq!(Taken::from_bytes(&taken[..8]), Err(NotFromTheSession));
 }
+
+#[test]
+fn the_word_that_the_connection_is_ending_reads_back_and_is_nothing_else() {
+    for closing in [Closing::TurnedOff, Closing::Forgotten] {
+        let bytes = closing.to_bytes();
+        assert_eq!(Closing::from_bytes(&bytes), Ok(closing));
+        assert_eq!(Update::from_bytes(&bytes), Err(NotFromTheSession));
+        assert_eq!(Taken::from_bytes(&bytes), Err(NotFromTheSession));
+    }
+    for bytes in [&[2][..], &[2, 2], &[2, 0, 0], &Taken(0).to_bytes()] {
+        assert_eq!(Closing::from_bytes(bytes), Err(NotFromTheSession));
+    }
+}
