@@ -190,6 +190,12 @@ jobs:
         run: |
           cargo build -p openclank --bin openclank --locked
           cargo nextest run -p openclank --locked --no-fail-fast --no-capture --run-ignored only -E 'test(/mxc::tests::escape::/)'
+      - name: The escape tests with their workspace in a folder on D
+        if: steps.touched.outputs.run == 'true'
+        run: |
+          New-Item -ItemType Directory -Force D:\oc-temp | Out-Null
+          $env:TEMP = 'D:\oc-temp'; $env:TMP = 'D:\oc-temp'
+          cargo nextest run -p openclank --locked --no-fail-fast --no-capture --run-ignored only -E 'test(/mxc::tests::escape::/)'
       - name: A build outside the repository keeps MXC's events local or fails
         if: steps.touched.outputs.run == 'true'
         working-directory: ${{ runner.temp }}
