@@ -53,6 +53,10 @@ pub(crate) struct Sandbox {
     /// session started whose file systems keep permissions.
     #[cfg(windows)]
     drives: Vec<String>,
+    /// The trusted Dev Drive the workspace or the temp folder is on, as its
+    /// letter and colon, which a failed probe names.
+    #[cfg(windows)]
+    dev_drive: Option<String>,
 }
 
 /// Why a command didn't run in the sandbox.
@@ -117,6 +121,13 @@ pub(crate) enum Unavailable {
     #[cfg(windows)]
     #[error("MXC failed: {0}")]
     Mxc(String),
+    /// MXC couldn't make a container, and the workspace or the temp folder
+    /// is on `drive`, a trusted Dev Drive.
+    #[cfg(windows)]
+    #[error(
+        "MXC failed: {complaint}. The workspace or the session's temp folder is on {drive}, a Dev Drive, where the sandbox needs Windows's bfs filter; an administrator can allow it with `fsutil devdrv setFiltersAllowed /volume {drive} bfs` and then restart Windows, or open the workspace on another drive"
+    )]
+    DevDrive { drive: String, complaint: String },
     #[cfg(windows)]
     #[error(
         "OpenClank runs from {}, where a command could replace it; run it from outside the workspace",

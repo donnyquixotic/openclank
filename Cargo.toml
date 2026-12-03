@@ -90,11 +90,14 @@ process-wrap = { version = "10.0.1", default-features = false, features = ["std"
 win32job = "2.1.0"
 # The Windows sandbox: Microsoft's process containers, through their SDK.
 mxc-sdk = "1.1.0"
-# Listing Windows's local drives, which the sandbox reads; the version the
-# other Windows crates use.
+# Listing Windows's local drives, which the sandbox reads, and telling a
+# trusted Dev Drive; the version the other Windows crates use.
 windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
   "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_Debug",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
   "Win32_System_SystemServices",
   "Win32_System_WindowsProgramming",
 ] }

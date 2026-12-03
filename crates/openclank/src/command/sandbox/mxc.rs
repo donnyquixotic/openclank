@@ -3,14 +3,14 @@
 //! launcher, `openclank --mxc-launch`, gets the command's pipe and job from the
 //! runner as any command does, has MXC run the command attached to them, and
 //! exits as the command does; MXC ends what the command started when the
-//! launcher ends. The container reads every local drive and the registry,
-//! writes the workspace and the session's temp folder but not the protected
+//! launcher ends. The container reads every local drive but a trusted Dev
+//! Drive, where Windows may refuse it, and the registry, writes the workspace and the session's temp folder but not the protected
 //! paths, keeps its own windows but reaches no other program's, and reaches
 //! no network unless your configuration shares yours.
 
 use std::ffi::OsStr;
 use std::iter;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
 
 use mxc_sdk::v1::configs::ProcessContainerConfig;
@@ -77,9 +77,11 @@ impl Sandbox {
         let (workspace, temp) = (real(workspace), real(temp));
         let here = std::env::current_exe().map_err(|error| Unavailable::Mxc(error.to_string()))?;
         let launcher = launcher(&here, &[&workspace, &temp])?;
+        let drives = drives();
         Ok(Self {
             launcher,
-            drives: readable(drives()),
+            dev_drive: dev_drive(&[&workspace, &temp], &drives),
+            drives: readable(drives),
             workspace,
             temp,
             own: own.to_vec(),
@@ -93,7 +95,9 @@ impl Sandbox {
     ///
     /// # Errors
     ///
-    /// Returns [`Unavailable::NotRun`] when no command could start, and
+    /// Returns [`Unavailable::NotRun`] when no command could start,
+    /// [`Unavailable::DevDrive`] when MXC couldn't make the container and the
+    /// workspace or the session's temp folder is on a trusted Dev Drive, and
     /// [`Unavailable::Mxc`] with MXC's complaint for any other failure.
     pub(crate) fn probe(&self) -> Result<String, Unavailable> {
         let (request, environment) = self.probe_request()?;
@@ -104,7 +108,13 @@ impl Sandbox {
                 ran.outcome,
                 String::from_utf8_lossy(&ran.stderr).trim()
             ))),
-            Err(error) => Err(Unavailable::Mxc(error.to_string())),
+            Err(error) => Err(match &self.dev_drive {
+                Some(drive) => Unavailable::DevDrive {
+                    drive: drive.clone(),
+                    complaint: error.to_string(),
+                },
+                None => Unavailable::Mxc(error.to_string()),
+            }),
         }
     }
 
@@ -317,6 +327,11 @@ enum Drive {
     /// A local drive that can be read now, whose file system keeps no
     /// permissions, such as a disc or a FAT or exFAT stick.
     WithoutPermissions,
+    /// A local drive that can be read now and that Windows trusts as a Dev
+    /// Drive, so attaches only the file system filters allowed on it, which
+    /// may leave out the `bfs` filter a container's grants need: Windows
+    /// then refuses a container given any path on it.
+    DevDrive,
     /// A local drive with nothing to read, such as an empty DVD drive or
     /// card reader.
     NotReady,
@@ -325,7 +340,8 @@ enum Drive {
 
 /// The roots of `drives` a container reads: the local drives that are
 /// ready, since MXC won't start a container given one that isn't, and keep
-/// permissions, since a container is refused a drive that doesn't.
+/// permissions, since a container is refused a drive that doesn't, other
+/// than a trusted Dev Drive, which Windows may refuse it too.
 fn readable(drives: impl IntoIterator<Item = (String, Drive)>) -> Vec<String> {
     drives
         .into_iter()
@@ -334,18 +350,94 @@ fn readable(drives: impl IntoIterator<Item = (String, Drive)>) -> Vec<String> {
         .collect()
 }
 
+/// The trusted Dev Drive among `drives` that one of `paths` is on, as its
+/// letter and colon, if any.
+fn dev_drive(paths: &[&Path], drives: &[(String, Drive)]) -> Option<String> {
+    paths.iter().copied().filter_map(root).find_map(|root| {
+        drives
+            .iter()
+            .any(|(drive, kind)| *drive == root && *kind == Drive::DevDrive)
+            .then(|| root.trim_end_matches('\\').to_owned())
+    })
+}
+
+/// The root of the drive `path` names, as [`drives`] spells it: `V:\` for
+/// both `v:\work` and `\\?\V:\work`.
+fn root(path: &Path) -> Option<String> {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            Some(format!("{}:\\", char::from(letter.to_ascii_uppercase())))
+        }
+        _ => None,
+    }
+}
+
 /// Each of Windows's drive letters, as its root, and what Windows says of
 /// it.
 #[expect(
     unsafe_code,
-    reason = "GetLogicalDrives, GetDriveTypeW and GetVolumeInformationW, the only way Windows lists its drives and tells a network one, one with nothing in it or one whose file system keeps no permissions, each reading only a null-terminated string and writing only a flags word that outlive the call; and SetThreadErrorMode, Microsoft's way to make a check of an empty drive fail instead of opening a \"There is no disk in the drive\" box that would hold up the session's start"
+    reason = "GetLogicalDrives, GetDriveTypeW and GetVolumeInformationW, the only way Windows lists its drives and tells a network one, one with nothing in it or one whose file system keeps no permissions, each reading only a null-terminated string and writing only a flags word that outlive the call; DeviceIoControl's FSCTL_QUERY_PERSISTENT_VOLUME_STATE, the only way to tell a trusted Dev Drive, on an open handle to its root and reading and writing one fixed-size structure that outlives the call; and SetThreadErrorMode, Microsoft's way to make a check of an empty drive fail instead of opening a \"There is no disk in the drive\" box that would hold up the session's start"
 )]
 fn drives() -> Vec<(String, Drive)> {
+    use std::ffi::c_void;
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
     use windows::Win32::System::Diagnostics::Debug::{
         SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
     };
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{
+        FILE_FS_PERSISTENT_VOLUME_INFORMATION, FSCTL_QUERY_PERSISTENT_VOLUME_STATE,
+        PERSISTENT_VOLUME_STATE_DEV_VOLUME, PERSISTENT_VOLUME_STATE_TRUSTED_VOLUME,
+    };
     use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
     use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
+    let trusted_dev_drive = |root: &str| {
+        let Ok(handle) = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES.0)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(root)
+        else {
+            return false;
+        };
+        let wanted = PERSISTENT_VOLUME_STATE_DEV_VOLUME | PERSISTENT_VOLUME_STATE_TRUSTED_VOLUME;
+        let mut state = FILE_FS_PERSISTENT_VOLUME_INFORMATION {
+            FlagMask: wanted,
+            Version: 1,
+            ..Default::default()
+        };
+        let Ok(size) = u32::try_from(size_of_val(&state)) else {
+            return false;
+        };
+        let buffer: *mut c_void = (&raw mut state).cast();
+        let mut returned = 0;
+        // SAFETY: `handle` is open, `buffer` is the input and output
+        // structure of `size` bytes and `returned` a `u32`, and all outlive
+        // the call. A volume that keeps no such state, as FAT doesn't, fails
+        // it.
+        let asked = unsafe {
+            DeviceIoControl(
+                HANDLE(handle.as_raw_handle()),
+                FSCTL_QUERY_PERSISTENT_VOLUME_STATE,
+                Some(buffer.cast_const()),
+                size,
+                Some(buffer),
+                size,
+                Some(&raw mut returned),
+                None,
+            )
+        };
+        asked.is_ok() && state.VolumeFlags & wanted == wanted
+    };
     let mut previous = THREAD_ERROR_MODE::default();
     // SAFETY: `previous` outlives the call that writes it.
     let quiet =
@@ -371,6 +463,8 @@ fn drives() -> Vec<(String, Drive)> {
                 Drive::NotReady
             } else if flags & FILE_PERSISTENT_ACLS == 0 {
                 Drive::WithoutPermissions
+            } else if trusted_dev_drive(&root) {
+                Drive::DevDrive
             } else {
                 Drive::Ready
             };

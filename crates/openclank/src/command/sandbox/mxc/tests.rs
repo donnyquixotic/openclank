@@ -3,8 +3,9 @@ use super::*;
 mod escape;
 
 /// A request with `network`, reading the drives a container can read on a
-/// host with an empty DVD drive at `D:`, a disc at `E:` and a second disk at
-/// `T:`, and writing `C:\work` and its temp folder.
+/// host with an empty DVD drive at `D:`, a disc at `E:`, a second disk at
+/// `T:` and a trusted Dev Drive at `V:`, and writing `C:\work` and its temp
+/// folder.
 fn request(network: bool) -> Request {
     Request {
         command: "cmd.exe /d /c exit 0".to_owned(),
@@ -14,6 +15,7 @@ fn request(network: bool) -> Request {
             (r"D:\".to_owned(), Drive::NotReady),
             (r"E:\".to_owned(), Drive::WithoutPermissions),
             (r"T:\".to_owned(), Drive::Ready),
+            (r"V:\".to_owned(), Drive::DevDrive),
             (r"Z:\".to_owned(), Drive::Remote),
         ]),
         writable: vec![r"C:\work".to_owned(), r"C:\temp\openclank-1".to_owned()],
@@ -32,7 +34,39 @@ fn sandbox(workspace: &Path, own: Vec<PathBuf>) -> Sandbox {
         own,
         network: false.into(),
         drives: vec![r"C:\".to_owned()],
+        dev_drive: None,
     }
+}
+
+#[test]
+fn a_workspace_or_temp_folder_on_a_trusted_dev_drive_names_it() {
+    let drives = [
+        (r"C:\".to_owned(), Drive::Ready),
+        (r"T:\".to_owned(), Drive::Ready),
+        (r"V:\".to_owned(), Drive::DevDrive),
+    ];
+    let on = |paths: &[&str]| {
+        let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
+        dev_drive(&paths, &drives)
+    };
+    assert_eq!(on(&[r"C:\work", r"T:\temp"]), None);
+    assert_eq!(on(&[r"v:\work", r"C:\temp"]).as_deref(), Some("V:"));
+    assert_eq!(on(&[r"C:\work", r"\\?\V:\temp"]).as_deref(), Some("V:"));
+    assert_eq!(on(&[r"\\server\share\work"]), None);
+}
+
+#[test]
+fn a_failed_probe_on_a_dev_drive_names_the_command_that_allows_its_filter() {
+    let unavailable = Unavailable::DevDrive {
+        drive: "V:".to_owned(),
+        complaint: "CreateProcessSecurityEnvironment failed (HRESULT = 0x8007000F)".to_owned(),
+    };
+    assert!(
+        unavailable
+            .to_string()
+            .contains("`fsutil devdrv setFiltersAllowed /volume V: bfs`"),
+        "{unavailable}"
+    );
 }
 
 #[test]
