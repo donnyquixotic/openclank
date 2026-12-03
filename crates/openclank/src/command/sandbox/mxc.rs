@@ -108,13 +108,19 @@ impl Sandbox {
                 ran.outcome,
                 String::from_utf8_lossy(&ran.stderr).trim()
             ))),
-            Err(error) => Err(match &self.dev_drive {
-                Some(drive) => Unavailable::DevDrive {
-                    drive: drive.clone(),
-                    complaint: error.to_string(),
-                },
-                None => Unavailable::Mxc(error.to_string()),
-            }),
+            Err(error) => Err(self.unmade(error.to_string())),
+        }
+    }
+
+    /// Why MXC couldn't make a container, as it says in `complaint`, with
+    /// the trusted Dev Drive the workspace or temp folder is on, if any.
+    fn unmade(&self, complaint: String) -> Unavailable {
+        match &self.dev_drive {
+            Some(drive) => Unavailable::DevDrive {
+                drive: drive.clone(),
+                complaint,
+            },
+            None => Unavailable::Mxc(complaint),
         }
     }
 

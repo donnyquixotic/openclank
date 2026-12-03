@@ -125,7 +125,7 @@ pub(crate) enum Unavailable {
     /// is on `drive`, a trusted Dev Drive.
     #[cfg(windows)]
     #[error(
-        "MXC failed: {complaint}. The workspace or the session's temp folder is on {drive}, a Dev Drive, where the sandbox needs Windows's bfs filter; an administrator can allow it with `fsutil devdrv setFiltersAllowed /volume {drive} bfs` and then restart Windows, or open the workspace on another drive"
+        "MXC failed: {complaint}. The workspace or the session's temp folder is on {drive}, a Dev Drive, where the sandbox needs Windows's bfs filter. An administrator can allow it by adding bfs to the filters `fsutil devdrv query {drive}` lists as allowed, since the list given replaces them: `fsutil devdrv setFiltersAllowed /volume {drive} \"<those filters>, bfs\"`, then restart Windows. Or move the workspace and the temp folder (TEMP) to another drive and start a new session"
     )]
     DevDrive { drive: String, complaint: String },
     #[cfg(windows)]

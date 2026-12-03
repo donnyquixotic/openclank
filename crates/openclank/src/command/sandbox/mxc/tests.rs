@@ -56,16 +56,22 @@ fn a_workspace_or_temp_folder_on_a_trusted_dev_drive_names_it() {
 }
 
 #[test]
-fn a_failed_probe_on_a_dev_drive_names_the_command_that_allows_its_filter() {
-    let unavailable = Unavailable::DevDrive {
-        drive: "V:".to_owned(),
-        complaint: "CreateProcessSecurityEnvironment failed (HRESULT = 0x8007000F)".to_owned(),
-    };
+fn a_container_mxc_cant_make_names_the_dev_drive_the_workspace_is_on() {
+    let complaint = "CreateProcessSecurityEnvironment failed (HRESULT = 0x8007000F)";
+    let mut sandbox = sandbox(Path::new(r"V:\work"), Vec::new());
+    assert_eq!(
+        sandbox.unmade(complaint.to_owned()).to_string(),
+        format!("MXC failed: {complaint}")
+    );
+    sandbox.dev_drive = Some("V:".to_owned());
+    let unmade = sandbox.unmade(complaint.to_owned()).to_string();
     assert!(
-        unavailable
-            .to_string()
-            .contains("`fsutil devdrv setFiltersAllowed /volume V: bfs`"),
-        "{unavailable}"
+        unmade.starts_with(&format!("MXC failed: {complaint}. ")),
+        "{unmade}"
+    );
+    assert!(
+        unmade.contains(r#"`fsutil devdrv setFiltersAllowed /volume V: "<those filters>, bfs"`"#),
+        "{unmade}"
     );
 }
 
