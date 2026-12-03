@@ -331,7 +331,7 @@ enum Drive {
     /// Drive, so attaches only the file system filters allowed on it, which
     /// may leave out the `bfs` filter a container's grants need: Windows
     /// then refuses a container given any path on it.
-    DevDrive,
+    TrustedDevVolume,
     /// A local drive with nothing to read, such as an empty DVD drive or
     /// card reader.
     NotReady,
@@ -356,7 +356,7 @@ fn dev_drive(paths: &[&Path], drives: &[(String, Drive)]) -> Option<String> {
     paths.iter().copied().filter_map(root).find_map(|root| {
         drives
             .iter()
-            .any(|(drive, kind)| *drive == root && *kind == Drive::DevDrive)
+            .any(|(drive, kind)| *drive == root && *kind == Drive::TrustedDevVolume)
             .then(|| root.trim_end_matches('\\').to_owned())
     })
 }
@@ -464,7 +464,7 @@ fn drives() -> Vec<(String, Drive)> {
             } else if flags & FILE_PERSISTENT_ACLS == 0 {
                 Drive::WithoutPermissions
             } else if trusted_dev_drive(&root) {
-                Drive::DevDrive
+                Drive::TrustedDevVolume
             } else {
                 Drive::Ready
             };

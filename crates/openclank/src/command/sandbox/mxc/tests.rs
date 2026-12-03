@@ -15,7 +15,7 @@ fn request(network: bool) -> Request {
             (r"D:\".to_owned(), Drive::NotReady),
             (r"E:\".to_owned(), Drive::WithoutPermissions),
             (r"T:\".to_owned(), Drive::Ready),
-            (r"V:\".to_owned(), Drive::DevDrive),
+            (r"V:\".to_owned(), Drive::TrustedDevVolume),
             (r"Z:\".to_owned(), Drive::Remote),
         ]),
         writable: vec![r"C:\work".to_owned(), r"C:\temp\openclank-1".to_owned()],
@@ -43,7 +43,7 @@ fn a_workspace_or_temp_folder_on_a_trusted_dev_drive_names_it() {
     let drives = [
         (r"C:\".to_owned(), Drive::Ready),
         (r"T:\".to_owned(), Drive::Ready),
-        (r"V:\".to_owned(), Drive::DevDrive),
+        (r"V:\".to_owned(), Drive::TrustedDevVolume),
     ];
     let on = |paths: &[&str]| {
         let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
