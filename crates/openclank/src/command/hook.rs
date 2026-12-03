@@ -91,7 +91,7 @@ impl HookRunner for Hooks {
         read(output, Stream::Output, sent.clone());
         read(errors, Stream::Errors, sent);
         let status = loop {
-            if let Some(status) = child.try_wait().map_err(HookError::Wait)? {
+            if let Some(status) = process::exited(&mut child).map_err(HookError::Wait)? {
                 break status;
             }
             stopped(&mut child, stop)?;
