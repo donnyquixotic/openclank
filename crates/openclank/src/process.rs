@@ -2,7 +2,8 @@
 //! hooks: in its own process group on Linux and macOS, its own job on
 //! Windows, with its pipes, and ended with everything it started.
 
-use std::process::{ChildStderr, ChildStdin, ChildStdout, Command};
+use std::io;
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::thread;
 use std::time::Duration;
 
@@ -35,7 +36,7 @@ pub(crate) struct Pipes {
 ///
 /// Returns why it couldn't start.
 #[cfg(unix)]
-pub(crate) fn spawn(mut command: Command) -> std::io::Result<(Process, Pipes)> {
+pub(crate) fn spawn(mut command: Command) -> io::Result<(Process, Pipes)> {
     use std::os::unix::process::CommandExt as _;
     let mut child = command.process_group(0).spawn()?;
     let pipes = Pipes {
@@ -52,7 +53,7 @@ pub(crate) fn spawn(mut command: Command) -> std::io::Result<(Process, Pipes)> {
 ///
 /// Returns why it couldn't start.
 #[cfg(windows)]
-pub(crate) fn spawn(command: Command) -> std::io::Result<(Process, Pipes)> {
+pub(crate) fn spawn(command: Command) -> io::Result<(Process, Pipes)> {
     use process_wrap::std::{CommandWrap, JobObject};
     let mut child = CommandWrap::from(command).wrap(JobObject).spawn()?;
     let pipes = Pipes {
@@ -61,6 +62,27 @@ pub(crate) fn spawn(command: Command) -> std::io::Result<(Process, Pipes)> {
         errors: child.stderr().take(),
     };
     Ok((child, pipes))
+}
+
+/// The program's exit status once it has exited, whatever it left running.
+///
+/// # Errors
+///
+/// Returns why Windows or the system couldn't say.
+#[cfg(unix)]
+pub(crate) fn exited(child: &mut Process) -> io::Result<Option<ExitStatus>> {
+    child.try_wait()
+}
+
+/// The program's exit status once it has exited, whatever it left running
+/// in its job: the job's own wait is for every process in it.
+///
+/// # Errors
+///
+/// Returns why Windows couldn't say.
+#[cfg(windows)]
+pub(crate) fn exited(child: &mut Process) -> io::Result<Option<ExitStatus>> {
+    child.inner_mut().try_wait()
 }
 
 /// Interrupts the program's group, kills it [`GRACE`] later and reaps it;
@@ -80,15 +102,14 @@ pub(crate) fn end(child: &mut Process) {
 }
 
 /// Ends everything in the program's job [`GRACE`] after its input closed,
-/// or at once when it has exited, and waits for the program: waiting
-/// through the job could block on job notifications already taken.
+/// or at once when it has exited, and waits for the program.
 #[cfg(windows)]
 pub(crate) fn end(child: &mut Process) {
-    if matches!(child.try_wait(), Ok(None)) {
+    if matches!(exited(child), Ok(None)) {
         thread::sleep(GRACE);
     }
     if child.start_kill().is_ok() {
-        while matches!(child.try_wait(), Ok(None)) {
+        while matches!(exited(child), Ok(None)) {
             thread::sleep(POLL);
         }
     }
