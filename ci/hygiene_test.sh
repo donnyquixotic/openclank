@@ -138,6 +138,17 @@ PR_BODY='Reviewed-by: someone' expect 1 "trailer in the pull request body" "$cle
 PR_BODY='token sk-or-v1-0123456789abcdef0123' expect 1 "credential in the pull request body" "$clean"
 shown "credential-looking strings in the pull request body" "credential in the body is named"
 hidden "sk-or-v1-0123456789abcdef0123" "credential in the body is not echoed"
+PR_BODY='key = "sk-proj-Xk29Qm7LpR4tVz81NcWb3HfY"' expect 1 "an sk- key in the pull request body" "$clean"
+hidden "sk-proj-Xk29Qm7LpR4tVz81NcWb3HfY" "an sk- key in the body is not echoed"
+PR_BODY='(sk-ant-api03-Xk29Qm7LpR4tVz81NcWb3HfY)' expect 1 "an sk- key after punctuation" "$clean"
+for word in dont-ask-again-settles-identical desk-and-chair-arrangement-notes task-runner-configuration-loader SK-PROJ-XK29QM7LPR4TVZ81NCWB3HFY; do
+    PR_BODY="branch $word" expect 0 "$word is not an sk- key" "$clean"
+done
+d=$(repo message-sk-word)
+git -C "$d" commit -q --allow-empty -m "Merge branch 'fix/dont-ask-again-settles-identical'"
+expect 0 "a branch name ending in ask- in a commit message" "$d" HEAD~1 HEAD
+git -C "$d" commit -q --allow-empty -m 'feat: change' -m 'token sk-proj-Xk29Qm7LpR4tVz81NcWb3HfY'
+expect 1 "an sk- key in a commit message" "$d" HEAD~1 HEAD
 PR_BODY='built from /home/first.last/project/file' expect 1 "dotted user name in a private path" "$clean"
 PR_BODY=$'## Change\n\nAdds the thing.\n' expect 0 "clean pull request body" "$clean"
 PR_TITLE='feat: add the thing 🤖' expect 1 "attribution in the pull request title" "$clean"

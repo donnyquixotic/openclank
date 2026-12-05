@@ -576,7 +576,7 @@ impl Program {
 
     /// Whether the server's process is still running.
     fn alive(&self) -> bool {
-        matches!(lock(&self.child).try_wait(), Ok(None))
+        matches!(process::exited(&mut lock(&self.child)), Ok(None))
     }
 }
 

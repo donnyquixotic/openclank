@@ -108,7 +108,12 @@ pub(in crate::command) fn run(
             thread::sleep(POLL);
         }
         if exited.is_none() {
-            exited = child.try_wait().map_err(|error| unconfirmed(&error))?;
+            // The command itself, not the job: the job's own wait is for
+            // every process in it.
+            exited = child
+                .inner_mut()
+                .try_wait()
+                .map_err(|error| unconfirmed(&error))?;
             // What the program left running in its job goes with it.
             if exited.is_some() {
                 child.start_kill().map_err(|error| unconfirmed(&error))?;
@@ -148,10 +153,9 @@ fn read(mut reader: PipeReader) -> io::Result<Receiver<Vec<u8>>> {
 /// unless it had `exited`.
 fn end(child: &mut dyn ChildWrapper, exited: Option<ExitStatus>) -> Result<(), CommandError> {
     child.start_kill().map_err(|error| unconfirmed(&error))?;
-    // Waiting through the job would block on job notifications that the
-    // polling above may already have taken.
     if exited.is_none() {
         while child
+            .inner_mut()
             .try_wait()
             .map_err(|error| unconfirmed(&error))?
             .is_none()
