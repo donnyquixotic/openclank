@@ -293,14 +293,10 @@ impl Switchable {
     }
 
     /// The usable models a switch can name: the session's endpoint first,
-    /// then the other endpoints that take no key or whose key was read,
-    /// then the built-in echo.
+    /// then the other endpoints that take no key or whose key was read.
     pub(crate) fn names(&self) -> Vec<ModelRef> {
         self.usable().map_or_else(Vec::new, |entries| {
-            entries
-                .map(|entry| entry.model.clone())
-                .chain(iter::once(self.echo.clone()))
-                .collect()
+            entries.map(|entry| entry.model.clone()).collect()
         })
     }
 
@@ -360,10 +356,6 @@ impl Switchable {
         self.usable().map_or_else(Vec::new, |entries| {
             entries
                 .map(|entry| format!("{}  {}", entry.model, setup::describe(entry)))
-                .chain(iter::once(format!(
-                    "{}  built in; repeats your message, free",
-                    self.echo
-                )))
                 .collect()
         })
     }

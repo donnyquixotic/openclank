@@ -4,7 +4,8 @@ use insta::assert_snapshot;
 use openclank_core::frontend::{Command, Submission};
 use openclank_core::record::{
     Binding, CommandRan, CommandStarted, Exit, FileAttached, InputDelivered, InputReturned,
-    InputSource, InputState, Record, RecordBody, Seq, SessionId, SkillLoaded, TurnEnd, UserInput,
+    InputSource, InputState, ModelSet, Record, RecordBody, Seq, SessionId, SkillLoaded, TurnEnd,
+    UserInput,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -775,6 +776,29 @@ fn model_alone_opens_a_list_that_the_arrows_pick_from() {
         finished(&mut alone),
         ["no model to switch to is configured"]
     );
+}
+
+#[test]
+fn the_model_in_force_is_offered_even_when_no_switch_lists_it() {
+    let echo = Binding {
+        endpoint: "echo".to_owned(),
+        model: "echo".to_owned(),
+        effort: None,
+    };
+    let mut app = app().with_models(vec!["local/qwen".parse().unwrap()]);
+    app.apply(&record(RecordBody::Model(ModelSet {
+        model: echo.clone(),
+    })));
+    assert_eq!(submit(&mut app, "/model"), None);
+    let menu = screen(&app);
+    assert!(menu.contains("❯ ● echo/echo"), "{menu}");
+    assert_eq!(app.key(key(KeyCode::Enter)), Some(Command::SetModel(echo)));
+
+    app.apply(&record(switched("vendor/model")));
+    assert_eq!(submit(&mut app, "/model"), None);
+    let menu = screen(&app);
+    assert!(!menu.contains("echo/echo"), "{menu}");
+    assert!(menu.contains("● openrouter/vendor/model"), "{menu}");
 }
 
 #[test]

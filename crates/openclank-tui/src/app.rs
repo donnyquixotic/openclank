@@ -742,7 +742,7 @@ impl App {
     /// What picking the item at `index` of a `picking` list does.
     fn picked(&mut self, picking: Picking, index: usize) -> Option<Command> {
         match picking {
-            Picking::Model => self.models.get(index).map(|model| {
+            Picking::Model => self.offered().get(index).map(|model| {
                 Command::SetModel(Binding {
                     endpoint: model.endpoint.clone().into(),
                     model: model.model.clone().into(),
@@ -858,15 +858,24 @@ impl App {
         self.transcript.notice(&lines);
     }
 
+    /// What `/model` offers: the models it can switch to, then the model
+    /// in force when it isn't one of them.
+    fn offered(&self) -> Vec<ModelRef> {
+        let current = self.status.model().and_then(|model| model.parse().ok());
+        let mut offered = self.models.clone();
+        offered.extend(current.filter(|current| !self.models.contains(current)));
+        offered
+    }
+
     /// Opens `/model`'s list, the model in force marked and selected.
     fn pick_model(&mut self) {
-        let names: Vec<String> = self
-            .models
+        let offered = self.offered();
+        let names: Vec<String> = offered
             .iter()
             .map(|model| self.redactor.redact(&model.to_string()).into_owned())
             .collect();
         let current = self.status.model().and_then(|current| {
-            self.models
+            offered
                 .iter()
                 .position(|model| model.to_string() == current)
         });
