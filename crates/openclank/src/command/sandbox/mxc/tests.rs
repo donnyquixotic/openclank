@@ -1,3 +1,7 @@
+use std::time::{Duration, Instant};
+
+use tokio_util::sync::CancellationToken;
+
 use super::*;
 
 mod escape;
@@ -26,7 +30,6 @@ fn request(network: bool) -> Request {
         writable: vec![r"C:\work".to_owned(), r"C:\temp\openclank-1".to_owned()],
         protected: vec![r"C:\work\.git".to_owned(), r"C:\work\.openclank".to_owned()],
         network,
-        note: None,
     }
 }
 
@@ -302,32 +305,54 @@ fn a_command_sets_its_temp_folder_as_you_would_type_it() {
 }
 
 #[test]
-fn a_container_refused_over_a_dev_drive_is_tried_once_without_it_and_the_first_command_says_so() {
+fn a_container_refused_over_a_dev_drive_is_tried_once_without_it() {
     let root = crate::fixture::Scratch::created("dev-drive");
     let workspace = std::fs::canonicalize(&root).unwrap();
     let sandbox = with_a_dev_drive(&workspace);
     let (probe, tried) = probed(&sandbox, Some(REFUSED));
     assert_eq!(probe.unwrap(), "MXC, without the Dev Drive V:");
     assert_eq!(tried, [vec![r"C:\", r"T:\", r"V:\"], vec![r"C:\", r"T:\"]]);
-
     let environment = Environment::new(std::env::vars_os(), &[]);
-    let launch = || {
-        handed(
-            &sandbox
-                .launch(Path::new("pwsh.exe"), "Get-Date", &environment)
-                .unwrap(),
+    let launch = sandbox
+        .launch(Path::new("pwsh.exe"), "Get-Date", &environment)
+        .unwrap();
+    assert_eq!(handed(&launch).readable, [r"C:\", r"T:\"]);
+}
+
+#[test]
+fn the_first_command_that_runs_without_the_dev_drive_says_so_after_its_output() {
+    let root = crate::fixture::Scratch::created("dev-drive-note");
+    let workspace = std::fs::canonicalize(&root).unwrap();
+    let sandbox = with_a_dev_drive(&workspace);
+    let ran = |stop: &Stop| {
+        // Windows's `cmd` stands in for the launcher, which needs MXC.
+        let mut command = Command::new("cmd");
+        command.args(["/d", "/c", "echo ran"]);
+        let mut printed = Vec::new();
+        let ended = sandbox.run(Launch { command }, stop, &mut |bytes| {
+            printed.extend_from_slice(bytes);
+        });
+        (ended, String::from_utf8(printed).unwrap())
+    };
+    let running = || {
+        Stop::new(
+            CancellationToken::new(),
+            Instant::now() + Duration::from_secs(30),
         )
     };
-    let (first, second) = (launch(), launch());
-    assert_eq!(first.readable, [r"C:\", r"T:\"]);
+    assert_eq!(ran(&running()).1.trim(), "ran");
+
+    sandbox.without_dev_drives.store(true, Ordering::Relaxed);
+    let stopped = Stop::new(CancellationToken::new(), Instant::now());
+    let (ended, printed) = ran(&stopped);
+    assert!(ended.is_err());
+    assert_eq!(printed, "");
+    let (_, printed) = ran(&running());
     assert_eq!(
-        first.note.as_deref(),
-        Some(
-            "Note: Windows refused to sandbox commands that read the Dev Drive V:, so commands in the sandbox can't read it. A command that needs it can run outside the sandbox, with your approval."
-        )
+        printed.replace("\r\n", "\n"),
+        "ran\n\nNote: Windows refused to sandbox commands that read the Dev Drive V:, so commands in the sandbox can't read it. A command that needs it can run outside the sandbox, with your approval.\n"
     );
-    assert_eq!(second.readable, first.readable);
-    assert_eq!(second.note, None);
+    assert_eq!(ran(&running()).1.trim(), "ran");
 }
 
 #[test]
@@ -345,7 +370,6 @@ fn a_dev_drive_windows_sandboxes_is_read_and_only_its_refusal_is_tried_again() {
             .unwrap(),
     );
     assert_eq!(launch.readable, [r"C:\", r"T:\", r"V:\"]);
-    assert_eq!(launch.note, None);
 
     let denied = "process container launch failed (HRESULT = 0x80070005)";
     let without_a_dev_drive = Sandbox {

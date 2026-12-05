@@ -10,7 +10,6 @@
 //! network unless your configuration shares yours.
 
 use std::ffi::OsStr;
-use std::io::{self, Write as _};
 use std::iter;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
@@ -26,9 +25,13 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::core::PCWSTR;
 
+use openclank_core::record::Exit;
+use openclank_core::tools::Stop;
+use openclank_core::tools::command::CommandError;
+
 use super::{NotRun, Sandbox, Unavailable, real, status_line};
 use crate::command::environment::Environment;
-use crate::command::runner::{Launch, powershell_arguments};
+use crate::command::runner::{self, Launch, powershell_arguments};
 
 /// The argument that makes `openclank` the launcher.
 const LAUNCH: &str = "--mxc-launch";
@@ -60,9 +63,6 @@ struct Request {
     /// Read-only inside the writable places.
     protected: Vec<String>,
     network: bool,
-    /// What the launcher writes before the command's output: why commands
-    /// don't read a Dev Drive, for the session's first command.
-    note: Option<String>,
 }
 
 impl Sandbox {
@@ -222,15 +222,7 @@ impl Sandbox {
             .map(|argument| quoted(&argument))
             .collect::<Vec<_>>()
             .join(" ");
-        let mut request = self.request(line)?;
-        if self.without_dev_drives.load(Ordering::Relaxed)
-            && !self.noted.swap(true, Ordering::Relaxed)
-        {
-            request.note = Some(format!(
-                "Note: Windows refused to sandbox commands that read the Dev Drive {}, so commands in the sandbox can't read it. A command that needs it can run outside the sandbox, with your approval.",
-                self.left_out()
-            ));
-        }
+        let request = self.request(line)?;
         let mut launched = Command::new(&self.launcher);
         launched
             .arg(LAUNCH)
@@ -243,6 +235,35 @@ impl Sandbox {
                     .map_err(|error| NotRun::Request(error.to_string()))?,
             );
         Ok(Launch { command: launched })
+    }
+
+    /// Runs `launch`, one of this sandbox's commands, until it ends or
+    /// `stop` fires. Once Windows refused the Dev Drives, the first command
+    /// that ran says so after its output, which is why the note waits for
+    /// the run: a command stopped before it starts keeps it for the next.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`runner::run`] does.
+    pub(in crate::command) fn run(
+        &self,
+        launch: Launch,
+        stop: &Stop,
+        output: &mut dyn FnMut(&[u8]),
+    ) -> Result<Exit, CommandError> {
+        let exit = runner::run(launch, stop, output)?;
+        if self.without_dev_drives.load(Ordering::Relaxed)
+            && !self.noted.swap(true, Ordering::Relaxed)
+        {
+            output(
+                format!(
+                    "\nNote: Windows refused to sandbox commands that read the Dev Drive {}, so commands in the sandbox can't read it. A command that needs it can run outside the sandbox, with your approval.\n",
+                    self.left_out()
+                )
+                .as_bytes(),
+            );
+        }
+        Ok(exit)
     }
 
     /// What the launcher runs `command` with.
@@ -274,7 +295,6 @@ impl Sandbox {
                 .map(|path| text(path))
                 .collect::<Result<_, _>>()?,
             network: self.network(),
-            note: None,
         })
     }
 }
@@ -567,9 +587,6 @@ fn launch_requested() -> Result<i32, String> {
     let request: Request =
         serde_json::from_str(&request).map_err(|error| format!("{REQUEST}: {error}"))?;
     let environment = environment(std::env::vars_os())?;
-    if let Some(note) = &request.note {
-        writeln!(io::stderr().lock(), "{note}").map_err(|error| error.to_string())?;
-    }
     let mut options = SpawnExtendedOptions::default();
     options.stdio = SpawnStdio::Inherit;
     let mut child = v1::spawn_with_extended_options(container(&request, environment), options)

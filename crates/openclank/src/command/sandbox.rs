@@ -62,7 +62,7 @@ pub(crate) struct Sandbox {
     /// it, so commands don't read them.
     #[cfg(windows)]
     without_dev_drives: AtomicBool,
-    /// Whether a command has said so yet, as the first one does.
+    /// Whether a command has said so yet, as the first that runs does.
     #[cfg(windows)]
     noted: AtomicBool,
 }
