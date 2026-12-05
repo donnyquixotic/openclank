@@ -4,16 +4,14 @@
 //! runner as any command does, has MXC run the command attached to them, and
 //! exits as the command does; MXC ends what the command started when the
 //! launcher ends. The container reads every local drive and the registry,
-//! but a trusted Dev Drive where Windows refuses to sandbox one, writes the
-//! workspace and the session's temp folder but not the protected paths,
-//! keeps its own windows but reaches no other program's, and reaches no
-//! network unless your configuration shares yours.
+//! writes the workspace and the session's temp folder but not the protected
+//! paths, keeps its own windows but reaches no other program's, and reaches
+//! no network unless your configuration shares yours.
 
 use std::ffi::OsStr;
 use std::iter;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::Ordering;
 
 use mxc_sdk::v1::configs::ProcessContainerConfig;
 use mxc_sdk::v1::{
@@ -25,13 +23,9 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::core::PCWSTR;
 
-use openclank_core::record::Exit;
-use openclank_core::tools::Stop;
-use openclank_core::tools::command::CommandError;
-
 use super::{NotRun, Sandbox, Unavailable, real, status_line};
 use crate::command::environment::Environment;
-use crate::command::runner::{self, Launch, powershell_arguments};
+use crate::command::runner::{Launch, powershell_arguments};
 
 /// The argument that makes `openclank` the launcher.
 const LAUNCH: &str = "--mxc-launch";
@@ -57,7 +51,7 @@ struct Request {
     command: String,
     directory: String,
     /// The drives to read, which were ready and kept permissions when the
-    /// session started, less the Dev Drives Windows refused.
+    /// session started.
     readable: Vec<String>,
     writable: Vec<String>,
     /// Read-only inside the writable places.
@@ -94,8 +88,6 @@ impl Sandbox {
             launcher,
             drives: readable(&drives),
             dev_drives: dev_drives(&drives),
-            without_dev_drives: false.into(),
-            noted: false.into(),
             workspace,
             temp,
             own: own.to_vec(),
@@ -105,85 +97,41 @@ impl Sandbox {
 
     /// The sandbox's name, once a command ran in it: Windows's own
     /// `cmd.exe`, named by its path so that a workspace's `cmd.exe` can't
-    /// stand in for it, with only the variables MXC needs. When Windows
-    /// refuses that container as one that reads a drive it won't sandbox,
-    /// and a trusted Dev Drive is among those read, the probe tries once
-    /// more without the Dev Drives, and commands don't read them.
+    /// stand in for it, with only the variables MXC needs.
     ///
     /// # Errors
     ///
     /// Returns [`Unavailable::NotRun`] when no command could start,
-    /// [`Unavailable::DevDrive`] when the second try fails too and the
-    /// workspace or the temp folder is on a Dev Drive, and
-    /// [`Unavailable::Mxc`] with MXC's complaint for any other failure.
+    /// [`Unavailable::DevDrive`] when Windows refuses the container as one
+    /// that reads a drive it won't sandbox and a trusted Dev Drive is among
+    /// those read, and [`Unavailable::Mxc`] with MXC's complaint for any
+    /// other failure.
     pub(crate) fn probe(&self) -> Result<String, Unavailable> {
-        self.probe_with(|container| {
-            let ran =
-                v1::run(container, v1::RunOptions::default()).map_err(|error| error.to_string())?;
-            if ran.outcome == WaitResult::Exited(0) {
-                return Ok(());
-            }
-            Err(format!(
+        let (request, environment) = self.probe_request()?;
+        match v1::run(container(&request, environment), v1::RunOptions::default()) {
+            Ok(ran) if ran.outcome == WaitResult::Exited(0) => Ok("MXC".to_owned()),
+            Ok(ran) => Err(Unavailable::Mxc(format!(
                 "a command in it ended {:?}: {}",
                 ran.outcome,
                 String::from_utf8_lossy(&ran.stderr).trim()
-            ))
-        })
-    }
-
-    /// [`Sandbox::probe`], with `run` making each container it tries and
-    /// running its command, or saying why it couldn't.
-    fn probe_with(
-        &self,
-        run: impl Fn(ContainerRequest) -> Result<(), String>,
-    ) -> Result<String, Unavailable> {
-        let tried = || {
-            let (request, environment) = self.probe_request()?;
-            run(container(&request, environment)).map_err(Unavailable::Mxc)
-        };
-        match tried() {
-            Err(Unavailable::Mxc(complaint))
-                if complaint.contains(INVALID_DRIVE) && !self.dev_drives.is_empty() =>
-            {
-                self.without_dev_drives.store(true, Ordering::Relaxed);
-                tried()
-                    .map(|()| format!("MXC, without the Dev Drive {}", self.left_out()))
-                    .map_err(|error| {
-                        self.place_on_a_dev_drive()
-                            .map_or(error, Unavailable::DevDrive)
-                    })
-            }
-            tried => tried.map(|()| "MXC".to_owned()),
+            ))),
+            Err(error) => Err(self.unmade(error.to_string())),
         }
     }
 
-    /// The Dev Drives commands don't read, by their letters and colons.
-    fn left_out(&self) -> String {
-        self.dev_drives
+    /// Why MXC couldn't make the container, from its `complaint`: the
+    /// trusted Dev Drives read, by their letters and colons, when Windows
+    /// refused it over a drive, and otherwise MXC's own words.
+    fn unmade(&self, complaint: String) -> Unavailable {
+        if !complaint.contains(INVALID_DRIVE) || self.dev_drives.is_empty() {
+            return Unavailable::Mxc(complaint);
+        }
+        let drives: Vec<&str> = self
+            .dev_drives
             .iter()
             .map(|root| root.trim_end_matches('\\'))
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
-    /// The Dev Drive the workspace or the temp folder is on, by its letter
-    /// and colon, if either is on one.
-    fn place_on_a_dev_drive(&self) -> Option<String> {
-        [self.workspace.as_path(), &self.temp]
-            .into_iter()
-            .filter_map(root)
-            .find(|root| self.dev_drives.contains(root))
-            .map(|root| root.trim_end_matches('\\').to_owned())
-    }
-
-    /// The drives commands read now, as their roots.
-    fn drives_read(&self) -> Vec<String> {
-        let without = self.without_dev_drives.load(Ordering::Relaxed);
-        self.drives
-            .iter()
-            .filter(|root| !(without && self.dev_drives.contains(root)))
-            .cloned()
-            .collect()
+            .collect();
+        Unavailable::DevDrive(drives.join(", "))
     }
 
     /// What the probe runs, and the variables it runs with.
@@ -237,35 +185,6 @@ impl Sandbox {
         Ok(Launch { command: launched })
     }
 
-    /// Runs `launch`, one of this sandbox's commands, until it ends or
-    /// `stop` fires. Once Windows refused the Dev Drives, the first command
-    /// that ran says so after its output, which is why the note waits for
-    /// the run: a command stopped before it starts keeps it for the next.
-    ///
-    /// # Errors
-    ///
-    /// Returns what [`runner::run`] does.
-    pub(in crate::command) fn run(
-        &self,
-        launch: Launch,
-        stop: &Stop,
-        output: &mut dyn FnMut(&[u8]),
-    ) -> Result<Exit, CommandError> {
-        let exit = runner::run(launch, stop, output)?;
-        if self.without_dev_drives.load(Ordering::Relaxed)
-            && !self.noted.swap(true, Ordering::Relaxed)
-        {
-            output(
-                format!(
-                    "\nNote: Windows refused to sandbox commands that read the Dev Drive {}, so commands in the sandbox can't read it. A command that needs it can run outside the sandbox, with your approval.\n",
-                    self.left_out()
-                )
-                .as_bytes(),
-            );
-        }
-        Ok(exit)
-    }
-
     /// What the launcher runs `command` with.
     ///
     /// # Errors
@@ -288,7 +207,7 @@ impl Sandbox {
         Ok(Request {
             command,
             directory: text(&self.workspace)?,
-            readable: self.drives_read(),
+            readable: self.drives.clone(),
             writable: vec![text(&self.workspace)?, text(&self.temp)?],
             protected: protected
                 .iter()
@@ -425,8 +344,8 @@ enum Drive {
     /// permissions, such as a disc or a FAT or exFAT stick.
     WithoutPermissions,
     /// A [`Drive::Ready`] drive that Windows trusts as a Dev Drive, so
-    /// attaches only the file system filters allowed on it, which some
-    /// Windows won't sandbox.
+    /// attaches only the file system filters allowed on it, over which some
+    /// Windows have refused a container.
     TrustedDevVolume,
     /// A local drive with nothing to read, such as an empty DVD drive or
     /// card reader.
@@ -455,20 +374,6 @@ fn roots(drives: &[(String, Drive)], kept: impl Fn(Drive) -> bool) -> Vec<String
         .filter(|(_, drive)| kept(*drive))
         .map(|(root, _)| root.clone())
         .collect()
-}
-
-/// The root of the drive `path` names, as [`drives`] spells it: `V:\` for
-/// both `v:\work` and `\\?\V:\work`.
-fn root(path: &Path) -> Option<String> {
-    let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return None;
-    };
-    match prefix.kind() {
-        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
-            Some(format!("{}:\\", char::from(letter.to_ascii_uppercase())))
-        }
-        _ => None,
-    }
 }
 
 /// Each of Windows's drive letters, as its root, and what Windows says of

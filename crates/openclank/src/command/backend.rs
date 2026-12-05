@@ -171,14 +171,7 @@ impl CommandBackend for Backend {
         stop: &Stop,
         output: &mut dyn FnMut(&[u8]),
     ) -> Result<Exit, CommandError> {
-        let launch = self.launch(call, sandbox)?;
-        #[cfg(windows)]
-        if sandbox != Sandbox::Outside
-            && let Some(Placing::Sandbox(found)) = self.full_auto.get()
-        {
-            return found.run(launch, stop, output);
-        }
-        super::runner::run(launch, stop, output)
+        super::runner::run(self.launch(call, sandbox)?, stop, output)
     }
 
     fn locate(&self, program: &str) -> Option<PathBuf> {
