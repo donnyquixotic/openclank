@@ -59,15 +59,7 @@ impl Fixture {
             .unwrap();
         assert!(status.success());
         let temp = TempDir::create().unwrap();
-        let mut sandbox = Sandbox::find(
-            None,
-            &workspace,
-            temp.path(),
-            std::slice::from_ref(&own),
-            network,
-        )
-        .expect("this Windows has MXC's process container");
-        sandbox.launcher = openclank();
+        let sandbox = Self::sandboxed(&workspace, temp.path(), &own, network);
         let (shell, _) =
             crate::command::shell(std::env::var_os("PATH").as_deref(), &workspace).unwrap();
         Self {
@@ -79,6 +71,18 @@ impl Fixture {
             sandbox,
             shell,
         }
+    }
+
+    /// The sandbox for `workspace`, `temp` and `own`, with the `network` or
+    /// without, launched by the `openclank` built for these tests and
+    /// probed, as full-auto probes it before its first command.
+    fn sandboxed(workspace: &Path, temp: &Path, own: &Path, network: bool) -> Sandbox {
+        let mut sandbox = Sandbox::find(None, workspace, temp, &[own.to_owned()], network)
+            .expect("this Windows has MXC's process container");
+        sandbox.launcher = openclank();
+        let probed = sandbox.probe().unwrap();
+        writeln!(std::io::stderr().lock(), "probed: {probed}").unwrap();
+        sandbox
     }
 
     fn sentinel(&self) -> PathBuf {
@@ -246,10 +250,10 @@ fn every_ready_drive_is_read_and_none_is_written() {
     writeln!(
         std::io::stderr().lock(),
         "drives read: {:?}",
-        fixture.sandbox.drives
+        fixture.sandbox.drives_read()
     )
     .unwrap();
-    for root in &fixture.sandbox.drives {
+    for root in &fixture.sandbox.drives_read() {
         let (exit, printed) =
             fixture.run(&format!("Get-ChildItem -LiteralPath '{root}' | Out-Null"));
         assert_eq!(exit, Exit::Code(0), "{root}: {printed}");
@@ -345,18 +349,7 @@ fn a_git_file_and_the_folder_it_names_stay_read_only_and_in_place() {
     fs::write(repository.join("config"), "[core]\n").unwrap();
     fs::write(fixture.workspace.join(".git"), "gitdir: repo\n").unwrap();
     let fixture = Fixture {
-        sandbox: Sandbox::find(
-            None,
-            &fixture.workspace,
-            fixture.temp.path(),
-            std::slice::from_ref(&fixture.own),
-            false,
-        )
-        .map(|mut sandbox| {
-            sandbox.launcher = openclank();
-            sandbox
-        })
-        .unwrap(),
+        sandbox: Fixture::sandboxed(&fixture.workspace, fixture.temp.path(), &fixture.own, false),
         ..fixture
     };
     let before = listing(&repository);

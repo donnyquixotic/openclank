@@ -49,10 +49,22 @@ pub(crate) struct Sandbox {
     network: AtomicBool,
     #[cfg(target_os = "linux")]
     filter: Vec<u8>,
-    /// The drives commands read, as their roots: those ready when the
-    /// session started whose file systems keep permissions.
+    /// The drives commands read, as their roots, but for `dev_drives` once
+    /// Windows refused them: those ready when the session started whose
+    /// file systems keep permissions.
     #[cfg(windows)]
     drives: Vec<String>,
+    /// The trusted Dev Drives among `drives`, which commands stop reading
+    /// when Windows refuses a container that reads them.
+    #[cfg(windows)]
+    dev_drives: Vec<String>,
+    /// Whether Windows refused the probe's container with `dev_drives` in
+    /// it, so commands don't read them.
+    #[cfg(windows)]
+    without_dev_drives: AtomicBool,
+    /// Whether a command has said so yet, as the first that runs does.
+    #[cfg(windows)]
+    noted: AtomicBool,
 }
 
 /// Why a command didn't run in the sandbox.
@@ -117,6 +129,13 @@ pub(crate) enum Unavailable {
     #[cfg(windows)]
     #[error("MXC failed: {0}")]
     Mxc(String),
+    /// Windows refused a container on the Dev Drive the workspace or the
+    /// session's temp folder is on, named by its letter and colon.
+    #[cfg(windows)]
+    #[error(
+        "Windows refused to sandbox commands on the Dev Drive {0}, where the workspace or the session's temp folder (TEMP) is; use a workspace and a TEMP on another drive"
+    )]
+    DevDrive(String),
     #[cfg(windows)]
     #[error(
         "OpenClank runs from {}, where a command could replace it; run it from outside the workspace",
