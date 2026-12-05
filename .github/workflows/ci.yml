@@ -181,6 +181,10 @@ jobs:
         if: steps.touched.outputs.run == 'true'
         with:
           tool: cargo-nextest
+      - name: Each drive's file system and Dev Drive state, since Windows may refuse a container that reads a trusted Dev Drive
+        if: steps.touched.outputs.run == 'true'
+        run: |
+          Get-Volume | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter): $($_.FileSystem)"; fsutil devdrv query "$($_.DriveLetter):" }
       - name: The escape tests
         if: steps.touched.outputs.run == 'true'
         run: |

@@ -2,23 +2,31 @@ use super::*;
 
 mod escape;
 
-/// A request with `network`, reading the drives a container can read on a
-/// host with an empty DVD drive at `D:`, a disc at `E:` and a second disk at
-/// `T:`, and writing `C:\work` and its temp folder.
+/// A host with an empty DVD drive at `D:`, a disc at `E:`, a second disk
+/// at `T:` and a Dev Drive at `V:`.
+fn host() -> [(String, Drive); 6] {
+    [
+        (r"C:\", Drive::Ready),
+        (r"D:\", Drive::NotReady),
+        (r"E:\", Drive::WithoutPermissions),
+        (r"T:\", Drive::Ready),
+        (r"V:\", Drive::TrustedDevVolume),
+        (r"Z:\", Drive::Remote),
+    ]
+    .map(|(root, drive)| (root.to_owned(), drive))
+}
+
+/// A request with `network`, reading the drives a container can read on
+/// the [`host`], and writing `C:\work` and its temp folder.
 fn request(network: bool) -> Request {
     Request {
         command: "cmd.exe /d /c exit 0".to_owned(),
         directory: r"C:\work".to_owned(),
-        readable: readable([
-            (r"C:\".to_owned(), Drive::Ready),
-            (r"D:\".to_owned(), Drive::NotReady),
-            (r"E:\".to_owned(), Drive::WithoutPermissions),
-            (r"T:\".to_owned(), Drive::Ready),
-            (r"Z:\".to_owned(), Drive::Remote),
-        ]),
+        readable: readable(&host()),
         writable: vec![r"C:\work".to_owned(), r"C:\temp\openclank-1".to_owned()],
         protected: vec![r"C:\work\.git".to_owned(), r"C:\work\.openclank".to_owned()],
         network,
+        note: None,
     }
 }
 
@@ -32,7 +40,58 @@ fn sandbox(workspace: &Path, own: Vec<PathBuf>) -> Sandbox {
         own,
         network: false.into(),
         drives: vec![r"C:\".to_owned()],
+        dev_drives: Vec::new(),
+        without_dev_drives: false.into(),
+        noted: false.into(),
     }
+}
+
+/// The sandbox for `workspace` on a host whose `V:` is a trusted Dev Drive.
+fn with_a_dev_drive(workspace: &Path) -> Sandbox {
+    Sandbox {
+        drives: readable(&host()),
+        dev_drives: dev_drives(&host()),
+        ..sandbox(workspace, Vec::new())
+    }
+}
+
+/// What MXC says when Windows refuses a container over a drive.
+const REFUSED: &str = "process container launch failed: failed to create the process security environment: CreateProcessSecurityEnvironment failed (HRESULT = 0x8007000F)";
+
+/// The probe of `sandbox` and the drives each container it tried reads,
+/// the probe failing with `complaint`, if any, whenever a container reads
+/// or writes a path on `V:`.
+fn probed(
+    sandbox: &Sandbox,
+    complaint: Option<&str>,
+) -> (Result<String, Unavailable>, Vec<Vec<String>>) {
+    let tried = std::cell::RefCell::new(Vec::new());
+    let probe = sandbox.probe_with(|container| {
+        let filesystem = container.filesystem.unwrap();
+        let on_v = |path: &String| path.to_ascii_uppercase().starts_with("V:");
+        let refused = filesystem.readonly_paths.iter().any(on_v)
+            || filesystem.readwrite_paths.iter().any(on_v);
+        let read = filesystem
+            .readonly_paths
+            .into_iter()
+            .filter(|path| path.len() == 3);
+        tried.borrow_mut().push(read.collect::<Vec<_>>());
+        match complaint {
+            Some(complaint) if refused => Err(complaint.to_owned()),
+            _ => Ok(()),
+        }
+    });
+    (probe, tried.into_inner())
+}
+
+/// The request `launch` hands the launcher.
+fn handed(launch: &Launch) -> Request {
+    let (_, request) = launch
+        .command
+        .get_envs()
+        .find(|(name, _)| *name == REQUEST)
+        .unwrap();
+    serde_json::from_str(request.unwrap().to_str().unwrap()).unwrap()
 }
 
 #[test]
@@ -60,7 +119,13 @@ fn the_container_reads_the_local_drives_it_can_and_writes_only_its_places() {
     );
     assert_eq!(
         filesystem.readonly_paths,
-        [r"C:\", r"T:\", r"C:\work\.git", r"C:\work\.openclank"]
+        [
+            r"C:\",
+            r"T:\",
+            r"V:\",
+            r"C:\work\.git",
+            r"C:\work\.openclank"
+        ]
     );
     assert_eq!(filesystem.denied_paths, Vec::<String>::new());
     assert!(container.network.is_none());
@@ -225,12 +290,7 @@ fn a_command_sets_its_temp_folder_as_you_would_type_it() {
     let launch = sandbox
         .launch(Path::new("pwsh.exe"), "Get-Date", &environment)
         .unwrap();
-    let (_, request) = launch
-        .command
-        .get_envs()
-        .find(|(name, _)| *name == REQUEST)
-        .unwrap();
-    let request: Request = serde_json::from_str(request.unwrap().to_str().unwrap()).unwrap();
+    let request = handed(&launch);
     let typed = plain(&workspace.join("temp")).display().to_string();
     assert!(
         request
@@ -239,4 +299,81 @@ fn a_command_sets_its_temp_folder_as_you_would_type_it() {
         "{}",
         request.command
     );
+}
+
+#[test]
+fn a_container_refused_over_a_dev_drive_is_tried_once_without_it_and_the_first_command_says_so() {
+    let root = crate::fixture::Scratch::created("dev-drive");
+    let workspace = std::fs::canonicalize(&root).unwrap();
+    let sandbox = with_a_dev_drive(&workspace);
+    let (probe, tried) = probed(&sandbox, Some(REFUSED));
+    assert_eq!(probe.unwrap(), "MXC, without the Dev Drive V:");
+    assert_eq!(tried, [vec![r"C:\", r"T:\", r"V:\"], vec![r"C:\", r"T:\"]]);
+
+    let environment = Environment::new(std::env::vars_os(), &[]);
+    let launch = || {
+        handed(
+            &sandbox
+                .launch(Path::new("pwsh.exe"), "Get-Date", &environment)
+                .unwrap(),
+        )
+    };
+    let (first, second) = (launch(), launch());
+    assert_eq!(first.readable, [r"C:\", r"T:\"]);
+    assert_eq!(
+        first.note.as_deref(),
+        Some(
+            "Note: Windows refused to sandbox commands that read the Dev Drive V:, so commands in the sandbox can't read it. A command that needs it can run outside the sandbox, with your approval."
+        )
+    );
+    assert_eq!(second.readable, first.readable);
+    assert_eq!(second.note, None);
+}
+
+#[test]
+fn a_dev_drive_windows_sandboxes_is_read_and_only_its_refusal_is_tried_again() {
+    let root = crate::fixture::Scratch::created("dev-drive-read");
+    let workspace = std::fs::canonicalize(&root).unwrap();
+    let sandbox = with_a_dev_drive(&workspace);
+    let (probe, tried) = probed(&sandbox, None);
+    assert_eq!(probe.unwrap(), "MXC");
+    assert_eq!(tried.len(), 1);
+    let environment = Environment::new(std::env::vars_os(), &[]);
+    let launch = handed(
+        &sandbox
+            .launch(Path::new("pwsh.exe"), "Get-Date", &environment)
+            .unwrap(),
+    );
+    assert_eq!(launch.readable, [r"C:\", r"T:\", r"V:\"]);
+    assert_eq!(launch.note, None);
+
+    let denied = "process container launch failed (HRESULT = 0x80070005)";
+    let without_a_dev_drive = Sandbox {
+        dev_drives: Vec::new(),
+        ..with_a_dev_drive(&workspace)
+    };
+    for (sandbox, complaint) in [(&sandbox, denied), (&without_a_dev_drive, REFUSED)] {
+        let (probe, tried) = probed(sandbox, Some(complaint));
+        let Err(Unavailable::Mxc(said)) = probe else {
+            panic!("{complaint}: not MXC's complaint");
+        };
+        assert_eq!(said, complaint);
+        assert_eq!(tried.len(), 1, "{complaint}: tried again");
+    }
+}
+
+#[test]
+fn a_workspace_on_a_dev_drive_windows_refuses_names_the_drive() {
+    for workspace in [r"V:\work", r"\\?\v:\work"] {
+        let (probe, tried) = probed(&with_a_dev_drive(Path::new(workspace)), Some(REFUSED));
+        let Err(refused @ Unavailable::DevDrive(_)) = probe else {
+            panic!("{workspace}: the Dev Drive isn't named");
+        };
+        assert_eq!(
+            refused.to_string(),
+            "Windows refused to sandbox commands on the Dev Drive V:, where the workspace or the session's temp folder (TEMP) is; use a workspace and a TEMP on another drive"
+        );
+        assert_eq!(tried.len(), 2);
+    }
+    assert_eq!(root(Path::new(r"\\server\share\work")), None);
 }
