@@ -124,7 +124,7 @@ pub fn run() -> ExitCode {
         Some(Commands::Models { action }) => models::main(&action),
         Some(Commands::Mcp { action }) => servers::main(&action),
         Some(Commands::Completion { shell }) => completion(shell),
-        None => match bare(Streams::now(), configured()) {
+        None => match bare(Streams::now(), configured() || echo(cli.model.as_deref())) {
             Bare::Setup => first_run(&flags),
             Bare::Session => interactive::main(Opening::New, &flags),
             Bare::NeedsTerminal => needs_terminal(),
@@ -240,6 +240,16 @@ fn set_up_then_open(
     }
 }
 
+/// Whether the model `flag` names, or else the model variable, is the
+/// built-in echo, which needs no setup.
+fn echo(flag: Option<&str>) -> bool {
+    let chosen = match flag {
+        Some(text) => text.parse().ok(),
+        None => config::model_variable().ok().flatten(),
+    };
+    chosen.is_some_and(|model| connect::is_echo(&model))
+}
+
 /// Whether a configuration file exists where one is looked for.
 fn configured() -> bool {
     paths::config_dir().is_some_and(|dir| dir.join(config::FILE).exists())
@@ -250,7 +260,7 @@ mod tests {
     use std::cell::Cell;
     use std::process::ExitCode;
 
-    use super::{Bare, Cli, Opening, Streams, bare, set_up_then_open};
+    use super::{Bare, Cli, Opening, Streams, bare, echo, set_up_then_open};
     use clap::Parser as _;
 
     const fn streams(input: bool, output: bool) -> Streams {
@@ -306,6 +316,13 @@ mod tests {
         assert_eq!(bare(streams(true, false), true), Bare::NeedsTerminal);
         assert_eq!(bare(streams(false, true), true), Bare::NeedsTerminal);
         assert_eq!(bare(streams(false, true), false), Bare::NeedsTerminal);
+    }
+
+    #[test]
+    fn the_echo_needs_no_setup_and_any_other_model_does() {
+        assert!(echo(Some("echo/echo")));
+        assert!(!echo(Some("openrouter/openai/gpt-5")));
+        assert!(!echo(Some("not a model")));
     }
 
     #[test]
