@@ -287,7 +287,8 @@ fn the_models_a_switch_can_name_start_on_the_sessions_endpoint() {
         .collect();
     assert_eq!(
         elsewhere,
-        ["broken/m", "local/unpriced", "native/m", "echo/echo"]
+        ["broken/m", "local/unpriced", "native/m"],
+        "the echo is named only to switch to it"
     );
 }
 
@@ -311,10 +312,6 @@ fn models_lists_each_model_a_switch_can_name_with_its_price_and_context() {
             .iter()
             .any(|line| line.starts_with("local/unpriced  ") && line.contains("price unknown")),
         "{listing:?}"
-    );
-    assert_eq!(
-        listing.last().map(String::as_str),
-        Some("echo/echo  built in; repeats your message, free")
     );
     assert_eq!(
         echo(&model("echo", "echo")).unwrap().models.listing(),
