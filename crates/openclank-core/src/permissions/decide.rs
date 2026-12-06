@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+mod options;
+
 use super::command::{CommandLine, Part, Word, join, patterned, values};
 use super::powershell;
 use super::rules::{Rule, Rules};
@@ -787,7 +789,7 @@ impl Context<'_> {
             && match program {
                 "set-location" => self.cd_inside(arguments),
                 "git" => !changes_directory && git_reads(arguments),
-                "rg" => !has_option(arguments, &["--pre"]),
+                "rg" => options::only_safe(arguments, &options::RG_IN_POWERSHELL),
                 _ => true,
             }
     }
@@ -819,18 +821,15 @@ impl Context<'_> {
             .iter()
             .all(|word| plain_path(word) && !word.braced())
             && match program {
-                "file" => !has_option(arguments, &["-C", "--compile"]),
-                "date" => !has_option(arguments, &["-s", "--set"]),
+                "file" => options::only_safe(arguments, &options::FILE),
+                "date" => options::only_safe(arguments, &options::DATE),
                 // `printf -v` and `%n` set a variable later parts run with.
                 "printf" => printf_reads(arguments),
                 // `-v` evaluates an array subscript, which can assign.
                 "test" | "[" => !arguments.iter().any(|w| w.text() == "-v"),
-                "find" => !has_option(arguments, &FIND_ACTIONS),
-                "rg" => !has_option(arguments, &["--pre"]),
-                "sort" => {
-                    !has_option(arguments, &["-o", "--output", "--compress-program"])
-                        && !short_option(arguments, 'o')
-                }
+                "find" => options::only_safe(arguments, &options::FIND),
+                "rg" => options::only_safe(arguments, &options::RG),
+                "sort" => options::only_safe(arguments, &options::SORT),
                 "uniq" => {
                     arguments
                         .iter()
@@ -838,11 +837,11 @@ impl Context<'_> {
                         .count()
                         <= 1
                 }
-                "tree" => !has_option(arguments, &["-o"]),
+                "tree" => options::only_safe(arguments, &options::TREE),
                 "ps" => !arguments
                     .iter()
                     .any(|w| !w.text().starts_with('-') && w.text().contains('e')),
-                "sed" => sed_prints(arguments),
+                "sed" => !arguments.iter().any(Word::globbed) && sed_prints(arguments),
                 "git" => !changes_directory && git_reads(arguments),
                 _ => true,
             }
@@ -979,11 +978,6 @@ impl Context<'_> {
     }
 }
 
-/// The `find` actions that write files or run programs.
-const FIND_ACTIONS: [&str; 9] = [
-    "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
-];
-
 /// Whether `word` is nothing a built-in read-only command asks for: an
 /// absolute path, a path starting with `~`, a `..` component or an
 /// expansion.
@@ -1042,14 +1036,6 @@ fn writes_variable(format: &str) -> bool {
         }
     }
     false
-}
-
-/// Whether a cluster of short options such as `-ro` holds `letter`.
-fn short_option(arguments: &[Word], letter: char) -> bool {
-    arguments
-        .iter()
-        .map(Word::text)
-        .any(|text| text.starts_with('-') && !text.starts_with("--") && text[1..].contains(letter))
 }
 
 /// Whether `sed` only prints: `-n` and a script of an optional line range
