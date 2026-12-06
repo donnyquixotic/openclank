@@ -1,8 +1,9 @@
 //! The user's configuration, `config.toml` in the configuration directory:
 //! the session's model, the endpoints setup made, model entries that extend
-//! the catalog, and the variables commands are not given. No key is ever in
-//! it; an endpoint says where its key is kept. `OPENCLANK_MODEL` overrides the
-//! model.
+//! the catalog, and the variables commands are not given. No endpoint's key
+//! is in it; an endpoint says where its key is kept. An MCP server's
+//! variables and headers may hold secrets, so a change keeps the file's
+//! permissions. `OPENCLANK_MODEL` overrides the model.
 
 use crate::remote;
 use std::collections::{BTreeMap, BTreeSet};
