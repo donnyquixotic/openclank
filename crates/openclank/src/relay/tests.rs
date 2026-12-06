@@ -83,8 +83,7 @@ async fn a_session_and_its_page_pass_messages_both_ways() {
 }
 
 #[tokio::test]
-async fn a_wrong_token_and_an_empty_room_are_refused_and_failures_are_bounded_but_not_for_the_owner()
- {
+async fn a_wrong_token_and_an_empty_room_are_refused_however_often() {
     let dir = Scratch::created("relay-refuse");
     let (address, token) = relay(&dir).await;
     let room = format!("/session?room={ROOM}");
@@ -94,18 +93,13 @@ async fn a_wrong_token_and_an_empty_room_are_refused_and_failures_are_bounded_bu
     );
     assert_eq!(connect(address, &room, None).await.err(), Some(401));
     let empty = format!("/page?room={ROOM}");
-    assert_eq!(connect(address, &empty, None).await.err(), Some(404));
-    for _ in 3..20 {
-        assert!(connect(address, &room, Some("guess")).await.is_err());
+    // Behind a tunnel every join comes from one address, so no count of
+    // failures keeps the phone or the session out.
+    for _ in 0..30 {
+        assert_eq!(connect(address, &empty, None).await.err(), Some(404));
     }
-    // Twenty failures from this address: it gets no more tries, but the
-    // owner's session, with the token, joins at once.
-    assert_eq!(
-        connect(address, &room, Some("guess")).await.err(),
-        Some(429)
-    );
-    assert_eq!(connect(address, &empty, None).await.err(), Some(429));
-    assert!(connect(address, &room, Some(&token)).await.is_ok());
+    let _desk = session(address, &token).await;
+    let _phone = page(address).await;
     assert_eq!(
         connect(address, "/session?room=short", Some(&token))
             .await
@@ -243,6 +237,16 @@ async fn a_browser_asks_again_for_each_file_of_the_page_before_using_a_copy_it_k
         assert!(head.contains("cache-control: no-cache"), "{path}: {head}");
         assert!(head.contains("etag: \""), "{path}: {head}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_sends_nothing_is_closed() {
+    let dir = Scratch::created("relay-idle");
+    let (address, _) = relay(&dir).await;
+    let mut idle = TcpStream::connect(address).await.unwrap();
+    let mut byte = [0; 1];
+    let read = tokio::time::timeout(http::REQUEST_WITHIN * 2, idle.read(&mut byte)).await;
+    assert!(matches!(read, Ok(Ok(0))), "{read:?}");
 }
 
 #[tokio::test]
@@ -400,30 +404,6 @@ async fn the_public_listener_takes_ipv4_too() {
     let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
     assert!(matches!(accepted, Ok(Ok(_))), "{accepted:?}");
     connecting.await.unwrap().unwrap();
-}
-
-#[test]
-fn failures_count_for_their_own_address_alone() {
-    let dir = Scratch::created("relay-addresses");
-    let (token, _) = Token::make(&dir.join(token::FILE)).unwrap();
-    let rooms = Rooms::new(token);
-    let room = ROOM.parse().unwrap();
-    let (flooding, other) = ("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap());
-    for _ in 0..20 {
-        assert!(
-            rooms
-                .admit(room, rooms::Side::Page, None, flooding)
-                .is_err()
-        );
-    }
-    assert!(matches!(
-        rooms.admit(room, rooms::Side::Page, None, flooding),
-        Err(rooms::Refused::TooManyFailures)
-    ));
-    assert!(matches!(
-        rooms.admit(room, rooms::Side::Page, None, other),
-        Err(rooms::Refused::NoSuchRoom)
-    ));
 }
 
 #[test]
