@@ -95,7 +95,7 @@ fn last_fragment(shown: &str) -> Option<String> {
 }
 
 #[test]
-fn a_phone_pairing_while_the_panel_is_open_is_asked_about_and_enter_pairs_it() {
+fn a_phone_pairing_while_the_panel_is_open_is_asked_about_and_pairs_once_chosen() {
     let dir = scratch("remote-pair");
     let (port, _server) = serve(Vec::<String>::new());
     let relay = TcpListener::bind("127.0.0.1:0")
@@ -160,8 +160,9 @@ fn a_phone_pairing_while_the_panel_is_open_is_asked_about_and_enter_pairs_it() {
     let size = phone.send(&size).unwrap().unwrap();
     page.send(Message::Binary(size.into())).unwrap();
 
-    // The question shows over the panel and takes Enter.
+    // The question shows over the panel, on "Don't pair it": Up, then Enter.
     shows(&format!("Pair it only if it shows {code}."));
+    terminal.send(b"\x1b[A");
     terminal.send(b"\r");
     let connected = loop {
         let Message::Binary(bytes) = page.read().unwrap() else {

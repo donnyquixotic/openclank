@@ -2,7 +2,7 @@
 //! directory, a regular file readable by its owner alone where the platform
 //! says so with a mode, written whole through a rename.
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, Metadata};
 use std::io;
 use std::path::Path;
 
@@ -57,8 +57,16 @@ pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
         .ok_or_else(|| io::Error::other("the key file has no directory"))?;
     create_private_dir(dir)?;
     private_dir(&fs::symlink_metadata(dir)?)?;
+    // Windows has no mode: the file takes its private folder's access.
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(fs::Permissions::from_mode(0o600))
+    };
+    #[cfg(windows)]
+    let permissions = None;
     // An endpoint identifier has no `.`, so a staged file shadows no key.
-    filesystem::replace_whole(path, bytes, create_private)?;
+    filesystem::replace(path, bytes, permissions)?;
     Ok(())
 }
 
@@ -129,19 +137,4 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn create_private_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)
-}
-
-#[cfg(unix)]
-fn create_private(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(windows)]
-fn create_private(path: &Path) -> io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).open(path)
 }
