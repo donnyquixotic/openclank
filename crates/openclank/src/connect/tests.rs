@@ -450,5 +450,7 @@ fn an_endpoint_the_configuration_gains_during_a_session_is_named_as_added() {
 
 fn echo_configured(dir: &Scratch) -> Connection {
     let config = config::load(dir, None).unwrap().unwrap();
-    echo(&model("echo", "echo"), &Redactor::new()).unwrap().configured(config)
+    echo(&model("echo", "echo"), &Redactor::new())
+        .unwrap()
+        .configured(config)
 }
