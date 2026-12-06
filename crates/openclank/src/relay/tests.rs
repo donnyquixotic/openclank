@@ -249,6 +249,17 @@ async fn a_connection_that_sends_nothing_is_closed() {
     assert!(matches!(read, Ok(Ok(0))), "{read:?}");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_joined_connection_outlives_the_deadline_for_a_request() {
+    let dir = Scratch::created("relay-joined");
+    let (address, token) = relay(&dir).await;
+    let mut desk = session(address, &token).await;
+    let mut phone = page(address).await;
+    tokio::time::sleep(http::REQUEST_WITHIN * 3).await;
+    send(&mut phone, b"still").await;
+    assert_eq!(next(&mut desk).await.as_deref(), Some(&b"still"[..]));
+}
+
 #[tokio::test]
 async fn anything_but_the_two_upgrades_is_refused() {
     let dir = Scratch::created("relay-other");
