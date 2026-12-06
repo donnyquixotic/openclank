@@ -357,6 +357,9 @@ impl Transcript {
                 "compacted: turns 1 to {} are now a summary",
                 compacted.kept_from - 1
             )),
+            RecordBody::CompactedInTurn(_) => {
+                self.note("compacted: this turn's earlier steps are now a summary");
+            }
             RecordBody::Undone(undone) => self.notice(&undone_lines(undone)),
             RecordBody::ToolCall(_) | RecordBody::ApprovalRequested(_) => self.show_activity(body),
             RecordBody::ToolIntent(intent) => {

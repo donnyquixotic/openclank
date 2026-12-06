@@ -6,7 +6,7 @@
 
 use serde::Serialize;
 
-use crate::provider::{ContentBlock, Message};
+use crate::provider::{ContentBlock, Message, SystemBlock, ToolSpec};
 
 /// The bytes a token is taken to hold: few, so the bound errs small.
 const BYTES_PER_TOKEN: usize = 3;
@@ -43,6 +43,17 @@ pub(super) fn tokens(messages: &[Message], max_context: u32) -> u64 {
             ContentBlock::ReasoningSummary { .. } => 0,
         })
         .fold(0, u64::saturating_add)
+}
+
+/// About how many tokens the system prompt `system` and the tool
+/// definitions `tools` take in a request, at [`BYTES_PER_TOKEN`].
+pub(super) fn prefix_tokens(system: &[SystemBlock], tools: &[ToolSpec]) -> u64 {
+    let system = system.iter().map(|block| block.text.len());
+    let tools = tools
+        .iter()
+        .map(|tool| tool.name.len() + tool.description.len() + json_len(&tool.parameters));
+    let bytes = system.chain(tools).fold(0, usize::saturating_add);
+    u64::try_from(bytes / BYTES_PER_TOKEN).unwrap_or(u64::MAX)
 }
 
 /// How many bytes `value` takes as JSON.
@@ -217,5 +228,23 @@ mod tests {
         let cut = text(&messages[0]);
         assert!(cut.len() <= 3_000);
         assert!(cut.starts_with('é') && cut.ends_with('é'));
+    }
+
+    #[test]
+    fn the_prefix_counts_the_system_prompt_and_each_tool_as_sent() {
+        let system = [SystemBlock {
+            text: "x".repeat(3_000),
+            cache_boundary: true,
+        }];
+        let mut parameters = crate::record::JsonObject::new();
+        parameters.insert("type".to_owned(), "object".into());
+        let tool = ToolSpec {
+            name: "read".to_owned(),
+            description: "y".repeat(5_985),
+            parameters,
+        };
+        // 3,000 bytes, then 4 + 5,985 + 17 for the tool.
+        assert_eq!(prefix_tokens(&system, &[]), 1_000);
+        assert_eq!(prefix_tokens(&system, &[tool]), 3_002);
     }
 }

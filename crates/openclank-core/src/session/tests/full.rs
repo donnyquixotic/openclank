@@ -19,7 +19,7 @@ fn reply_holding(text: &str, input: u64) -> Vec<Scripted> {
 }
 
 /// `script` with its final usage reporting `input` prompt tokens.
-fn holding(mut script: Vec<Scripted>, input: u64) -> Vec<Scripted> {
+pub(super) fn holding(mut script: Vec<Scripted>, input: u64) -> Vec<Scripted> {
     for step in &mut script {
         if let Scripted::Yield(Ok(StreamEvent::Usage {
             usage: PendingUsage { input: held, .. },
@@ -260,30 +260,6 @@ fn a_compaction_between_steps_keeps_the_open_turns_calls_and_results() {
     assert!(blocks.iter().any(
         |block| matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "t1")
     ));
-}
-
-#[test]
-fn the_second_refused_compaction_stops_the_turn_before_another_request() {
-    // One turn: nothing comes before it, so each compaction is refused.
-    let (mut h, _scratch) = harness_with_tools(vec![
-        holding(calls(&[("t1", "todo", TODO)]), 125_000),
-        holding(calls(&[("t2", "todo", TODO)]), 125_000),
-        reply("Never sent."),
-    ]);
-    assert_eq!(h.say("a").reason, TurnEnd::Error);
-    assert_eq!(
-        h.provider.requests().len(),
-        2,
-        "no request after the second refusal"
-    );
-    assert!(
-        errors(&h)
-            .last()
-            .unwrap()
-            .starts_with("The context is still full"),
-        "{:?}",
-        errors(&h)
-    );
 }
 
 /// A reply that finishes three `write` calls with 200,000 bytes of content
