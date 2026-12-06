@@ -438,6 +438,12 @@ fn read_only_commands_that_can_write_or_run_take_only_their_safe_options() {
         (AskMode, "rg --pre-glob '*.gz' TODO", Ask),
         (AskMode, "rg -z TODO", Ask),
         (AskMode, "rg -i -g '*.rs' -C 2 --hidden TODO src", Allow),
+        // A short option's value may be attached; it's still a path.
+        (AskMode, "rg -f/etc/os-release src", Ask),
+        (AskMode, "rg -f.env src", Ask),
+        (AskMode, "rg -inf.env src", Ask),
+        (AskMode, "rg -fconfig/patterns src", Allow),
+        (AskMode, "rg -inw TODO src", Allow),
         // A value that looks like an option is the value.
         (AskMode, "rg -e --pre=x src", Allow),
         // `--` ends no expression of `find`'s.
@@ -508,10 +514,29 @@ fn naming_a_secret_asks_unless_your_rule_names_it() {
         (AskMode, "cat .env.local", Allow),
         (AskMode, "cat ~/.ssh/id_rsa", Ask),
         (AskMode, "grep KEY --file=.env", Ask),
+        // A short option's attached value, even under a rule for the
+        // command or in full-auto.
+        (AskMode, "grep KEY -f.env", Ask),
+        (FullAuto, "rg -if.env src", Ask),
         (AskMode, "cat notes", Allow),
         (AskMode, "head notes", Ask),
         (AutoEdit, "touch .env", Ask),
     ]);
+}
+
+#[test]
+fn a_broad_rule_still_asks_for_a_secret_in_an_attached_value() {
+    fixture("allow = [\"rg\"]\n", None).check(&[
+        (AskMode, "rg -f.env src", Ask),
+        (AskMode, "rg -fconfig/patterns src", Allow),
+    ]);
+    // A rule naming the file lets it run, whichever rule comes first.
+    for rules in [
+        "allow = [\"rg\", \"rg -f.env\"]\n",
+        "allow = [\"rg -f.env\", \"rg\"]\n",
+    ] {
+        fixture(rules, None).check(&[(AskMode, "rg -f.env src", Allow)]);
+    }
 }
 
 #[test]

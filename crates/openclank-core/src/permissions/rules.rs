@@ -102,6 +102,16 @@ struct ProjectConfig {
     exclude: Vec<String>,
 }
 
+/// The rule among `rules` whose prefix reaches furthest, the first of
+/// those that tie: a rule naming a file a command reads, as `rg -f.env`,
+/// is the one that lets it read the file where `rg` alone wouldn't.
+pub(super) fn most_specific<'a>(rules: impl Iterator<Item = &'a Rule>) -> Option<&'a Rule> {
+    rules.fold(None, |best: Option<&Rule>, rule| match best {
+        Some(best) if best.prefix.len() >= rule.prefix.len() => Some(best),
+        _ => Some(rule),
+    })
+}
+
 impl Rule {
     /// Reads a rule's command prefix from `text`.
     ///
@@ -196,20 +206,24 @@ impl Rules {
         &self.entries
     }
 
-    /// The first rule with `decision` that `part` starts with.
+    /// The most specific rule with `decision` that `part` starts with.
     #[must_use]
     pub fn matching(&self, decision: Decision, part: &Part) -> Option<&Rule> {
-        self.entries
-            .iter()
-            .find(|rule| rule.decision == decision && rule.matches(part))
+        most_specific(
+            self.entries
+                .iter()
+                .filter(|rule| rule.decision == decision && rule.matches(part)),
+        )
     }
 
-    /// The first rule with `decision` that `words` start with.
+    /// The most specific rule with `decision` that `words` start with.
     #[must_use]
     pub(super) fn matching_words(&self, decision: Decision, words: &[&str]) -> Option<&Rule> {
-        self.entries
-            .iter()
-            .find(|rule| rule.decision == decision && rule.starts(words.iter().copied()))
+        most_specific(
+            self.entries
+                .iter()
+                .filter(|rule| rule.decision == decision && rule.starts(words.iter().copied())),
+        )
     }
 
     /// The first rule with `decision` that names the MCP tool `name`
