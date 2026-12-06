@@ -524,6 +524,13 @@ fn a_broad_rule_still_asks_for_a_secret_in_an_attached_value() {
         (AskMode, "rg -f.env src", Ask),
         (AskMode, "rg -fconfig/patterns src", Allow),
     ]);
+    // A rule naming the file lets it run, whichever rule comes first.
+    for rules in [
+        "allow = [\"rg\", \"rg -f.env\"]\n",
+        "allow = [\"rg -f.env\", \"rg\"]\n",
+    ] {
+        fixture(rules, None).check(&[(AskMode, "rg -f.env src", Allow)]);
+    }
 }
 
 #[test]

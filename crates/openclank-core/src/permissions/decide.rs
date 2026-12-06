@@ -13,7 +13,7 @@ mod options;
 
 use super::command::{CommandLine, Part, Word, join, patterned, values};
 use super::powershell;
-use super::rules::{Rule, Rules};
+use super::rules::{Rule, Rules, most_specific};
 use crate::hash::ContentHash;
 use crate::record::PermissionMode;
 use crate::tools::command::Shell;
@@ -565,7 +565,7 @@ impl Context<'_> {
         })
     }
 
-    /// The first rule with `decision` that `part` starts with, words read
+    /// The most specific rule with `decision` that `part` starts with, words read
     /// as the shell reads them.
     fn matching(&self, decision: Decision, part: &Part) -> Option<&Rule> {
         if decision == Decision::Allow && self.runs_by_git(part) {
@@ -579,13 +579,13 @@ impl Context<'_> {
                     .and_then(|words| self.rules.matching_words(decision, words))
             }),
             Shell::PowerShell | Shell::WindowsPowerShell => {
-                self.rules.rules().iter().find(|rule| {
+                most_specific(self.rules.rules().iter().filter(|rule| {
                     rule.decision() == decision
                         && (powershell::matches(rule, part)
                             || reordered.as_deref().is_some_and(|words| {
                                 powershell::starts(rule, words.iter().copied())
                             }))
-                })
+                }))
             }
         }
     }
