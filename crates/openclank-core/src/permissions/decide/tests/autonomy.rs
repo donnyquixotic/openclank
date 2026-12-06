@@ -206,6 +206,12 @@ fn a_git_part_that_names_a_program_asks_whatever_the_switches_allow() {
         "git merge --strategy=evil main",
         "git pull --strategy evil origin",
         "GIT_SSH_COMMAND=evil git fetch origin",
+        // The shell expands each into `--upload-pack=CMD`.
+        "git fetch \"${X:---upload-pack=CMD;}\" .",
+        "git pull \"${X:---upload-pack=CMD;}\" .",
+        "git fetch --upload-pac{k,k}=CMD .",
+        "git fetch --upload-pac[k]=CMD .",
+        "git fetch $REMOTE",
     ] {
         assert_eq!(outside(&fixture, command), Ask, "{command}");
         assert_eq!(
@@ -215,7 +221,13 @@ fn a_git_part_that_names_a_program_asks_whatever_the_switches_allow() {
         );
     }
     // Their everyday forms of the same subcommands still run.
-    for command in ["git commit -s -m x", "git add -u", "git merge main"] {
+    for command in [
+        "git commit -s -m x",
+        "git add -u",
+        "git merge main",
+        "git add 'src/*.rs'",
+        "git commit -m '{a,b} $HOME'",
+    ] {
         assert_eq!(outside(&fixture, command), Allow, "{command}");
     }
 }
