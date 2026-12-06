@@ -190,7 +190,7 @@ impl Status {
                     self.working = true;
                 }
             }
-            RecordBody::Compacted(_) => {
+            RecordBody::Compacted(_) | RecordBody::CompactedInTurn(_) => {
                 self.working = false;
                 self.context = None;
             }

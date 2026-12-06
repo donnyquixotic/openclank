@@ -146,6 +146,7 @@ impl Text {
             | RecordBody::FileAttached(_)
             | RecordBody::ImageAttached(_)
             | RecordBody::Compacted(_)
+            | RecordBody::CompactedInTurn(_)
             | RecordBody::FileBefore(_)
             | RecordBody::TurnFiles(_)
             | RecordBody::Undone(_)

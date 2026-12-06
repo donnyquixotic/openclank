@@ -1,0 +1,380 @@
+//! Compaction inside a turn: when the last turns take more than half the
+//! window, everything before the model's last reply becomes a summary, and
+//! the message that started the turn, that reply and its results stay as
+//! they were.
+
+use std::fs;
+
+use tokio::sync::mpsc;
+
+use super::compact::{compacted, errors, first_text};
+use super::full::holding;
+use super::*;
+use crate::frontend::{Command, Submission};
+use crate::provider::ToolChoice;
+use crate::record::{CompactedInTurn, Goal, GoalStop};
+use crate::session::compact::STILL_FULL;
+use crate::session::inbox::Inbound;
+use crate::tools::FileTools;
+
+/// The model's window in tokens. A read of `big.txt` is cut to a quarter
+/// of it, so two reads take half, and the reply asks for 4,096.
+const WINDOW: u32 = 30_000;
+
+const BIG: &str = r#"{"path":"big.txt"}"#;
+
+/// A reply reading `big.txt` once for each of `ids`, whose request held
+/// `input` tokens.
+fn reads(ids: &[&str], input: u64) -> Vec<Scripted> {
+    let uses: Vec<(&str, &str, &str)> = ids.iter().map(|&id| (id, "read", BIG)).collect();
+    holding(calls(&uses), input)
+}
+
+/// A turn's steps whose second leaves no room for a third: two reads, then
+/// two more from a request holding 25,000 tokens; then the summary request
+/// answers `summary`, and the third step `last`.
+fn filling(summary: Vec<Scripted>, last: Vec<Scripted>) -> Vec<Vec<Scripted>> {
+    vec![
+        reads(&["r1", "r2"], 5_000),
+        reads(&["r3", "r4"], 25_000),
+        summary,
+        last,
+    ]
+}
+
+/// A session in auto-edit mode over `root`, on `provider`.
+fn setup_on(provider: &Arc<FakeProvider>, root: &Scratch) -> Setup {
+    let mut setup = setup(Arc::clone(provider), &PLAIN);
+    setup.mode = PermissionMode::AutoEdit;
+    setup.files = Some(Arc::new(FileTools::new(
+        crate::workspace::Workspace::open(root, &[]).unwrap(),
+        None,
+        &crate::permissions::Exclusions::default(),
+        Arc::default(),
+    )));
+    setup
+}
+
+/// A provider on a [`WINDOW`]-token model answering with `responses`.
+fn on_window(responses: Vec<Vec<Scripted>>) -> Arc<FakeProvider> {
+    Arc::new(FakeProvider::new(responses).with_window(WINDOW, fake::MAX_OUTPUT))
+}
+
+/// A harness for `session`, on `provider` and `store`.
+fn harnessed(store: Store, provider: Arc<FakeProvider>, session: Session) -> Harness {
+    Harness {
+        store,
+        provider,
+        events: Arc::default(),
+        waits: Arc::default(),
+        session,
+    }
+}
+
+/// A session over a scratch project holding `big.txt`, 30,000 bytes, and
+/// `kept.txt`, its model answering with `responses` on a [`WINDOW`].
+fn project(responses: Vec<Vec<Scripted>>) -> (Harness, Scratch) {
+    let root = Scratch::new();
+    root.file("big.txt", &format!("{}\n", "x".repeat(99)).repeat(300));
+    root.file("kept.txt", "one\n");
+    let store = Store::new();
+    let provider = on_window(responses);
+    let session =
+        Session::start(writer(&store), setup_on(&provider, &root), Box::new(|_| {})).unwrap();
+    (harnessed(store, provider, session), root)
+}
+
+/// The session in `store` over `root`, resumed on a model answering with
+/// `responses`.
+fn resumed(store: Store, root: &Scratch, responses: Vec<Vec<Scripted>>) -> Harness {
+    let id = store
+        .session_dir()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
+    let provider = on_window(responses);
+    let session = Session::resume(opened, setup_on(&provider, root), Box::new(|_| {})).unwrap();
+    harnessed(store, provider, session)
+}
+
+fn cuts(bodies: Vec<RecordBody>) -> Vec<CompactedInTurn> {
+    bodies
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::CompactedInTurn(cut) => Some(cut),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ids of the calls and of the results in `messages`.
+fn call_ids(messages: &[Message]) -> (Vec<&str>, Vec<&str>) {
+    let blocks = messages.iter().flat_map(|message| &message.content);
+    let called = blocks
+        .clone()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let answered = blocks
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    (called, answered)
+}
+
+#[test]
+fn a_turn_whose_steps_fill_the_window_is_cut_before_its_last_reply_and_finishes() {
+    let (mut h, _root) = project(filling(reply("The summary."), reply("Done.")));
+    assert_eq!(h.say("read it all").reason, TurnEnd::Completed);
+    let [cut] = cuts(h.bodies()).try_into().unwrap();
+    assert_eq!(compacted(&h), [], "not the turns before the last two");
+    let requests = h.provider.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(cut.summary, "The summary.");
+    assert_eq!(cut.kept_reply, requests[1].tags.op);
+    assert_eq!(cut.op, requests[2].tags.op);
+    let after = &requests[3].messages;
+    assert!(
+        first_text(&after[0]).starts_with("The conversation before your latest reply")
+            && first_text(&after[0]).ends_with("The summary."),
+        "{:?}",
+        after[0]
+    );
+    assert_eq!(after[1], requests[0].messages[0], "the opening, as it was");
+    assert_eq!(
+        call_ids(after),
+        (vec!["r3", "r4"], vec!["r3", "r4"]),
+        "the last reply's calls and results, and none summarized"
+    );
+    assert_eq!(after.len(), 5);
+}
+
+#[test]
+fn the_summary_request_is_the_last_request_and_the_prompt_with_no_tool_callable() {
+    let (mut h, _root) = project(filling(reply("The summary."), reply("Done.")));
+    h.say("read it all");
+    let requests = h.provider.requests();
+    let (last, summary) = (&requests[1], &requests[2]);
+    let (prompt, asked) = summary.messages.split_last().unwrap();
+    assert_eq!(asked, last.messages);
+    assert!(first_text(prompt).starts_with("Summarize the conversation"));
+    assert_eq!(summary.tool_choice, ToolChoice::None);
+    assert_ne!(summary.tools, []);
+    assert_eq!(summary.tools, last.tools);
+}
+
+#[test]
+fn a_resumed_session_sends_the_request_the_live_one_does() {
+    let next = |resume: bool| {
+        let mut replies = filling(reply("The summary."), reply("Done."));
+        replies.push(reply("Next."));
+        let (mut h, root) = project(replies);
+        h.say("read it all");
+        if resume {
+            let Harness { store, session, .. } = h;
+            drop(session);
+            h = resumed(store, &root, vec![reply("Next.")]);
+        }
+        h.say("and then");
+        h.provider.requests().pop().unwrap().messages
+    };
+    let live = next(false);
+    assert!(first_text(&live[0]).ends_with("The summary."), "{live:?}");
+    assert_eq!(next(true), live);
+}
+
+#[test]
+fn undo_after_a_cut_restores_a_file_a_summarized_step_changed() {
+    let read_kept = ("k", "read", r#"{"path":"kept.txt"}"#);
+    let edit = r#"{"path":"kept.txt","old_string":"one","new_string":"two"}"#;
+    let (mut h, root) = project(vec![
+        holding(calls(&[read_kept]), 5_000),
+        holding(calls(&[("e", "edit", edit)]), 5_000),
+        reads(&["r1", "r2"], 10_000),
+        reads(&["r3", "r4"], 25_000),
+        reply("The summary."),
+        reply("Done."),
+    ]);
+    assert_eq!(h.say("change kept.txt").reason, TurnEnd::Completed);
+    let [cut] = cuts(h.bodies()).try_into().unwrap();
+    assert_eq!(cut.kept_reply, h.provider.requests()[3].tags.op);
+    let kept = root.join("kept.txt");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "two\n");
+    h.session
+        .handle(Inbound::Command(Command::Undo { confirmed: None }), None)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "one\n");
+}
+
+#[test]
+fn three_oversized_steps_in_a_row_stop_after_two_summaries() {
+    let (mut h, _root) = project(vec![
+        reads(&["r1", "r2"], 5_000),
+        reads(&["r3", "r4"], 25_000),
+        reply("First summary."),
+        reads(&["r5", "r6"], 25_000),
+        reply("Second summary."),
+        reads(&["r7", "r8"], 25_000),
+        reply("Never sent."),
+    ]);
+    assert_eq!(h.say("read it all").reason, TurnEnd::Error);
+    let requests = h.provider.requests();
+    assert_eq!(requests.len(), 6, "nothing after the third");
+    assert_eq!(cuts(h.bodies()).len(), 2);
+    assert_eq!(errors(&h), [STILL_FULL]);
+    let after_two = &requests[5].messages;
+    assert!(first_text(&after_two[0]).ends_with("Second summary."));
+    assert_eq!(
+        first_text(&after_two[1]),
+        "read it all",
+        "the opening, again"
+    );
+    assert_eq!(call_ids(after_two), (vec!["r5", "r6"], vec!["r5", "r6"]));
+}
+
+#[test]
+fn a_reply_with_nothing_before_it_but_the_request_stops_with_no_summary() {
+    let (mut h, _root) = project(vec![
+        reads(&["r1", "r2"], 25_000),
+        reply("A summary, never asked for."),
+        reply("Never sent."),
+    ]);
+    assert_eq!(h.say("read it all").reason, TurnEnd::Error);
+    assert_eq!(h.provider.requests().len(), 1);
+    assert_eq!(cuts(h.bodies()), []);
+    assert_eq!(errors(&h), [STILL_FULL]);
+}
+
+#[test]
+fn a_last_step_too_large_for_the_window_alone_stops_with_no_summary() {
+    let (mut h, _root) = project(vec![
+        reads(&["r1"], 5_000),
+        reads(&["r2", "r3", "r4", "r5"], 25_000),
+        reply("A summary, never asked for."),
+        reply("Never sent."),
+    ]);
+    assert_eq!(h.say("read it all").reason, TurnEnd::Error);
+    assert_eq!(h.provider.requests().len(), 2);
+    assert_eq!(cuts(h.bodies()), []);
+    assert_eq!(errors(&h), [STILL_FULL]);
+}
+
+#[test]
+fn last_turns_within_half_the_window_compact_as_before() {
+    let (mut h, _root) = project(vec![
+        reply("One."),
+        reply("Two."),
+        reads(&["r1"], 25_000),
+        reply("The summary."),
+        reply("Done."),
+    ]);
+    for input in ["a", "b", "read it"] {
+        assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
+    }
+    assert_eq!(cuts(h.bodies()), []);
+    let [record] = compacted(&h).try_into().unwrap();
+    assert_eq!(record.kept_from, 2, "turns 2 and 3 are kept");
+}
+
+#[test]
+fn a_long_turn_after_short_ones_is_cut_inside_it() {
+    let mut replies = vec![reply("One."), reply("Two.")];
+    replies.extend(filling(reply("The summary."), reply("Done.")));
+    let (mut h, _root) = project(replies);
+    for input in ["a", "b", "read it all"] {
+        assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
+    }
+    assert_eq!(compacted(&h), []);
+    assert_eq!(cuts(h.bodies()).len(), 1);
+    let requests = h.provider.requests();
+    assert_eq!(
+        first_text(&requests[4].messages[0]),
+        "a",
+        "turn 1 is summarized"
+    );
+    let after = &requests[5].messages;
+    assert_eq!(first_text(&after[1]), "read it all");
+    assert_eq!(
+        after.len(),
+        5,
+        "the summary, the opening, the reply, two results"
+    );
+}
+
+#[test]
+fn a_cancelled_summary_leaves_the_turn_as_it_was() {
+    let (mut h, _root) = project(filling(vec![Scripted::Cancel], reply("Never sent.")));
+    assert_eq!(h.say("read it all").reason, TurnEnd::Cancelled);
+    assert_eq!(cuts(h.bodies()), []);
+    assert_eq!(errors(&h), ["Nothing was compacted: it was cancelled."]);
+    let records = h.records();
+    let summary_op = h.provider.requests()[2].tags.op;
+    let asked = records
+        .iter()
+        .position(|record| {
+            matches!(&record.body, RecordBody::RequestStarted(started) if started.op == summary_op)
+        })
+        .unwrap();
+    assert_eq!(
+        h.conversation().messages,
+        Conversation::of(&records[..asked]).unwrap().messages
+    );
+}
+
+/// Runs a session on [`filling`]'s steps then `after`, as `exec` runs one,
+/// sent `command`; returns how the last turn ended and the records.
+fn run_filling(command: Command, after: Vec<Vec<Scripted>>) -> (Option<TurnEnd>, Vec<RecordBody>) {
+    let mut replies = filling(reply("The summary."), reply("Done."));
+    replies.extend(after);
+    let (h, _root) = project(replies);
+    let (sender, commands) = mpsc::channel(1);
+    sender.try_send(command).unwrap();
+    drop(sender);
+    let Harness { session, store, .. } = h;
+    let last = block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+    (last, files::bodies_of(&store))
+}
+
+fn submission(text: &str) -> Submission {
+    Submission {
+        text: text.to_owned(),
+        source: InputSource::ExecArg,
+    }
+}
+
+#[test]
+fn an_exec_run_that_fills_the_window_completes() {
+    let (last, bodies) = run_filling(Command::Submit(submission("read it all")), Vec::new());
+    assert_eq!(last, Some(TurnEnd::Completed));
+    assert_eq!(cuts(bodies).len(), 1);
+}
+
+#[test]
+fn a_goal_turn_that_fills_the_window_completes_and_is_judged() {
+    let (_, bodies) = run_filling(
+        Command::SetGoal(submission("read it all")),
+        vec![reply("met: all of it was read")],
+    );
+    let ends: Vec<TurnEnd> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::TurnFinished(finished) => Some(finished.reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, [TurnEnd::Completed]);
+    assert!(
+        bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::Goal(Goal::Stopped { why: GoalStop::Met })))
+    );
+    assert_eq!(cuts(bodies).len(), 1);
+}

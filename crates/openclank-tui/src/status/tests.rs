@@ -253,6 +253,25 @@ fn a_summary_outside_a_turn_shows_as_work_until_its_own_end() {
 }
 
 #[test]
+fn a_cut_inside_a_turn_clears_the_meter_and_leaves_the_turn_running() {
+    use openclank_core::frontend::ContextUse;
+    use openclank_core::record::{CompactedInTurn, RecordBody, Seq};
+    let mut status = Status::default();
+    status.apply(&turn_started());
+    status.apply(&event(EventKind::Context(ContextUse {
+        tokens: 180_000,
+        window: 200_000,
+    })));
+    status.record(&RecordBody::CompactedInTurn(CompactedInTurn {
+        op: Seq(12),
+        kept_reply: Seq(9),
+        summary: "The summary.".to_owned(),
+    }));
+    assert!(status.working(), "the turn goes on");
+    assert!(!shown(&status).contains("of context"), "{}", shown(&status));
+}
+
+#[test]
 fn a_compaction_inside_a_turn_leaves_the_turn_running() {
     use openclank_core::record::{Compacted, RecordBody, RequestStarted, Seq};
     let mut status = Status::default();

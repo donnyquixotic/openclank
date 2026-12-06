@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::iter;
 use std::mem;
+use std::ops::Range;
 
 use super::{
-    AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, HookRan, HookResult, Op,
-    PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq, Spending, ToolStatus,
-    Undone, Usage, UserInput,
+    AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, CompactedInTurn, HookRan,
+    HookResult, Op, PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq,
+    Spending, ToolStatus, Undone, Usage, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -61,6 +62,24 @@ pub struct Conversation {
     /// How many of `messages` the last completed request held, its reply
     /// included; 0 after a compaction.
     known: usize,
+    /// The model's last reply that `messages` still holds: its operation
+    /// and where it is.
+    last_reply: Option<(Op, usize)>,
+}
+
+/// Where compacting inside the running turn cuts the conversation: before
+/// the model's last reply.
+#[derive(Debug)]
+pub struct ReplyCut<'a> {
+    /// The reply's operation.
+    pub reply: Op,
+    /// Every message before the reply, which the summary replaces.
+    pub before: &'a [Message],
+    /// The messages that started the running turn, when they come before
+    /// the reply; kept as they were.
+    pub opening: &'a [Message],
+    /// The reply and every message after it, kept as they were.
+    pub latest: &'a [Message],
 }
 
 /// A tool use of the model's that has no outcome.
@@ -158,7 +177,11 @@ impl Conversation {
                     delivered.clear();
                     state.compact(compacted);
                 }
-                RecordBody::ModelOutput(output) => state.model_output(&output.content),
+                RecordBody::CompactedInTurn(compacted) => {
+                    delivered.clear();
+                    state.compact_in_turn(compacted);
+                }
+                RecordBody::ModelOutput(output) => state.model_output(output.op, &output.content),
                 RecordBody::ToolCall(call) => state.called(call.op, &call.call_id),
                 RecordBody::HookRan(ran) => state.add_to_result(ran),
                 RecordBody::ToolIntent(intent) => {
@@ -257,7 +280,7 @@ impl Conversation {
         }
     }
 
-    fn model_output(&mut self, content: &[ContentBlock]) {
+    fn model_output(&mut self, op: Op, content: &[ContentBlock]) {
         for block in content {
             if let ContentBlock::ToolUse { id, name, .. } = block {
                 self.open_calls.push(OpenCall {
@@ -267,6 +290,9 @@ impl Conversation {
                     started: false,
                 });
             }
+        }
+        if !content.is_empty() {
+            self.last_reply = Some((op, self.messages.len()));
         }
         self.push(MessageRole::Assistant, content.to_vec());
     }
@@ -278,6 +304,50 @@ impl Conversation {
     pub fn before_turn(&self, turn: u32) -> Option<&[Message]> {
         let at = *self.starts.get(&turn)?;
         (at > 0).then(|| &self.messages[..at])
+    }
+
+    /// The messages of `turn` and the turns after it, as far as `messages`
+    /// holds them.
+    #[must_use]
+    pub fn turns_from(&self, turn: u32) -> &[Message] {
+        let at = self
+            .starts
+            .range(turn..)
+            .next()
+            .map_or(self.messages.len(), |(_, &at)| at);
+        &self.messages[at..]
+    }
+
+    /// Where compacting inside the running turn would cut; `None` when
+    /// there is no reply, or nothing but the messages that started the
+    /// turn comes before it.
+    #[must_use]
+    pub fn reply_cut(&self) -> Option<ReplyCut<'_>> {
+        let (reply, at) = self.last_reply?;
+        let opening = self.opening(at);
+        (at > opening.len()).then(|| ReplyCut {
+            reply,
+            before: &self.messages[..at],
+            opening: &self.messages[opening],
+            latest: &self.messages[at..],
+        })
+    }
+
+    /// Where the messages that started the running turn are, when they
+    /// come before `reply`: from the turn's start to its first reply.
+    fn opening(&self, reply: usize) -> Range<usize> {
+        let Some(start) = self
+            .open_turn
+            .and_then(|turn| self.starts.get(&turn).copied())
+            .filter(|&start| start <= reply)
+        else {
+            return 0..0;
+        };
+        let end = self.messages[start..reply]
+            .iter()
+            .position(|message| message.role == MessageRole::Assistant)
+            .map_or(reply, |at| start + at);
+        start..end
     }
 
     /// The messages the conversation took in after the last completed
@@ -326,6 +396,52 @@ impl Conversation {
             .filter(|&(&turn, _)| turn >= compacted.kept_from)
             .map(|(&turn, &start)| (turn, start - at + 1))
             .collect();
+        self.last_reply = self
+            .last_reply
+            .filter(|&(_, reply)| reply >= at)
+            .map(|(op, reply)| (op, reply - at + 1));
+        self.context = 0;
+        self.known = 0;
+    }
+
+    /// Replaces everything before the reply `compacted.kept_reply` with its
+    /// summary, then the messages that started the running turn, kept as
+    /// they were; nothing changes unless that reply is the last.
+    fn compact_in_turn(&mut self, compacted: &CompactedInTurn) {
+        let Some((op, at)) = self
+            .last_reply
+            .filter(|&(op, _)| op == compacted.kept_reply)
+        else {
+            return;
+        };
+        let opening = self.opening(at);
+        let latest = self.messages.split_off(at);
+        let opening: Vec<Message> = self.messages.drain(opening).collect();
+        let text = format!(
+            "The conversation before your latest reply, this turn's earlier steps included, was compacted into this summary:\n\n{}",
+            compacted.summary
+        );
+        let reply = 1 + opening.len();
+        self.messages = iter::once(Message {
+            role: MessageRole::User,
+            content: vec![ContentBlock::Text { text }],
+        })
+        .chain(opening)
+        .chain(latest)
+        .collect();
+        self.starts = self
+            .starts
+            .iter()
+            .filter_map(|(&turn, &start)| {
+                if start >= at {
+                    Some((turn, start - at + reply))
+                } else {
+                    // The running turn's opening now follows the summary.
+                    (Some(turn) == self.open_turn).then_some((turn, 1))
+                }
+            })
+            .collect();
+        self.last_reply = Some((op, reply));
         self.context = 0;
         self.known = 0;
     }
