@@ -276,3 +276,27 @@ fn an_edit_past_the_size_bound_is_refused() {
     assert!(matches!(error, ConfigError::TooLarge { .. }), "{error:?}");
     assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), padding);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_change_keeps_a_private_files_mode_and_a_linked_file_linked() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let dir = scratch(Some("# Mine.\n"));
+    fs::set_permissions(dir.join(FILE), fs::Permissions::from_mode(0o600)).unwrap();
+    replace(&dir, &dir.join(FILE), "# Changed.\n").unwrap();
+    let mode = fs::metadata(dir.join(FILE)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // A configuration kept in a dotfiles repository and linked here.
+    let kept = scratch(Some("# Kept.\n"));
+    let linked = Scratch::named("edit-linked");
+    fs::create_dir_all(&linked).unwrap();
+    symlink(kept.join(FILE), linked.join(FILE)).unwrap();
+    replace(&linked, &linked.join(FILE), "# Changed.\n").unwrap();
+    assert!(
+        fs::symlink_metadata(linked.join(FILE))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(kept.join(FILE)).unwrap(), "# Changed.\n");
+}
