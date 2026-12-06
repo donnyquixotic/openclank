@@ -53,9 +53,11 @@ pub(super) const TREE: Safe = Safe {
         "--du",
         "--si",
     ],
-    valued: &["--filelimit", "--charset", "--sort"],
+    // Unlike GNU tools, `tree` takes a letter's value from the next word
+    // even within a cluster, so those letters stand alone.
+    valued: &["-I", "-L", "-P", "--filelimit", "--charset", "--sort"],
     letters: "aAcCdDfFghilnNpqQrstuUvxJX",
-    valued_letters: "ILP",
+    valued_letters: "",
 };
 
 pub(super) const RG: Safe = Safe {
@@ -189,27 +191,32 @@ pub(super) const FILE: Safe = Safe {
 };
 
 pub(super) const DATE: Safe = Safe {
-    alone: &["--utc", "--universal", "--rfc-email", "--iso-8601"],
+    // `-I` takes its value only attached, so it stands alone: in `-Id`,
+    // `d` is its value, not `-d`.
+    alone: &["-I", "--utc", "--universal", "--rfc-email", "--iso-8601"],
     valued: &["--date", "--reference", "--rfc-3339"],
-    // `-I` takes its value only attached, so `-I` with any other letter
-    // after it asks.
-    letters: "uRI",
+    letters: "uR",
     valued_letters: "dr",
 };
 
+/// `rg` as PowerShell gives it, its words lowercased: a letter's case
+/// can't be known, as `-F` and `-f` differ, so only long options run.
+pub(super) const RG_IN_POWERSHELL: Safe = Safe {
+    letters: "",
+    valued_letters: "",
+    ..RG
+};
+
 /// Whether every option among `arguments` is one of `safe`'s, and no
-/// word is a glob, which could match a file named as an option; the words
-/// after `--` are operands.
+/// word is a glob, which could match a file named as an option. A word
+/// after `--` is still read as an option, as `find` reads it.
 pub(super) fn only_safe(arguments: &[Word], safe: &Safe) -> bool {
     if arguments.iter().any(Word::globbed) {
         return false;
     }
     let mut words = arguments.iter().map(Word::text);
     while let Some(text) = words.next() {
-        if text == "--" {
-            return true;
-        }
-        if !text.starts_with('-') || text == "-" {
+        if !text.starts_with('-') || text == "-" || text == "--" {
             continue;
         }
         let value_next = if text.starts_with("--") {

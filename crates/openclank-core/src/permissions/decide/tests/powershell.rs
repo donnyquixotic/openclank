@@ -210,10 +210,13 @@ fn every_path_check_reads_an_options_value_too() {
 #[test]
 fn rg_takes_only_its_safe_options() {
     let fixture = fixture("", None);
+    // Words are lowercased, so `-F` would read as `-f`, which takes a value.
     for command in [
         "rg --hostname-bin=x TODO",
         "rg --pre=x TODO",
         "rg --pr=x TODO",
+        "rg -F --pre=x TODO src",
+        "rg -i TODO src",
     ] {
         assert_eq!(
             fixture.powershell(AskMode, command).decision,
@@ -222,7 +225,9 @@ fn rg_takes_only_its_safe_options() {
         );
     }
     assert_eq!(
-        fixture.powershell(AskMode, "rg -i TODO src").decision,
+        fixture
+            .powershell(AskMode, "rg --ignore-case TODO src")
+            .decision,
         Allow
     );
 }

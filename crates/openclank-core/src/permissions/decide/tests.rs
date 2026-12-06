@@ -428,9 +428,17 @@ fn read_only_commands_that_can_write_or_run_take_only_their_safe_options() {
         (AskMode, "rg -i -g '*.rs' -C 2 --hidden TODO src", Allow),
         // A value that looks like an option is the value.
         (AskMode, "rg -e --pre=x src", Allow),
-        (AskMode, "rg -- --pre=x src", Allow),
+        // `--` ends no expression of `find`'s.
+        (AskMode, "find -- . -maxdepth 0 -exec id ;", Ask),
+        (AskMode, "rg -- --pre=x src", Ask),
+        // `tree` takes `-I`'s value from the next word, then reads `o`.
+        (AskMode, "tree -Io pattern victim", Ask),
+        (AskMode, "tree -I target -L 2", Allow),
         (AskMode, "date --se=2020-01-01", Ask),
         (AskMode, "date -Is", Ask),
+        // `d` is `-I`'s value here, and `--set` still `date`'s.
+        (AskMode, "date -Id --set=2020-01-01", Ask),
+        (AskMode, "date -I", Allow),
         (AskMode, "date -u +%s", Allow),
         (AskMode, "date -d yesterday --iso-8601=date", Allow),
         (AskMode, "file -C x", Ask),

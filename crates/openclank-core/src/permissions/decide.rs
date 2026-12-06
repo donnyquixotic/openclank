@@ -790,7 +790,7 @@ impl Context<'_> {
             && match program {
                 "set-location" => self.cd_inside(arguments),
                 "git" => !changes_directory && git_reads(arguments),
-                "rg" => options::only_safe(arguments, &options::RG),
+                "rg" => options::only_safe(arguments, &options::RG_IN_POWERSHELL),
                 _ => true,
             }
     }
