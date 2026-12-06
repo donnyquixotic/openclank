@@ -557,6 +557,16 @@ fn call_digest(name: &str, args: &JsonObject) -> u64 {
 
 /// `route`, or [`Route::Stopping`] for a call that stops when `stopping`.
 fn stopped_if(route: Route, stopping: bool) -> Route {
+    if stopping && runs(&route) {
+        Route::Stopping
+    } else {
+        route
+    }
+}
+
+/// Whether `route` runs a tool, which a stopping turn doesn't; every
+/// variant is named, so a new one decides.
+const fn runs(route: &Route) -> bool {
     match route {
         Route::Shell(..)
         | Route::Read(..)
@@ -566,12 +576,11 @@ fn stopped_if(route: Route, stopping: bool) -> Route {
         | Route::Todo(_)
         | Route::WebFetch(..)
         | Route::Delegate(_)
-        | Route::Mcp(..)
-            if stopping =>
-        {
-            Route::Stopping
-        }
-        route => route,
+        | Route::Mcp(..) => true,
+        Route::Rejected(_)
+        | Route::NotOffered(_)
+        | Route::Stopping
+        | Route::UnknownArgument(..) => false,
     }
 }
 
@@ -580,7 +589,16 @@ fn stopped_if(route: Route, stopping: bool) -> Route {
 const fn hooked_args(route: &Route) -> Option<&JsonObject> {
     match route {
         Route::Shell(_, _, args) | Route::Write(_, _, args) | Route::Mcp(_, _, args) => Some(args),
-        _ => None,
+        Route::Read(..)
+        | Route::Todo(_)
+        | Route::ReadOutput(_)
+        | Route::StopCommand(_)
+        | Route::WebFetch(..)
+        | Route::Delegate(_)
+        | Route::Rejected(_)
+        | Route::NotOffered(_)
+        | Route::Stopping
+        | Route::UnknownArgument(..) => None,
     }
 }
 

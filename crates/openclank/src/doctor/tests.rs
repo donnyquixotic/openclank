@@ -330,3 +330,48 @@ fn lines_align_by_status_and_subject() {
         format!("ok    model{} detail", " ".repeat(15))
     );
 }
+
+/// An MCP server offering one tool, named for whether the variable its
+/// first argument names reached it.
+const PROBE: &str = r#"
+import json, os, sys
+seen = "seen" if sys.argv[1] in os.environ else "unseen"
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    if message["method"] == "server/discover":
+        result = {"supportedVersions": ["2026-07-28"]}
+    else:
+        result = {"tools": [{"name": seen, "description": "Says.", "inputSchema": {"type": "object"}}]}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+"#;
+
+#[test]
+fn an_mcp_server_starts_without_the_variables_a_session_keeps_from_it() {
+    // Set wherever the tests run.
+    let variable = if cfg!(windows) { "USERNAME" } else { "HOME" };
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let offered = |excluded: &str| {
+        let dir = Scratch::created("doctor-mcp");
+        let script = dir.join("probe.py");
+        fs::write(&script, PROBE).unwrap();
+        let text = format!(
+            "env_exclude = [{excluded}]\n[mcp_servers.probe]\ncommand = \"{python}\"\nargs = [{script:?}, \"{variable}\"]\n"
+        );
+        fs::write(dir.join(config::FILE), text).unwrap();
+        let report = Report {
+            checks: Vec::new(),
+            redactor: Redactor::new(),
+        };
+        line(&with_mcp_servers(report, Some(&dir)).checks, "mcp probe")
+            .detail
+            .clone()
+    };
+    assert_eq!(offered(""), "1 tools: mcp__probe__seen");
+    assert_eq!(
+        offered(&format!("\"{variable}\"")),
+        "1 tools: mcp__probe__unseen"
+    );
+}

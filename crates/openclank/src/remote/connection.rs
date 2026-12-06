@@ -300,8 +300,14 @@ async fn holding<S: AsyncRead + AsyncWrite + Unpin>(
             desk.asking = page.asking().map(asking);
             desk.phone = screen;
         }
+        // A phone that stops reading without closing fills the relay's
+        // queue, and then a send waits until TCP gives up; the connection
+        // opens again instead, as for a phone gone quiet.
         for reply in replies {
-            if socket.send(reply).await.is_err() {
+            if !matches!(
+                tokio::time::timeout(GONE_AFTER, socket.send(reply)).await,
+                Ok(Ok(()))
+            ) {
                 return;
             }
         }
