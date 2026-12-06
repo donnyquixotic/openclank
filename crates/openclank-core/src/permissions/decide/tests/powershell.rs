@@ -180,8 +180,9 @@ fn a_root_named_as_a_parameters_value_is_still_refused() {
 #[test]
 fn a_version_check_finds_the_program_as_written() {
     fixture("", None).check_powershell(&[
-        (AskMode, "cargo --version", Allow),
-        (AskMode, "cargo.exe --version", Allow),
+        (AskMode, "git --version", Allow),
+        (AskMode, "git.exe --version", Allow),
+        (AskMode, "cargo --version", Ask),
         // The PATH finds `git.cmd` in the workspace, whatever `git` would be.
         (AskMode, "git.cmd --version", Ask),
     ]);

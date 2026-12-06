@@ -82,12 +82,11 @@ const READ_ONLY_IN_POWERSHELL: [&str; 20] = [
     "whoami",
 ];
 
-/// Names the shell itself reads as running the next word, so with them a
-/// version flag is that word: `time --version` runs a program named
-/// `--version`.
-const RUNS_NEXT_WORD: [&str; 8] = [
-    "time", "exec", "eval", "command", "builtin", "source", ".", "coproc",
-];
+/// The programs whose `--version` runs without asking. None reads a
+/// project's files to choose what runs, as `yarn` reads `.yarnrc`, rustup's
+/// `cargo` and `rustc` read `rust-toolchain.toml`, and version managers'
+/// shims for `node` or `python` read the project's pins.
+const VERSION_CHECKED: [&str; 6] = ["bash", "clang", "docker", "gcc", "git", "make"];
 
 /// The variables a leading assignment may set without the command asking.
 const SAFE_VARIABLES: [&str; 8] = [
@@ -850,12 +849,12 @@ impl Context<'_> {
     }
 
     /// Whether `part` only asks a program on the `PATH` for its version:
-    /// `<name> --version`, where the name has no slash and the program it
-    /// finds resolves, links followed, to a file outside the workspace, so
-    /// the project cannot supply it. `-V` is left out: in vi and others it
-    /// is not the version.
+    /// `<name> --version`, where the name is one of [`VERSION_CHECKED`] and
+    /// the program it finds resolves, links followed, to a file outside the
+    /// workspace, so the project cannot supply it. `-V` is left out: in vi
+    /// and others it is not the version.
     fn version_check(&self, part: &Part) -> bool {
-        let [program, flag] = part.words() else {
+        let [_, flag] = part.words() else {
             return false;
         };
         // A wrapper or an assignment could change what the shell finds or
@@ -863,11 +862,9 @@ impl Context<'_> {
         !part.wrapped()
             && part.assignments().is_empty()
             && flag.text() == "--version"
-            && !program.expanded()
-            && !program.text().contains(['/', '\\'])
-            && !RUNS_NEXT_WORD.contains(&program.text())
             && self
                 .located_name(part)
+                .filter(|name| VERSION_CHECKED.contains(&name.strip_suffix(".exe").unwrap_or(name)))
                 .and_then(|name| (self.locate)(&name))
                 .and_then(|found| self.workspace.locate(found.to_str()?).ok())
                 .is_some_and(|location| !location.inside() && location.path().is_file())
