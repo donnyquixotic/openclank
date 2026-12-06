@@ -74,13 +74,24 @@ fn harnessed(store: Store, provider: Arc<FakeProvider>, session: Session) -> Har
 /// A session over a scratch project holding `big.txt`, 30,000 bytes, and
 /// `kept.txt`, its model answering with `responses` on a [`WINDOW`].
 fn project(responses: Vec<Vec<Scripted>>) -> (Harness, Scratch) {
+    project_prompted(responses, None)
+}
+
+/// As [`project`], with `system` as the system prompt when given.
+fn project_prompted(responses: Vec<Vec<Scripted>>, system: Option<String>) -> (Harness, Scratch) {
     let root = Scratch::new();
     root.file("big.txt", &format!("{}\n", "x".repeat(99)).repeat(300));
     root.file("kept.txt", "one\n");
     let store = Store::new();
     let provider = on_window(responses);
-    let session =
-        Session::start(writer(&store), setup_on(&provider, &root), Box::new(|_| {})).unwrap();
+    let mut setup = setup_on(&provider, &root);
+    if let Some(text) = system {
+        setup.system = vec![SystemBlock {
+            text,
+            cache_boundary: true,
+        }];
+    }
+    let session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
     (harnessed(store, provider, session), root)
 }
 
@@ -261,6 +272,20 @@ fn a_last_step_too_large_for_the_window_alone_stops_with_no_summary() {
         reply("A summary, never asked for."),
         reply("Never sent."),
     ]);
+    assert_eq!(h.say("read it all").reason, TurnEnd::Error);
+    assert_eq!(h.provider.requests().len(), 2);
+    assert_eq!(cuts(h.bodies()), []);
+    assert_eq!(errors(&h), [STILL_FULL]);
+}
+
+#[test]
+fn a_last_step_that_fits_alone_but_not_beside_the_system_prompt_stops_with_no_summary() {
+    // 36,000 bytes are about 12,000 tokens: with the opening, the last reply
+    // and its two reads, and the reply's room, more than the window.
+    let (mut h, _root) = project_prompted(
+        filling(reply("A summary, never asked for."), reply("Never sent.")),
+        Some("x".repeat(36_000)),
+    );
     assert_eq!(h.say("read it all").reason, TurnEnd::Error);
     assert_eq!(h.provider.requests().len(), 2);
     assert_eq!(cuts(h.bodies()), []);

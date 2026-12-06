@@ -214,7 +214,8 @@ impl Session {
     /// take at most half the window, and cuts before the model's last reply
     /// otherwise. Returns `false` when the turn must stop: two compactions
     /// in a row compacted nothing or freed too little, or a cut would leave
-    /// nothing to summarize or not fit itself.
+    /// nothing to summarize, or what it keeps wouldn't fit beside the system
+    /// prompt, the tools and the reply.
     pub(super) async fn compact_if_full(
         &mut self,
         cancel: &CancellationToken,
@@ -239,11 +240,16 @@ impl Session {
         let cut = if bound::tokens(last_turns, caps.max_context) <= half {
             None
         } else {
-            let reply_limit = u64::from(self.reply_limit(&caps));
+            let tools = self
+                .offering
+                .as_ref()
+                .map_or(&[][..], |offering| offering.specs());
+            let prefix_and_reply = bound::prefix_tokens(&self.prefix, tools)
+                .saturating_add(u64::from(self.reply_limit(&caps)));
             let fits = |cut: &ReplyCut<'_>| {
                 bound::tokens(cut.opening, caps.max_context)
                     .saturating_add(bound::tokens(cut.latest, caps.max_context))
-                    .saturating_add(reply_limit)
+                    .saturating_add(prefix_and_reply)
                     <= u64::from(caps.max_context)
             };
             let Some(cut) = folded.reply_cut().filter(fits) else {
