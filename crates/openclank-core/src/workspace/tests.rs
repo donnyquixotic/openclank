@@ -195,7 +195,7 @@ fn git_and_the_project_config_are_protected_however_windows_spells_them_there() 
     root.file(".openclank/config.toml", "");
     let windows = Workspace::open(&root, &[])
         .unwrap()
-        .with_case_insensitive_names();
+        .with_names(Names::Windows);
     let protected = |workspace: &Workspace, requested: &str| {
         workspace.is_protected(&workspace.locate(requested).unwrap())
     };
@@ -258,7 +258,7 @@ fn on_windows_a_short_name_is_protected_and_a_folder_is_one_project_in_any_case(
     root.file("Proj/src/lib.rs", "");
     let workspace = Workspace::open(&root, &[])
         .unwrap()
-        .with_case_insensitive_names();
+        .with_names(Names::Windows);
     for requested in [r".git\config", r".Git\hooks\pre-commit"] {
         let location = workspace.locate(requested).unwrap();
         assert!(workspace.is_protected(&location), "{requested}");

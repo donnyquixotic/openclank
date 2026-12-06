@@ -87,7 +87,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn on_case_insensitive_names_are_compared_without_case() {
+    fn on_windows_names_are_compared_without_case() {
         let environment = Environment::new(
             [
                 ("Path", r"C:\bin"),

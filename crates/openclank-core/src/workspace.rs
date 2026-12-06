@@ -26,9 +26,21 @@ pub struct Workspace {
     /// the workspace without a repository.
     unreadable_git: Option<String>,
     own: Vec<PathBuf>,
-    /// Whether a name is compared in any case, as Windows reads it, which
-    /// [`Workspace::with_case_insensitive_names`] sets.
-    case_insensitive_names: bool,
+    names: Names,
+}
+
+/// How the workspace compares the names the tools never write, as the
+/// file system it's on does by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Names {
+    /// Exactly, as Linux's file systems do.
+    #[default]
+    Exact,
+    /// In any case, as macOS's default volumes do.
+    AnyCase,
+    /// In any case, and without trailing dots and spaces or a `:stream`
+    /// after a name, as Windows reads one.
+    Windows,
 }
 
 /// A path a tool call names, resolved.
@@ -66,18 +78,15 @@ impl Workspace {
             git_root,
             unreadable_git,
             own,
-            case_insensitive_names: false,
+            names: Names::Exact,
         })
     }
 
-    /// The workspace with names compared in any case when it checks what
-    /// the tools never write, as Windows and macOS's default volumes
-    /// compare them; and as Windows reads a name, without trailing dots
-    /// and spaces and without a `:stream` after it, which elsewhere only
-    /// protects more.
+    /// The workspace comparing the names the tools never write as `names`
+    /// says.
     #[must_use]
-    pub const fn with_case_insensitive_names(mut self) -> Self {
-        self.case_insensitive_names = true;
+    pub const fn with_names(mut self, names: Names) -> Self {
+        self.names = names;
         self
     }
 
@@ -90,7 +99,7 @@ impl Workspace {
     /// Returns the error of a `start` that cannot be resolved.
     pub fn elsewhere(&self, start: &Path) -> io::Result<Self> {
         Self::open(start, &self.own).map(|workspace| Self {
-            case_insensitive_names: self.case_insensitive_names,
+            names: self.names,
             ..workspace
         })
     }
@@ -173,7 +182,7 @@ impl Workspace {
     pub fn is_protected(&self, location: &Location) -> bool {
         [location.requested.as_path(), location.path.as_path()]
             .into_iter()
-            .any(|path| protected_name(path, self.case_insensitive_names))
+            .any(|path| protected_name(path, self.names))
             || self.own.iter().any(|dir| location.path.starts_with(dir))
     }
 }
@@ -291,22 +300,22 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// Whether `path` names a `.git` or an `.openclank/config.toml`, in any
-/// case and as Windows reads a name when `any_case` says so.
-fn protected_name(path: &Path, any_case: bool) -> bool {
+/// Whether `path` names a `.git` or an `.openclank/config.toml`, compared
+/// as `names` says.
+fn protected_name(path: &Path, names: Names) -> bool {
     let mut after_openclank = false;
     path.components().any(|component| {
         let Component::Normal(name) = component else {
             return false;
         };
         let name = name.to_string_lossy();
-        let name = if any_case { windows_name(&name) } else { &name };
-        let same = |reserved: &str| {
-            if any_case {
-                name.eq_ignore_ascii_case(reserved)
-            } else {
-                name == reserved
-            }
+        let name = match names {
+            Names::Windows => windows_name(&name),
+            Names::Exact | Names::AnyCase => &name,
+        };
+        let same = |reserved: &str| match names {
+            Names::Exact => name == reserved,
+            Names::AnyCase | Names::Windows => name.eq_ignore_ascii_case(reserved),
         };
         let protected = same(".git") || (after_openclank && same("config.toml"));
         after_openclank = same(".openclank");

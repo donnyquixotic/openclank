@@ -24,7 +24,7 @@ use openclank_core::skills::{Skills, Sources};
 use openclank_core::tools::FileTools;
 use openclank_core::tools::command::FullAuto;
 use openclank_core::tools::mcp::McpServers;
-use openclank_core::workspace::Workspace;
+use openclank_core::workspace::{Names, Workspace};
 use openclank_tui::SandboxCheck;
 use tokio_util::sync::CancellationToken;
 
@@ -392,13 +392,15 @@ pub(crate) fn connection_at(
 }
 
 /// `workspace` comparing protected names as this platform's file systems
-/// do by default: in any case on Windows and macOS.
+/// do by default.
 const fn names_as_here(workspace: Workspace) -> Workspace {
-    if cfg!(any(windows, target_os = "macos")) {
-        workspace.with_case_insensitive_names()
+    workspace.with_names(if cfg!(windows) {
+        Names::Windows
+    } else if cfg!(target_os = "macos") {
+        Names::AnyCase
     } else {
-        workspace
-    }
+        Names::Exact
+    })
 }
 
 /// Whether `error` says a model is no longer configured: no configuration,
@@ -697,6 +699,11 @@ mod tests {
         );
         let exact = workspace.locate(".openclank/config.toml").unwrap();
         assert!(workspace.is_protected(&exact));
+        // Distinct files but on Windows, which reads them as `config.toml`.
+        for other in [".openclank/config.toml.", ".openclank/config.toml:backup"] {
+            let location = workspace.locate(other).unwrap();
+            assert_eq!(workspace.is_protected(&location), cfg!(windows), "{other}");
+        }
     }
 
     #[test]
