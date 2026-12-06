@@ -3,6 +3,7 @@
 //! configuration's lock. Each one's pre-shared key is kept apart, with the
 //! computer's own key, and a phone is paired only while both are there.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -104,6 +105,25 @@ pub(crate) fn read(dir: &Path) -> Result<Vec<Phone>, PhonesError> {
     toml::from_str::<Listed>(&text)
         .map(|listed| listed.phones)
         .map_err(|source| PhonesError::Unreadable { path, source })
+}
+
+/// The pre-shared keys of the phones paired in `dir`, by public key: each
+/// listed phone's whose key `secrets` keeps.
+///
+/// # Errors
+///
+/// Returns [`PhonesError`] when the file or a key can't be read.
+pub(crate) fn pre_shared(
+    dir: &Path,
+    secrets: &Secrets<'_>,
+) -> Result<HashMap<PublicKey, Secret>, PhonesError> {
+    let mut paired = HashMap::new();
+    for key in read(dir)?.iter().filter_map(Phone::key) {
+        if let Some(secret) = secrets.phone(&key)? {
+            paired.insert(key, secret);
+        }
+    }
+    Ok(paired)
 }
 
 /// Pairs the phone named `name` with `key` in `dir`, in place of one paired

@@ -1,34 +1,36 @@
 //! A keychain double for tests, which never touch the real one.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::{Keychain, KeychainError};
 
 /// A keychain in memory, or one that cannot be reached.
 #[derive(Default)]
 pub(crate) struct FakeKeychain {
-    keys: Mutex<BTreeMap<String, String>>,
+    keys: RefCell<BTreeMap<String, String>>,
     broken: bool,
     /// Reached, but refuses every read and write, as a locked one does.
-    locked: AtomicBool,
+    locked: bool,
     /// Writes are accepted and not kept.
     discards: bool,
     /// What the next write stores in place of the key it was given.
-    tamper: Mutex<Option<String>>,
+    tamper: RefCell<Option<String>>,
     /// The next write stores its key and then reports a failure.
-    fail_after_write: AtomicBool,
-    /// While its sender lives, a read waits, as one waiting for the
-    /// keychain to be unlocked does.
-    waits: Mutex<Option<Receiver<()>>>,
+    fail_after_write: Cell<bool>,
+    /// The account it refuses to read, as a locked one does.
+    refused: Option<String>,
+    /// How many reads it has been asked for.
+    reads: Cell<usize>,
 }
 
 impl FakeKeychain {
     pub(crate) fn with(account: &str, key: &str) -> Self {
         let keychain = Self::default();
-        keychain.keys().insert(account.to_owned(), key.to_owned());
+        keychain
+            .keys
+            .borrow_mut()
+            .insert(account.to_owned(), key.to_owned());
         keychain
     }
 
@@ -46,13 +48,13 @@ impl FakeKeychain {
     pub(crate) fn tampering(account: &str, previous: Option<&str>, other: &str) -> Self {
         let keychain =
             previous.map_or_else(Self::default, |previous| Self::with(account, previous));
-        *lock(&keychain.tamper) = Some(other.to_owned());
+        keychain.tamper.replace(Some(other.to_owned()));
         keychain
     }
 
     /// The key filed under `account`.
     pub(crate) fn held(&self, account: &str) -> Option<String> {
-        self.keys().get(account).cloned()
+        self.keys.borrow().get(account).cloned()
     }
 
     /// A keychain holding `previous` for `account`, whose next write takes
@@ -60,31 +62,29 @@ impl FakeKeychain {
     pub(crate) fn failing_after_write(account: &str, previous: Option<&str>) -> Self {
         let keychain =
             previous.map_or_else(Self::default, |previous| Self::with(account, previous));
-        keychain.fail_after_write.store(true, Ordering::Relaxed);
+        keychain.fail_after_write.set(true);
         keychain
     }
 
     /// A keychain that is there but refuses to be read or written.
     pub(crate) fn locked() -> Self {
-        let keychain = Self::default();
-        keychain.set_locked(true);
-        keychain
-    }
-
-    /// Locks the keychain, or unlocks it.
-    pub(crate) fn set_locked(&self, locked: bool) {
-        self.locked.store(locked, Ordering::Relaxed);
-    }
-
-    /// A keychain whose reads wait until the sender it comes with is
-    /// dropped.
-    pub(crate) fn waiting() -> (Self, Sender<()>) {
-        let (release, waits) = mpsc::channel();
-        let keychain = Self {
-            waits: Mutex::new(Some(waits)),
+        Self {
+            locked: true,
             ..Self::default()
-        };
-        (keychain, release)
+        }
+    }
+
+    /// This keychain, refusing to read `account`.
+    pub(crate) fn refusing(self, account: &str) -> Self {
+        Self {
+            refused: Some(account.to_owned()),
+            ..self
+        }
+    }
+
+    /// How many reads it has been asked for.
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.get()
     }
 
     /// A keychain that cannot be reached.
@@ -94,46 +94,35 @@ impl FakeKeychain {
             ..Self::default()
         }
     }
-
-    fn keys(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
-        lock(&self.keys)
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Keychain for FakeKeychain {
     fn read(&self, account: &str) -> Result<Option<String>, KeychainError> {
-        if let Some(waits) = lock(&self.waits).as_ref() {
-            // Nothing is ever sent: it returns once the sender is dropped.
-            let _ = waits.recv();
-        }
+        self.reads.set(self.reads.get() + 1);
         if self.broken {
             return Err(KeychainError::Unavailable("no session bus".to_owned()));
         }
-        if self.locked.load(Ordering::Relaxed) {
+        if self.locked || self.refused.as_deref() == Some(account) {
             return Err(KeychainError::Failed("the keychain is locked".to_owned()));
         }
         if self.discards {
             return Ok(None);
         }
-        Ok(self.keys().get(account).cloned())
+        Ok(self.keys.borrow().get(account).cloned())
     }
 
     fn write(&self, account: &str, key: &str) -> Result<(), KeychainError> {
         if self.broken {
             return Err(KeychainError::Unavailable("no session bus".to_owned()));
         }
-        if self.locked.load(Ordering::Relaxed) {
+        if self.locked {
             return Err(KeychainError::Failed("the keychain is locked".to_owned()));
         }
         if !self.discards {
-            let kept = lock(&self.tamper).take().unwrap_or_else(|| key.to_owned());
-            self.keys().insert(account.to_owned(), kept);
+            let kept = self.tamper.take().unwrap_or_else(|| key.to_owned());
+            self.keys.borrow_mut().insert(account.to_owned(), kept);
         }
-        if self.fail_after_write.swap(false, Ordering::Relaxed) {
+        if self.fail_after_write.replace(false) {
             return Err(KeychainError::Failed(
                 "the write did not report back".to_owned(),
             ));
@@ -145,10 +134,7 @@ impl Keychain for FakeKeychain {
         if self.broken {
             return Err(KeychainError::Unavailable("no session bus".to_owned()));
         }
-        if self.locked.load(Ordering::Relaxed) {
-            return Err(KeychainError::Failed("the keychain is locked".to_owned()));
-        }
-        self.keys().remove(account);
+        self.keys.borrow_mut().remove(account);
         Ok(())
     }
 }

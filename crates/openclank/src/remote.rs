@@ -115,6 +115,8 @@ enum RemoteError {
     Config(#[from] config::ConfigError),
     #[error(transparent)]
     Secret(#[from] identity::SecretError),
+    #[error(transparent)]
+    Phones(#[from] phones::PhonesError),
     #[error("remote: {0}")]
     Io(#[from] io::Error),
 }
@@ -125,7 +127,7 @@ pub(crate) struct Runner {
     config: PathBuf,
     /// The data directory: who has remote, and a local relay's token.
     data: PathBuf,
-    keychain: Arc<dyn Keychain>,
+    keychain: Box<dyn Keychain>,
     runtime: Handle,
     on: Option<On>,
 }
@@ -142,6 +144,8 @@ struct On {
     address: Url,
     room: [u8; ROOM_LENGTH],
     computer: PublicKey,
+    /// Where the remote's secrets are kept, as `[remote] secrets` records.
+    kept: Option<Kept>,
 }
 
 /// The relay this process runs for a tunnel, in one place for the whole
@@ -239,7 +243,7 @@ impl Runner {
         Self {
             config,
             data,
-            keychain: keychain.into(),
+            keychain,
             runtime,
             on: None,
         }
@@ -259,6 +263,7 @@ impl Runner {
             secrets.set_token(secret)?;
         }
         let identity = secrets.identity()?;
+        let paired = phones::pre_shared(&self.config, &secrets)?;
         let (secret, local) = match settings.relay {
             Relay::Server(_) => (secrets.token()?.ok_or(RemoteError::NoLine)?, None),
             Relay::Local(port) => {
@@ -279,7 +284,10 @@ impl Runner {
         };
         let (sender, state) = watch::channel(RemoteState::Connecting);
         let stop = CancellationToken::new();
-        let desk = Arc::default();
+        let desk = Arc::new(Mutex::new(Desk {
+            paired,
+            ..Desk::default()
+        }));
         let (answers, answered) = mpsc::unbounded_channel();
         let (to_phone, for_phone) = mpsc::unbounded_channel();
         let (sent, events) = mpsc::unbounded_channel();
@@ -287,8 +295,6 @@ impl Runner {
         let pairing = Pairing {
             keys: identity.keys,
             dir: self.config.clone(),
-            keychain: Arc::clone(&self.keychain),
-            kept: settings.kept,
             desk: Arc::clone(&desk),
             answers: answered,
             to_phone: for_phone,
@@ -313,6 +319,7 @@ impl Runner {
             address: settings.address,
             room: identity.room,
             computer,
+            kept: settings.kept,
         });
         Ok(())
     }
@@ -354,13 +361,14 @@ impl Remote for Runner {
     }
 
     fn asking(&self) -> Option<Asking> {
-        lock(&self.on.as_ref()?.desk).asking.clone()
+        let desk = lock(&self.on.as_ref()?.desk);
+        desk.asking.as_ref().map(|(asking, _)| asking.clone())
     }
 
     fn answer(&mut self, asking: &Asking, yes: bool) {
         if let Some(on) = &self.on {
-            // A connection that has ended has no phone to answer.
-            let _ = on.answers.send((asking.clone(), yes));
+            let secrets = Secrets::new(self.keychain.as_ref(), &self.config, on.kept);
+            connection::answer(&on.desk, &on.answers, &secrets, &self.config, asking, yes);
         }
     }
 
@@ -374,7 +382,14 @@ impl Remote for Runner {
     }
 
     fn forget(&mut self, phone: &str) -> Result<(), String> {
-        forget(self.keychain.as_ref(), &self.config, Forget::Named(phone)).map(drop)
+        let gone = forget(self.keychain.as_ref(), &self.config, Forget::Named(phone))?;
+        if let Some(on) = &self.on {
+            let mut desk = lock(&on.desk);
+            for key in gone.iter().filter_map(phones::Phone::key) {
+                desk.paired.remove(&key);
+            }
+        }
+        Ok(())
     }
 
     fn phone(&self) -> Option<PhoneScreen> {

@@ -168,7 +168,7 @@ fn free_port() -> (u16, String) {
 /// it says and its task.
 fn start(address: &str, secret: &str, owner: Owner) -> (watch::Receiver<State>, JoinHandle<()>) {
     let dir = Scratch::created("remote-desk");
-    let kept = (Arc::default(), Kept::Keychain);
+    let kept = (FakeKeychain::default(), Kept::Keychain);
     let (state, _, task) = start_pairing(address, secret, owner, dir, kept);
     (state, task)
 }
@@ -184,16 +184,27 @@ struct Desked {
     events: tokio::sync::mpsc::UnboundedReceiver<(u64, openclank_noise::Event)>,
     /// Turns remote off.
     stop: CancellationToken,
-    keychain: Arc<FakeKeychain>,
+    keychain: FakeKeychain,
     kept: Kept,
     dir: Scratch,
 }
 
 impl Desked {
-    /// The secrets the connection keeps, the phones' pre-shared keys among
-    /// them.
+    /// The secrets the desk keeps, the phones' pre-shared keys among them.
     fn secrets(&self) -> Secrets<'_> {
-        Secrets::new(self.keychain.as_ref(), &self.dir, Some(self.kept))
+        Secrets::new(&self.keychain, &self.dir, Some(self.kept))
+    }
+
+    /// Your answer at the desk, as `/remote`'s question takes it.
+    fn answer(&self, asking: &openclank_tui::Asking, yes: bool) {
+        connection::answer(
+            &self.desk,
+            &self.answers,
+            &self.secrets(),
+            &self.dir,
+            asking,
+            yes,
+        );
     }
 }
 
@@ -204,7 +215,7 @@ fn start_pairing(
     secret: &str,
     owner: Owner,
     dir: Scratch,
-    (keychain, kept): (Arc<FakeKeychain>, Kept),
+    (keychain, kept): (FakeKeychain, Kept),
 ) -> (watch::Receiver<State>, Desked, JoinHandle<()>) {
     let (sender, state) = watch::channel(State::Connecting);
     let joining = Joining {
@@ -219,8 +230,6 @@ fn start_pairing(
     let pairing = Pairing {
         keys: computer.clone(),
         dir: dir.to_path_buf(),
-        keychain: Arc::clone(&keychain) as Arc<dyn crate::keys::Keychain>,
-        kept: Some(kept),
         desk: Arc::clone(&desk),
         answers: answered,
         to_phone: for_phone,
@@ -354,6 +363,77 @@ async fn a_line_that_isnt_one_leaves_a_working_remote_on() {
     assert_ne!(runner.state(), State::Off);
     assert!(runner.turn_on(Some("https://127.0.0.1:9")).is_err());
     assert_ne!(runner.state(), State::Off, "still on");
+}
+
+#[tokio::test]
+async fn a_keychain_that_refuses_a_paired_phones_key_keeps_remote_off_and_writes_no_file() {
+    use openclank_tui::Remote as _;
+
+    let dir = Scratch::created("remote-refused-phone");
+    let config = dir.join("config");
+    let before = FakeKeychain::default();
+    let secrets = Secrets::new(&before, &config, None);
+    secrets.identity().unwrap();
+    let phone = openclank_noise::KeyPair::generate().unwrap();
+    let pre_shared = openclank_noise::Secret::from_bytes([6; 32]);
+    super::phones::add(&config, &secrets, "Pixel 9", phone.public(), &pre_shared).unwrap();
+    let mut settings = Line::parse("local https://tunnel.example.net")
+        .unwrap()
+        .settings;
+    settings.kept = secrets.kept_in();
+    super::settings::write(&config, &settings).unwrap();
+    let computer = before.held("remote.computer").unwrap();
+    let account = format!("remote.phone.{}", openclank_noise::hex(phone.public()));
+    let keychain = FakeKeychain::with("remote.computer", &computer).refusing(&account);
+
+    let mut runner = super::Runner::new(
+        config.clone(),
+        dir.join("data"),
+        Box::new(keychain),
+        tokio::runtime::Handle::current(),
+    );
+    let refused = runner.turn_on(None).unwrap_err();
+
+    assert!(refused.contains("keychain"), "{refused}");
+    assert_eq!(runner.state(), State::Off);
+    assert!(
+        !config.join("keys").exists(),
+        "nothing falls back to a file"
+    );
+}
+
+#[tokio::test]
+async fn turning_on_reads_each_paired_phones_key_and_forgetting_one_lets_it_go() {
+    use openclank_tui::Remote as _;
+
+    let dir = Scratch::created("remote-loaded");
+    let config = dir.join("config");
+    let none = FakeKeychain::unreachable();
+    let secrets = Secrets::new(&none, &config, None);
+    secrets.set_token(SECRET).unwrap();
+    let phone = openclank_noise::KeyPair::generate().unwrap();
+    let pre_shared = openclank_noise::Secret::from_bytes([6; 32]);
+    super::phones::add(&config, &secrets, "Pixel 9", phone.public(), &pre_shared).unwrap();
+    // Nothing listens on port 9 here, so the relay is only unreachable.
+    let mut settings = Line::parse(&format!("https://127.0.0.1:9 {SECRET}"))
+        .unwrap()
+        .settings;
+    settings.kept = secrets.kept_in();
+    super::settings::write(&config, &settings).unwrap();
+    let mut runner = super::Runner::new(
+        config,
+        dir.join("data"),
+        Box::new(FakeKeychain::unreachable()),
+        tokio::runtime::Handle::current(),
+    );
+    runner.turn_on(None).unwrap();
+    let desk = Arc::clone(&runner.on.as_ref().unwrap().desk);
+    let paired = || connection::lock(&desk).paired.clone();
+    assert_eq!(paired().get(phone.public()), Some(&pre_shared));
+
+    runner.forget("Pixel 9").unwrap();
+
+    assert!(paired().is_empty());
 }
 
 mod pairing;

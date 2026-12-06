@@ -10,9 +10,8 @@ const SERVICE: &str = "openclank";
 /// identifier has no `.`.
 const PROBE: &str = "openclank.probe";
 
-/// A store of keys by account, shared with the remote's connection, which
-/// runs on another thread.
-pub(crate) trait Keychain: Send + Sync {
+/// A store of keys by account.
+pub(crate) trait Keychain {
     /// The key filed under `account`, or `None` when there is none.
     ///
     /// # Errors

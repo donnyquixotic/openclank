@@ -6,6 +6,7 @@
 //! out on it, and the phone and the session tell each other they're still
 //! there; a phone that's cut off is told why first.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -32,11 +33,10 @@ use url::Url;
 use openclank_tui::{Asking, PhoneScreen, RemoteState};
 
 use super::LocalRelay;
-use super::identity::{Kept, SecretError, Secrets};
+use super::identity::Secrets;
 use super::owner::Owner;
-use super::page::{self, FromPage, Offer, Page, PageError, Paired};
+use super::page::{FromPage, Offer, Page, PageError, Paired};
 use super::phones;
-use crate::keys::Keychain;
 
 /// The first wait before opening the connection again; each failure
 /// doubles it, up to [`LONGEST_WAIT`].
@@ -68,10 +68,14 @@ const TOLD: Duration = Duration::from_secs(2);
 pub(crate) struct Desk {
     /// The QR code's secret, until a phone uses it.
     pub(crate) offer: Option<Offer>,
-    /// The phone that has paired and waits for the desk's answer.
-    pub(crate) asking: Option<Asking>,
-    /// Why the last phone the desk said yes to wasn't kept, or a paired
-    /// phone wasn't let in, until one is.
+    /// The phone that has paired and waits for the desk's answer, with
+    /// the pre-shared key a yes keeps.
+    pub(crate) asking: Option<(Asking, Secret)>,
+    /// The paired phones' pre-shared keys, by public key: read when remote
+    /// is turned on, and changed as the desk pairs and forgets phones, so a
+    /// reconnection never waits on the keychain.
+    pub(crate) paired: HashMap<PublicKey, Secret>,
+    /// Why the last phone the desk said yes to wasn't kept, until one is.
     pub(crate) problem: Option<String>,
     /// The connected phone's screen, once its page has said its size.
     pub(crate) phone: Option<PhoneScreen>,
@@ -88,13 +92,9 @@ pub(crate) struct Pairing {
     /// The configuration directory, whose phones file is read whenever a
     /// phone is looked up, so that one forgotten from a shell is too.
     pub(crate) dir: PathBuf,
-    /// The keychain, which holds the phones' pre-shared keys when `kept`
-    /// says so.
-    pub(crate) keychain: Arc<dyn Keychain>,
-    /// Where the remote's secrets are kept, as `[remote] secrets` records.
-    pub(crate) kept: Option<Kept>,
     pub(crate) desk: Arc<Mutex<Desk>>,
-    /// The desk's answers, each to the question it was given for.
+    /// The desk's answers, each to the question it was given for: whether
+    /// the desk kept that phone.
     pub(crate) answers: mpsc::UnboundedReceiver<(Asking, bool)>,
     /// What goes to the phone, each for the attachment it was meant for.
     pub(crate) to_phone: mpsc::UnboundedReceiver<(u64, ToPhone)>,
@@ -254,10 +254,7 @@ async fn holding<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 Some(Ok(Message::Binary(bytes))) => {
                     heard = Instant::now();
-                    let Some(pre_shared) = pairing.pre_shared(&bytes, stop).await else {
-                        return;
-                    };
-                    match pairing.take(&mut page, &bytes, pre_shared) {
+                    match pairing.take(&mut page, &bytes) {
                         Ok(FromPage::Reply(reply)) => reply.into_iter().map(binary).collect(),
                         Ok(FromPage::Text(text)) => {
                             if let Some(event) = phone.take(&text) {
@@ -266,10 +263,7 @@ async fn holding<S: AsyncRead + AsyncWrite + Unpin>(
                             }
                             Vec::new()
                         }
-                        // The page's connection ends with this one, and the
-                        // page opens it again; one whose pre-shared key can't
-                        // be read now so tries again by itself, still paired.
-                        Err(PageError::Tampered | PageError::Secret(_)) => return,
+                        Err(PageError::Tampered) => return,
                         // The page starts again with a hello, told why when it
                         // can do something about it.
                         Err(error) => refusal(&error)
@@ -281,9 +275,9 @@ async fn holding<S: AsyncRead + AsyncWrite + Unpin>(
                 Some(Ok(_)) => Vec::new(),
                 Some(Err(_)) | None => return,
             },
-            Some((asked, yes)) = pairing.answers.recv() => {
+            Some((asked, kept)) = pairing.answers.recv() => {
                 heard = Instant::now();
-                pairing.answer(&mut page, &asked, yes);
+                Pairing::answer(&mut page, &asked, kept);
                 Vec::new()
             }
             Some((attachment, message)) = pairing.to_phone.recv() => {
@@ -311,7 +305,9 @@ async fn holding<S: AsyncRead + AsyncWrite + Unpin>(
         });
         {
             let mut desk = lock(&pairing.desk);
-            desk.asking = page.asking().map(asking);
+            desk.asking = page
+                .asking()
+                .map(|paired| (asking(paired), paired.secret.clone()));
             desk.phone = screen;
         }
         // A phone that stops reading without closing fills the relay's
@@ -380,7 +376,6 @@ const fn refusal(error: &PageError) -> Option<Refusal> {
         PageError::NoOffer => Some(Refusal::Expired),
         PageError::NotPaired => Some(Refusal::NotPaired),
         PageError::Hello(HelloError::Malformed)
-        | PageError::Secret(_)
         | PageError::Noise(_)
         | PageError::Unexpected
         | PageError::Tampered => None,
@@ -472,63 +467,68 @@ fn asking(paired: &Paired) -> Asking {
     }
 }
 
+/// Your answer at the desk, `yes` or no, to `asking`, which goes to the
+/// connection on `answers`. A yes keeps the phone, with its pre-shared key
+/// in `secrets` and its line in the phones file in `dir`, here at the desk
+/// and not in the connection, which a keychain waiting to be unlocked
+/// would hold up; it does so only while the desk still asks about that
+/// phone. One that can't be kept isn't paired, and the desk says why.
+pub(crate) fn answer(
+    desk: &Mutex<Desk>,
+    answers: &mpsc::UnboundedSender<(Asking, bool)>,
+    secrets: &Secrets<'_>,
+    dir: &Path,
+    asking: &Asking,
+    yes: bool,
+) {
+    let secret = lock(desk)
+        .asking
+        .as_ref()
+        .filter(|(asked, _)| asked == asking)
+        .map(|(_, secret)| secret.clone());
+    let kept = match secret.filter(|_| yes) {
+        Some(secret) => match phones::add(dir, secrets, &asking.phone, &asking.key, &secret) {
+            Ok(()) => {
+                let mut desk = lock(desk);
+                desk.problem = None;
+                desk.paired.insert(asking.key, secret);
+                true
+            }
+            Err(error) => {
+                lock(desk).problem =
+                    Some(format!("Remote: {} wasn't paired: {error}", asking.phone));
+                false
+            }
+        },
+        None => false,
+    };
+    // A connection that has ended has no phone to answer.
+    let _ = answers.send((asking.clone(), kept));
+}
+
 impl Pairing {
     /// Takes the page's message `bytes` into `page`, with the desk's offer
-    /// and `pre_shared`, as [`Self::pre_shared`] looked it up; the reply to
-    /// send, or what the phone sent. A paired phone whose pre-shared key
-    /// can't be read isn't let in, and the desk says why until a phone is.
-    fn take(
-        &self,
-        page: &mut Page,
-        bytes: &[u8],
-        pre_shared: Result<Option<Secret>, SecretError>,
-    ) -> Result<FromPage, PageError> {
-        let mut desk = lock(&self.desk);
-        let taken = page.take(bytes, &self.keys, &mut desk.offer, |_| pre_shared);
-        match &taken {
-            Err(PageError::Secret(error)) => {
-                desk.problem = Some(format!("Remote: a paired phone can't connect: {error}"));
-            }
-            Ok(FromPage::Reply(Some(_))) if page.key().is_some() => desk.problem = None,
-            _ => {}
-        }
-        taken
+    /// and the paired phones' pre-shared keys; the reply to send, or what
+    /// the phone sent. A phone is paired while its line is in the phones
+    /// file, read each time, so that one forgotten from a shell is too, and
+    /// the desk holds its key.
+    fn take(&self, page: &mut Page, bytes: &[u8]) -> Result<FromPage, PageError> {
+        let desk = &mut *lock(&self.desk);
+        page.take(bytes, &self.keys, &mut desk.offer, |key| {
+            desk.paired
+                .get(key)
+                .filter(|_| listed(&self.dir, key))
+                .cloned()
+        })
     }
 
-    /// The secrets the remote keeps, the phones' pre-shared keys among
-    /// them.
-    fn secrets(&self) -> Secrets<'_> {
-        Secrets::new(self.keychain.as_ref(), &self.dir, self.kept)
-    }
-
-    /// The desk's answer, `yes` or no, to `asked`, applied only while
+    /// The desk's answer, `kept` or not, to `asked`, applied only while
     /// `page` asks exactly that: an answer to a phone since replaced or
-    /// gone neither pairs nor dismisses the one asking now. A phone is
-    /// connected only once it's kept, with its pre-shared key; one that
-    /// can't be is not, and the desk says why.
-    fn answer(&self, page: &mut Page, asked: &Asking, yes: bool) {
-        let Some(paired) = page.asking().filter(|paired| asking(paired) == *asked) else {
-            return;
-        };
-        let kept = yes
-            && match phones::add(
-                &self.dir,
-                &self.secrets(),
-                &paired.name,
-                &paired.key,
-                &paired.secret,
-            ) {
-                Ok(()) => {
-                    lock(&self.desk).problem = None;
-                    true
-                }
-                Err(error) => {
-                    lock(&self.desk).problem =
-                        Some(format!("Remote: {} wasn't paired: {error}", paired.name));
-                    false
-                }
-            };
-        page.answer(kept);
+    /// gone neither pairs nor dismisses the one asking now.
+    fn answer(page: &mut Page, asked: &Asking, kept: bool) {
+        if page.asking().is_some_and(|paired| asking(paired) == *asked) {
+            page.answer(kept);
+        }
     }
 
     /// Drops the phone connected to `page` once it isn't listed any more,
@@ -540,31 +540,6 @@ impl Pairing {
         let told = page.seal(&Closing::Forgotten.to_bytes());
         *page = Page::Waiting;
         told.and_then(Result::ok).map(binary).into_iter().collect()
-    }
-
-    /// The pre-shared key to take the page's message `bytes` with: when
-    /// they're a reconnecting phone's hello, that phone's, none unless it's
-    /// paired, listed in the phones file, which is read first, and its key
-    /// kept. A keychain can wait for you to unlock it, so the key is looked
-    /// up on a thread of its own, and neither the desk nor turning remote
-    /// off waits for it. `None` once remote is turned off meanwhile, or the
-    /// lookup's thread failed.
-    async fn pre_shared(
-        &self,
-        bytes: &[u8],
-        stop: &CancellationToken,
-    ) -> Option<Result<Option<Secret>, SecretError>> {
-        let Some(phone) = page::reconnecting(bytes) else {
-            return Some(Ok(None));
-        };
-        let (keychain, dir, kept) = (Arc::clone(&self.keychain), self.dir.clone(), self.kept);
-        let lookup = tokio::task::spawn_blocking(move || {
-            if !listed(&dir, &phone) {
-                return Ok(None);
-            }
-            Secrets::new(keychain.as_ref(), &dir, kept).phone(&phone)
-        });
-        stop.run_until_cancelled(lookup).await?.ok()
     }
 }
 

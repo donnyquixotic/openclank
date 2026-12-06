@@ -6,7 +6,7 @@ use super::*;
 const PRE_SHARED: Secret = Secret::from_bytes([6; 32]);
 
 /// No phone is paired.
-const NONE: fn(&PublicKey) -> Result<Option<Secret>, SecretError> = |_| Ok(None);
+const NONE: fn(&PublicKey) -> Option<Secret> = |_| None;
 
 /// The computer's keys, a phone's, and an offer good now.
 fn fixture() -> (KeyPair, KeyPair, Option<Offer>) {
@@ -105,7 +105,7 @@ fn only_a_paired_phone_reconnects_and_a_tampered_message_ends_its_channel() {
         NONE,
     );
     assert!(matches!(unknown, Err(PageError::NotPaired)));
-    let known = |key: &PublicKey| Ok((key == phone.public()).then_some(PRE_SHARED));
+    let known = |key: &PublicKey| (key == phone.public()).then_some(PRE_SHARED);
     page.take(
         &Frame::Hello(hello).to_bytes(),
         &computer,

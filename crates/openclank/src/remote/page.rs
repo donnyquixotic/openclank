@@ -8,8 +8,6 @@ use std::time::{Duration, Instant};
 
 use openclank_noise::{Channel, Code, Frame, Handshake, Hello, KeyPair, PublicKey, Secret, Side};
 
-use super::identity::SecretError;
-
 /// How long a pairing's QR code is good for.
 pub(crate) const GOOD_FOR: Duration = Duration::from_mins(5);
 
@@ -83,10 +81,6 @@ pub(crate) enum PageError {
     NoOffer,
     #[error("the phone isn't paired")]
     NotPaired,
-    /// A paired phone's pre-shared key can't be read now, which doesn't
-    /// make it unpaired.
-    #[error(transparent)]
-    Secret(#[from] SecretError),
     #[error("the page sent what doesn't come at this point")]
     Unexpected,
     /// A message on the encrypted channel failed to open: it was altered or
@@ -113,7 +107,7 @@ impl Page {
         bytes: &[u8],
         keys: &KeyPair,
         offer: &mut Option<Offer>,
-        paired: impl FnOnce(&PublicKey) -> Result<Option<Secret>, SecretError>,
+        paired: impl FnOnce(&PublicKey) -> Option<Secret>,
     ) -> Result<FromPage, PageError> {
         let was = std::mem::replace(self, Self::Waiting);
         let Ok(frame) = Frame::from_bytes(bytes) else {
@@ -218,17 +212,6 @@ impl Page {
     }
 }
 
-/// The phone whose reconnection `bytes` start, when they're its hello.
-pub(crate) fn reconnecting(bytes: &[u8]) -> Option<PublicKey> {
-    if let Ok(Frame::Hello(hello)) = Frame::from_bytes(bytes)
-        && let Ok(Hello::Reconnecting(phone)) = Hello::from_bytes(&hello)
-    {
-        Some(phone)
-    } else {
-        None
-    }
-}
-
 /// What a page's hello starts: a pairing, with the offer taken whether or
 /// not it's still good, or a paired phone's reconnection with its
 /// pre-shared key.
@@ -236,7 +219,7 @@ fn start(
     hello: &[u8],
     keys: &KeyPair,
     offer: &mut Option<Offer>,
-    paired: impl FnOnce(&PublicKey) -> Result<Option<Secret>, SecretError>,
+    paired: impl FnOnce(&PublicKey) -> Option<Secret>,
 ) -> Result<Page, PageError> {
     match Hello::from_bytes(hello)? {
         Hello::Pairing => {
@@ -248,7 +231,7 @@ fn start(
             Ok(Page::Pairing(handshake, offer.deadline()))
         }
         Hello::Reconnecting(phone) => {
-            let secret = paired(&phone)?.ok_or(PageError::NotPaired)?;
+            let secret = paired(&phone).ok_or(PageError::NotPaired)?;
             let handshake = Handshake::reconnecting(Side::Computer, keys, &phone, &secret, hello)?;
             Ok(Page::Reconnecting(handshake))
         }
