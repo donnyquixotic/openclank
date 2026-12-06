@@ -129,3 +129,26 @@ fn the_whole_retry_table_over_every_failure_acceptance_and_attempt() {
         }
     }
 }
+
+#[test]
+fn a_refused_request_says_what_the_endpoint_said() {
+    let said = |excerpt: &str| {
+        ProviderError::Status {
+            code: 400,
+            retry_after: None,
+            body_excerpt: excerpt.to_owned(),
+            usage: UsageSeen::default(),
+        }
+        .to_string()
+    };
+    assert_eq!(
+        said(r#"{"error":{"message":"model not found"}}"#),
+        r#"the endpoint answered 400: {"error":{"message":"model not found"}}"#
+    );
+    assert_eq!(said(" \n"), "the endpoint answered 400");
+    let long = said(&"é".repeat(400));
+    assert_eq!(
+        long,
+        format!("the endpoint answered 400: {}…", "é".repeat(300))
+    );
+}

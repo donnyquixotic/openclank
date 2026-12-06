@@ -55,9 +55,12 @@ impl Proxy {
         let hosts = first_set(&NO_PROXY_VARIABLES)
             .map(|(_, hosts)| hosts.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // A proxy can't reach this computer's loopback, and a server there,
+        // such as a local model's, may take a token over plain HTTP.
         let hosts: Vec<&str> = hosts
             .split([',', ' ', '\t'])
             .filter(|host| !host.is_empty())
+            .chain(["localhost", "127.0.0.1", "::1"])
             .collect();
         // The matcher checks an address against its address entries alone,
         // so `*` would not reach a server named by its address.
@@ -130,6 +133,53 @@ mod tests {
         // hide it.
         let error = from(&[("HTTPS_PROXY", "nope"), ("HTTP_PROXY", "http://p.example")]);
         assert_eq!(error.unwrap_err().0, "HTTPS_PROXY");
+    }
+
+    #[test]
+    fn this_computers_loopback_is_reached_directly_through_a_proxy() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let address = server.local_addr().unwrap();
+        let serving = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .unwrap();
+        });
+        let variables = [(
+            "HTTPS_PROXY",
+            format!("http://{}", proxy.local_addr().unwrap()),
+        )];
+        let variables: Vec<(&str, &str)> = variables
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let client =
+            crate::http::Target::client(Duration::from_secs(5), &from(&variables).unwrap())
+                .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let body = runtime.block_on(async {
+            let response = client
+                .get(format!("http://{address}/"))
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+                .unwrap();
+            response.text().await.unwrap()
+        });
+        serving.join().unwrap();
+        assert_eq!(body, "ok");
+        assert!(proxy.accept().is_err(), "the proxy was asked");
     }
 
     #[test]
