@@ -117,13 +117,15 @@ pub enum Refused {
 }
 
 /// What the page does about `refusal`, `reloaded` when it has already
-/// loaded itself again for one. A page of another version than the
-/// session's may be a copy the browser kept, so it loads itself again once
-/// before asking for the relay to be updated.
+/// loaded itself again for one, `holding` while it holds what a reload
+/// would lose: text in its box, or a prompt marked not confirmed. A page of
+/// another version than the session's may be a copy the browser kept, so
+/// it loads itself again once, when it holds nothing, before asking for
+/// the relay to be updated.
 #[must_use]
-pub const fn refused(refusal: Refusal, reloaded: bool) -> Refused {
+pub const fn refused(refusal: Refusal, reloaded: bool, holding: bool) -> Refused {
     match refusal {
-        Refusal::Version(_) if !reloaded => Refused::Reload,
+        Refusal::Version(_) if !reloaded && !holding => Refused::Reload,
         Refusal::Version(_) => Refused::Say(UPDATE_THE_RELAY),
         Refusal::Expired => Refused::Say("This code has expired. /remote shows a new one."),
         Refusal::NotPaired => {

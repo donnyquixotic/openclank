@@ -432,7 +432,8 @@ impl Page {
     fn refused(&mut self, refusal: Refusal) {
         self.again = false;
         self.drop_socket();
-        let text = match phone::refused(refusal, self.reloaded()) {
+        let holding = !self.text.value().is_empty() || !self.unconfirmed.hidden();
+        let text = match phone::refused(refusal, self.reloaded(), holding) {
             Refused::Say(text) => text,
             Refused::Reload if self.reload().is_ok() => return,
             Refused::Reload => UPDATE_THE_RELAY,
