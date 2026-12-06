@@ -600,8 +600,10 @@ impl Lexer {
             (Some('('), Some('(')) => self.bracketed(raw, '(', ')')?,
             (Some('('), _) => self.substitution(raw, 1)?,
             (Some('{'), _) => self.bracketed(raw, '{', '}')?,
-            // `$[…]`, Bash's old arithmetic, can assign; it is not read.
-            (Some('['), _) => return Err(Unreadable),
+            // `$[…]`, Bash's old arithmetic, can assign; it is not read. A
+            // line continuation joins the `$` to what follows, as `${…}` or
+            // `$(…)`, after this reader would have read a plain `$`.
+            (Some('['), _) | (Some('\\'), Some('\n')) => return Err(Unreadable),
             // `$'…'` decodes escapes this reader does not follow.
             (Some('\''), _) if !quoted => return Err(Unreadable),
             (Some('"'), _) if !quoted => {
