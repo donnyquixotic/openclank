@@ -149,12 +149,13 @@ impl App {
         let Ok(switches) = <[(Autonomy, bool); 3]>::try_from(switches) else {
             return;
         };
-        let lines = switches
-            .iter()
-            .map(|(switch, on)| {
+        // It opens on a choice that changes nothing, so Enter pressed at
+        // once turns nothing on.
+        let lines = iter::once("Keep as it is".to_owned())
+            .chain(switches.iter().map(|(switch, on)| {
                 let turn = if *on { "Turn off" } else { "Turn on" };
                 format!("{turn}: {}", switch.label())
-            })
+            }))
             .collect();
         self.picker =
             Picker::new("Autonomy:", lines, 0).map(|picker| (picker, Picking::Autonomy(switches)));

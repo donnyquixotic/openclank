@@ -66,7 +66,7 @@ fn another_setup_holding_the_lock_stops_this_one_before_it_saves() {
 #[test]
 fn saving_leaves_no_staged_file_and_another_writers_untouched() {
     let dir = Scratch::created("setup");
-    let foreign = dir.join("config.toml.1-0.new");
+    let foreign = dir.join(".config.toml.openclank-1-0");
     fs::write(&foreign, "theirs").unwrap();
     let run = run_in(dir, &["1", KEY, ""], &FakeKeychain::unreachable(), &Ok(()));
     run.result.as_ref().unwrap();
@@ -75,12 +75,7 @@ fn saving_leaves_no_staged_file_and_another_writers_untouched() {
         let staged = fs::read_dir(&place)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| {
-                Path::new(name)
-                    .extension()
-                    .is_some_and(|extension| extension == "new")
-                    && name != "config.toml.1-0.new"
-            })
+            .filter(|name| name.contains(".openclank-") && name != ".config.toml.openclank-1-0")
             .count();
         assert_eq!(staged, 0, "{}", place.display());
     }
@@ -105,6 +100,25 @@ fn a_key_file_save_that_fails_after_its_rename_saves_nothing() {
     );
     assert!(!keys.join("openrouter").exists());
     assert!(!run.dir.join(config::FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_setup_leaves_no_key_where_a_dangling_key_link_points() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = scratch();
+    let keys = dir.join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    fs::set_permissions(&keys, fs::Permissions::from_mode(0o700)).unwrap();
+    let elsewhere = Scratch::created("setup-elsewhere");
+    symlink(elsewhere.join("openrouter"), keys.join("openrouter")).unwrap();
+    // The key file's sync passes; the configuration's fails, and the key
+    // file is taken back.
+    crate::filesystem::faults::fail_sync_after(1);
+    let run = run_in(dir, &["1", KEY, ""], &FakeKeychain::unreachable(), &Ok(()));
+    assert!(run.result.is_err(), "{:?}", run.result);
+    assert!(!elsewhere.join("openrouter").exists());
+    assert!(fs::symlink_metadata(keys.join("openrouter")).is_err());
 }
 
 #[test]
