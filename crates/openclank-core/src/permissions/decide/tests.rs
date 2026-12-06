@@ -403,6 +403,55 @@ fn built_in_read_only_commands_ask_for_flags_that_write_or_run() {
 }
 
 #[test]
+fn read_only_commands_that_can_write_or_run_take_only_their_safe_options() {
+    fixture("", None).check(&[
+        // GNU tools take any unambiguous prefix of a long option.
+        (
+            AskMode,
+            "sort --compress-prog=sh -S 100K --batch-size=2 big.txt",
+            Ask,
+        ),
+        (AskMode, "sort --o=x names", Ask),
+        (AskMode, "sort --outp=x names", Ask),
+        (AskMode, "sort -rn -k2 -t, names", Allow),
+        (
+            AskMode,
+            "sort -k 2 --field-separator=, --reverse names",
+            Allow,
+        ),
+        (AskMode, "tree -ao x", Ask),
+        (AskMode, "tree -a -L 2 --dirsfirst", Allow),
+        (AskMode, "rg --hostname-bin=x TODO", Ask),
+        (AskMode, "rg --pre=x TODO", Ask),
+        (AskMode, "rg --pre-glob '*.gz' TODO", Ask),
+        (AskMode, "rg -z TODO", Ask),
+        (AskMode, "rg -i -g '*.rs' -C 2 --hidden TODO src", Allow),
+        // A value that looks like an option is the value.
+        (AskMode, "rg -e --pre=x src", Allow),
+        (AskMode, "rg -- --pre=x src", Allow),
+        (AskMode, "date --se=2020-01-01", Ask),
+        (AskMode, "date -Is", Ask),
+        (AskMode, "date -u +%s", Allow),
+        (AskMode, "date -d yesterday --iso-8601=date", Allow),
+        (AskMode, "file -C x", Ask),
+        (AskMode, "file -b --mime-type Cargo.toml", Allow),
+        (AskMode, "find . -fprint out", Ask),
+        (
+            AskMode,
+            "find . -type f -name '*.rs' -maxdepth 2 -print0",
+            Allow,
+        ),
+        (AskMode, "find . -name -delete", Allow),
+        // A glob could match a file named as an option, as `--output=victim`.
+        (AskMode, "sort *", Ask),
+        (AskMode, "rg x src/*.rs", Ask),
+        (AskMode, "find . -name *.rs", Ask),
+        (AskMode, "sed -n 1p *", Ask),
+        (AskMode, "cat src/*.rs", Allow),
+    ]);
+}
+
+#[test]
 fn built_in_read_only_commands_ask_for_paths_outside_or_expanded() {
     fixture("", None).check(&[
         (AskMode, "cat src/main.rs", Allow),

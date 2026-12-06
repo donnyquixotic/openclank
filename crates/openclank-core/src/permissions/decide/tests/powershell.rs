@@ -208,6 +208,26 @@ fn every_path_check_reads_an_options_value_too() {
 }
 
 #[test]
+fn rg_takes_only_its_safe_options() {
+    let fixture = fixture("", None);
+    for command in [
+        "rg --hostname-bin=x TODO",
+        "rg --pre=x TODO",
+        "rg --pr=x TODO",
+    ] {
+        assert_eq!(
+            fixture.powershell(AskMode, command).decision,
+            Ask,
+            "{command}"
+        );
+    }
+    assert_eq!(
+        fixture.powershell(AskMode, "rg -i TODO src").decision,
+        Allow
+    );
+}
+
+#[test]
 fn a_command_that_isnt_plain_asks_in_every_mode_whatever_it_names() {
     let fixture = fixture(
         r#"allow = ["git push", "Remove-Item", "cargo build"]
