@@ -1655,7 +1655,7 @@ mod permissions {
             "{shown}"
         );
         assert!(shown.contains("fetch `*`"), "{shown}");
-        assert!(shown.contains("with the repository's hooks"), "{shown}");
+        assert!(shown.contains("A convenience, not a boundary"), "{shown}");
         let screen = screen(&app);
         assert!(screen.contains("Turn on: Git without asking"), "{screen}");
         assert!(
