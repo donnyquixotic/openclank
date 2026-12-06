@@ -359,13 +359,31 @@ fn a_cancelled_summary_leaves_the_turn_as_it_was() {
 fn run_filling(command: Command, after: Vec<Vec<Scripted>>) -> (Option<TurnEnd>, Vec<RecordBody>) {
     let mut replies = filling(reply("The summary."), reply("Done."));
     replies.extend(after);
+    let (last, records, _) = run(command, replies);
+    (
+        last,
+        records.into_iter().map(|record| record.body).collect(),
+    )
+}
+
+/// Runs a session on `replies`, as `exec` runs one, sent `command`; returns
+/// how the last turn ended, the records and the provider.
+fn run(
+    command: Command,
+    replies: Vec<Vec<Scripted>>,
+) -> (Option<TurnEnd>, Vec<Record>, Arc<FakeProvider>) {
     let (h, _root) = project(replies);
     let (sender, commands) = mpsc::channel(1);
     sender.try_send(command).unwrap();
     drop(sender);
-    let Harness { session, store, .. } = h;
+    let Harness {
+        session,
+        store,
+        provider,
+        ..
+    } = h;
     let last = block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
-    (last, files::bodies_of(&store))
+    (last, records_of(&store), provider)
 }
 
 fn submission(text: &str) -> Submission {
@@ -402,4 +420,82 @@ fn a_goal_turn_that_fills_the_window_completes_and_is_judged() {
             .any(|body| matches!(body, RecordBody::Goal(Goal::Stopped { why: GoalStop::Met })))
     );
     assert_eq!(cuts(bodies).len(), 1);
+}
+
+#[test]
+fn a_cut_before_the_judge_keeps_the_finished_turns_opening() {
+    let (_, records, provider) = run(
+        Command::SetGoal(submission("read it all")),
+        vec![
+            reads(&["r1", "r2"], 5_000),
+            reads(&["r3", "r4"], 5_000),
+            holding(reply("Done."), 27_000),
+            reply("The summary."),
+            reply("met: all of it was read"),
+        ],
+    );
+    let bodies = records.iter().map(|record| record.body.clone()).collect();
+    let [cut] = cuts(bodies).try_into().unwrap();
+    let requests = provider.requests();
+    assert_eq!(cut.kept_reply, requests[2].tags.op, "the final reply");
+    let opening = &requests[0].messages[0];
+    let judged = &requests[4].messages;
+    assert_eq!(&judged[1], opening, "the opening, as it was");
+    assert_eq!(
+        judged.len(),
+        4,
+        "the summary, the opening, the reply, the question"
+    );
+    let replayed = Conversation::of(&records).unwrap().messages;
+    assert_eq!(&replayed[1], opening, "a replay keeps it too");
+}
+
+#[test]
+fn a_finished_turn_with_only_its_opening_before_the_last_reply_pauses_the_goal_with_no_summary() {
+    let (_, records, provider) = run(
+        Command::SetGoal(submission("read it all")),
+        vec![
+            // 60,000 bytes: the turn takes more than half the window.
+            holding(reply(&"z".repeat(60_000)), 27_000),
+            reply("A summary, never asked for."),
+            reply("met: never asked"),
+        ],
+    );
+    let bodies: Vec<RecordBody> = records.into_iter().map(|record| record.body).collect();
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(cuts(bodies.clone()), []);
+    assert!(bodies.iter().any(|body| matches!(
+        body,
+        RecordBody::Goal(Goal::Stopped { why: GoalStop::Unusable { message } }) if message == STILL_FULL
+    )));
+}
+
+#[test]
+fn the_next_goal_turn_counts_what_a_cut_before_the_judge_kept() {
+    // The first turn's final reply, 36,000 bytes or about 12,000 tokens,
+    // is kept by the cut before the first judgement, and puts the last two
+    // turns past half the window.
+    let (_, records, _) = run(
+        Command::SetGoal(submission("read it all")),
+        vec![
+            reads(&["r1", "r2"], 5_000),
+            reads(&["r3", "r4"], 5_000),
+            holding(reply(&"d".repeat(36_000)), 27_000),
+            reply("First summary."),
+            reply("not met: read more"),
+            reads(&["r5"], 27_000),
+            reply("Second summary."),
+            reply("Done again."),
+            reply("met: all of it was read"),
+        ],
+    );
+    let bodies: Vec<RecordBody> = records.into_iter().map(|record| record.body).collect();
+    assert_eq!(cuts(bodies.clone()).len(), 2);
+    assert!(
+        !bodies.iter().any(|body| matches!(
+            body,
+            RecordBody::Error(error) if error.message.starts_with("Nothing to compact yet")
+        )),
+        "the second turn is cut too, not refused"
+    );
 }

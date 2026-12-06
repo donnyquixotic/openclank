@@ -75,7 +75,7 @@ pub struct ReplyCut<'a> {
     pub reply: Op,
     /// Every message before the reply, which the summary replaces.
     pub before: &'a [Message],
-    /// The messages that started the running turn, when they come before
+    /// The messages that started the latest turn, when they come before
     /// the reply; kept as they were.
     pub opening: &'a [Message],
     /// The reply and every message after it, kept as they were.
@@ -333,12 +333,14 @@ impl Conversation {
         })
     }
 
-    /// Where the messages that started the running turn are, when they
-    /// come before `reply`: from the turn's start to its first reply.
+    /// Where the messages that started the latest turn are, running or
+    /// finished, when they come before `reply`: from the turn's start to
+    /// its first reply.
     fn opening(&self, reply: usize) -> Range<usize> {
         let Some(start) = self
-            .open_turn
-            .and_then(|turn| self.starts.get(&turn).copied())
+            .starts
+            .get(&self.turn)
+            .copied()
             .filter(|&start| start <= reply)
         else {
             return 0..0;
@@ -405,7 +407,7 @@ impl Conversation {
     }
 
     /// Replaces everything before the reply `compacted.kept_reply` with its
-    /// summary, then the messages that started the running turn, kept as
+    /// summary, then the messages that started the latest turn, kept as
     /// they were; nothing changes unless that reply is the last.
     fn compact_in_turn(&mut self, compacted: &CompactedInTurn) {
         let Some((op, at)) = self
@@ -436,8 +438,8 @@ impl Conversation {
                 if start >= at {
                     Some((turn, start - at + reply))
                 } else {
-                    // The running turn's opening now follows the summary.
-                    (Some(turn) == self.open_turn).then_some((turn, 1))
+                    // The latest turn's opening now follows the summary.
+                    (turn == self.turn).then_some((turn, 1))
                 }
             })
             .collect();
