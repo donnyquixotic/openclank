@@ -694,7 +694,7 @@ impl App {
 
     /// What `key` does at the prompt, with no picker or panel open.
     fn prompt_key(&mut self, key: KeyEvent, ctrl: bool, again: Option<Again>) -> Option<Command> {
-        if self.input.searching() && !(key.code == KeyCode::Esc && self.working()) {
+        if self.input.searching() {
             self.input.key(key);
             return None;
         }
@@ -828,8 +828,10 @@ impl App {
                 self.choose_remote(index);
                 None
             }
-            Picking::Autonomy(switches) => switches
-                .get(index)
+            // The first choice keeps every switch as it is.
+            Picking::Autonomy(switches) => index
+                .checked_sub(1)
+                .and_then(|index| switches.get(index))
                 .map(|&(switch, on)| Command::SetAutonomy { switch, on: !on }),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);

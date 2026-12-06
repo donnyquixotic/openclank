@@ -24,7 +24,7 @@ use openclank_core::skills::{Skills, Sources};
 use openclank_core::tools::FileTools;
 use openclank_core::tools::command::FullAuto;
 use openclank_core::tools::mcp::McpServers;
-use openclank_core::workspace::Workspace;
+use openclank_core::workspace::{Names, Workspace};
 use openclank_tui::SandboxCheck;
 use tokio_util::sync::CancellationToken;
 
@@ -275,9 +275,7 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
     let data = std::fs::canonicalize(data).map_err(LaunchError::DataDirectory)?;
     let config = paths::config_dir();
     let own: Vec<_> = config.iter().cloned().chain([data.clone()]).collect();
-    let workspace = Workspace::open(&cwd, &own).map_err(LaunchError::WorkingDir)?;
-    #[cfg(windows)]
-    let workspace = workspace.with_windows_names();
+    let workspace = names_as_here(Workspace::open(&cwd, &own).map_err(LaunchError::WorkingDir)?);
     let listed =
         openclank_core::record::list(&data.join("sessions")).map_err(LaunchError::DataDirectory)?;
     let root = recorded(&workspace);
@@ -391,6 +389,18 @@ pub(crate) fn connection_at(
         }
     }
     connection(flag, redactor)
+}
+
+/// `workspace` comparing protected names as this platform's file systems
+/// do by default.
+const fn names_as_here(workspace: Workspace) -> Workspace {
+    workspace.with_names(if cfg!(windows) {
+        Names::Windows
+    } else if cfg!(target_os = "macos") {
+        Names::AnyCase
+    } else {
+        Names::Exact
+    })
 }
 
 /// Whether `error` says a model is no longer configured: no configuration,
@@ -677,6 +687,24 @@ impl Pause for Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_names_are_compared_in_any_case_where_the_file_system_does() {
+        let dir = crate::fixture::Scratch::created("names");
+        let workspace = names_as_here(Workspace::open(&dir, &[]).unwrap());
+        let location = workspace.locate(".openclank/CONFIG.TOML").unwrap();
+        assert_eq!(
+            workspace.is_protected(&location),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        let exact = workspace.locate(".openclank/config.toml").unwrap();
+        assert!(workspace.is_protected(&exact));
+        // Distinct files but on Windows, which reads them as `config.toml`.
+        for other in [".openclank/config.toml.", ".openclank/config.toml:backup"] {
+            let location = workspace.locate(other).unwrap();
+            assert_eq!(workspace.is_protected(&location), cfg!(windows), "{other}");
+        }
+    }
 
     #[test]
     fn only_a_full_auto_start_says_whether_the_sandbox_is_ready() {

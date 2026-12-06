@@ -3,7 +3,7 @@
 //! catalog reads it. Nothing else fetches it: OpenClank reaches OpenRouter's
 //! list only when asked.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -111,9 +111,7 @@ fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         filesystem::create_data_directory(dir)?;
     }
-    filesystem::replace_whole(path, bytes, |staged| {
-        OpenOptions::new().write(true).create_new(true).open(staged)
-    })
+    filesystem::replace(path, bytes, None)
 }
 
 #[cfg(test)]

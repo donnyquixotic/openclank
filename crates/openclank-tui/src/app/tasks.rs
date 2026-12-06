@@ -61,6 +61,9 @@ impl App {
             .task_order(Instant::now())
             .first()
             .map(|(task, _)| *task);
+        // Keys go to `/tasks` first, so a `/` menu left open would show
+        // while they went to the list hidden under it.
+        self.menu.close();
         self.tasks = Some(Tasks { selected });
     }
 
