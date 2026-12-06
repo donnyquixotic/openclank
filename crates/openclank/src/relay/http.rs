@@ -5,7 +5,6 @@
 //! counted until its socket closes, upgraded or not.
 
 use std::convert::Infallible;
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -17,7 +16,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::upgrade::Upgraded;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use openclank_noise::REPLACED;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
@@ -42,6 +41,11 @@ const QUEUED: usize = 16;
 /// How long a connection's close may take.
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long a connection has to finish its TLS handshake, and then each
+/// request's head, before it's closed, so connections that send nothing
+/// can't hold the budget of [`MOST_CONNECTIONS`].
+pub(super) const REQUEST_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The relay's budget of open connections, shared by its listeners.
 pub(super) fn connections() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(MOST_CONNECTIONS))
@@ -61,32 +65,29 @@ pub(super) async fn serve_plain(
 ) -> Result<(), super::RelayError> {
     let open = connections();
     loop {
-        let (stream, peer) = listener.accept().await?;
+        let (stream, _) = listener.accept().await?;
         // Past the bound, a connection is closed at once.
         let Ok(permit) = Arc::clone(&open).try_acquire_owned() else {
             continue;
         };
-        tokio::spawn(serve(
-            stream,
-            peer.ip(),
-            Arc::clone(&rooms),
-            Arc::new(permit),
-        ));
+        tokio::spawn(serve(stream, Arc::clone(&rooms), Arc::new(permit)));
     }
 }
 
-/// Serves one connection's requests on `stream`, from `peer`, counted by
-/// `counted` until it closes.
-pub(super) async fn serve<S>(stream: S, peer: IpAddr, rooms: Arc<Rooms>, counted: Counted)
+/// Serves one connection's requests on `stream`, counted by `counted`
+/// until it closes.
+pub(super) async fn serve<S>(stream: S, rooms: Arc<Rooms>, counted: Counted)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let service = service_fn(move |request| {
         let (rooms, counted) = (Arc::clone(&rooms), Arc::clone(&counted));
-        async move { Ok::<_, Infallible>(respond(request, peer, rooms, counted)) }
+        async move { Ok::<_, Infallible>(respond(request, rooms, counted)) }
     });
     // A connection that ends badly ends only itself.
     let _ = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(REQUEST_WITHIN)
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades()
         .await;
@@ -96,7 +97,6 @@ where
 /// joins its room, or a refusal.
 fn respond(
     mut request: Request<Incoming>,
-    peer: IpAddr,
     rooms: Arc<Rooms>,
     counted: Counted,
 ) -> Response<Full<Bytes>> {
@@ -127,9 +127,8 @@ fn respond(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
-    if let Err(refused) = rooms.admit(room, side, token, peer) {
+    if let Err(refused) = rooms.admit(room, side, token) {
         return status(match refused {
-            Refused::TooManyFailures => StatusCode::TOO_MANY_REQUESTS,
             Refused::WrongToken => StatusCode::UNAUTHORIZED,
             Refused::NoSuchRoom => StatusCode::NOT_FOUND,
             Refused::Full => StatusCode::SERVICE_UNAVAILABLE,

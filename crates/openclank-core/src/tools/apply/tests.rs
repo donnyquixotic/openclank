@@ -35,6 +35,18 @@ fn an_edit_replaces_its_one_occurrence_and_keeps_every_other_byte() {
 }
 
 #[test]
+fn lines_shown_without_their_carriage_returns_match_a_windows_file_and_keep_its_endings() {
+    let before = b"fn a() {\r\n    one();\r\n}\r\n";
+    let after = apply_edit(&edit("    one();\n}", "    one();\n    two();\n}"), before).unwrap();
+    assert_eq!(after, b"fn a() {\r\n    one();\r\n    two();\r\n}\r\n");
+    // A file with Unix endings is matched exactly, as before.
+    assert_eq!(
+        failure(apply_edit(&edit("one\r\ntwo", "x"), b"one\ntwo")).0,
+        EditClass::NoMatch
+    );
+}
+
+#[test]
 fn an_empty_or_unchanged_replacement_is_malformed() {
     assert_eq!(
         failure(apply_edit(&edit("", "x"), b"x")),

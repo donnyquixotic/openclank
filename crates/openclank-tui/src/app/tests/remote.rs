@@ -139,7 +139,7 @@ fn turning_remote_on_shows_a_qr_code_alone_and_its_panel_shows_another_and_forge
 }
 
 #[test]
-fn a_phone_that_paired_is_asked_about_once_and_closing_the_question_is_a_no() {
+fn a_phone_that_paired_is_asked_about_once_starting_on_no_and_closing_the_question_is_a_no() {
     let (mut app, pairs) = paired_app(&[]);
     let asking = Asking {
         phone: "Pixel 9".to_owned(),
@@ -154,13 +154,19 @@ fn a_phone_that_paired_is_asked_about_once_and_closing_the_question_is_a_no() {
         "{shown}"
     );
     app.key(key(KeyCode::Enter));
-    assert_eq!(yeses(&pairs), [true]);
+    assert_eq!(yeses(&pairs), [false], "Enter alone pairs nobody");
+    app.refresh_remote();
+    pairs.borrow_mut().asking = Some(asking.clone());
+    app.refresh_remote();
+    app.key(key(KeyCode::Up));
+    app.key(key(KeyCode::Enter));
+    assert_eq!(yeses(&pairs), [false, true]);
     app.refresh_remote();
     assert!(!screen(&app).contains("Pair the phone"));
     pairs.borrow_mut().asking = Some(asking);
     app.refresh_remote();
     app.key(key(KeyCode::Esc));
-    assert_eq!(yeses(&pairs), [true, false]);
+    assert_eq!(yeses(&pairs), [false, true, false]);
     // A question the phone took back closes.
     pairs.borrow_mut().asking = Some(Asking {
         phone: "iPad".to_owned(),
@@ -171,7 +177,7 @@ fn a_phone_that_paired_is_asked_about_once_and_closing_the_question_is_a_no() {
     pairs.borrow_mut().asking = None;
     app.refresh_remote();
     assert!(!screen(&app).contains("Pair the phone"));
-    assert_eq!(yeses(&pairs), [true, false]);
+    assert_eq!(yeses(&pairs), [false, true, false]);
 }
 
 #[test]
@@ -319,6 +325,7 @@ fn a_key_typed_before_the_pairing_question_appeared_cannot_answer_it() {
     assert_eq!(app.key(key(KeyCode::Enter)), None);
     assert_eq!(yeses(&pairs), Vec::<bool>::new());
     app.block_answers(false);
+    app.key(key(KeyCode::Up));
     app.key(key(KeyCode::Enter));
     assert_eq!(yeses(&pairs), [true]);
 }
@@ -349,8 +356,9 @@ fn a_pairing_question_shows_over_the_open_panel_and_enter_answers_it_leaving_rem
     app.refresh_remote();
     let shown = screen(&app);
     assert!(shown.contains("Pair the phone \"Pixel 9\""), "{shown}");
+    // Enter answers the question, on its own no, not the panel's Turn off.
     app.key(key(KeyCode::Enter));
-    assert_eq!(yeses(&pairs), [true]);
+    assert_eq!(yeses(&pairs), [false]);
     app.refresh_remote();
     let shown = screen(&app);
     assert!(
@@ -411,7 +419,7 @@ fn a_question_that_opens_under_the_pairing_question_is_new_once_that_closes() {
         "the pairing question keeps the keys"
     );
     app.key(key(KeyCode::Enter));
-    assert_eq!(yeses(&pairs), [true]);
+    assert_eq!(yeses(&pairs), [false]);
     app.refresh_remote();
     let plan = app.question();
     assert!(
@@ -436,7 +444,7 @@ fn enter_answers_the_phone_that_was_shown_not_the_one_that_took_its_place() {
     // Another phone takes its place before the screen is refreshed.
     pairs.borrow_mut().asking = Some(phone("9981", 2));
     app.key(key(KeyCode::Enter));
-    assert_eq!(pairs.borrow().answers, [(phone("0427", 1), true)]);
+    assert_eq!(pairs.borrow().answers, [(phone("0427", 1), false)]);
     app.refresh_remote();
     let shown = screen(&app);
     assert!(shown.contains("Pair it only if it shows 9981."), "{shown}");
