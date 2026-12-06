@@ -212,6 +212,8 @@ fn a_git_part_that_names_a_program_asks_whatever_the_switches_allow() {
         "git fetch --upload-pac{k,k}=CMD .",
         "git fetch --upload-pac[k]=CMD .",
         "git fetch $REMOTE",
+        // A line continuation joins `$` and `{…}` into one expansion.
+        "git fetch \"$\\\n{X:---upload-pack=CMD;}\" .",
     ] {
         assert_eq!(outside(&fixture, command), Ask, "{command}");
         assert_eq!(
