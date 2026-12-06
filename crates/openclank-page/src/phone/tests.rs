@@ -1,4 +1,4 @@
-use openclank_noise::{Secret, Update};
+use openclank_noise::{Secret, Update, VERSION};
 
 use super::*;
 
@@ -362,4 +362,35 @@ fn only_the_sessions_sealed_word_makes_the_page_forget_its_keys() {
     ] {
         assert!(!heard.forgets(), "{heard:?}");
     }
+}
+
+#[test]
+fn a_page_of_another_version_loads_itself_again_once_before_asking_for_the_relay_to_be_updated() {
+    let version = Refusal::Version(VERSION + 1);
+
+    assert_eq!(refused(version, false, false), Refused::Reload);
+    assert_eq!(
+        refused(version, true, false),
+        Refused::Say(UPDATE_THE_RELAY)
+    );
+    assert!(UPDATE_THE_RELAY.starts_with("Update the relay"));
+    for reloaded in [false, true] {
+        assert!(matches!(
+            refused(Refusal::Expired, reloaded, false),
+            Refused::Say("This code has expired. /remote shows a new one.")
+        ));
+        assert!(matches!(
+            refused(Refusal::NotPaired, reloaded, false),
+            Refused::Say(text) if text.starts_with("This phone isn't paired")
+        ));
+    }
+}
+
+#[test]
+fn a_page_holding_a_prompt_isnt_reloaded_for_another_version_and_loses_nothing() {
+    let version = Refusal::Version(VERSION + 1);
+    assert_eq!(
+        refused(version, false, true),
+        Refused::Say(UPDATE_THE_RELAY)
+    );
 }

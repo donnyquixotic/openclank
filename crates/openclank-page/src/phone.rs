@@ -103,6 +103,37 @@ impl Heard {
     }
 }
 
+/// What the page says when the session runs another version of the remote.
+pub const UPDATE_THE_RELAY: &str =
+    "Update the relay: it serves another version of OpenClank than your computer runs.";
+
+/// What the page does about a refusal.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Load the page again, keeping the pairing's link.
+    Reload,
+    /// Show this under the screen.
+    Say(&'static str),
+}
+
+/// What the page does about `refusal`, `reloaded` when it has already
+/// loaded itself again for one, `holding` while it holds what a reload
+/// would lose: text in its box, or a prompt marked not confirmed. A page of
+/// another version than the session's may be a copy the browser kept, so
+/// it loads itself again once, when it holds nothing, before asking for
+/// the relay to be updated.
+#[must_use]
+pub const fn refused(refusal: Refusal, reloaded: bool, holding: bool) -> Refused {
+    match refusal {
+        Refusal::Version(_) if !reloaded && !holding => Refused::Reload,
+        Refusal::Version(_) => Refused::Say(UPDATE_THE_RELAY),
+        Refusal::Expired => Refused::Say("This code has expired. /remote shows a new one."),
+        Refusal::NotPaired => {
+            Refused::Say("This phone isn't paired. Scan the code /remote shows to pair it.")
+        }
+    }
+}
+
 /// Why the page drops its connection and starts again.
 #[derive(Debug, thiserror::Error)]
 pub enum PhoneError {
