@@ -853,11 +853,17 @@ async fn a_keychain_that_fails_pairs_no_phone_writes_no_file_and_never_says_a_ph
 
     let computer = desked.computer.public();
     let (mut page, _) = reconnecting(&address, &listed, computer, &PRE_SHARED).await;
-    assert_eq!(reply(&mut page).await, None, "not let in, and not told why");
+    assert!(
+        ended_without_a_word(&mut page).await,
+        "not let in, not told why, and its page opens the connection again"
+    );
     let locked = problem(&desked, "Remote: a paired phone can't connect: ").await;
     assert!(locked.contains("keychain"), "{locked}");
 
     keychain.set_locked(false);
+    // The session joins its room again, and the page, still paired, gets in.
+    assert!(reaches(&mut state, State::Connecting).await);
+    assert!(reaches(&mut state, State::Connected).await);
     assert!(reconnect(&address, &listed, &desked).await.is_some());
     assert!(reaches(&mut state, State::Attached).await);
     assert_eq!(
@@ -865,6 +871,55 @@ async fn a_keychain_that_fails_pairs_no_phone_writes_no_file_and_never_says_a_ph
         None,
         "said until a phone is let in"
     );
+}
+
+/// Whether `page`'s connection ends within five seconds with nothing said
+/// on it, which has the phone's page open it again.
+async fn ended_without_a_word(page: &mut WebSocketStream<TcpStream>) -> bool {
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match page.next().await {
+                Some(Ok(Message::Binary(_))) => return false,
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return true,
+                Some(Ok(_)) => {}
+            }
+        }
+    });
+    ended.await.unwrap_or(false)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keychain_waiting_to_be_unlocked_holds_up_neither_the_desk_nor_turning_remote_off() {
+    let (keychain, release) = FakeKeychain::waiting();
+    let kept = (Arc::new(keychain), Kept::Keychain);
+    let (state, desked, address) = joined_keeping("remote-waiting", kept).await;
+    let phone = KeyPair::generate().unwrap();
+    let elsewhere = FakeKeychain::default();
+    let secrets = Secrets::new(&elsewhere, &desked.dir, Some(Kept::Keychain));
+    phones::add(
+        &desked.dir,
+        &secrets,
+        "Pixel 9",
+        phone.public(),
+        &PRE_SHARED,
+    )
+    .unwrap();
+
+    let computer = desked.computer.public();
+    let _page = reconnecting(&address, &phone, computer, &PRE_SHARED).await;
+    // A task blocked on the keychain would stall the runtime's timers too,
+    // so the waits here are the thread's own: long enough for the session
+    // to be waiting on the keychain, and then for it to stop.
+    std::thread::sleep(Duration::from_millis(300));
+    let desk_free = desked.desk.try_lock().is_ok();
+    desked.stop.cancel();
+    let stopped = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        state.has_changed().is_err()
+    });
+    drop(release);
+    assert!(desk_free, "the desk isn't held");
+    assert!(stopped, "turned off at once");
 }
 
 /// What the desk says once a phone wasn't paired or let in, starting with

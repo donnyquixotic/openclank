@@ -6,7 +6,7 @@
 //! out on it, and the phone and the session tell each other they're still
 //! there; a phone that's cut off is told why first.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,7 @@ use openclank_tui::{Asking, PhoneScreen, RemoteState};
 use super::LocalRelay;
 use super::identity::{Kept, SecretError, Secrets};
 use super::owner::Owner;
-use super::page::{FromPage, Offer, Page, PageError, Paired};
+use super::page::{self, FromPage, Offer, Page, PageError, Paired};
 use super::phones;
 use crate::keys::Keychain;
 
@@ -254,7 +254,10 @@ async fn holding<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 Some(Ok(Message::Binary(bytes))) => {
                     heard = Instant::now();
-                    match pairing.take(&mut page, &bytes) {
+                    let Some(pre_shared) = pairing.pre_shared(&bytes, stop).await else {
+                        return;
+                    };
+                    match pairing.take(&mut page, &bytes, pre_shared) {
                         Ok(FromPage::Reply(reply)) => reply.into_iter().map(binary).collect(),
                         Ok(FromPage::Text(text)) => {
                             if let Some(event) = phone.take(&text) {
@@ -263,7 +266,10 @@ async fn holding<S: AsyncRead + AsyncWrite + Unpin>(
                             }
                             Vec::new()
                         }
-                        Err(PageError::Tampered) => return,
+                        // The page's connection ends with this one, and the
+                        // page opens it again; one whose pre-shared key can't
+                        // be read now so tries again by itself, still paired.
+                        Err(PageError::Tampered | PageError::Secret(_)) => return,
                         // The page starts again with a hello, told why when it
                         // can do something about it.
                         Err(error) => refusal(&error)
@@ -467,15 +473,18 @@ fn asking(paired: &Paired) -> Asking {
 }
 
 impl Pairing {
-    /// Takes the page's message `bytes` into `page`, with the desk's offer;
-    /// the reply to send, or what the phone sent. A paired phone whose
-    /// pre-shared key can't be read isn't let in, and the desk says why
-    /// until a phone is; its page tries again by itself.
-    fn take(&self, page: &mut Page, bytes: &[u8]) -> Result<FromPage, PageError> {
+    /// Takes the page's message `bytes` into `page`, with the desk's offer
+    /// and `pre_shared`, as [`Self::pre_shared`] looked it up; the reply to
+    /// send, or what the phone sent. A paired phone whose pre-shared key
+    /// can't be read isn't let in, and the desk says why until a phone is.
+    fn take(
+        &self,
+        page: &mut Page,
+        bytes: &[u8],
+        pre_shared: Result<Option<Secret>, SecretError>,
+    ) -> Result<FromPage, PageError> {
         let mut desk = lock(&self.desk);
-        let taken = page.take(bytes, &self.keys, &mut desk.offer, |key| {
-            self.pre_shared(key)
-        });
+        let taken = page.take(bytes, &self.keys, &mut desk.offer, |_| pre_shared);
         match &taken {
             Err(PageError::Secret(error)) => {
                 desk.problem = Some(format!("Remote: a paired phone can't connect: {error}"));
@@ -525,7 +534,7 @@ impl Pairing {
     /// Drops the phone connected to `page` once it isn't listed any more,
     /// as forgetting it ends with; the word that tells it so, to send.
     fn cut_off_forgotten(&self, page: &mut Page) -> Vec<Message> {
-        if page.key().is_none_or(|key| self.listed(key)) {
+        if page.key().is_none_or(|key| listed(&self.dir, key)) {
             return Vec::new();
         }
         let told = page.seal(&Closing::Forgotten.to_bytes());
@@ -533,21 +542,37 @@ impl Pairing {
         told.and_then(Result::ok).map(binary).into_iter().collect()
     }
 
-    /// The pre-shared key of the phone with `key`, none unless it's paired:
-    /// listed in the phones file, which is read first, and its key kept.
-    fn pre_shared(&self, key: &PublicKey) -> Result<Option<Secret>, SecretError> {
-        if !self.listed(key) {
-            return Ok(None);
-        }
-        self.secrets().phone(key)
+    /// The pre-shared key to take the page's message `bytes` with: when
+    /// they're a reconnecting phone's hello, that phone's, none unless it's
+    /// paired, listed in the phones file, which is read first, and its key
+    /// kept. A keychain can wait for you to unlock it, so the key is looked
+    /// up on a thread of its own, and neither the desk nor turning remote
+    /// off waits for it. `None` once remote is turned off meanwhile, or the
+    /// lookup's thread failed.
+    async fn pre_shared(
+        &self,
+        bytes: &[u8],
+        stop: &CancellationToken,
+    ) -> Option<Result<Option<Secret>, SecretError>> {
+        let Some(phone) = page::reconnecting(bytes) else {
+            return Some(Ok(None));
+        };
+        let (keychain, dir, kept) = (Arc::clone(&self.keychain), self.dir.clone(), self.kept);
+        let lookup = tokio::task::spawn_blocking(move || {
+            if !listed(&dir, &phone) {
+                return Ok(None);
+            }
+            Secrets::new(keychain.as_ref(), &dir, kept).phone(&phone)
+        });
+        stop.run_until_cancelled(lookup).await?.ok()
     }
+}
 
-    /// Whether the phone with `key` is in the phones file; a phones file
-    /// that can't be read lists none.
-    fn listed(&self, key: &PublicKey) -> bool {
-        phones::read(&self.dir)
-            .is_ok_and(|phones| phones.iter().any(|phone| phone.key().as_ref() == Some(key)))
-    }
+/// Whether the phone with `key` is in the phones file in `dir`; a phones
+/// file that can't be read lists none.
+fn listed(dir: &Path, key: &PublicKey) -> bool {
+    phones::read(dir)
+        .is_ok_and(|phones| phones.iter().any(|phone| phone.key().as_ref() == Some(key)))
 }
 
 /// The socket a WebSocket to `joining`'s address opens: over TLS for a

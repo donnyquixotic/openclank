@@ -113,7 +113,7 @@ impl Page {
         bytes: &[u8],
         keys: &KeyPair,
         offer: &mut Option<Offer>,
-        paired: impl Fn(&PublicKey) -> Result<Option<Secret>, SecretError>,
+        paired: impl FnOnce(&PublicKey) -> Result<Option<Secret>, SecretError>,
     ) -> Result<FromPage, PageError> {
         let was = std::mem::replace(self, Self::Waiting);
         let Ok(frame) = Frame::from_bytes(bytes) else {
@@ -218,6 +218,17 @@ impl Page {
     }
 }
 
+/// The phone whose reconnection `bytes` start, when they're its hello.
+pub(crate) fn reconnecting(bytes: &[u8]) -> Option<PublicKey> {
+    if let Ok(Frame::Hello(hello)) = Frame::from_bytes(bytes)
+        && let Ok(Hello::Reconnecting(phone)) = Hello::from_bytes(&hello)
+    {
+        Some(phone)
+    } else {
+        None
+    }
+}
+
 /// What a page's hello starts: a pairing, with the offer taken whether or
 /// not it's still good, or a paired phone's reconnection with its
 /// pre-shared key.
@@ -225,7 +236,7 @@ fn start(
     hello: &[u8],
     keys: &KeyPair,
     offer: &mut Option<Offer>,
-    paired: impl Fn(&PublicKey) -> Result<Option<Secret>, SecretError>,
+    paired: impl FnOnce(&PublicKey) -> Result<Option<Secret>, SecretError>,
 ) -> Result<Page, PageError> {
     match Hello::from_bytes(hello)? {
         Hello::Pairing => {

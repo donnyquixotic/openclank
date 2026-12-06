@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::{Keychain, KeychainError};
@@ -19,6 +20,9 @@ pub(crate) struct FakeKeychain {
     tamper: Mutex<Option<String>>,
     /// The next write stores its key and then reports a failure.
     fail_after_write: AtomicBool,
+    /// While its sender lives, a read waits, as one waiting for the
+    /// keychain to be unlocked does.
+    waits: Mutex<Option<Receiver<()>>>,
 }
 
 impl FakeKeychain {
@@ -72,6 +76,17 @@ impl FakeKeychain {
         self.locked.store(locked, Ordering::Relaxed);
     }
 
+    /// A keychain whose reads wait until the sender it comes with is
+    /// dropped.
+    pub(crate) fn waiting() -> (Self, Sender<()>) {
+        let (release, waits) = mpsc::channel();
+        let keychain = Self {
+            waits: Mutex::new(Some(waits)),
+            ..Self::default()
+        };
+        (keychain, release)
+    }
+
     /// A keychain that cannot be reached.
     pub(crate) fn unreachable() -> Self {
         Self {
@@ -91,6 +106,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Keychain for FakeKeychain {
     fn read(&self, account: &str) -> Result<Option<String>, KeychainError> {
+        if let Some(waits) = lock(&self.waits).as_ref() {
+            // Nothing is ever sent: it returns once the sender is dropped.
+            let _ = waits.recv();
+        }
         if self.broken {
             return Err(KeychainError::Unavailable("no session bus".to_owned()));
         }
