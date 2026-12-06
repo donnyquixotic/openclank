@@ -19,9 +19,9 @@ pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-/// Replaces the file at `path`, or the file its link names, with `bytes`,
-/// whole, as [`openclank_core::staged::replace`] does with `permissions`,
-/// then makes the rename durable. An error can come after the rename, from
+/// Replaces the file at `path` with `bytes`, whole, as
+/// [`openclank_core::staged::replace`] does with `permissions`, then makes
+/// the rename durable. An error can come after the rename, from
 /// the directory's sync, so a caller that must leave the old file on
 /// failure puts it back itself.
 pub(crate) fn replace(
@@ -29,11 +29,10 @@ pub(crate) fn replace(
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
 ) -> io::Result<()> {
-    let path = resolved(path)?;
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("the file has no directory"))?;
-    openclank_core::staged::replace(&path, bytes, permissions)?;
+    openclank_core::staged::replace(path, bytes, permissions)?;
     sync_dir(dir)
 }
 

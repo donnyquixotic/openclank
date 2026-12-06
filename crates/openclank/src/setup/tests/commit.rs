@@ -102,6 +102,25 @@ fn a_key_file_save_that_fails_after_its_rename_saves_nothing() {
     assert!(!run.dir.join(config::FILE).exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_setup_leaves_no_key_where_a_dangling_key_link_points() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = scratch();
+    let keys = dir.join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    fs::set_permissions(&keys, fs::Permissions::from_mode(0o700)).unwrap();
+    let elsewhere = Scratch::created("setup-elsewhere");
+    symlink(elsewhere.join("openrouter"), keys.join("openrouter")).unwrap();
+    // The key file's sync passes; the configuration's fails, and the key
+    // file is taken back.
+    crate::filesystem::faults::fail_sync_after(1);
+    let run = run_in(dir, &["1", KEY, ""], &FakeKeychain::unreachable(), &Ok(()));
+    assert!(run.result.is_err(), "{:?}", run.result);
+    assert!(!elsewhere.join("openrouter").exists());
+    assert!(fs::symlink_metadata(keys.join("openrouter")).is_err());
+}
+
 #[test]
 fn a_configuration_write_that_fails_after_its_rename_leaves_both_as_they_were() {
     let before = "# Mine.\n";
