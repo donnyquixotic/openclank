@@ -76,7 +76,6 @@ pub enum Cache {
     Requested,
 }
 
-/// How a request failed.
 /// The most of an endpoint's error text a [`ProviderError::Status`] shows.
 const SAID_CHARS: usize = 300;
 
@@ -93,6 +92,7 @@ fn said(body_excerpt: &str) -> String {
     }
 }
 
+/// How a request failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProviderError {
     /// Proven to fail before any byte left the host.

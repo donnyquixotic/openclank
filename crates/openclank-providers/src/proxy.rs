@@ -1,7 +1,8 @@
 //! The proxy that provider requests and `web_fetch` go through, read from
 //! the environment as Claude Code reads it: the first of `https_proxy`,
 //! `HTTPS_PROXY`, `http_proxy` and `HTTP_PROXY` that is set carries every
-//! request, except those to the hosts `NO_PROXY` lists.
+//! request, except those to the hosts `NO_PROXY` lists and to this
+//! computer's loopback, which a proxy can't reach.
 
 use std::ffi::OsString;
 use std::fmt;
