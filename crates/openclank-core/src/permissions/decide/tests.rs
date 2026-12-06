@@ -508,9 +508,21 @@ fn naming_a_secret_asks_unless_your_rule_names_it() {
         (AskMode, "cat .env.local", Allow),
         (AskMode, "cat ~/.ssh/id_rsa", Ask),
         (AskMode, "grep KEY --file=.env", Ask),
+        // A short option's attached value, even under a rule for the
+        // command or in full-auto.
+        (AskMode, "grep KEY -f.env", Ask),
+        (FullAuto, "rg -if.env src", Ask),
         (AskMode, "cat notes", Allow),
         (AskMode, "head notes", Ask),
         (AutoEdit, "touch .env", Ask),
+    ]);
+}
+
+#[test]
+fn a_broad_rule_still_asks_for_a_secret_in_an_attached_value() {
+    fixture("allow = [\"rg\"]\n", None).check(&[
+        (AskMode, "rg -f.env src", Ask),
+        (AskMode, "rg -fconfig/patterns src", Allow),
     ]);
 }
 

@@ -797,7 +797,7 @@ impl Context<'_> {
     /// Whether `word` names a secret-excluded file, relative to the
     /// workspace, also as an option's value.
     fn secret(&self, word: &Word) -> bool {
-        values(word).any(|text| {
+        values(word).chain(cluster_rests(word.text())).any(|text| {
             self.rules
                 .exclusions()
                 .excludes(&self.workspace.root().join(text))
@@ -990,6 +990,20 @@ fn plain_path(word: &Word) -> bool {
                     .components()
                     .any(|component| component == Component::ParentDir)
         })
+}
+
+/// Every rest of a short option's cluster, as `.env` in `-if.env`: any of
+/// its letters may take the rest as its value. Read only for secrets, where
+/// a rest that isn't a value can do no more than ask.
+fn cluster_rests(text: &str) -> impl Iterator<Item = &str> {
+    let cluster = text
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))
+        .unwrap_or_default();
+    cluster
+        .char_indices()
+        .skip(1)
+        .map(move |(at, _)| &cluster[at..])
 }
 
 /// Whether any argument is one of `options`, alone or as `--option=value`.
