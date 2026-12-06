@@ -474,6 +474,7 @@ fn try_model(
         usage: openclank_tui::settings::UsageShown::default(),
         hooks: openclank_core::hooks::Hooks::default(),
         hooks_unsupported: Vec::new(),
+        remote: None,
         theme: openclank_tui::theme::Theme::default(),
         colors: openclank_tui::theme::Overrides::new(),
         network: false,

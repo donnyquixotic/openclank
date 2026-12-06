@@ -23,6 +23,7 @@ use super::{Screen, Surface, fitted};
 use crate::app::App;
 use crate::row::Join;
 use crate::screen::Fitted;
+use crate::settings;
 use crate::theme::{self, Role};
 
 /// How many rows a notch of the wheel scrolls.
@@ -407,17 +408,17 @@ fn cells(line: &Line<'_>, from: u16, to: u16) -> String {
 impl<B: Surface> Screen<B> {
     /// Clears the viewport and shows the fullscreen view of every finished
     /// unit at `size`.
-    pub(super) fn enter_fullscreen(&mut self, app: &mut App, size: Size) -> Result<(), B::Error> {
+    pub(super) fn enter_fullscreen(&mut self, app: &App, size: Size) -> Result<(), B::Error> {
         self.clear()?;
         self.show_fullscreen(app, size)
     }
 
     /// Switches to the alternate screen and shows the fullscreen view of
     /// every finished unit at `size` there.
-    pub(super) fn show_fullscreen(&mut self, app: &mut App, size: Size) -> Result<(), B::Error> {
+    pub(super) fn show_fullscreen(&mut self, app: &App, size: Size) -> Result<(), B::Error> {
         self.terminal.backend_mut().inner_mut().enter_fullscreen()?;
         self.conversation = Some(Conversation::new(
-            app.take_all_finished_units(size.width),
+            app.finished_units(0, size.width),
             size.width,
         ));
         self.open_fullscreen(size)
@@ -456,31 +457,36 @@ impl<B: Surface> Screen<B> {
     }
 
     /// Draws the conversation above the viewport's contents, at `size`;
-    /// a new width, or a `rewrite`, wraps every unit to it again.
+    /// a new width, or a `rewrite`, wraps every unit to it again. Returns
+    /// whether the question open, if any, was drawn whole.
     pub(super) fn update_fullscreen(
         &mut self,
-        app: &mut App,
+        app: &App,
         size: Size,
         rewrite: bool,
-    ) -> Result<(), B::Error> {
+    ) -> Result<bool, B::Error> {
         if size != self.terminal.size()? {
             self.open_fullscreen(size)?;
         }
         let Some(conversation) = self.conversation.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         if size.width == conversation.width() && !rewrite {
-            conversation.extend(app.take_finished_units(size.width));
+            conversation.extend(app.finished_units(conversation.units.len(), size.width));
         } else {
-            conversation.rewrap(app.take_all_finished_units(size.width), size.width);
+            conversation.rewrap(app.finished_units(0, size.width), size.width);
         }
         let reply = app.reply(size.width);
-        let input = Constraint::Length(fitted(app.height(size.width), size.height));
+        let input = Constraint::Length(fitted(
+            app.height(size.width, settings::Screen::Fullscreen),
+            size.height,
+        ));
+        let mut question_shown = false;
         self.terminal.draw(|frame| {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
             conversation.draw(frame, above, &reply);
-            app.draw(frame, below);
+            question_shown = app.draw(frame, below, settings::Screen::Fullscreen);
         })?;
-        Ok(())
+        Ok(question_shown)
     }
 }

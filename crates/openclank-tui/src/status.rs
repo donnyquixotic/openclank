@@ -5,6 +5,7 @@
 //! the meter as they arrive. Too narrow, it keeps whole parts by
 //! importance.
 
+use crate::remote::RemoteState;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,11 @@ pub(crate) struct Status {
     retry_at: Option<Instant>,
     /// The goal `/goal` set, while one is.
     goal: Option<Pursued>,
+    /// What the phone remote is doing.
+    pub(crate) remote: RemoteState,
+    /// Why the phone remote didn't pair the last phone you said yes to,
+    /// shown in place of what it's doing.
+    pub(crate) remote_problem: Option<String>,
     /// The session model's effort, from the same record; `None` for the
     /// model's own default.
     effort: Option<Effort>,
@@ -289,6 +295,15 @@ impl Status {
             .map(|since| now.saturating_duration_since(since))
     }
 
+    /// What the status line says of the phone remote: why a phone wasn't
+    /// paired, or else what remote is doing.
+    fn remote_part(&self) -> Option<Span<'static>> {
+        self.remote_problem
+            .as_deref()
+            .or_else(|| self.remote.shown())
+            .map(dim)
+    }
+
     /// The line at `width` at `now`: the state first, ● needs you while
     /// `needs_you`. The state's mark, the mode and what the session has
     /// used are always there. Too narrow for them, a full-auto warning shortens, then the
@@ -376,6 +391,7 @@ impl Status {
                     }
                 }),
             ),
+            (Place::Remote, self.remote_part()),
             (
                 Place::Context,
                 self.context.map(|context| dim(&context_part(context))),
@@ -519,6 +535,7 @@ enum Place {
     Retry,
     Esc,
     Goal,
+    Remote,
     Mode,
     Model,
     Cost,

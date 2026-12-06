@@ -182,6 +182,12 @@ impl Transcript {
         (0..this.finished.len()).map(|unit| this.unit(unit))
     }
 
+    /// The units finished after the first `from`, for a fullscreen view,
+    /// which keeps those it has.
+    pub(crate) fn finished_after(&self, from: usize) -> impl Iterator<Item = &[Row]> {
+        (from..self.finished.len()).map(|unit| self.unit(unit))
+    }
+
     /// The units still changing: the unfinished end of the reply, then the
     /// input queued behind it, each with the blank row before it.
     #[must_use]

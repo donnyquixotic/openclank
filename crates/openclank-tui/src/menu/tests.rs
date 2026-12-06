@@ -25,7 +25,8 @@ fn the_names_that_start_with_what_you_typed_show_in_their_groups() {
         shown(&menu, "/re"),
         [
             "Session",
-            "❯ /resume [number]  pick one of this folder's other sessions to resume",
+            "❯ /remote [line]    use this session from your phone",
+            "  /resume [number]  pick one of this folder's other sessions to resume",
             "Skills",
             "  /review [text]    have the reviewer agent review the current changes",
             "  /release-notes    draft release notes from the merged pull requests",
@@ -121,7 +122,7 @@ fn help_lists_the_menus_entries_then_the_keys() {
         "  /plan <task>         explore read-only and propose a plan to accept"
     );
     assert_eq!(
-        help[8],
+        help[9],
         "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)"
     );
     assert!(help.contains(

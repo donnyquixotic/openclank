@@ -32,6 +32,7 @@ use crate::input::{Edit, Input};
 use crate::menu::{Chose, Menu};
 use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
+use crate::remote::{Asking, Remote};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
 use crate::settings::{Personal, Prompts, Screen, Setting, UsageShown, Values};
@@ -43,6 +44,7 @@ mod agents;
 mod attention;
 mod background_commands;
 mod config;
+mod remote;
 mod start;
 mod tasks;
 
@@ -79,6 +81,19 @@ pub struct App {
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
+    /// The phone remote, which `/remote` turns on; `None` without a
+    /// configuration directory.
+    remote: Option<Box<dyn Remote>>,
+    /// The paired phones `/remote`'s panel lists to forget, in order.
+    remote_phones: Vec<String>,
+    /// The question whether to pair the phone remote asks about, with that
+    /// phone: it shows above anything else open and takes the keys first.
+    pairing: Option<(Picker, Asking)>,
+    /// How many pairing questions have been asked.
+    pairings: u32,
+    /// The phone whose pairing the desk last answered, so its question
+    /// isn't asked again before remote takes the answer in.
+    remote_answered: Option<Asking>,
     /// Where what you send is kept for later sessions in this project.
     prompts: Option<Box<dyn Prompts>>,
     /// The file's settings as the panel last read them.
@@ -161,6 +176,9 @@ pub(crate) enum Question {
     /// A confirmation a list asks, `/undo`'s or the offer to accept a
     /// plan, counted from 1.
     Confirmation(u32),
+    /// Whether to pair a phone, counted from 1 apart from the others, so
+    /// a question it covered is a new one once it closes.
+    Pairing(u32),
 }
 
 /// Which command's list is open.
@@ -181,6 +199,8 @@ enum Picking {
     Status,
     /// `/mcp`'s list of servers.
     Mcp,
+    /// `/remote`'s panel.
+    Remote,
     /// `/permissions`' autonomy switches, each with whether it's on.
     Autonomy([(Autonomy, bool); 3]),
     /// The confirmation before discarding this writer's checkout.
@@ -193,6 +213,9 @@ enum Picking {
 /// height.
 struct View {
     live: Vec<Line<'static>>,
+    /// Where among `live` the open question's rows begin, unless answers
+    /// wait and a placeholder stands in for them.
+    question: Option<usize>,
     input: Vec<Line<'static>>,
     /// Where the cursor sits among the input's lines, if anywhere.
     cursor: Option<Position>,
@@ -509,7 +532,8 @@ impl App {
     /// open, which Esc closes before the fullscreen view jumps or a turn
     /// stops.
     pub(crate) fn overlay_open(&self) -> bool {
-        self.prompt.is_some()
+        self.pairing.is_some()
+            || self.prompt.is_some()
             || self.picker.is_some()
             || self.tasks.is_some()
             || self.viewing.is_some()
@@ -524,6 +548,9 @@ impl App {
 
     /// The question the keys answer now, if any.
     pub(crate) fn question(&self) -> Option<Question> {
+        if self.pairing.is_some() {
+            return Some(Question::Pairing(self.pairings));
+        }
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),
             (None, Some((_, Picking::Undo(_) | Picking::Plan))) => {
@@ -553,15 +580,26 @@ impl App {
     /// quits on a second press; Ctrl+D quits when the input is empty. A submitted line is
     /// input for the model, except `/model`, `/permissions` and `/resume`.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        self.key_answering(key, self.answers_blocked)
+    }
+
+    /// As [`App::key`], from a surface whose keys are kept from answering
+    /// the question open now when `blocked`, as they are until the question
+    /// was on its screen.
+    pub(crate) fn key_answering(&mut self, key: KeyEvent, blocked: bool) -> Option<Command> {
         let again = self.again.take();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
         // A question that opened over /tasks leaves the list's Esc to it:
         // it closes the list, and the question waits for its own answer.
-        if key.code == KeyCode::Esc && self.prompt.is_some() && self.tasks.take().is_some() {
+        if key.code == KeyCode::Esc
+            && self.pairing.is_none()
+            && self.prompt.is_some()
+            && self.tasks.take().is_some()
+        {
             return None;
         }
-        if self.answers_blocked && !interrupt {
+        if blocked && !interrupt {
             let safe = match key.code {
                 KeyCode::Esc => true,
                 KeyCode::Char('n' | 'N') => self.answer_context().is_some(),
@@ -570,6 +608,9 @@ impl App {
             if !safe {
                 return None;
             }
+        }
+        if !ctrl && self.pairing_key(key.code) {
+            return None;
         }
         if let Some(asker) = self.prompt.as_ref().and_then(Prompt::agent_session)
             && key.code == KeyCode::Char('o')
@@ -630,9 +671,7 @@ impl App {
                 Picked::Closed => {
                     let picking = *picking;
                     self.picker = None;
-                    if let Picking::Setting(setting) = picking {
-                        self.open_panel(setting);
-                    }
+                    self.closed(picking);
                     None
                 }
                 Picked::Chosen(index) => {
@@ -785,6 +824,10 @@ impl App {
                     .and_then(|level| config::EFFORTS.get(level).copied()),
             )),
             Picking::Theme => self.choose_theme(index),
+            Picking::Remote => {
+                self.choose_remote(index);
+                None
+            }
             Picking::Autonomy(switches) => switches
                 .get(index)
                 .map(|&(switch, on)| Command::SetAutonomy { switch, on: !on }),
@@ -793,6 +836,14 @@ impl App {
                 None
             }
             Picking::Setting(setting) => self.choose(setting, index),
+        }
+    }
+
+    /// What closing the list `picking` does: a setting's choices go back
+    /// to the panel.
+    fn closed(&mut self, picking: Picking) {
+        if let Picking::Setting(setting) = picking {
+            self.open_panel(setting);
         }
     }
 
@@ -955,8 +1006,23 @@ impl App {
         }
     }
 
+    /// `text` sent as Enter sends it typed into an empty input, as the
+    /// phone's text box sends it: blank, it sends nothing; otherwise it
+    /// joins the input's history. What the input holds is left alone.
+    pub(crate) fn submit(&mut self, text: String) -> Option<Command> {
+        if text.trim().is_empty() {
+            return None;
+        }
+        self.input.remember(text.clone());
+        self.submitted(text)
+    }
+
     fn submitted(&mut self, text: String) -> Option<Command> {
-        self.keep(&text);
+        if command::carries_a_secret(&text) {
+            self.input.forget(&text);
+        } else {
+            self.keep(&text);
+        }
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
@@ -1007,6 +1073,10 @@ impl App {
                 None
             }
             Typed::Goal(text) => self.goal_command(text),
+            Typed::Remote(line) => {
+                self.remote_command(&line);
+                None
+            }
             Typed::Plan(task) if task.is_empty() => {
                 self.transcript.notice(&[command::PLAN_USAGE]);
                 None
@@ -1072,22 +1142,18 @@ impl App {
     /// The transcript lines finished since the last call, wrapped to
     /// `width`, for the scrollback.
     pub fn take_finished(&mut self, width: u16) -> Vec<Line<'static>> {
-        self.take_finished_units(width)
+        fit_units(self.transcript.take_finished(), width)
             .into_iter()
             .flatten()
             .map(|(line, _)| line)
             .collect()
     }
 
-    /// The units finished since the last call, each wrapped to `width`.
-    pub(crate) fn take_finished_units(&mut self, width: u16) -> Vec<Vec<Fitted>> {
-        fit_units(self.transcript.take_finished(), width)
-    }
-
-    /// Every finished unit, each wrapped to `width`, for the fullscreen
-    /// view; those not yet taken are taken.
-    pub(crate) fn take_all_finished_units(&mut self, width: u16) -> Vec<Vec<Fitted>> {
-        fit_units(self.transcript.take_all_finished(), width)
+    /// The units finished after the first `from`, each wrapped to `width`,
+    /// for a fullscreen view; each view keeps those it has, so the desk's
+    /// and the phone's are drawn from the same units.
+    pub(crate) fn finished_units(&self, from: usize, width: u16) -> Vec<Vec<Fitted>> {
+        fit_units(self.transcript.finished_after(from), width)
     }
 
     /// The reply still arriving and the input queued behind it, wrapped to
@@ -1141,30 +1207,31 @@ impl App {
         self.status.running_for(now).or(background)
     }
 
-    /// How many rows the viewport wants at `width`; in fullscreen, the
-    /// reply is drawn above it, so it isn't counted.
+    /// How many rows the viewport wants at `width` on `screen`; in
+    /// fullscreen, the reply is drawn above it, so it isn't counted.
     #[must_use]
-    pub fn height(&self, width: u16) -> usize {
-        let view = self.view(width, Instant::now());
+    pub fn height(&self, width: u16, screen: Screen) -> usize {
+        let view = self.view(width, Instant::now(), screen);
         view.live.len() + view.input.len() + FIXED_ROWS
     }
 
-    /// The viewport at `width` and `now`: from top to bottom the reply or
-    /// the thread open, the question or list open, and the activity line,
-    /// which `/tasks` and a thread stand in for.
-    fn view(&self, width: u16, now: Instant) -> View {
+    /// The viewport at `width` and `now` on `screen`: from top to bottom
+    /// the reply or the thread open, the question or list open, and the
+    /// activity line, which `/tasks` and a thread stand in for.
+    fn view(&self, width: u16, now: Instant, screen: Screen) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
         let prompt = if self.answers_blocked && self.question().is_some() {
             Some(vec![Row::plain("Review the display above.")])
         } else {
-            self.prompt
+            self.pairing
                 .as_ref()
-                .map(|prompt| prompt.rows(width))
+                .map(|(picker, _)| picker.rows())
+                .or_else(|| self.prompt.as_ref().map(|prompt| prompt.rows(width)))
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
                 .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
                 .or_else(|| self.tasks_rows(width, now))
         };
-        let reply = match (self.thread_units(), self.screen) {
+        let reply = match (self.thread_units(), screen) {
             (Some(thread), _) => thread,
             (None, Screen::Scrollback) => self.transcript.live(),
             (None, Screen::Fullscreen) => Vec::new(),
@@ -1173,13 +1240,13 @@ impl App {
             .then(|| self.activity_line(width, now))
             .flatten()
             .map(|line| vec![line]);
+        let fit = |unit: &Vec<Row>| screen::fit_unit(unit, width);
+        let mut live: Vec<_> = reply.iter().flat_map(fit).collect();
+        let question = (self.question().is_some() && !self.answers_blocked).then_some(live.len());
+        live.extend(prompt.iter().chain(activity.as_ref()).flat_map(fit));
         View {
-            live: reply
-                .iter()
-                .chain(prompt.as_ref())
-                .chain(activity.as_ref())
-                .flat_map(|unit| screen::fit_unit(unit, width))
-                .collect(),
+            live,
+            question,
             input,
             cursor,
             status: if self.again == Some(Again::Exit) {
@@ -1192,11 +1259,12 @@ impl App {
         }
     }
 
-    /// Draws the viewport into `area` of `frame`: the rule and the status
-    /// line always, then as much of the input as fits around the cursor,
-    /// and the newest live rows in what is left.
-    pub fn draw(&self, frame: &mut Frame<'_>, area: Rect) {
-        let view = self.view(area.width, Instant::now());
+    /// Draws the viewport into `area` of `frame` on `screen`: the rule and
+    /// the status line always, then as much of the input as fits around
+    /// the cursor, and the newest live rows in what is left; returns
+    /// whether the question open, if any, was drawn whole.
+    pub fn draw(&self, frame: &mut Frame<'_>, area: Rect, screen: Screen) -> bool {
+        let view = self.view(area.width, Instant::now(), screen);
         let height = usize::from(area.height);
         let input_room = height.saturating_sub(FIXED_ROWS).max(1);
         let cursor_row = view.cursor.map_or(0, |cursor| usize::from(cursor.y));
@@ -1204,6 +1272,7 @@ impl App {
         let input: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
         let live_room = height.saturating_sub(FIXED_ROWS + input.len());
         let older = view.live.len().saturating_sub(live_room);
+        let question_shown = view.question.is_some_and(|first| older <= first);
         let live: Vec<_> = view.live.into_iter().skip(older).collect();
         let rows = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));
         let [live_area, rule_area, input_area, status_area] =
@@ -1224,6 +1293,7 @@ impl App {
         {
             frame.set_cursor_position(Position::new(input_area.x + cursor.x, input_area.y + row));
         }
+        question_shown
     }
 }
 

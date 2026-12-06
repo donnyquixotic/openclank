@@ -1,0 +1,29 @@
+[package]
+name = "openclank-noise"
+description = "The OpenClank remote's encryption: its Noise handshakes, the channel after them and what each end says on it, native and in the phone's page"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+snow = { workspace = true }
+thiserror = { workspace = true }
+
+# The browser's random source for the phone's page, which `snow` draws on.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.58"
+
+[package.metadata.cargo-machete]
+# Named only to turn on its browser feature.
+ignored = ["getrandom"]
+
+[lints]
+workspace = true

@@ -421,8 +421,9 @@ impl Connection {
         self.colors = config.colors;
         self.network = config.network;
         self.max_agents = config.max_agents;
-        // The echo's redactor holds no key, so it can take the servers' tokens.
-        let mut redactor = Redactor::new();
+        // The echo's redactor holds no endpoint's key, so it can take the
+        // servers' tokens beside what it masked already.
+        let mut redactor = Redactor::clone(&self.redactor);
         crate::mcp::register_tokens(
             &config.mcp_servers,
             |variable| env::var(variable).ok(),
@@ -437,14 +438,15 @@ impl Connection {
     }
 }
 
-/// The connection to the built-in echo, which needs no configuration.
+/// The connection to the built-in echo, which needs no configuration,
+/// masking what `redactor` holds.
 ///
 /// # Errors
 ///
 /// Returns [`ConnectError::Echo`] for any model but `echo/echo`.
-pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
+pub(crate) fn echo(model: &ModelRef, redactor: &Redactor) -> Result<Connection, ConnectError> {
     let opened = echo_opened(model)?;
-    let redactor = Arc::new(Redactor::new());
+    let redactor = Arc::new(redactor.clone());
     Ok(Connection {
         binding: binding(model),
         provider: opened.provider,

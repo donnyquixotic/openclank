@@ -16,10 +16,29 @@ name = "openclank"
 path = "src/main.rs"
 
 [dependencies]
+# The remote's keys, as the keychain keeps them.
+base64 = { workspace = true }
+# Hashing the relay's token.
+blake3 = { workspace = true }
+bytes = { workspace = true }
+# The relay's forwarding loop.
+futures-util = { workspace = true, features = ["sink"] }
+getrandom = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+rustls = { workspace = true }
+rustls-acme = { workspace = true }
+# The remote's connection to your relay, checked as the system checks certificates.
+rustls-platform-verifier = { workspace = true }
+socket2 = { workspace = true }
+tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
 keyring = { workspace = true }
 openclank-core = { workspace = true }
+openclank-noise = { workspace = true }
 openclank-providers = { workspace = true }
 openclank-tui = { workspace = true }
 # Your hooks' matchers.
@@ -29,7 +48,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 # The runtime the engine task runs on, and Ctrl-C.
-tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time", "net", "macros"] }
 tokio-util = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
@@ -49,6 +68,9 @@ windows = { workspace = true }
 [dev-dependencies]
 openclank-tui = { workspace = true, features = ["test-support"] }
 openclank-core = { workspace = true, features = ["test-support"] }
+# The phone's page, whose side of the protocol pairs with the session in
+# the remote's tests.
+openclank-page = { workspace = true }
 insta = { workspace = true }
 # Composes real session question events with the public interface key boundary.
 ratatui = { workspace = true }

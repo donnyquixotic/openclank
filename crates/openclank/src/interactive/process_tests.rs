@@ -190,6 +190,7 @@ fn child() {
                 mode: None,
                 model: None,
                 sandboxing: crate::launch::Sandboxing::On,
+                remote: false,
             },
         )
     });

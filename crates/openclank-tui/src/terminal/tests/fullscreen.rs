@@ -28,7 +28,7 @@ fn fullscreen(width: u16, height: u16, text: &str) -> (Screen<TestBackend>, App)
     backend.set_cursor_position(Position::new(0, 1)).unwrap();
     let mut app = App::new(Arc::default());
     let size = backend.size().unwrap();
-    let mut screen = Screen::start(&mut app, backend, size, 3, TestBackend::clone).unwrap();
+    let mut screen = Screen::start(&app, backend, size, 3, TestBackend::clone).unwrap();
     app.apply(&delta(1, text));
     screen.draw(&mut app, *START).unwrap();
     (screen, app)
@@ -45,7 +45,7 @@ fn jump(screen: &Screen<TestBackend>) -> Option<String> {
 
 fn press(app: &mut App, screen: &mut Screen<TestBackend>, code: KeyCode, modifiers: KeyModifiers) {
     let key = TerminalEvent::Key(KeyEvent::new(code, modifiers));
-    input(app, screen, key);
+    input(app, screen, key, false);
     screen.draw(app, *START).unwrap();
 }
 
@@ -65,7 +65,7 @@ fn mouse(
         row,
         modifiers: KeyModifiers::NONE,
     };
-    let command = input(app, screen, TerminalEvent::Mouse(mouse));
+    let command = input(app, screen, TerminalEvent::Mouse(mouse), false);
     screen.draw(app, *START).unwrap();
     command
 }
@@ -193,13 +193,16 @@ fn esc_closes_what_is_open_then_jumps_and_only_at_the_bottom_stops_the_turn() {
     app.paste("/");
     assert!(app.overlay_open(), "the / menu is open");
     let esc = TerminalEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    assert_eq!(input(&mut app, &mut screen, esc.clone()), None);
+    assert_eq!(input(&mut app, &mut screen, esc.clone(), false), None);
     screen.draw(&mut app, *START).unwrap();
     assert!(jump(&screen).is_some(), "the menu took Esc");
-    assert_eq!(input(&mut app, &mut screen, esc.clone()), None);
+    assert_eq!(input(&mut app, &mut screen, esc.clone(), false), None);
     screen.draw(&mut app, *START).unwrap();
     assert_eq!(jump(&screen), None);
-    assert_eq!(input(&mut app, &mut screen, esc), Some(Command::Cancel));
+    assert_eq!(
+        input(&mut app, &mut screen, esc, false),
+        Some(Command::Cancel)
+    );
 }
 
 #[test]
@@ -215,14 +218,14 @@ fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
     CLIPBOARD.with(|clipboard| clipboard.borrow_mut().clear());
     let ctrl_c = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert_eq!(
-        input(&mut app, &mut screen, ctrl_c.clone()),
+        input(&mut app, &mut screen, ctrl_c.clone(), false),
         None,
         "it copied instead of quitting"
     );
     assert_eq!(clipboard(), "graph 2\n\nparagraph");
-    assert_eq!(input(&mut app, &mut screen, ctrl_c.clone()), None);
+    assert_eq!(input(&mut app, &mut screen, ctrl_c.clone(), false), None);
     assert_eq!(
-        input(&mut app, &mut screen, ctrl_c),
+        input(&mut app, &mut screen, ctrl_c, false),
         Some(Command::Quit),
         "the selection went with the copy, so Ctrl+C on an empty input asked and quit"
     );
@@ -430,7 +433,7 @@ fn starting_leaves_the_main_screen_as_it_was() {
     backend.set_cursor_position(Position::new(0, 5)).unwrap();
     let size = backend.size().unwrap();
     let mut app = App::new(Arc::default());
-    let mut screen = Screen::start(&mut app, backend, size, 3, TestBackend::clone).unwrap();
+    let mut screen = Screen::start(&app, backend, size, 3, TestBackend::clone).unwrap();
     screen.draw(&mut app, *START).unwrap();
     screen
         .terminal
@@ -447,7 +450,7 @@ fn starting_and_resizing_never_ask_where_the_cursor_is() {
     let size = backend.size().unwrap();
     let mut app = App::new(Arc::default());
     app.apply(&delta(1, &paragraphs(3)));
-    let mut screen = Screen::start(&mut app, backend, size, 3, Scripted::clone).unwrap();
+    let mut screen = Screen::start(&app, backend, size, 3, Scripted::clone).unwrap();
     screen.draw(&mut app, *START).unwrap();
     Scripted::report(&screen, &[Size::new(30, 6)]);
     screen.draw(&mut app, *START).unwrap();

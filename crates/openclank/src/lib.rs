@@ -17,6 +17,8 @@ mod mcp;
 mod models;
 mod paths;
 mod process;
+mod relay;
+mod remote;
 mod report;
 mod servers;
 mod setup;
@@ -59,6 +61,9 @@ struct Cli {
     /// Runs full-auto's commands as you, without the sandbox or asking.
     #[arg(long)]
     no_sandbox: bool,
+    /// Turns remote on as the session starts, for your phone.
+    #[arg(long)]
+    remote: bool,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -79,6 +84,13 @@ enum Commands {
     Mcp {
         #[command(subcommand)]
         action: servers::Action,
+    },
+    /// Serves the relay a session and its phone's page connect through.
+    Relay(relay::Args),
+    /// Forgets the phones paired for remote.
+    Remote {
+        #[command(subcommand)]
+        action: remote::Action,
     },
     /// Prints a shell's completion script for `openclank`.
     Completion {
@@ -108,6 +120,7 @@ pub fn run() -> ExitCode {
         mode: cli.mode,
         model: cli.model.clone(),
         sandboxing: Sandboxing::from_flag(cli.no_sandbox),
+        remote: cli.remote,
     };
     if opening != Opening::New {
         // A session to resume was set up already, so a missing
@@ -123,6 +136,8 @@ pub fn run() -> ExitCode {
         Some(Commands::Setup) => setup::main(setup::Then::Exit),
         Some(Commands::Models { action }) => models::main(&action),
         Some(Commands::Mcp { action }) => servers::main(&action),
+        Some(Commands::Relay(args)) => relay::main(&args),
+        Some(Commands::Remote { action }) => remote::main(&action),
         Some(Commands::Completion { shell }) => completion(shell),
         None => match bare(Streams::now(), configured() || echo(cli.model.as_deref())) {
             Bare::Setup => first_run(&flags),

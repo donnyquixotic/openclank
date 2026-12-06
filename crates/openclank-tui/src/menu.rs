@@ -54,7 +54,7 @@ impl Entry<'_> {
 }
 
 /// The interface's commands and the built-in skills, in the menu's order.
-pub(crate) const ENTRIES: [Entry<'static>; 24] = [
+pub(crate) const ENTRIES: [Entry<'static>; 25] = [
     entry(
         Group::Session,
         "plan",
@@ -66,6 +66,12 @@ pub(crate) const ENTRIES: [Entry<'static>; 24] = [
         "goal",
         "[condition]",
         "keep working until the condition is met; /goal clear stops",
+    ),
+    entry(
+        Group::Session,
+        "remote",
+        "[line]",
+        "use this session from your phone",
     ),
     entry(
         Group::Session,

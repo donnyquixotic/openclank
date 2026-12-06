@@ -196,11 +196,11 @@ fn a_missing_key_fails_the_connection() {
 
 #[test]
 fn the_echo_is_built_in() {
-    let connection = echo(&model("echo", "echo")).unwrap();
+    let connection = echo(&model("echo", "echo"), &Redactor::new()).unwrap();
     assert_eq!(connection.binding.endpoint, "echo");
     assert_eq!(connection.prices, Some(Echo::prices()));
     assert!(matches!(
-        echo(&model("echo", "other")),
+        echo(&model("echo", "other"), &Redactor::new()),
         Err(ConnectError::Echo)
     ));
     assert!(is_echo(&model("echo", "other")));
@@ -216,7 +216,9 @@ fn the_echo_takes_the_rest_of_your_configuration() {
     )
     .unwrap();
     let config = config::load(&dir, None).unwrap().unwrap();
-    let connection = echo(&model("echo", "echo")).unwrap().configured(config);
+    let connection = echo(&model("echo", "echo"), &Redactor::new())
+        .unwrap()
+        .configured(config);
     assert_eq!(connection.mode, Some(PermissionMode::ReadOnly));
     assert_eq!(connection.view, View::Verbose);
     assert_eq!(connection.tui, Screen::Fullscreen);
@@ -314,7 +316,10 @@ fn models_lists_each_model_a_switch_can_name_with_its_price_and_context() {
         "{listing:?}"
     );
     assert_eq!(
-        echo(&model("echo", "echo")).unwrap().models.listing(),
+        echo(&model("echo", "echo"), &Redactor::new())
+            .unwrap()
+            .models
+            .listing(),
         Vec::<String>::new()
     );
 }
@@ -327,9 +332,10 @@ fn a_model_takes_an_effort_level_when_its_catalog_entry_reasons() {
     assert!(reasons(&model("openrouter", "anthropic/claude-sonnet-5.5")));
     assert!(!reasons(&model("local", "unpriced")));
     assert!(!reasons(&model("openrouter", "nobody/listed")));
-    assert!(!echo(&model("echo", "echo")).unwrap().models.reasoning()(
-        &model("echo", "echo")
-    ));
+    assert!(!echo(&model("echo", "echo"), &Redactor::new())
+        .unwrap()
+        .models
+        .reasoning()(&model("echo", "echo")));
 }
 
 #[test]
@@ -348,7 +354,7 @@ fn a_models_short_name_is_the_catalogs_without_a_leading_claude() {
 
 #[test]
 fn a_session_on_the_echo_can_switch_only_to_the_echo() {
-    let connection = echo(&model("echo", "echo")).unwrap();
+    let connection = echo(&model("echo", "echo"), &Redactor::new()).unwrap();
     assert!(connection.models.opened(&model("echo", "echo")).is_ok());
     assert!(matches!(
         connection.models.opened(&model("openrouter", "anthropic/claude-haiku-5.5")),
@@ -431,7 +437,7 @@ fn an_endpoint_the_configuration_gains_during_a_session_is_named_as_added() {
     assert_eq!(added(), ["gained".parse::<EndpointId>().unwrap()]);
 
     // An echo session started without a configuration knows of none.
-    let echo = echo(&model("echo", "echo")).unwrap();
+    let echo = echo(&model("echo", "echo"), &Redactor::new()).unwrap();
     assert_eq!(echo.models.added(Some(dir.to_path_buf()))().len(), 6);
     // One started with a configuration knows of what it named.
     let configured = echo_configured(&dir);
@@ -444,5 +450,7 @@ fn an_endpoint_the_configuration_gains_during_a_session_is_named_as_added() {
 
 fn echo_configured(dir: &Scratch) -> Connection {
     let config = config::load(dir, None).unwrap().unwrap();
-    echo(&model("echo", "echo")).unwrap().configured(config)
+    echo(&model("echo", "echo"), &Redactor::new())
+        .unwrap()
+        .configured(config)
 }

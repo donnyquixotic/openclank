@@ -41,7 +41,9 @@ fn queued(text: &str) -> RecordBody {
 fn drawn(app: &App, width: u16, height: u16) -> (TestBackend, Position) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
-        .draw(|frame| app.draw(frame, frame.area()))
+        .draw(|frame| {
+            app.draw(frame, frame.area(), app.screen());
+        })
         .unwrap();
     let cursor = terminal.get_cursor_position().unwrap();
     (terminal.backend().clone(), cursor)
@@ -205,7 +207,7 @@ fn an_attached_file_shows_as_a_note_not_as_its_text() {
 #[test]
 fn an_idle_viewport_is_the_rule_the_prompt_and_the_status() {
     let app = app();
-    assert_eq!(app.height(20), 3);
+    assert_eq!(app.height(20, app.screen()), 3);
     let (backend, cursor) = drawn(&app, 20, 3);
     assert_snapshot!(backend);
     assert_eq!(cursor, Position::new(2, 1));
@@ -258,7 +260,7 @@ fn a_running_turn_shows_its_reply_and_queued_input_above_the_prompt() {
     for c in "typing".chars() {
         app.key(key(KeyCode::Char(c)));
     }
-    assert_eq!(app.height(30), 6);
+    assert_eq!(app.height(30, app.screen()), 6);
     let (backend, cursor) = drawn(&app, 30, 6);
     assert_snapshot!(backend);
     assert_eq!(cursor, Position::new(8, 4));
@@ -1392,10 +1394,11 @@ mod menu {
         )]);
         typing(&mut app, "/re");
         assert_eq!(
-            lines(&app, 80, 9)[..8],
+            lines(&app, 80, 10)[..9],
             [
                 "Session",
-                "❯ /resume [number]  pick one of this folder's other sessions to resume",
+                "❯ /remote [line]    use this session from your phone",
+                "  /resume [number]  pick one of this folder's other sessions to resume",
                 "Skills",
                 "  /review [text]    have the reviewer agent review the current changes",
                 "  /release-notes    draft release notes from the merged pull requests",
@@ -2792,6 +2795,7 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
     assert_eq!(seconds(&app, later), None);
 }
 
+mod remote;
 mod tasks;
 
 #[test]

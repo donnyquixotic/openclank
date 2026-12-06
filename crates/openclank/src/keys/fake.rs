@@ -10,6 +10,8 @@ use super::{Keychain, KeychainError};
 pub(crate) struct FakeKeychain {
     keys: RefCell<BTreeMap<String, String>>,
     broken: bool,
+    /// Reached, but refuses every read and write, as a locked one does.
+    locked: bool,
     /// Writes are accepted and not kept.
     discards: bool,
     /// What the next write stores in place of the key it was given.
@@ -60,6 +62,14 @@ impl FakeKeychain {
         keychain
     }
 
+    /// A keychain that is there but refuses to be read or written.
+    pub(crate) fn locked() -> Self {
+        Self {
+            locked: true,
+            ..Self::default()
+        }
+    }
+
     /// A keychain that cannot be reached.
     pub(crate) fn unreachable() -> Self {
         Self {
@@ -74,6 +84,9 @@ impl Keychain for FakeKeychain {
         if self.broken {
             return Err(KeychainError::Unavailable("no session bus".to_owned()));
         }
+        if self.locked {
+            return Err(KeychainError::Failed("the keychain is locked".to_owned()));
+        }
         if self.discards {
             return Ok(None);
         }
@@ -83,6 +96,9 @@ impl Keychain for FakeKeychain {
     fn write(&self, account: &str, key: &str) -> Result<(), KeychainError> {
         if self.broken {
             return Err(KeychainError::Unavailable("no session bus".to_owned()));
+        }
+        if self.locked {
+            return Err(KeychainError::Failed("the keychain is locked".to_owned()));
         }
         if !self.discards {
             let kept = self.tamper.take().unwrap_or_else(|| key.to_owned());

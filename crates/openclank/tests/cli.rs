@@ -716,3 +716,42 @@ fn a_stop_hook_from_your_configuration_sends_the_model_back_once_and_doctor_list
     );
     assert!(kinds.contains(&"hook_ran".to_owned()), "{kinds:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_echo_masks_a_relays_kept_secret_as_any_model_does() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let config = data_dir("echo-relay-config");
+    let data = data_dir("echo-relay-data");
+    let secret = "7d".repeat(32);
+    let keys = config.join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(keys.join("remote.local"), format!("{secret}\n")).unwrap();
+    std::fs::set_permissions(
+        keys.join("remote.local"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "model = \"echo/echo\"\n[remote]\naddress = \"https://tunnel.example.net\"\nrelay = \"local\"\nsecrets = \"file\"\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+        .current_dir(worktree())
+        .args(["exec", &format!("The relay's secret is {secret}.")])
+        .env("OPENCLANK_CONFIG_DIR", &config)
+        .env("OPENCLANK_DATA_DIR", &data)
+        .env("OPENCLANK_NO_KEYCHAIN", "1")
+        .env_remove("OPENCLANK_MODEL")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains(&secret), "{stdout}");
+    assert!(stdout.contains("[REDACTED:credential]"), "{stdout}");
+    let records = session_lines(&data).concat();
+    assert!(!records.contains(&secret), "{records}");
+}

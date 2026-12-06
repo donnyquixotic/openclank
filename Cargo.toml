@@ -3,6 +3,8 @@ resolver = "3"
 members = [
   "crates/openclank",
   "crates/openclank-core",
+  "crates/openclank-noise",
+  "crates/openclank-page",
   "crates/openclank-providers",
   "crates/openclank-tui",
 ]
@@ -19,6 +21,9 @@ publish = false
 [workspace.dependencies]
 # The engine, which every other crate builds on.
 openclank-core = { path = "crates/openclank-core" }
+# The remote's handshakes and encrypted channel.
+openclank-noise = { path = "crates/openclank-noise" }
+openclank-page = { path = "crates/openclank-page" }
 # The model provider adapters.
 openclank-providers = { path = "crates/openclank-providers" }
 # The terminal interface.
@@ -36,6 +41,12 @@ reqwest = { version = "0.13.5", default-features = false, features = [
   "rustls-no-provider",
   "http2",
 ] }
+# The relay connection's certificate check, the system's own, already in the
+# tree under the HTTP client.
+rustls-platform-verifier = "0.7.1"
+# The QR code `/remote` shows for pairing a phone, drawn as text; its image
+# and SVG renderers left out.
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 # The TLS stack, with ring as its one crypto provider.
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
 # `unfold`, which turns an adapter's request into the stream it returns.
@@ -50,11 +61,32 @@ encoding_rs = "0.8.44"
 clap = { version = "4.6.7", features = ["derive"] }
 # Shell completion scripts generated from the command line's definition.
 clap_complete = "4.6.12"
-# The base64 an attached image and an OSC 52 copy travel in, already in the
-# tree through the HTTP stack.
+# The base64 an attached image, an OSC 52 copy and the remote's pairing link
+# travel in, already in the tree through the HTTP stack.
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+# The Noise handshakes of the remote, natively and in the phone's page, with
+# its own AES-GCM, SHA-256 and 25519, which come in its default crypto set,
+# and without `std`, which neither end needs.
+snow = { version = "=0.10.2", default-features = false, features = ["default-resolver-crypto"] }
 # The content hash of the session record.
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
+# The relay's HTTP: the page's requests and the WebSocket upgrades, already in
+# the tree under the HTTP client.
+hyper = { version = "1.11.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+http-body-util = "0.1.5"
+bytes = "1.12.1"
+# The relay's TLS, with the configuration its certificate's state hands it.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+# The relay's certificate from Let's Encrypt, renewed as it nears its end.
+rustls-acme = { version = "0.15.4", default-features = false, features = ["ring", "webpki-roots"] }
+# The relay's WebSocket framing over hyper's upgraded connection.
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# The relay's token.
+getrandom = "0.4.3"
+# The relay's one listener for IPv4 and IPv6, which Windows doesn't make by
+# default; already in the tree under the runtime.
+socket2 = "0.6.5"
 # Substring search whose cost does not grow with the needle.
 memchr = "2.8.3"
 # The line diff an edit's approval prompt and transcript show; its timeout needs
@@ -102,7 +134,12 @@ windows = { version = "0.62.2", features = [
   "Win32_System_WindowsProgramming",
 ] }
 # The catalog's data and the configuration files.
-toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
+toml = { version = "1.1.8", default-features = false, features = [
+  "std",
+  "serde",
+  "parse",
+  "display",
+] }
 # Edits that keep a file's comments: setup's to the configuration, and the
 # rules "always" saves.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
@@ -179,6 +216,14 @@ unimplemented = "deny"
 unwrap_used = "deny"
 # Pedantic lints that cost more than they return.
 module_name_repetitions = "allow"
+
+# The phone's page, which every phone downloads: small over fast.
+[profile.page]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
 
 # The suite runs several times faster with light optimization; debug
 # assertions and overflow checks stay on.

@@ -12,7 +12,8 @@
 //! screen instead, scrolls the conversation itself and copies what a drag
 //! selects, and a resize redraws the next frame at the new size. The tab
 //! title follows the session's state, and the bell rings after the
-//! terminal reports losing focus. Raw mode, paste, focus reports, the title
+//! terminal reports losing focus. A connected phone gets its own fullscreen
+//! view, drawn beside the terminal's at the phone's size. Raw mode, paste, focus reports, the title
 //! and the fullscreen view are undone on every way out; on a panic, by
 //! [`restore`], which the program's panic hook calls. On Unix, Ctrl+Z
 //! undoes them too, suspends to the shell, and sets them up again on `fg`.
@@ -45,6 +46,7 @@ mod background;
 mod clipboard;
 mod fullscreen;
 mod guarded;
+mod phone;
 mod trust;
 
 use clipboard::Copied;
@@ -113,6 +115,7 @@ fn drive(
         question: None,
         step: None,
         title: String::new(),
+        phone: None,
     };
     loop {
         let Some(step) = activity::run(|| tick(app, screen, events, &mut drawn)) else {
@@ -159,6 +162,8 @@ struct Drawn {
     step: Option<u64>,
     /// The tab title last written.
     title: String,
+    /// The connected phone's screen.
+    phone: Option<phone::Attached>,
 }
 
 fn tick(
@@ -172,6 +177,7 @@ fn tick(
         question: displayed,
         step,
         title,
+        phone,
     } = drawn;
     let ended = loop {
         match events.try_recv() {
@@ -184,6 +190,9 @@ fn tick(
         }
     };
     signal(app, title)?;
+    if app.refresh_remote() {
+        *changed = true;
+    }
     if app.question() != *displayed {
         app.block_answers(true);
     }
@@ -195,7 +204,8 @@ fn tick(
         *step = running;
         *changed = true;
     }
-    let shown = if *changed || ended || app.answers_blocked() || screen.settled(now) {
+    let redraw = *changed || ended || app.answers_blocked() || screen.settled(now);
+    let shown = if redraw {
         *changed = false;
         let shown = screen.draw(app, now)?;
         if shown && !app.answers_blocked() {
@@ -205,6 +215,13 @@ fn tick(
     } else {
         false
     };
+    phone::draw(app, phone, redraw)?;
+    if let Some(commands) = phone::input(app, phone) {
+        *changed = true;
+        if !commands.is_empty() {
+            return Ok(Step::Buffered(commands));
+        }
+    }
     if ended {
         return Ok(Step::Finished);
     }
@@ -212,12 +229,7 @@ fn tick(
         let wait = if shown { Duration::ZERO } else { TICK };
         let (commands, pending) = drain_buffered(app, screen, wait)?;
         if shown && !pending {
-            app.block_answers(false);
-            if screen.draw(app, Instant::now())? {
-                *displayed = app.question();
-            } else {
-                app.block_answers(true);
-            }
+            unblock(app, screen, phone, displayed)?;
         }
         return Ok(Step::Buffered(commands));
     }
@@ -231,11 +243,30 @@ fn tick(
             title.clear();
             return Ok(Step::Continue);
         }
-        if let Some(command) = input(app, screen, event) {
+        let blocked = app.answers_blocked();
+        if let Some(command) = input(app, screen, event, blocked) {
             return Ok(Step::Send(command));
         }
     }
     Ok(Step::Continue)
+}
+
+/// Lets answers through again, nothing typed before the question being
+/// left, and draws the question whole: on the desk, which blocks them
+/// again if it can't draw, and on the phone.
+fn unblock<B: Surface<Error = io::Error>>(
+    app: &mut App,
+    screen: &mut Screen<B>,
+    phone: &mut Option<phone::Attached>,
+    displayed: &mut Option<Question>,
+) -> io::Result<()> {
+    app.block_answers(false);
+    if screen.draw(app, Instant::now())? {
+        *displayed = app.question();
+    } else {
+        app.block_answers(true);
+    }
+    phone::draw(app, phone, true)
 }
 
 /// Whether `event` is Ctrl+Z, which raw mode delivers as a key.
@@ -255,7 +286,7 @@ fn is_suspend(event: &TerminalEvent) -> bool {
 /// process group, and once `fg` continues it, sets the terminal up again
 /// and draws the screen anew.
 #[cfg(unix)]
-fn suspend(app: &mut App, screen: &mut Screen<CrosstermBackend<Stdout>>) -> io::Result<()> {
+fn suspend(app: &App, screen: &mut Screen<CrosstermBackend<Stdout>>) -> io::Result<()> {
     screen.leave(None)?;
     restore_terminal();
     rustix::process::kill_current_process_group(rustix::process::Signal::TSTP)?;
@@ -294,20 +325,23 @@ fn drain_buffered<B: Surface>(
         })? {
             return Ok((commands, false));
         }
-        if let Some(command) = input(app, screen, terminal_event::read()?) {
+        let blocked = app.answers_blocked();
+        if let Some(command) = input(app, screen, terminal_event::read()?, blocked) {
             commands.push(command);
         }
     }
     Ok((commands, terminal_event::poll(Duration::ZERO)?))
 }
 
-/// Interprets the real terminal event under the current activation gate:
-/// in the fullscreen view, the view takes its keys and the mouse first,
-/// and sending a message follows it again.
+/// Interprets a terminal event on `screen` under the current activation
+/// gate, its keys kept from answering when `blocked`: in the fullscreen
+/// view, the view takes its keys and the mouse first, and sending a
+/// message follows it again.
 fn input<B: Surface>(
     app: &mut App,
     screen: &mut Screen<B>,
     event: TerminalEvent,
+    blocked: bool,
 ) -> Option<Command> {
     if let Some(view) = screen.conversation.as_mut() {
         let reply = app.reply(view.width());
@@ -338,7 +372,7 @@ fn input<B: Surface>(
             }
         }
     }
-    let command = take(app, event);
+    let command = take(app, event, blocked);
     if matches!(command, Some(Command::Submit(_) | Command::Plan(_)))
         && let Some(view) = screen.conversation.as_mut()
     {
@@ -347,15 +381,16 @@ fn input<B: Surface>(
     command
 }
 
-/// What `event` does to the interface.
-fn take(app: &mut App, event: TerminalEvent) -> Option<Command> {
+/// What `event` does to the interface, its keys kept from answering when
+/// `blocked`.
+fn take(app: &mut App, event: TerminalEvent, blocked: bool) -> Option<Command> {
     match event {
         TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
             #[cfg(feature = "test-support")]
             if key.code == terminal_event::KeyCode::Enter {
                 crate::test_support::at(crate::test_support::Point::Enter);
             }
-            app.key(key)
+            app.key_answering(key, blocked)
         }
         TerminalEvent::Paste(text) => {
             app.paste(&text);
@@ -470,7 +505,7 @@ impl<B: Surface> Screen<B> {
     /// `height` rows under its cursor, or the fullscreen view, which leaves
     /// the main screen as it was.
     fn start(
-        app: &mut App,
+        app: &App,
         backend: B,
         size: Size,
         height: u16,
@@ -555,7 +590,7 @@ impl<B: Surface> Screen<B> {
             (settings::Screen::Fullscreen, true) | (settings::Screen::Scrollback, false) => {}
         }
         if self.conversation.is_some() {
-            return self.update_fullscreen(app, size, rewrite);
+            return self.update_fullscreen(app, size, rewrite).map(drop);
         }
         let previous = self.terminal.size()?;
         if size.width != previous.width {
@@ -593,11 +628,16 @@ impl<B: Surface> Screen<B> {
                 }
             })?;
         }
-        let wanted = fitted(app.height(size.width), size.height);
+        let wanted = fitted(
+            app.height(size.width, settings::Screen::Scrollback),
+            size.height,
+        );
         if wanted > self.height || (wanted < self.height && !app.working()) {
             self.reopen(wanted)?;
         }
-        let frame = self.terminal.draw(|frame| app.draw(frame, frame.area()))?;
+        let frame = self.terminal.draw(|frame| {
+            app.draw(frame, frame.area(), settings::Screen::Scrollback);
+        })?;
         self.drawn.clear();
         self.drawn.extend(
             frame
@@ -689,9 +729,9 @@ impl<B: Surface> Screen<B> {
 }
 
 impl Screen<CrosstermBackend<Stdout>> {
-    fn new(app: &mut App) -> io::Result<Self> {
+    fn new(app: &App) -> io::Result<Self> {
         let (width, rows) = terminal::size()?;
-        let height = fitted(app.height(width), rows);
+        let height = fitted(app.height(width, app.screen()), rows);
         Self::start(
             app,
             CrosstermBackend::new(io::stdout()),

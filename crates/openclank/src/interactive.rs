@@ -56,6 +56,8 @@ pub(crate) struct Flags {
     /// configuration's.
     pub(crate) model: Option<String>,
     pub(crate) sandboxing: Sandboxing,
+    /// `--remote`: remote is turned on as the session starts.
+    pub(crate) remote: bool,
 }
 
 /// Runs the interactive session `opening` names, then each one `/resume`
@@ -193,6 +195,8 @@ impl Signals {
     reason = "the interface's thread never returns from a terminal that hung up"
 )]
 fn end_hung_up(failed: bool) -> ! {
+    // The exit drops nothing, so the relay remote runs here is stopped first.
+    crate::remote::stop_local_relay();
     process::exit(i32::from(failed))
 }
 
@@ -263,6 +267,9 @@ fn run(
     if let Some(personal) = place.personal() {
         app = app.with_personal(Box::new(personal));
     }
+    if let Some(runner) = place.remote(runtime.handle().clone()) {
+        app = app.with_remote(Box::new(runner));
+    }
     let app = app
         .with_full_auto(sandboxing.full_auto(connection.network))
         .with_models(connection.models.names())
@@ -300,6 +307,9 @@ fn run(
     trusted?;
     let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
     let mut app = app.with_start(&started.start);
+    if flags.remote {
+        app.start_remote();
+    }
     // The project's history comes last, so its order wins over a resumed
     // session's own.
     app.history(&started.history);

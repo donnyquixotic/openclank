@@ -7,7 +7,7 @@
 
 #[cfg(test)]
 pub(crate) mod fake;
-mod file;
+pub(crate) mod file;
 mod keychain;
 
 use std::ffi::OsString;
@@ -23,7 +23,7 @@ use crate::config::KeySource;
 pub(crate) use keychain::{Keychain, KeychainError, os_keychain};
 
 /// The directory of private key files, in the configuration directory.
-const KEYS_DIR: &str = "keys";
+pub(crate) const KEYS_DIR: &str = "keys";
 
 /// An endpoint's key, checked, and never shown.
 #[derive(Clone)]

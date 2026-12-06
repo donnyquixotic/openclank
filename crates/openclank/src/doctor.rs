@@ -340,7 +340,7 @@ fn model(config: Config, data_dir: Option<&Path>) -> Check {
     };
     let name = model.to_string();
     if connect::is_echo(&model) {
-        return match connect::echo(&model) {
+        return match connect::echo(&model, &Redactor::new()) {
             Ok(_) => Check::new(
                 Status::Ok,
                 "model",

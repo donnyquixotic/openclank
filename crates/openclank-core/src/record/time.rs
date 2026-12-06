@@ -18,9 +18,10 @@ pub(super) fn now() -> String {
     timestamp(SystemTime::now())
 }
 
-/// `time` as RFC 3339 UTC with milliseconds; a time before 1970 reads as
-/// 1970, which only a broken clock gives.
-fn timestamp(time: SystemTime) -> String {
+/// `time` as RFC 3339 UTC with milliseconds, as a record's `at` holds it; a
+/// time before 1970 reads as 1970, which only a broken clock gives.
+#[must_use]
+pub fn timestamp(time: SystemTime) -> String {
     let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = since.as_secs();
     let (year, month, day) = civil_from_days(seconds / 86_400);

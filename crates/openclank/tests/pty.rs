@@ -37,6 +37,8 @@ mod attention;
 mod endpoint;
 #[path = "pty/keys.rs"]
 mod keys;
+#[path = "pty/remote.rs"]
+mod remote;
 #[path = "pty/resume.rs"]
 mod resume;
 #[path = "pty/start.rs"]
@@ -109,6 +111,29 @@ impl Terminal {
     }
 
     fn arguments(dir: &Path, args: &[&str]) -> Self {
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_openclank"));
+        command.args(args);
+        Self::spawned(dir, command)
+    }
+
+    /// `openclank` with `args`, as [`Terminal::arguments`] starts it, but
+    /// under a shell that stays a minute after it, as yours does: the
+    /// shell leads the terminal's session, so `openclank`'s exit hangs up
+    /// nothing it left running.
+    fn under_a_shell(dir: &Path, args: &[&str]) -> Self {
+        let mut command = CommandBuilder::new("sh");
+        command.args([
+            "-c",
+            "\"$0\" \"$@\"; sleep 60",
+            env!("CARGO_BIN_EXE_openclank"),
+        ]);
+        command.args(args);
+        Self::spawned(dir, command)
+    }
+
+    /// `command` on a new terminal, in `dir`'s working directory, on its
+    /// configuration and data directories alone.
+    fn spawned(dir: &Path, mut command: CommandBuilder) -> Self {
         let pty = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -117,8 +142,6 @@ impl Terminal {
                 pixel_height: 0,
             })
             .unwrap();
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_openclank"));
-        command.args(args);
         command.env_clear();
         command.env("PATH", std::env::var_os("PATH").unwrap_or_default());
         command.env("HOME", dir);
@@ -127,6 +150,8 @@ impl Terminal {
         command.env("OPENCLANK_CONFIG_DIR", dir.join("config"));
         command.env("OPENCLANK_DATA_DIR", dir.join("data"));
         command.env("OPENCLANK_TEST_KEY", endpoint::KEY);
+        // No test touches the real keychain.
+        command.env("OPENCLANK_NO_KEYCHAIN", "1");
         command.cwd(dir.join("work"));
         let child = pty.slave.spawn_command(command).unwrap();
         let writer = Arc::new(Mutex::new(Some(pty.master.take_writer().unwrap())));

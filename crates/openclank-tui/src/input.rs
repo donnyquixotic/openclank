@@ -91,6 +91,11 @@ impl Input {
         self.remember(text);
     }
 
+    /// Takes `text` out of the history.
+    pub(crate) fn forget(&mut self, text: &str) {
+        self.history.retain(|entry| entry != text);
+    }
+
     /// Adds `text` to the history as its newest entry, unless it's blank;
     /// an earlier entry of the same text leaves, so each is there once.
     pub(crate) fn remember(&mut self, text: String) {

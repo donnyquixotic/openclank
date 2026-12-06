@@ -317,14 +317,14 @@ fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_waits_on_t
     let start = Instant::now();
     let mut app = a5(start);
     let line = |app: &App| {
-        app.view(80, start + Duration::from_secs(300))
+        app.view(80, start + Duration::from_secs(300), app.screen())
             .status
             .to_string()
     };
     // The writer's work waits on the activity line; no question is open.
     assert!(line(&app).starts_with("○ auto-edit · "), "{}", line(&app));
     let rows: Vec<String> = app
-        .view(80, start + Duration::from_secs(300))
+        .view(80, start + Duration::from_secs(300), app.screen())
         .live
         .iter()
         .map(ToString::to_string)

@@ -23,6 +23,7 @@ pub use conversation::{Conversation, OpenCall, SpendingOverflow};
 pub use request::*;
 pub use session::*;
 pub use store::{Appended, Listed, OpenError, Opened, StoreError, Writer, list, open, read};
+pub use time::timestamp;
 pub use tool::*;
 pub use types::*;
 

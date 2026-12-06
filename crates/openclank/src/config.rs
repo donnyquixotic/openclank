@@ -4,6 +4,7 @@
 //! it; an endpoint says where its key is kept. `OPENCLANK_MODEL` overrides the
 //! model.
 
+use crate::remote;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
@@ -83,6 +84,8 @@ pub(crate) struct Config {
     /// The hooks this build doesn't run, as `Event` or `Event: type`, which
     /// `doctor` names.
     pub(crate) hooks_unsupported: Vec<String>,
+    /// Your phone remote's settings: `[remote]`, from this file alone.
+    pub(crate) remote: Option<remote::Settings>,
 }
 
 /// An MCP server as `[mcp_servers.<name>]` describes it, with Codex's
@@ -281,6 +284,8 @@ pub(crate) enum ConfigError {
 /// What is wrong with a configuration that parses.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Problem {
+    #[error("`[remote]`: {0}")]
+    Remote(#[from] remote::SettingsError),
     #[error(transparent)]
     EndpointId(IdError),
     #[error("`{BUILT_IN}` is built in and cannot be configured")]
@@ -352,6 +357,8 @@ struct RawConfig {
     mcp_servers: BTreeMap<String, RawMcpServer>,
     #[serde(default)]
     hooks: BTreeMap<String, Vec<RawHookGroup>>,
+    #[serde(default)]
+    remote: remote::RawRemote,
 }
 
 /// `[[hooks.<Event>]]`: the tools it matches, and its commands.
@@ -607,6 +614,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         mcp_servers: check_servers(raw.mcp_servers)?,
         hooks: read_hooks(&raw.hooks)?,
         hooks_unsupported: unsupported_hooks(&raw.hooks),
+        remote: raw.remote.settings()?,
     })
 }
 
@@ -792,7 +800,7 @@ fn is_variable_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['=', '\0'])
 }
 
-mod edit;
+pub(crate) mod edit;
 pub(crate) mod panel;
 pub(crate) mod shown;
 
