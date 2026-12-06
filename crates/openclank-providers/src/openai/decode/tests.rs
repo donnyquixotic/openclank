@@ -112,6 +112,23 @@ fn an_ordinary_stream_is_text_then_the_terminal_sequence() {
 }
 
 #[test]
+fn fields_sent_as_null_read_as_left_out() {
+    let usage_json = json!({"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13});
+    let events = decode(vec![
+        delta(&json!({"content": "Good ", "tool_calls": null})),
+        chunk(&json!({"choices": [{"delta": null}]})),
+        delta(&json!({"tool_calls": [{"index": null, "id": "call-1", "function": {"name": "read", "arguments": null}}]})),
+        delta(&json!({"tool_calls": [{"index": 0, "function": null}]})),
+        finish("tool_calls"),
+        usage(&usage_json),
+        Frame::Done,
+    ])
+    .unwrap();
+    assert!(events.contains(&text("Good ")), "{events:?}");
+    assert!(events.contains(&start(0, "call-1", "read")), "{events:?}");
+}
+
+#[test]
 fn calls_interleave_by_index_and_end_in_index_order_at_the_finish() {
     let events = decode(vec![
         calls(

@@ -130,11 +130,13 @@ pub(crate) fn start(
     (Servers { running, found }, problems)
 }
 
-/// What `doctor` says of each server in `workspace`: the tools it offers,
-/// or that its folders leave it out here, or why it didn't start.
+/// What `doctor` says of each server in `workspace`, started without the
+/// `excluded` variables as a session starts it: the tools it offers, or
+/// that its folders leave it out here, or why it didn't start.
 pub(crate) fn status(
     servers: &BTreeMap<String, McpServer>,
     workspace: &Path,
+    excluded: &[String],
     proxy: &Proxy,
     redactor: &Redactor,
 ) -> Vec<(String, Result<String, String>)> {
@@ -142,7 +144,7 @@ pub(crate) fn status(
         .iter()
         .map(|(name, server)| {
             let said = if starts_in(server, workspace) {
-                Client::start(name, server, workspace, &[], (proxy, redactor)).map(
+                Client::start(name, server, workspace, excluded, (proxy, redactor)).map(
                     |(_client, listed)| {
                         let tools: Vec<String> =
                             offered(name, server.enabled_tools.as_deref(), listed)

@@ -32,7 +32,7 @@ struct Chunk {
 struct Choice {
     #[serde(default)]
     index: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     delta: Delta,
     #[serde(default)]
     finish_reason: Option<String>,
@@ -48,16 +48,17 @@ struct Delta {
     reasoning: Option<String>,
     #[serde(default)]
     reasoning_content: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     tool_calls: Vec<CallDelta>,
 }
 
 #[derive(Deserialize)]
 struct CallDelta {
+    #[serde(default, deserialize_with = "null_as_default")]
     index: u32,
     #[serde(default)]
     id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     function: FunctionDelta,
 }
 
@@ -67,6 +68,17 @@ struct FunctionDelta {
     name: Option<String>,
     #[serde(default)]
     arguments: Option<String>,
+}
+
+/// A field an endpoint may send as `null` as well as leave out, read as its
+/// default either way: some OpenAI-compatible servers write every unset
+/// field.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 #[derive(Clone, Copy, Deserialize)]

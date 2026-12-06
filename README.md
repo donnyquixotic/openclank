@@ -75,6 +75,7 @@ The [quickstart](https://openclank.ai/docs/quickstart/) takes about five minutes
 - **No telemetry.** OpenClank reports nothing to its authors: no analytics, no crash reports, no update check. It talks to the model endpoint you chose and to what you add yourself, and a local model keeps everything on your machine. [Privacy and data](https://openclank.ai/docs/privacy/)
 - **Your own tools.** MCP servers, local or remote, add tools. Skills and an `AGENTS.md` teach it your project, and hooks from your own configuration run around tool calls. [MCP servers](https://openclank.ai/docs/mcp/) · [Instructions and skills](https://openclank.ai/docs/instructions-and-skills/)
 - **Scripts and schedules.** `openclank exec` runs one task without the interface, for CI, cron or a timer. [Headless mode](https://openclank.ai/docs/headless/) · [Scheduled runs](https://openclank.ai/docs/scheduled-runs/)
+- **From your phone.** `/remote` shows a running session in your phone's browser, paired once with a QR code and encrypted end to end through a relay you run on your own server or behind a tunnel. It's off until you turn it on. [Remote](https://openclank.ai/docs/remote/)
 - **Every session is a record.** Each session is one file of JSON lines. Continue it later, undo a turn's file changes, or read it from a script. [Sessions](https://openclank.ai/docs/sessions/)
 
 Or drive it step by step, with `/plan`, `/test`, `/review`, `/fix`, `/commit` and `/pr`: [a task from plan to pull request](https://openclank.ai/docs/plan-to-pull-request/).
@@ -112,10 +113,12 @@ On Windows, build inside the repository. Its Cargo configuration keeps the diagn
 
 | Crate | Holds |
 | --- | --- |
-| `crates/openclank` | The `openclank` binary: arguments, setup, keys, configuration, `doctor`, headless mode, MCP servers and the sandbox |
+| `crates/openclank` | The `openclank` binary: arguments, setup, keys, configuration, `doctor`, headless mode, MCP servers, the sandbox and the remote's relay |
 | `crates/openclank-core` | The engine: the session loop and its records, tools, permissions, agents and skills |
 | `crates/openclank-providers` | The adapters for model endpoints, and the model catalog |
 | `crates/openclank-tui` | The terminal interface |
+| `crates/openclank-noise` | The phone remote's encryption, built natively and for the phone's page |
+| `crates/openclank-page` | The phone's page, compiled to WebAssembly |
 
 ## Contributing and security
 
