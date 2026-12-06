@@ -5,7 +5,7 @@
 use std::fs::OpenOptions;
 use std::fs::{self, File};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Creates a missing data directory privately without changing existing permissions.
 pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {
@@ -29,18 +29,33 @@ pub(crate) fn replace(
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
 ) -> io::Result<()> {
-    // A configuration kept in a dotfiles repository and linked here stays
-    // linked.
-    let path = match fs::canonicalize(path) {
-        Ok(target) => target,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
-        Err(error) => return Err(error),
-    };
+    let path = resolved(path)?;
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("the file has no directory"))?;
     openclank_core::staged::replace(&path, bytes, permissions)?;
     sync_dir(dir)
+}
+
+/// `path`, or the file its links lead to, made or not: a configuration
+/// kept in a dotfiles repository and linked here stays linked when it's
+/// written, even before the file it names exists.
+///
+/// # Errors
+///
+/// Returns an error for a chain of more than 40 links.
+pub(crate) fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_owned();
+    for _ in 0..40 {
+        // An error is a file that isn't a link, or none at all.
+        let Ok(target) = fs::read_link(&path) else {
+            return Ok(path);
+        };
+        path = path
+            .parent()
+            .map_or(target.clone(), |dir| dir.join(&target));
+    }
+    Err(io::Error::other("too many links"))
 }
 
 /// Makes `dir`'s entries durable.

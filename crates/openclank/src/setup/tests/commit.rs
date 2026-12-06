@@ -66,7 +66,7 @@ fn another_setup_holding_the_lock_stops_this_one_before_it_saves() {
 #[test]
 fn saving_leaves_no_staged_file_and_another_writers_untouched() {
     let dir = Scratch::created("setup");
-    let foreign = dir.join("config.toml.1-0.new");
+    let foreign = dir.join(".config.toml.openclank-1-0");
     fs::write(&foreign, "theirs").unwrap();
     let run = run_in(dir, &["1", KEY, ""], &FakeKeychain::unreachable(), &Ok(()));
     run.result.as_ref().unwrap();
@@ -75,12 +75,7 @@ fn saving_leaves_no_staged_file_and_another_writers_untouched() {
         let staged = fs::read_dir(&place)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| {
-                Path::new(name)
-                    .extension()
-                    .is_some_and(|extension| extension == "new")
-                    && name != "config.toml.1-0.new"
-            })
+            .filter(|name| name.contains(".openclank-") && name != ".config.toml.openclank-1-0")
             .count();
         assert_eq!(staged, 0, "{}", place.display());
     }

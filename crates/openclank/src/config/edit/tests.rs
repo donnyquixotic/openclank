@@ -300,3 +300,44 @@ fn a_change_keeps_a_private_files_mode_and_a_linked_file_linked() {
     );
     assert_eq!(fs::read_to_string(kept.join(FILE)).unwrap(), "# Changed.\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_configuration_not_made_yet_stays_linked_when_saved_and_when_a_save_fails() {
+    use std::os::unix::fs::symlink;
+    let kept = Scratch::named("edit-dotfiles");
+    let linked = Scratch::named("edit-dangling");
+    fs::create_dir_all(&linked).unwrap();
+    symlink(kept.join(FILE), linked.join(FILE)).unwrap();
+    let chosen = model("gw", "vendor/model");
+    let endpoint = gateway(None);
+    let change = Change {
+        model: &chosen,
+        endpoint: &endpoint,
+        entry: None,
+    };
+
+    filesystem::faults::fail_sync_after(0);
+    assert!(write(&linked, &change).is_err());
+    assert!(
+        fs::symlink_metadata(linked.join(FILE))
+            .unwrap()
+            .is_symlink()
+    );
+    assert!(
+        !kept.join(FILE).exists(),
+        "the failed save took its file away"
+    );
+
+    write(&linked, &change).unwrap();
+    assert!(
+        fs::symlink_metadata(linked.join(FILE))
+            .unwrap()
+            .is_symlink()
+    );
+    assert!(
+        fs::read_to_string(kept.join(FILE))
+            .unwrap()
+            .contains("gw/vendor/model")
+    );
+}
