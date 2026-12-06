@@ -86,10 +86,16 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TAGGED: ${{ startsWith(github.ref, 'refs/tags/') }}
         shell: bash
         run: |
           binary=target/$TARGET/release/openclank
           if [ -z "$APPLE_CERTIFICATE" ]; then
+            # A release is never signed ad hoc; a dry run may be.
+            if [ "$TAGGED" = true ]; then
+              echo "::error::The Developer ID secrets aren't set, so $TARGET can't be signed for a release."
+              exit 1
+            fi
             codesign --force --sign - "$binary"
             echo "$TARGET is signed ad hoc: the Developer ID secrets aren't set." >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -108,22 +114,36 @@ jobs:
           codesign --force --options runtime --timestamp --sign "$identity" "$binary"
           printf '%s' "$APPLE_API_KEY" > "$RUNNER_TEMP/api-key.p8"
           ditto -c -k "$binary" "$RUNNER_TEMP/openclank.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/openclank.zip" --key "$RUNNER_TEMP/api-key.p8" \
-            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+          # `--wait` can end without failing on a rejected submission, so
+          # its status is what says it was notarized.
+          status=$(xcrun notarytool submit "$RUNNER_TEMP/openclank.zip" --key "$RUNNER_TEMP/api-key.p8" \
+            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait --output-format json | jq -r .status)
+          if [ "$status" != Accepted ]; then
+            echo "::error::Notarizing $TARGET ended $status, not Accepted."
+            exit 1
+          fi
           echo "$TARGET is signed with a Developer ID and notarized." >> "$GITHUB_STEP_SUMMARY"
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-about@0.9.3
+      # The licences of the crates linked into the binary ask for their
+      # notices to go with it.
+      - name: Third-party notices
+        shell: bash
+        run: cargo about generate about.hbs --locked -m crates/openclank/Cargo.toml --target "$TARGET" -o THIRD-PARTY-NOTICES.txt
       - name: Archive
         if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p staging dist
-          cp "target/$TARGET/release/openclank" LICENSE README.md staging/
-          tar -czf "dist/openclank-$VERSION-$TARGET.tar.gz" -C staging openclank LICENSE README.md
+          cp "target/$TARGET/release/openclank" LICENSE README.md THIRD-PARTY-NOTICES.txt staging/
+          tar -czf "dist/openclank-$VERSION-$TARGET.tar.gz" -C staging openclank LICENSE README.md THIRD-PARTY-NOTICES.txt
       - name: Archive for Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force staging, dist | Out-Null
-          Copy-Item "target\$env:TARGET\release\openclank.exe", LICENSE, README.md staging
+          Copy-Item "target\$env:TARGET\release\openclank.exe", LICENSE, README.md, THIRD-PARTY-NOTICES.txt staging
           Compress-Archive -Path staging\* -DestinationPath "dist\openclank-$env:VERSION-$env:TARGET.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -164,7 +184,7 @@ jobs:
           cp ../install.sh ../install.ps1 .
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: git-cliff
+          tool: git-cliff@2.14.2
       - name: Write the release notes
         env:
           RANGE: ${{ github.event_name == 'push' && '--latest' || '--unreleased' }}
