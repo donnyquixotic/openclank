@@ -639,6 +639,25 @@ fn compact_asks_the_engine_and_the_record_is_noted() {
 }
 
 #[test]
+fn a_compaction_inside_a_turn_is_noted_as_this_turns_earlier_steps() {
+    let mut app = app();
+    app.apply(&record(RecordBody::CompactedInTurn(
+        openclank_core::record::CompactedInTurn {
+            op: Seq(12),
+            kept_reply: Seq(9),
+            summary: "The summary.".to_owned(),
+        },
+    )));
+    let shown = finished(&mut app);
+    assert!(
+        shown
+            .iter()
+            .any(|line| line == "compacted: this turn's earlier steps are now a summary"),
+        "{shown:?}"
+    );
+}
+
+#[test]
 fn config_without_a_configuration_directory_opens_its_status_tab_and_prints_nothing() {
     let mut app = app().with_details(vec!["configuration: /c/config.toml".to_owned()]);
     assert_eq!(submit(&mut app, "/config"), None);

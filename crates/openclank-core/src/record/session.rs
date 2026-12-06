@@ -416,6 +416,19 @@ pub struct Compacted {
     pub summary: String,
 }
 
+/// Everything before the model's last reply replaced by a summary the
+/// model wrote, the running turn's earlier steps included; the messages
+/// that started the turn, that reply and what followed it stay as they
+/// were.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactedInTurn {
+    /// The request that wrote the summary.
+    pub op: Op,
+    /// The reply kept, which the summary's request ended before.
+    pub kept_reply: Op,
+    pub summary: String,
+}
+
 /// A file a `user_input` named as `@path`, with the text the model receives
 /// after that input.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

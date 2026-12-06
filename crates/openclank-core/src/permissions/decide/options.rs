@@ -207,10 +207,11 @@ pub(super) const RG_IN_POWERSHELL: Safe = Safe {
     ..RG
 };
 
-/// Whether every option among `arguments` is one of `safe`'s, and no
-/// word is a glob, which could match a file named as an option. A word
-/// after `--` is still read as an option, as `find` reads it.
-pub(super) fn only_safe(arguments: &[Word], safe: &Safe) -> bool {
+/// Whether every option among `arguments` is one of `safe`'s, with each
+/// value a letter takes attached passing `attached`, and no word is a
+/// glob, which could match a file named as an option. A word after `--`
+/// is still read as an option, as `find` reads it.
+pub(super) fn only_safe(arguments: &[Word], safe: &Safe, attached: impl Fn(&str) -> bool) -> bool {
     if arguments.iter().any(Word::globbed) {
         return false;
     }
@@ -220,11 +221,11 @@ pub(super) fn only_safe(arguments: &[Word], safe: &Safe) -> bool {
             continue;
         }
         let value_next = if text.starts_with("--") {
-            let (name, attached) = text
+            let (name, has_value) = text
                 .split_once('=')
                 .map_or((text, false), |(name, _)| (name, true));
             if safe.valued.contains(&name) {
-                !attached
+                !has_value
             } else if safe.alone.contains(&name) {
                 false
             } else {
@@ -234,10 +235,13 @@ pub(super) fn only_safe(arguments: &[Word], safe: &Safe) -> bool {
             true
         } else if safe.alone.contains(&text) {
             false
-        } else if let Some(value_next) = letters(&text[1..], safe) {
-            value_next
         } else {
-            return false;
+            match letters(&text[1..], safe) {
+                Some(Cluster::Whole) => false,
+                Some(Cluster::ValueNext) => true,
+                Some(Cluster::Value(value)) if attached(value) => false,
+                Some(Cluster::Value(_)) | None => return false,
+            }
         };
         if value_next {
             words.next();
@@ -246,17 +250,30 @@ pub(super) fn only_safe(arguments: &[Word], safe: &Safe) -> bool {
     true
 }
 
-/// Whether `cluster`'s last letter takes the next word as its value, when
-/// each of its letters is safe, the rest of it after a letter that takes a
-/// value being that value; `None` when one isn't.
-fn letters(cluster: &str, safe: &Safe) -> Option<bool> {
+/// How a cluster of safe single letters ends.
+enum Cluster<'a> {
+    Whole,
+    /// Its last letter takes the next word as its value.
+    ValueNext,
+    /// A letter takes the rest of the cluster as its value.
+    Value(&'a str),
+}
+
+/// How `cluster` ends, when each of its letters is safe; `None` when one
+/// isn't.
+fn letters<'a>(cluster: &'a str, safe: &Safe) -> Option<Cluster<'a>> {
     for (at, letter) in cluster.char_indices() {
         if safe.valued_letters.contains(letter) {
-            return Some(at + letter.len_utf8() == cluster.len());
+            let rest = &cluster[at + letter.len_utf8()..];
+            return Some(if rest.is_empty() {
+                Cluster::ValueNext
+            } else {
+                Cluster::Value(rest)
+            });
         }
         if !safe.letters.contains(letter) {
             return None;
         }
     }
-    Some(false)
+    Some(Cluster::Whole)
 }

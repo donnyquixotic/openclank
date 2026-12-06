@@ -19,7 +19,7 @@ mod tool;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod types;
 
-pub use conversation::{Conversation, OpenCall, SpendingOverflow};
+pub use conversation::{Conversation, OpenCall, ReplyCut, SpendingOverflow};
 pub use request::*;
 pub use session::*;
 pub use store::{Appended, Listed, OpenError, Opened, StoreError, Writer, list, open, read};
@@ -76,6 +76,7 @@ pub enum RecordBody {
     RequestOutcome(RequestOutcome),
     ModelOutput(ModelOutput),
     Compacted(Compacted),
+    CompactedInTurn(CompactedInTurn),
     FileBefore(FileBefore),
     TurnFiles(TurnFiles),
     Undone(Undone),
