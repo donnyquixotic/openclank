@@ -76,6 +76,22 @@ pub enum Cache {
     Requested,
 }
 
+/// The most of an endpoint's error text a [`ProviderError::Status`] shows.
+const SAID_CHARS: usize = 300;
+
+/// `: ` and what the endpoint said, its start alone when it's long, or
+/// nothing when it said nothing.
+fn said(body_excerpt: &str) -> String {
+    let text = body_excerpt.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    match text.char_indices().nth(SAID_CHARS) {
+        Some((end, _)) => format!(": {}…", &text[..end]),
+        None => format!(": {text}"),
+    }
+}
+
 /// How a request failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProviderError {
@@ -87,7 +103,7 @@ pub enum ProviderError {
     #[error("the model does not support {capability}")]
     Unsupported { capability: String },
     /// A non-success HTTP status to a transmitted request.
-    #[error("the endpoint answered {code}")]
+    #[error("the endpoint answered {code}{}", said(body_excerpt))]
     Status {
         code: u16,
         /// As the endpoint asked, before the engine's cap.

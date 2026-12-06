@@ -68,6 +68,31 @@ async fn stalled() -> (
     (socket, there)
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_connection_whose_writes_have_stalled_ends_once_the_phone_would_be_gone() {
+    let dir = Scratch::created("remote-stalled-alone");
+    let owner = Owner::claim(&dir.join("data")).unwrap();
+    let (_answers, answered) = mpsc::unbounded_channel();
+    let (_to_phone, for_phone) = mpsc::unbounded_channel();
+    let (sent, _events) = mpsc::unbounded_channel();
+    let mut pairing = Pairing {
+        keys: KeyPair::generate().unwrap(),
+        dir: dir.to_path_buf(),
+        desk: Arc::default(),
+        answers: answered,
+        to_phone: for_phone,
+        events: sent,
+        attachments: 0,
+    };
+    let (state, _watched) = watch::channel(RemoteState::Connected);
+    let (socket, _there) = stalled().await;
+    // Nothing turns remote off: the send itself gives up.
+    let stop = CancellationToken::new();
+    let holding = held(socket, &owner, &mut pairing, &state, &stop);
+    let within = tokio::time::timeout(GONE_AFTER + Duration::from_secs(1), holding);
+    assert!(within.await.is_ok(), "ended once the phone would be gone");
+}
+
 #[tokio::test]
 async fn turning_off_ends_a_connection_whose_writes_have_stalled() {
     let dir = Scratch::created("remote-stalled");

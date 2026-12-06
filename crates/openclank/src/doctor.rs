@@ -126,7 +126,10 @@ fn with_hooks(mut report: Report, dir: Option<&Path>) -> Report {
 fn with_mcp_servers(mut report: Report, dir: Option<&Path>) -> Report {
     let config = dir.and_then(|dir| config::load(dir, None).ok().flatten());
     let here = env::current_dir().unwrap_or_default();
-    let servers = config.map(|config| config.mcp_servers).unwrap_or_default();
+    let (servers, excluded) = config.map_or_else(Default::default, |config| {
+        let excluded = config.excluded_variables();
+        (config.mcp_servers, excluded)
+    });
     let proxy = match connect::proxy() {
         Ok(proxy) => proxy,
         Err(error) => {
@@ -144,7 +147,7 @@ fn with_mcp_servers(mut report: Report, dir: Option<&Path>) -> Report {
         |variable| env::var(variable).ok(),
         &mut report.redactor,
     );
-    for (name, said) in crate::mcp::status(&servers, &here, &proxy, &report.redactor) {
+    for (name, said) in crate::mcp::status(&servers, &here, &excluded, &proxy, &report.redactor) {
         let subject = format!("mcp {name}");
         report.checks.push(match said {
             Ok(detail) => Check::new(Status::Ok, subject, detail),

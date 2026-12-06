@@ -14,7 +14,7 @@ use hyper::header::{self, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls_acme::caches::DirCache;
 use rustls_acme::{AcmeConfig, is_tls_alpn_challenge};
 use tokio::io::AsyncWriteExt as _;
@@ -65,7 +65,7 @@ pub(super) async fn serve(
         Arc::clone(&open),
     ));
     loop {
-        let (stream, peer) = secure.accept().await?;
+        let (stream, _) = secure.accept().await?;
         let Ok(permit) = Arc::clone(&open).try_acquire_owned() else {
             continue;
         };
@@ -75,15 +75,17 @@ pub(super) async fn serve(
             Arc::clone(&rooms),
         );
         tokio::spawn(async move {
-            let Ok(start) = LazyConfigAcceptor::new(Acceptor::default(), stream).await else {
-                return;
-            };
-            if is_tls_alpn_challenge(&start.client_hello()) {
-                if let Ok(mut answered) = start.into_stream(challenge).await {
-                    let _ = answered.shutdown().await;
+            let handshake = async {
+                let start = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
+                if is_tls_alpn_challenge(&start.client_hello()) {
+                    let mut answered = start.into_stream(challenge).await?;
+                    answered.shutdown().await?;
+                    return Ok(None);
                 }
-            } else if let Ok(tls) = start.into_stream(configured).await {
-                http::serve(tls, peer.ip(), rooms, Arc::new(permit)).await;
+                start.into_stream(configured).await.map(Some)
+            };
+            if let Ok(Ok(Some(tls))) = tokio::time::timeout(http::REQUEST_WITHIN, handshake).await {
+                http::serve(tls, rooms, Arc::new(permit)).await;
             }
         });
     }
@@ -112,6 +114,8 @@ async fn redirect(plain: TcpListener, secure: String, open: Arc<Semaphore>) {
                 async move { Ok::<_, std::convert::Infallible>(response) }
             });
             let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(http::REQUEST_WITHIN)
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
             drop(permit);
