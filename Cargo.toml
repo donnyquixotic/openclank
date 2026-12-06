@@ -67,7 +67,7 @@ base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # The Noise handshakes of the remote, natively and in the phone's page, with
 # its own AES-GCM, SHA-256 and 25519, which come in its default crypto set,
 # and without `std`, which neither end needs.
-snow = { version = "=0.10.2", default-features = false, features = ["default-resolver-crypto"] }
+snow = { version = "=0.10.3", default-features = false, features = ["default-resolver-crypto"] }
 # The content hash of the session record.
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 # The relay's HTTP: the page's requests and the WebSocket upgrades, already in
