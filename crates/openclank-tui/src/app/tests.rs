@@ -4,7 +4,8 @@ use insta::assert_snapshot;
 use openclank_core::frontend::{Command, Submission};
 use openclank_core::record::{
     Binding, CommandRan, CommandStarted, Exit, FileAttached, InputDelivered, InputReturned,
-    InputSource, InputState, Record, RecordBody, Seq, SessionId, SkillLoaded, TurnEnd, UserInput,
+    InputSource, InputState, ModelSet, Record, RecordBody, Seq, SessionId, SkillLoaded, TurnEnd,
+    UserInput,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -777,6 +778,53 @@ fn model_alone_opens_a_list_that_the_arrows_pick_from() {
         finished(&mut alone),
         ["no model to switch to is configured"]
     );
+}
+
+#[test]
+fn the_model_in_force_is_offered_even_when_no_switch_lists_it() {
+    let echo = Binding {
+        endpoint: "echo".to_owned(),
+        model: "echo".to_owned(),
+        effort: None,
+    };
+    let mut app = app().with_models(vec!["local/qwen".parse().unwrap()]);
+    app.apply(&record(RecordBody::Model(ModelSet {
+        model: echo.clone(),
+    })));
+    assert_eq!(submit(&mut app, "/model"), None);
+    let menu = screen(&app);
+    assert!(menu.contains("❯ ● echo/echo"), "{menu}");
+    assert_eq!(app.key(key(KeyCode::Enter)), Some(Command::SetModel(echo)));
+
+    app.apply(&record(switched("vendor/model")));
+    assert_eq!(submit(&mut app, "/model"), None);
+    let menu = screen(&app);
+    assert!(!menu.contains("echo/echo"), "{menu}");
+    assert!(menu.contains("● openrouter/vendor/model"), "{menu}");
+}
+
+#[test]
+fn model_names_an_endpoint_added_since_the_session_started_and_how_to_use_it() {
+    let mut app = app()
+        .with_models(vec!["local/qwen".parse().unwrap()])
+        .with_added_endpoints(|| vec!["openrouter".parse().unwrap()]);
+    assert_eq!(submit(&mut app, "/model"), None);
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
+    assert_eq!(
+        finished(&mut app).join(" "),
+        "Added openrouter. Start a new session to use it; `openclank --continue` picks this conversation up there."
+    );
+    let mut app =
+        app.with_added_endpoints(|| vec!["openrouter".parse().unwrap(), "local2".parse().unwrap()]);
+    assert_eq!(submit(&mut app, "/models"), None);
+    assert!(
+        finished(&mut app)
+            .join(" ")
+            .contains("Added openrouter, local2. Start a new session to use them;")
+    );
+    let mut app = app.with_added_endpoints(Vec::new);
+    assert_eq!(submit(&mut app, "/models"), None);
+    assert!(!finished(&mut app).join(" ").contains("Added"));
 }
 
 #[test]

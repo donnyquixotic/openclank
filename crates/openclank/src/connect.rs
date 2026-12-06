@@ -5,6 +5,7 @@
 //! built in and needs neither a configuration nor a key.
 
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 
 use openclank_core::session::DEFAULT_MAX_AGENTS;
 use std::collections::BTreeMap;
@@ -293,15 +294,30 @@ impl Switchable {
     }
 
     /// The usable models a switch can name: the session's endpoint first,
-    /// then the other endpoints that take no key or whose key was read,
-    /// then the built-in echo.
+    /// then the other endpoints that take no key or whose key was read.
     pub(crate) fn names(&self) -> Vec<ModelRef> {
         self.usable().map_or_else(Vec::new, |entries| {
-            entries
-                .map(|entry| entry.model.clone())
-                .chain(iter::once(self.echo.clone()))
-                .collect()
+            entries.map(|entry| entry.model.clone()).collect()
         })
+    }
+
+    /// The endpoints the configuration in `dir` names, read when asked,
+    /// that it didn't name as the session started: a session reads keys
+    /// only as it starts, so it can't switch to them.
+    pub(crate) fn added(&self, dir: Option<PathBuf>) -> impl Fn() -> Vec<EndpointId> + use<> {
+        let known: Vec<EndpointId> = self.endpoints.keys().cloned().collect();
+        move || {
+            let config = dir
+                .as_deref()
+                .and_then(|dir| crate::config::load(dir, None).ok().flatten());
+            config.map_or_else(Vec::new, |config| {
+                config
+                    .endpoints
+                    .into_keys()
+                    .filter(|id| !known.contains(id))
+                    .collect()
+            })
+        }
     }
 
     /// Whether a model takes an effort level, as the catalog says.
@@ -360,10 +376,6 @@ impl Switchable {
         self.usable().map_or_else(Vec::new, |entries| {
             entries
                 .map(|entry| format!("{}  {}", entry.model, setup::describe(entry)))
-                .chain(iter::once(format!(
-                    "{}  built in; repeats your message, free",
-                    self.echo
-                )))
                 .collect()
         })
     }
@@ -421,6 +433,7 @@ impl Connection {
         self.models.redactor = Arc::clone(&self.redactor);
         self.mcp_servers = config.mcp_servers;
         self.hooks = config.hooks;
+        self.models.endpoints = config.endpoints;
         self
     }
 }
