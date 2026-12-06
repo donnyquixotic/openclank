@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::launch::{self, LaunchError, Mode, Opening, Sandboxing};
-use crate::report;
+use crate::{paths, report};
 
 /// Why the interactive session could not run.
 #[derive(Debug, thiserror::Error)]
@@ -277,6 +277,7 @@ fn run(
         .with_model_names(connection.models.short_names())
         .with_model_prices(connection.models.prices())
         .with_listing(connection.models.listing())
+        .with_added_endpoints(connection.models.added(paths::config_dir()))
         .with_view(connection.view)
         .with_screen(connection.tui)
         .with_usage(connection.usage)
