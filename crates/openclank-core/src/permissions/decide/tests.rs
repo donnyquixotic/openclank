@@ -90,8 +90,8 @@ impl Fixture {
     ) -> Verdict {
         let rules = self.files.load();
         // The `PATH` finds `git`, `cargo` and the others named here
-        // outside the workspace, `devtool` inside it, `climbs` through `..`
-        // into it, and `dangling` where nothing resolves.
+        // outside the workspace, `gcc` inside it, `clang`
+        // through `..` into it, and `bash` where nothing resolves.
         let outside = self.workspace.root().parent().unwrap();
         let locate = |program: &str| match program {
             "cargo" | "node" | "git" | "make" | "yarn" | "time" | "exec" => {
@@ -99,9 +99,9 @@ impl Fixture {
             }
             // As a PowerShell command names them, an extension included.
             "git.exe" => Some(outside.join("bin/git")),
-            "devtool" | "git.cmd" => Some(self.workspace.root().join("bin/devtool")),
-            "climbs" => Some(outside.join("bin/../repo/bin/climbs")),
-            "dangling" => Some(outside.join("missing/dangling")),
+            "gcc" | "git.cmd" => Some(self.workspace.root().join("bin/devtool")),
+            "clang" => Some(outside.join("bin/../repo/bin/climbs")),
+            "bash" => Some(outside.join("missing/dangling")),
             _ => None,
         };
         let context = Context {
@@ -222,10 +222,12 @@ fn a_version_check_of_a_named_program_outside_the_workspace_runs() {
         (AskMode, "node --version", Ask),
         // `-V` is verbose in vi and others, not always the version.
         (AskMode, "git -V", Ask),
-        (AskMode, "devtool --version", Ask),
-        (AskMode, "climbs --version", Ask),
-        (AskMode, "dangling --version", Ask),
-        (AskMode, "missing --version", Ask),
+        // Listed, but found inside the workspace, through `..` into it,
+        // where nothing resolves, or not at all.
+        (AskMode, "gcc --version", Ask),
+        (AskMode, "clang --version", Ask),
+        (AskMode, "bash --version", Ask),
+        (AskMode, "docker --version", Ask),
         (AskMode, "./git --version", Ask),
         (AskMode, "git --version --verbose", Ask),
         (AskMode, "git -v", Ask),

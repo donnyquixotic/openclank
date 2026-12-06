@@ -118,7 +118,7 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
     let root = crate::fixture::Scratch::created("version");
     let (work, installed) = (root.join("work"), root.join("installed"));
     for program in [
-        work.join("bin/tool"),
+        work.join("bin/make"),
         work.join("payload/git"),
         work.join("bin/--version"),
         work.join("0/git"),
@@ -149,7 +149,8 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         shell: Shell::Posix,
     };
     assert_eq!(decide("git --version", &context).decision, Decision::Allow);
-    assert_eq!(decide("tool --version", &context).decision, Decision::Ask);
+    // Listed, but the project supplies it, through a link into the workspace.
+    assert_eq!(decide("make --version", &context).decision, Decision::Ask);
     // The shell runs the project's `--version` here, not the installed `time`.
     assert_eq!(decide("time --version", &context).decision, Decision::Ask);
     assert_eq!(
