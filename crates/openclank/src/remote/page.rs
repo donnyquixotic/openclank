@@ -1,7 +1,8 @@
 //! A page at the relay, as the session sees it: the hello it sends first,
 //! then the pairing handshake, with the QR code's one-time secret and your
-//! confirmation at the desk, or the handshake that reconnects a paired phone;
-//! then the encrypted channel.
+//! confirmation at the desk, or the handshake that reconnects a paired phone
+//! with the pre-shared key it made when it paired; then the encrypted
+//! channel.
 
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,8 @@ pub(crate) struct Paired {
     pub(crate) name: String,
     pub(crate) code: Code,
     pub(crate) key: PublicKey,
+    /// The pre-shared key the phone made for its reconnects.
+    pub(crate) secret: Secret,
 }
 
 /// What a page has got to.
@@ -89,7 +92,8 @@ pub(crate) enum PageError {
 impl Page {
     /// Takes in `bytes`, the page's next message, with `keys` the
     /// computer's, `offer` the QR code's, taken once used, and `paired`
-    /// telling whether a key is a paired phone's; returns the reply to send,
+    /// giving a phone's pre-shared key, none when its key isn't a paired
+    /// phone's; returns the reply to send,
     /// or what the phone sent on the channel, which it may do while the
     /// desk is still asked about it. A hello always starts anew, dropping
     /// what the page had.
@@ -103,7 +107,7 @@ impl Page {
         bytes: &[u8],
         keys: &KeyPair,
         offer: &mut Option<Offer>,
-        paired: impl Fn(&PublicKey) -> bool,
+        paired: impl FnOnce(&PublicKey) -> Option<Secret>,
     ) -> Result<FromPage, PageError> {
         let was = std::mem::replace(self, Self::Waiting);
         let Ok(frame) = Frame::from_bytes(bytes) else {
@@ -122,12 +126,14 @@ impl Page {
                 }
                 let payload = handshake.read(&message)?;
                 if handshake.is_finished() {
-                    let name = openclank_noise::phone_name(&payload)?.to_owned();
+                    let (secret, name) = openclank_noise::introduced(&payload)?;
+                    let name = name.to_owned();
                     let channel = handshake.finish()?;
                     let paired = Paired {
                         name,
                         code: channel.code(),
                         key: *channel.remote(),
+                        secret,
                     };
                     (Self::Asking(paired, channel), None)
                 } else {
@@ -207,12 +213,13 @@ impl Page {
 }
 
 /// What a page's hello starts: a pairing, with the offer taken whether or
-/// not it's still good, or a paired phone's reconnection.
+/// not it's still good, or a paired phone's reconnection with its
+/// pre-shared key.
 fn start(
     hello: &[u8],
     keys: &KeyPair,
     offer: &mut Option<Offer>,
-    paired: impl Fn(&PublicKey) -> bool,
+    paired: impl FnOnce(&PublicKey) -> Option<Secret>,
 ) -> Result<Page, PageError> {
     match Hello::from_bytes(hello)? {
         Hello::Pairing => {
@@ -224,10 +231,8 @@ fn start(
             Ok(Page::Pairing(handshake, offer.deadline()))
         }
         Hello::Reconnecting(phone) => {
-            if !paired(&phone) {
-                return Err(PageError::NotPaired);
-            }
-            let handshake = Handshake::reconnecting(Side::Computer, keys, &phone, hello)?;
+            let secret = paired(&phone).ok_or(PageError::NotPaired)?;
+            let handshake = Handshake::reconnecting(Side::Computer, keys, &phone, &secret, hello)?;
             Ok(Page::Reconnecting(handshake))
         }
     }

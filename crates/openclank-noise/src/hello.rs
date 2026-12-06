@@ -6,7 +6,7 @@ use crate::{KEY_LENGTH, PublicKey};
 
 /// The protocol's version, the hello's first byte; an end that reads
 /// another asks for the relay to be updated.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// The second byte of a pairing's hello.
 const PAIRING: u8 = 0;

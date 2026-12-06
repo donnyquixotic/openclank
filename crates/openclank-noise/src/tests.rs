@@ -19,34 +19,39 @@ fn computer_keys() -> KeyPair {
 
 const SECRET: Secret = Secret::from_bytes([7; KEY_LENGTH]);
 
+/// The pre-shared key the phone makes when it pairs.
+const PRE_SHARED: Secret = Secret::from_bytes([9; KEY_LENGTH]);
+
 fn bytes(hex: &str) -> [u8; KEY_LENGTH] {
     unhex(hex).unwrap()
 }
 
-/// Runs `phone`'s handshake against `computer`'s, writing each message to
-/// `transcript`, and returns the channels, the phone's first, and the name
-/// the phone's last message carried.
+/// Runs `phone`'s handshake against `computer`'s, the phone first, each
+/// message carrying its payload in `payloads` and written to `transcript`,
+/// and returns the channels, the phone's first, and the last payload read.
 fn run(
     mut phone: Handshake,
     mut computer: Handshake,
+    payloads: &[&[u8]],
     transcript: &mut Vec<String>,
 ) -> Result<(Channel, Channel, Vec<u8>), Error> {
-    let mut name = Vec::new();
-    let mut turn = Side::Phone;
-    while !(phone.is_finished() && computer.is_finished()) {
-        let (from, to) = match turn {
-            Side::Phone => (&mut phone, &mut computer),
-            Side::Computer => (&mut computer, &mut phone),
+    let mut read = Vec::new();
+    for (turn, payload) in payloads.iter().enumerate() {
+        let (from, to) = if turn % 2 == 0 {
+            (&mut phone, &mut computer)
+        } else {
+            (&mut computer, &mut phone)
         };
-        let message = from.write(b"Pixel")?;
+        let message = from.write(payload)?;
         transcript.push(hex(&message));
-        name = to.read(&message)?;
-        turn = match turn {
-            Side::Phone => Side::Computer,
-            Side::Computer => Side::Phone,
-        };
+        read = to.read(&message)?;
     }
-    Ok((phone.finish()?, computer.finish()?, name))
+    Ok((phone.finish()?, computer.finish()?, read))
+}
+
+/// What a pairing's messages carry: nothing, then the phone's introduction.
+fn introducing(intro: &[u8]) -> [&[u8]; 3] {
+    [b"", b"", intro]
 }
 
 fn pairing(
@@ -56,14 +61,26 @@ fn pairing(
     run(
         Handshake::pairing(Side::Phone, &phone_keys(), phone_secret, b"hello")?,
         Handshake::pairing(Side::Computer, &computer_keys(), computer_secret, b"hello")?,
+        &introducing(&introduction(&PRE_SHARED, "Pixel")),
         &mut Vec::new(),
     )
 }
 
+/// A reconnection's handshake for `side`, with `secret` as its pre-shared
+/// key.
+fn reconnecting(side: Side, keys: &KeyPair, secret: &Secret) -> Handshake {
+    let remote = match side {
+        Side::Phone => computer_keys(),
+        Side::Computer => phone_keys(),
+    };
+    Handshake::reconnecting(side, keys, remote.public(), secret, b"hello").unwrap()
+}
+
 #[test]
 fn a_pairing_teaches_each_end_the_others_key_and_shows_one_code_at_both() {
-    let (phone, mut computer, name) = pairing(&SECRET, &SECRET).unwrap();
-    assert_eq!(name, b"Pixel");
+    let (phone, mut computer, intro) = pairing(&SECRET, &SECRET).unwrap();
+    let (pre_shared, name) = introduced(&intro).unwrap();
+    assert_eq!((pre_shared, name), (PRE_SHARED, "Pixel"));
     assert_eq!(computer.remote(), phone_keys().public());
     let mut phone = phone.expecting(computer_keys().public()).unwrap();
     assert_eq!(phone.code(), computer.code());
@@ -90,6 +107,7 @@ fn a_hello_the_relay_changed_fails_the_handshake() {
     let ran = run(
         Handshake::pairing(Side::Phone, &phone_keys(), &SECRET, b"hello").unwrap(),
         Handshake::pairing(Side::Computer, &computer_keys(), &SECRET, b"hellp").unwrap(),
+        &introducing(&introduction(&PRE_SHARED, "Pixel")),
         &mut Vec::new(),
     );
     assert!(matches!(ran, Err(Error::Noise(_))));
@@ -97,34 +115,29 @@ fn a_hello_the_relay_changed_fails_the_handshake() {
 
 #[test]
 fn only_the_paired_phone_reconnects() {
-    let computer = || {
-        Handshake::reconnecting(
-            Side::Computer,
-            &computer_keys(),
-            phone_keys().public(),
-            b"hello",
-        )
-        .unwrap()
-    };
-    let phone = Handshake::reconnecting(
-        Side::Phone,
-        &phone_keys(),
-        computer_keys().public(),
-        b"hello",
-    );
+    let computer = || reconnecting(Side::Computer, &computer_keys(), &PRE_SHARED);
+    let phone = reconnecting(Side::Phone, &phone_keys(), &PRE_SHARED);
     let (mut phone, mut computer_end, _) =
-        run(phone.unwrap(), computer(), &mut Vec::new()).unwrap();
+        run(phone, computer(), &[b"", b""], &mut Vec::new()).unwrap();
     assert_eq!(
         computer_end.open(&phone.seal(b"ls").unwrap()).unwrap(),
         b"ls"
     );
     let stranger = KeyPair::generate().unwrap();
-    let posing =
-        Handshake::reconnecting(Side::Phone, &stranger, computer_keys().public(), b"hello");
+    let posing = reconnecting(Side::Phone, &stranger, &PRE_SHARED);
     assert!(matches!(
-        run(posing.unwrap(), computer(), &mut Vec::new()),
+        run(posing, computer(), &[b"", b""], &mut Vec::new()),
         Err(Error::Noise(_))
     ));
+}
+
+#[test]
+fn a_phone_with_its_keys_but_another_pre_shared_key_fails_on_its_first_message() {
+    let other = Secret::from_bytes([8; KEY_LENGTH]);
+    let mut phone = reconnecting(Side::Phone, &phone_keys(), &other);
+    let mut computer = reconnecting(Side::Computer, &computer_keys(), &PRE_SHARED);
+    let first = phone.write(b"").unwrap();
+    assert!(matches!(computer.read(&first), Err(Error::Noise(_))));
 }
 
 #[test]
@@ -173,8 +186,10 @@ fn fixed<'a>(builder: Builder<'a>, ephemeral: &'a [u8; KEY_LENGTH], side: Side) 
     .unwrap()
 }
 
-/// Both handshakes, with their hellos, and a message each way after each,
-/// with fixed keys and ephemeral keys, as lines of hex.
+/// Both handshakes, with their hellos, the pairing ending with the phone's
+/// introduction and the reconnection mixing in its pre-shared key, and a
+/// message each way after each, with fixed keys and ephemeral keys, as
+/// lines of hex.
 fn transcript() -> Vec<String> {
     let (phone_keys, computer_keys) = (phone_keys(), computer_keys());
     let pairing = Hello::Pairing.to_bytes();
@@ -195,6 +210,7 @@ fn transcript() -> Vec<String> {
     let (mut phone, mut computer, _) = run(
         fixed(paired(&phone_keys), &ephemeral[0], Side::Phone),
         fixed(paired(&computer_keys), &ephemeral[1], Side::Computer),
+        &introducing(&introduction(&PRE_SHARED, "Pixel")),
         &mut lines,
     )
     .unwrap();
@@ -203,7 +219,8 @@ fn transcript() -> Vec<String> {
     lines.push(hex(&computer.seal(b"ok").unwrap()));
     let known = |keys, remote| {
         let builder = builder(RECONNECTING, keys, &reconnecting).unwrap();
-        builder.remote_public_key(remote).unwrap()
+        let builder = builder.remote_public_key(remote).unwrap();
+        builder.psk(0, PRE_SHARED.bytes()).unwrap()
     };
     let (mut phone, mut computer, _) = run(
         fixed(
@@ -216,6 +233,7 @@ fn transcript() -> Vec<String> {
             &ephemeral[3],
             Side::Computer,
         ),
+        &[b"", b""],
         &mut lines,
     )
     .unwrap();
@@ -237,10 +255,13 @@ fn a_hello_says_which_handshake_follows_and_an_older_or_newer_one_is_told_apart(
     for hello in [Hello::Pairing, Hello::Reconnecting(phone)] {
         assert_eq!(Hello::from_bytes(&hello.to_bytes()), Ok(hello));
     }
-    assert_eq!(Hello::from_bytes(&[2, 0]), Err(HelloError::Version(2)));
+    let first = [&[1, 1][..], &phone].concat();
+    for older in [&[1, 0][..], first.as_slice()] {
+        assert_eq!(Hello::from_bytes(older), Err(HelloError::Version(1)));
+    }
     assert_eq!(
-        Hello::from_bytes(&[2, 9, 9, 9]),
-        Err(HelloError::Version(2))
+        Hello::from_bytes(&[3, 9, 9, 9]),
+        Err(HelloError::Version(3))
     );
     for malformed in [&[][..], &[VERSION], &[VERSION, 1, 0], &[VERSION, 7]] {
         assert_eq!(Hello::from_bytes(malformed), Err(HelloError::Malformed));
@@ -277,13 +298,13 @@ fn a_link_carries_the_room_the_key_and_the_secret_and_nothing_else_reads_as_one(
 }
 
 #[test]
-fn a_phones_name_is_one_short_line() {
-    assert_eq!(
-        phone_name("Pixel 9 · Chrome".as_bytes()).unwrap(),
-        "Pixel 9 · Chrome"
-    );
+fn a_phone_introduces_itself_with_its_pre_shared_key_and_one_short_line() {
+    let intro = introduction(&PRE_SHARED, "Pixel 9 · Chrome");
+    let (pre_shared, name) = introduced(&intro).unwrap();
+    assert_eq!((pre_shared, name), (PRE_SHARED, "Pixel 9 · Chrome"));
     let longest = "é".repeat(LONGEST_NAME);
-    assert_eq!(phone_name(longest.as_bytes()).unwrap(), longest);
+    let intro = introduction(&PRE_SHARED, &longest);
+    assert_eq!(introduced(&intro).unwrap().1, longest);
     let too_long = "a".repeat(LONGEST_NAME + 1);
     for bad in [
         &b""[..],
@@ -292,8 +313,16 @@ fn a_phones_name_is_one_short_line() {
         b"two\nlines",
         &[0xff, 0xfe],
     ] {
-        assert!(matches!(phone_name(bad), Err(Error::Name)), "{bad:?}");
+        let intro = [PRE_SHARED.bytes(), bad].concat();
+        assert!(
+            matches!(introduced(&intro), Err(Error::Introduction)),
+            "{bad:?}"
+        );
     }
+    assert!(matches!(
+        introduced(&PRE_SHARED.bytes()[1..]),
+        Err(Error::Introduction)
+    ));
 }
 
 #[test]

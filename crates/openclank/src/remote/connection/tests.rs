@@ -10,10 +10,12 @@ use crate::fixture::Scratch;
 fn connected() -> (Page, Channel) {
     let (computer, phone) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
     let hello = Hello::Reconnecting(*phone.public()).to_bytes();
+    let pre_shared = Secret::from_bytes([6; 32]);
     let mut handshake =
-        Handshake::reconnecting(Side::Phone, &phone, computer.public(), &hello).unwrap();
+        Handshake::reconnecting(Side::Phone, &phone, computer.public(), &pre_shared, &hello)
+            .unwrap();
     let mut page = Page::Waiting;
-    let known = |key: &PublicKey| key == phone.public();
+    let known = |key: &PublicKey| (key == phone.public()).then(|| pre_shared.clone());
     let mut take = |bytes: Vec<u8>| page.take(&bytes, &computer, &mut None, known).unwrap();
     take(Frame::Hello(hello).to_bytes());
     let FromPage::Reply(Some(reply)) =

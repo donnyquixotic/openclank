@@ -18,6 +18,10 @@ pub(crate) struct FakeKeychain {
     tamper: RefCell<Option<String>>,
     /// The next write stores its key and then reports a failure.
     fail_after_write: Cell<bool>,
+    /// The account it refuses to read, as a locked one does.
+    refused: Option<String>,
+    /// How many reads it has been asked for.
+    reads: Cell<usize>,
 }
 
 impl FakeKeychain {
@@ -70,6 +74,19 @@ impl FakeKeychain {
         }
     }
 
+    /// This keychain, refusing to read `account`.
+    pub(crate) fn refusing(self, account: &str) -> Self {
+        Self {
+            refused: Some(account.to_owned()),
+            ..self
+        }
+    }
+
+    /// How many reads it has been asked for.
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.get()
+    }
+
     /// A keychain that cannot be reached.
     pub(crate) fn unreachable() -> Self {
         Self {
@@ -81,10 +98,11 @@ impl FakeKeychain {
 
 impl Keychain for FakeKeychain {
     fn read(&self, account: &str) -> Result<Option<String>, KeychainError> {
+        self.reads.set(self.reads.get() + 1);
         if self.broken {
             return Err(KeychainError::Unavailable("no session bus".to_owned()));
         }
-        if self.locked {
+        if self.locked || self.refused.as_deref() == Some(account) {
             return Err(KeychainError::Failed("the keychain is locked".to_owned()));
         }
         if self.discards {

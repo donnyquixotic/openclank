@@ -1,23 +1,29 @@
 //! A phone pairing and reconnecting through a relay, as its page does: the
-//! desk's question, the phones file, forgetting, a tampered message, and
-//! the phone's screen sent to the connection it was drawn for.
+//! desk's question, the phones file and the pre-shared keys, forgetting, a
+//! tampered message, and the phone's screen sent to the connection it was
+//! drawn for.
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use openclank_noise::{
-    Channel, Closing, Event, Frame, Handshake, Hello, KeyPair, Link, Refusal, STILL_HERE, Secret,
-    Side, Taken, Update,
+    Channel, Closing, Event, Frame, Handshake, Hello, KeyPair, Link, PublicKey, Refusal,
+    STILL_HERE, Secret, Side, Taken, Update, introduction,
 };
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use openclank_page::phone::{Heard, Phone as PagePhone};
+use openclank_page::phone::{Heard, Paired, Phone as PagePhone};
 use openclank_tui::{Asking, PhoneScreen};
 
 use super::*;
 use crate::remote::connection::{ToPhone, lock};
 use crate::remote::page::Offer;
-use crate::remote::phones::{self, Forget, Phone};
+use crate::remote::phones::{self, Forget};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
+
+/// The pre-shared key the phones these tests pair make.
+const PRE_SHARED: Secret = Secret::from_bytes([6; 32]);
 
 /// A page at the relay serving the room at `address`, the session's.
 async fn page(address: &str) -> WebSocketStream<TcpStream> {
@@ -43,14 +49,39 @@ async fn reply(page: &mut WebSocketStream<TcpStream>) -> Option<Frame> {
     }
 }
 
-/// A session joined to a relay, with its phones in its own directory.
+/// A session joined to a relay, with its phones in its own directory and
+/// their pre-shared keys in a keychain.
 async fn joined(label: &str) -> (watch::Receiver<State>, Desked, String) {
+    joined_keeping(label, (FakeKeychain::default(), Kept::Keychain)).await
+}
+
+/// As [`joined`], with the pre-shared keys in `keychain` or the private
+/// files, as `kept` says.
+async fn joined_keeping(
+    label: &str,
+    kept: (FakeKeychain, Kept),
+) -> (watch::Receiver<State>, Desked, String) {
     let dir = Scratch::created(label);
     let address = relay(0, &dir).await;
     let owner = Owner::claim(&dir.join("data")).unwrap();
-    let (mut state, desked, _task) = start_pairing(&address, RELAYS, owner, dir);
+    let (mut state, desked, _task) = start_pairing(&address, RELAYS, owner, dir, kept);
     assert!(reaches(&mut state, State::Connected).await);
     (state, desked, address)
+}
+
+/// Pairs `phone` as `name`, with [`PRE_SHARED`], as the desk's yes does.
+fn paired(desked: &Desked, name: &str, phone: &KeyPair) {
+    phones::add(
+        &desked.dir,
+        &desked.secrets(),
+        name,
+        phone.public(),
+        &PRE_SHARED,
+    )
+    .unwrap();
+    lock(&desked.desk)
+        .paired
+        .insert(*phone.public(), PRE_SHARED);
 }
 
 /// A new offer at the desk, and its secret.
@@ -78,9 +109,10 @@ async fn pair(
         return None;
     };
     handshake.read(&answer).unwrap();
+    let intro = introduction(&PRE_SHARED, "Pixel 9");
     send(
         &mut page,
-        Frame::Handshake(handshake.write(b"Pixel 9").unwrap()),
+        Frame::Handshake(handshake.write(&intro).unwrap()),
     )
     .await;
     Some((page, handshake.finish().unwrap()))
@@ -90,7 +122,7 @@ async fn pair(
 /// within five seconds.
 async fn asked(desked: &Desked, code: &str) -> Option<Asking> {
     for _ in 0..50 {
-        let asking = lock(&desked.desk).asking.clone();
+        let asking = lock(&desked.desk).asking.clone().map(|(asking, _)| asking);
         if let Some(asking) = asking.filter(|asking| asking.code == code) {
             return (asking.phone == "Pixel 9").then_some(asking);
         }
@@ -110,7 +142,7 @@ async fn a_phone_pairs_once_the_desk_says_yes_and_its_code_pairs_no_other() {
         phones::read(&desked.dir).unwrap().is_empty(),
         "not before yes"
     );
-    desked.answers.send((question, true)).unwrap();
+    desked.answer(&question, true);
     assert!(reaches(&mut state, State::Attached).await);
     let paired = phones::read(&desked.dir).unwrap();
     assert_eq!(paired.len(), 1);
@@ -130,25 +162,21 @@ async fn a_no_at_the_desk_pairs_nothing_and_an_unpaired_phone_cant_reconnect() {
     let phone = KeyPair::generate().unwrap();
     let (_page, channel) = pair(&address, &phone, &secret).await.unwrap();
     let question = asked(&desked, &channel.code().to_string()).await.unwrap();
-    desked.answers.send((question, false)).unwrap();
+    desked.answer(&question, false);
     assert!(reconnect(&address, &phone, &desked).await.is_none());
     assert_eq!(phones::read(&desked.dir).unwrap(), Vec::new());
     assert_eq!(*state.borrow_and_update(), State::Connected);
 }
 
-/// Reconnects `phone` through a new page; the page and the channel, or
-/// `None` when the session didn't answer.
+/// Reconnects `phone` with [`PRE_SHARED`] through a new page; the page and
+/// the channel, or `None` when the session didn't answer.
 async fn reconnect(
     address: &str,
     phone: &KeyPair,
     desked: &Desked,
 ) -> Option<(WebSocketStream<TcpStream>, Channel)> {
-    let mut page = page(address).await;
-    let hello = Hello::Reconnecting(*phone.public()).to_bytes();
-    let mut handshake =
-        Handshake::reconnecting(Side::Phone, phone, desked.computer.public(), &hello).unwrap();
-    send(&mut page, Frame::Hello(hello)).await;
-    send(&mut page, Frame::Handshake(handshake.write(b"").unwrap())).await;
+    let computer = desked.computer.public();
+    let (mut page, mut handshake) = reconnecting(address, phone, computer, &PRE_SHARED).await;
     let Some(Frame::Handshake(answer)) = reply(&mut page).await else {
         return None;
     };
@@ -156,14 +184,31 @@ async fn reconnect(
     Some((page, handshake.finish().unwrap()))
 }
 
+/// Starts reconnecting `phone` to `computer` with `secret` through a new
+/// page: its hello and first message sent, the page and the handshake.
+async fn reconnecting(
+    address: &str,
+    phone: &KeyPair,
+    computer: &PublicKey,
+    secret: &Secret,
+) -> (WebSocketStream<TcpStream>, Handshake) {
+    let mut page = page(address).await;
+    let hello = Hello::Reconnecting(*phone.public()).to_bytes();
+    let mut handshake =
+        Handshake::reconnecting(Side::Phone, phone, computer, secret, &hello).unwrap();
+    send(&mut page, Frame::Hello(hello)).await;
+    send(&mut page, Frame::Handshake(handshake.write(b"").unwrap())).await;
+    (page, handshake)
+}
+
 #[tokio::test]
 async fn a_paired_phone_reconnects_and_forgetting_it_from_a_shell_cuts_it_off() {
     let (mut state, desked, address) = joined("remote-forget").await;
     let phone = KeyPair::generate().unwrap();
-    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    paired(&desked, "Pixel 9", &phone);
     let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
     assert!(reaches(&mut state, State::Attached).await);
-    phones::forget(&desked.dir, Forget::Named("Pixel 9")).unwrap();
+    phones::forget(&desked.dir, &desked.secrets(), Forget::Named("Pixel 9")).unwrap();
     // The held connection looks at the file once a second.
     let cut_off = state.wait_for(|now| *now == State::Connected);
     assert!(
@@ -199,7 +244,7 @@ async fn said(page: &mut WebSocketStream<TcpStream>, channel: &mut Channel) -> O
 async fn turning_remote_off_tells_the_connected_phone_and_ends_once_its_page_closes() {
     let (mut state, desked, address) = joined("remote-off").await;
     let phone = KeyPair::generate().unwrap();
-    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    paired(&desked, "Pixel 9", &phone);
     let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
     assert!(reaches(&mut state, State::Attached).await);
     desked.stop.cancel();
@@ -224,7 +269,7 @@ async fn turning_off_while_the_screen_goes_out_tells_the_phone_in_a_word_it_can_
     for round in 0..6 {
         let (mut state, desked, address) = joined(&format!("remote-off-busy-{round}")).await;
         let phone = KeyPair::generate().unwrap();
-        phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+        paired(&desked, "Pixel 9", &phone);
         let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
         assert!(reaches(&mut state, State::Attached).await);
         desked
@@ -250,7 +295,7 @@ async fn turning_off_while_the_screen_goes_out_tells_the_phone_in_a_word_it_can_
 async fn a_tampered_message_from_the_phone_ends_the_connection() {
     let (mut state, desked, address) = joined("remote-tampered").await;
     let phone = KeyPair::generate().unwrap();
-    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    paired(&desked, "Pixel 9", &phone);
     let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
     assert!(reaches(&mut state, State::Attached).await);
     let mut altered = channel.seal(b"ls").unwrap();
@@ -267,7 +312,7 @@ async fn a_tampered_message_from_the_phone_ends_the_connection() {
 async fn the_phones_page_closing_drops_its_connection_and_its_question() {
     let (mut state, desked, address) = joined("remote-left").await;
     let phone = KeyPair::generate().unwrap();
-    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    paired(&desked, "Pixel 9", &phone);
     let (mut page, _channel) = reconnect(&address, &phone, &desked).await.unwrap();
     assert!(reaches(&mut state, State::Attached).await);
     page.close(None).await.unwrap();
@@ -295,7 +340,7 @@ async fn the_phones_page_closing_drops_its_connection_and_its_question() {
         lock(&desked.desk).asking.is_none(),
         "no question for a phone that left"
     );
-    desked.answers.send((question, true)).unwrap();
+    desked.answer(&question, true);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         phones::read(&desked.dir).unwrap().len(),
@@ -313,7 +358,7 @@ async fn a_phone_that_cant_be_kept_isnt_connected_and_the_desk_says_why() {
     let phone = KeyPair::generate().unwrap();
     let (_page, channel) = pair(&address, &phone, &secret).await.unwrap();
     let question = asked(&desked, &channel.code().to_string()).await.unwrap();
-    desked.answers.send((question, true)).unwrap();
+    desked.answer(&question, true);
     for _ in 0..20 {
         if lock(&desked.desk).problem.is_some() {
             break;
@@ -337,7 +382,7 @@ async fn a_phone_that_cant_be_kept_isnt_connected_and_the_desk_says_why() {
 async fn a_malformed_frame_on_an_open_channel_ends_the_connection() {
     let (mut state, desked, address) = joined("remote-malformed").await;
     let phone = KeyPair::generate().unwrap();
-    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    paired(&desked, "Pixel 9", &phone);
     let (mut page, _channel) = reconnect(&address, &phone, &desked).await.unwrap();
     assert!(reaches(&mut state, State::Attached).await);
     page.send(Message::Binary(vec![9, 1, 2].into()))
@@ -350,8 +395,8 @@ async fn a_malformed_frame_on_an_open_channel_ends_the_connection() {
 async fn a_second_paired_phone_replaces_the_first_whose_page_is_closed() {
     let (mut state, desked, address) = joined("remote-second").await;
     let (first, second) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
-    phones::add(&desked.dir, Phone::new("Pixel 9", first.public())).unwrap();
-    phones::add(&desked.dir, Phone::new("iPad", second.public())).unwrap();
+    paired(&desked, "Pixel 9", &first);
+    paired(&desked, "iPad", &second);
     let (mut first_page, _first) = reconnect(&address, &first, &desked).await.unwrap();
     assert!(reaches(&mut state, State::Attached).await);
     let (_second_page, _second) = reconnect(&address, &second, &desked).await.unwrap();
@@ -382,7 +427,7 @@ async fn an_answer_for_a_phone_that_was_replaced_pairs_no_other() {
     let replacing = asked(&desked, &second_channel.code().to_string())
         .await
         .unwrap();
-    desked.answers.send((shown, true)).unwrap();
+    desked.answer(&shown, true);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         phones::read(&desked.dir).unwrap(),
@@ -391,11 +436,11 @@ async fn an_answer_for_a_phone_that_was_replaced_pairs_no_other() {
     );
     assert_ne!(*state.borrow_and_update(), State::Attached);
     assert_eq!(
-        lock(&desked.desk).asking.as_ref(),
+        lock(&desked.desk).asking.as_ref().map(|(asking, _)| asking),
         Some(&replacing),
         "still asking"
     );
-    desked.answers.send((replacing, true)).unwrap();
+    desked.answer(&replacing, true);
     assert!(reaches(&mut state, State::Attached).await);
     let paired = phones::read(&desked.dir).unwrap();
     assert_eq!(paired.len(), 1);
@@ -463,12 +508,12 @@ async fn a_phone_that_says_its_size_while_the_desk_is_asked_is_shown_its_screen_
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(lock(&desked.desk).phone, None, "not before yes");
     assert_eq!(
-        lock(&desked.desk).asking.as_ref(),
+        lock(&desked.desk).asking.as_ref().map(|(asking, _)| asking),
         Some(&question),
         "still asked"
     );
 
-    desked.answers.send((question, true)).unwrap();
+    desked.answer(&question, true);
     assert!(reaches(&mut state, State::Attached).await);
     let shown_at = screen(&desked, 1).await.unwrap();
     desked
@@ -484,7 +529,7 @@ async fn a_phone_that_says_its_size_while_the_desk_is_asked_is_shown_its_screen_
 async fn a_screen_drawn_for_an_earlier_connection_isnt_sent_to_the_next() {
     let (mut state, desked, address) = joined("remote-stale").await;
     let phone = KeyPair::generate().unwrap();
-    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    paired(&desked, "Pixel 9", &phone);
     let (mut first, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
     assert!(reaches(&mut state, State::Attached).await);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -512,7 +557,7 @@ async fn a_screen_drawn_for_an_earlier_connection_isnt_sent_to_the_next() {
 async fn a_page_reporting_a_huge_or_tiny_size_is_drawn_at_the_largest_or_smallest() {
     let (mut state, desked, address) = joined("remote-clamped").await;
     let phone = KeyPair::generate().unwrap();
-    phones::add(&desked.dir, Phone::new("Pixel 9", phone.public())).unwrap();
+    paired(&desked, "Pixel 9", &phone);
     let (mut page, mut channel) = reconnect(&address, &phone, &desked).await.unwrap();
     assert!(reaches(&mut state, State::Attached).await);
 
@@ -553,7 +598,7 @@ async fn a_phones_events_reach_the_session_only_once_its_paired_and_its_prompt_i
     .await;
     assert_eq!(heard(&mut desked).await, None, "nothing before yes");
 
-    desked.answers.send((question, true)).unwrap();
+    desked.answer(&question, true);
     assert!(reaches(&mut state, State::Attached).await);
     send(
         &mut page,
@@ -590,12 +635,16 @@ async fn a_page_of_another_version_an_expired_code_or_an_unpaired_phone_is_told_
     let (_state, desked, address) = joined("remote-refused").await;
     let other_version = Frame::Hello(vec![openclank_noise::VERSION + 1, 0]);
     let phone = KeyPair::generate().unwrap();
+    // A phone paired before pre-shared keys says hello in version 1.
+    let first_version = Frame::Hello([&[1, 1][..], phone.public()].concat());
     let unpaired = Frame::Hello(Hello::Reconnecting(*phone.public()).to_bytes());
 
-    assert_eq!(
-        refused(&address, &[other_version]).await,
-        Some(Refusal::Version(openclank_noise::VERSION))
-    );
+    for older_or_newer in [other_version, first_version] {
+        assert_eq!(
+            refused(&address, &[older_or_newer]).await,
+            Some(Refusal::Version(openclank_noise::VERSION))
+        );
+    }
     assert_eq!(
         refused(&address, &[unpaired]).await,
         Some(Refusal::NotPaired)
@@ -636,7 +685,7 @@ async fn tell(page: &mut WebSocketStream<TcpStream>, phone: &mut PagePhone, even
 }
 
 #[tokio::test]
-async fn the_pages_own_code_pairs_is_shown_its_screen_and_has_its_prompt_taken() {
+async fn the_pages_own_code_pairs_is_shown_its_screen_has_its_prompt_taken_and_reconnects() {
     let (mut state, mut desked, address) = joined("remote-page").await;
     let secret = offered(&desked);
     let room = address.split("room=").nth(1).unwrap();
@@ -664,7 +713,7 @@ async fn the_pages_own_code_pairs_is_shown_its_screen_and_has_its_prompt_taken()
         },
     )
     .await;
-    desked.answers.send((question, true)).unwrap();
+    desked.answer(&question, true);
     assert!(reaches(&mut state, State::Attached).await);
     assert!(screen(&desked, 1).await.is_some());
     desked
@@ -687,4 +736,132 @@ async fn the_pages_own_code_pairs_is_shown_its_screen_and_has_its_prompt_taken()
         phones::read(&desked.dir).unwrap()[0].key().as_ref(),
         Some(phone.paired().keys.public())
     );
+
+    // Its page closes, and opens again with what it kept.
+    page.close(None).await.unwrap();
+    let kept = Paired::from_text(&phone.paired().to_text()).unwrap();
+    let (mut phone, first) = PagePhone::reconnect(kept).unwrap();
+    let mut page = self::page(&address).await;
+    for message in first {
+        page.send(Message::Binary(message.into())).await.unwrap();
+    }
+    assert_eq!(hear(&mut page, &mut phone).await, [Heard::Connected]);
+}
+
+#[tokio::test]
+async fn a_pre_shared_key_is_kept_where_remote_secrets_says_and_forgetting_the_phone_removes_both()
+{
+    for kept in [Kept::Keychain, Kept::File] {
+        let label = format!("remote-kept-{}", kept.name());
+        let (mut state, desked, address) =
+            joined_keeping(&label, (FakeKeychain::default(), kept)).await;
+        let mut settings = Line::parse("local https://tunnel.example.net")
+            .unwrap()
+            .settings;
+        settings.kept = Some(kept);
+        crate::remote::settings::write(&desked.dir, &settings).unwrap();
+        let secret = offered(&desked);
+        let phone = KeyPair::generate().unwrap();
+        let (_page, channel) = pair(&address, &phone, &secret).await.unwrap();
+        let question = asked(&desked, &channel.code().to_string()).await.unwrap();
+        desked.answer(&question, true);
+        assert!(reaches(&mut state, State::Attached).await);
+
+        let listed = std::fs::read_to_string(desked.dir.join("phones.toml")).unwrap();
+        for written in [
+            STANDARD_NO_PAD.encode(PRE_SHARED.bytes()),
+            openclank_noise::hex(PRE_SHARED.bytes()),
+        ] {
+            assert!(!listed.contains(&written[..8]), "{listed}");
+        }
+        let account = format!("remote.phone.{}", openclank_noise::hex(phone.public()));
+        let file = desked.dir.join("keys").join(&account);
+        assert_eq!(
+            desked.keychain.held(&account).is_some(),
+            kept == Kept::Keychain
+        );
+        assert_eq!(file.exists(), kept == Kept::File);
+        assert_eq!(
+            desked.secrets().phone(phone.public()).unwrap(),
+            Some(PRE_SHARED)
+        );
+
+        let gone =
+            crate::remote::forget(&desked.keychain, &desked.dir, Forget::Named("Pixel 9")).unwrap();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(phones::read(&desked.dir).unwrap(), Vec::new());
+        assert_eq!(desked.keychain.held(&account), None);
+        assert!(!file.exists());
+        assert!(reconnect(&address, &phone, &desked).await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_phone_with_another_pre_shared_key_gets_no_answer_and_one_whose_key_is_gone_isnt_paired()
+{
+    let (mut state, mut desked, address) = joined("remote-other-key").await;
+    let phone = KeyPair::generate().unwrap();
+    paired(&desked, "Pixel 9", &phone);
+    let other = Secret::from_bytes([8; 32]);
+    let computer = desked.computer.public();
+
+    let (mut page, _) = reconnecting(&address, &phone, computer, &other).await;
+    assert_eq!(reply(&mut page).await, None, "its first message failed");
+    // Without a channel, nothing it sends reaches the session.
+    let key = Event::Key {
+        key: openclank_noise::event::Key {
+            code: openclank_noise::event::Code::Enter,
+            modifiers: 0,
+        },
+        seen: 0,
+    };
+    send(&mut page, Frame::Sealed(key.to_bytes())).await;
+    assert_eq!(heard(&mut desked).await, None);
+    assert_ne!(*state.borrow_and_update(), State::Attached);
+
+    lock(&desked.desk).paired.remove(phone.public());
+    let hello = Frame::Hello(Hello::Reconnecting(*phone.public()).to_bytes());
+    assert_eq!(
+        refused(&address, &[hello]).await,
+        Some(Refusal::NotPaired),
+        "listed, but without its key"
+    );
+}
+
+#[tokio::test]
+async fn a_pairing_the_keychain_wont_keep_isnt_paired_and_nothing_falls_back_to_a_file() {
+    let locked = (FakeKeychain::locked(), Kept::Keychain);
+    let (mut state, desked, address) = joined_keeping("remote-locked", locked).await;
+    let secret = offered(&desked);
+    let phone = KeyPair::generate().unwrap();
+    let (_page, channel) = pair(&address, &phone, &secret).await.unwrap();
+    let question = asked(&desked, &channel.code().to_string()).await.unwrap();
+
+    desked.answer(&question, true);
+
+    let problem = lock(&desked.desk).problem.clone().unwrap_or_default();
+    assert!(
+        problem.starts_with("Remote: Pixel 9 wasn't paired: the keychain"),
+        "{problem}"
+    );
+    assert_eq!(phones::read(&desked.dir).unwrap(), Vec::new());
+    assert!(
+        !desked.dir.join("keys").exists(),
+        "nothing falls back to a file"
+    );
+    assert!(lock(&desked.desk).paired.is_empty());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_ne!(*state.borrow_and_update(), State::Attached);
+}
+
+#[tokio::test]
+async fn a_paired_phone_reconnects_without_the_keychain_being_read() {
+    let (mut state, desked, address) = joined("remote-no-reads").await;
+    let phone = KeyPair::generate().unwrap();
+    paired(&desked, "Pixel 9", &phone);
+    let reads = desked.keychain.reads();
+
+    assert!(reconnect(&address, &phone, &desked).await.is_some());
+    assert!(reaches(&mut state, State::Attached).await);
+    assert_eq!(desked.keychain.reads(), reads);
 }

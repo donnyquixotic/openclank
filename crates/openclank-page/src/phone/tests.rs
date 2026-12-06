@@ -1,4 +1,4 @@
-use openclank_noise::{Secret, Update, VERSION};
+use openclank_noise::{Secret, Update, VERSION, introduced};
 
 use super::*;
 
@@ -40,7 +40,10 @@ fn paired() -> (Phone, Channel, String) {
     let Frame::Handshake(last) = frame(last) else {
         panic!("not a handshake")
     };
-    assert_eq!(computer.read(&last).unwrap(), b"Pixel 9");
+    let intro = computer.read(&last).unwrap();
+    let (pre_shared, name) = introduced(&intro).unwrap();
+    assert_eq!(name, "Pixel 9");
+    assert_eq!(pre_shared, phone.paired().secret, "the key it keeps");
     (phone, computer.finish().unwrap(), code.clone())
 }
 
@@ -99,13 +102,16 @@ fn a_pairing_shows_the_desks_code_and_connects_on_the_sessions_first_message() {
 fn a_paired_phone_reconnects_with_the_keys_it_kept() {
     let (keys, link) = computer();
     let phone_keys = KeyPair::generate().unwrap();
+    let pre_shared = Secret::generate().unwrap();
     let kept = Paired {
         room: link.room,
         computer: link.computer,
         keys: phone_keys.clone(),
+        secret: pre_shared.clone(),
     };
     let kept = Paired::from_text(&kept.to_text()).unwrap();
     assert_eq!(kept.keys.public(), phone_keys.public());
+    assert_eq!(kept.secret, pre_shared);
 
     let (mut phone, sent) = Phone::reconnect(kept).unwrap();
     let Frame::Hello(hello) = frame(&sent[0]) else {
@@ -118,8 +124,14 @@ fn a_paired_phone_reconnects_with_the_keys_it_kept() {
     let Frame::Handshake(first) = frame(&sent[1]) else {
         panic!("no handshake")
     };
-    let mut computer =
-        Handshake::reconnecting(Side::Computer, &keys, phone_keys.public(), &hello).unwrap();
+    let mut computer = Handshake::reconnecting(
+        Side::Computer,
+        &keys,
+        phone_keys.public(),
+        &pre_shared,
+        &hello,
+    )
+    .unwrap();
     computer.read(&first).unwrap();
     let answer = Frame::Handshake(computer.write(b"").unwrap()).to_bytes();
 
@@ -129,9 +141,24 @@ fn a_paired_phone_reconnects_with_the_keys_it_kept() {
 
 #[test]
 fn what_the_page_kept_that_isnt_a_pairing_is_none() {
-    for text in ["", "ab.cd", "0303.zz.00.00", &"0".repeat(200)] {
+    for text in ["", "ab.cd", "0303.zz.00.00.00", &"0".repeat(200)] {
         assert!(Paired::from_text(text).is_none(), "{text}");
     }
+}
+
+#[test]
+fn a_pairing_kept_before_pre_shared_keys_isnt_one_so_the_page_asks_to_pair() {
+    let keys = KeyPair::generate().unwrap();
+    let kept = Paired {
+        room: [3; ROOM_LENGTH],
+        computer: *KeyPair::generate().unwrap().public(),
+        keys,
+        secret: Secret::generate().unwrap(),
+    }
+    .to_text();
+    let (older, _) = kept.rsplit_once('.').unwrap();
+    assert!(Paired::from_text(&kept).is_some());
+    assert!(Paired::from_text(older).is_none());
 }
 
 #[test]
@@ -216,10 +243,12 @@ fn a_key_names_the_last_update_this_connection_drew_and_none_before_it() {
 /// A phone kept as `phone_keys` reconnected to the computer with `keys`,
 /// its handshake done.
 fn reconnected(keys: &KeyPair, phone_keys: &KeyPair) -> (Phone, Channel) {
+    let pre_shared = Secret::from_bytes([5; 32]);
     let kept = Paired {
         room: [3; ROOM_LENGTH],
         computer: *keys.public(),
         keys: phone_keys.clone(),
+        secret: pre_shared.clone(),
     };
     let (mut phone, sent) = Phone::reconnect(kept).unwrap();
     let Frame::Hello(hello) = frame(&sent[0]) else {
@@ -228,8 +257,14 @@ fn reconnected(keys: &KeyPair, phone_keys: &KeyPair) -> (Phone, Channel) {
     let Frame::Handshake(first) = frame(&sent[1]) else {
         panic!("no handshake")
     };
-    let mut computer =
-        Handshake::reconnecting(Side::Computer, keys, phone_keys.public(), &hello).unwrap();
+    let mut computer = Handshake::reconnecting(
+        Side::Computer,
+        keys,
+        phone_keys.public(),
+        &pre_shared,
+        &hello,
+    )
+    .unwrap();
     computer.read(&first).unwrap();
     let answer = Frame::Handshake(computer.write(b"").unwrap()).to_bytes();
     assert_eq!(phone.take(&answer).unwrap(), [Heard::Connected]);
@@ -355,6 +390,7 @@ fn a_prompt_on_its_way_when_the_connection_drops_is_unconfirmed_and_never_sent_a
 fn only_the_sessions_sealed_word_makes_the_page_forget_its_keys() {
     assert!(Heard::Closing(Closing::Forgotten).forgets());
     for heard in [
+        Heard::Refused(Refusal::Version(VERSION - 1)),
         Heard::Refused(Refusal::NotPaired),
         Heard::Refused(Refusal::Expired),
         Heard::Closing(Closing::TurnedOff),

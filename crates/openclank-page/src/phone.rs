@@ -8,7 +8,8 @@
 use openclank_noise::event::Key;
 use openclank_noise::{
     Channel, Closing, Error, Event, Frame, Handshake, Hello, KeyPair, LONGEST_TEXT, Link,
-    PublicKey, ROOM_LENGTH, Refusal, STILL_HERE, Side, Taken, Update, hex, unhex,
+    PublicKey, ROOM_LENGTH, Refusal, STILL_HERE, Secret, Side, Taken, Update, hex, introduction,
+    unhex,
 };
 
 /// What the page keeps of a paired phone, to reconnect it.
@@ -20,11 +21,14 @@ pub struct Paired {
     pub computer: PublicKey,
     /// The phone's own key pair.
     pub keys: KeyPair,
+    /// The pre-shared key the phone made when it paired, which each
+    /// reconnection mixes in.
+    pub secret: Secret,
 }
 
 impl Paired {
-    /// It as the page stores it: room, computer key, private key and
-    /// public key, each in hex.
+    /// It as the page stores it: room, computer key, private key, public
+    /// key and pre-shared key, each in hex.
     #[must_use]
     pub fn to_text(&self) -> String {
         [
@@ -32,29 +36,32 @@ impl Paired {
             hex(&self.computer),
             hex(self.keys.private()),
             hex(self.keys.public()),
+            hex(self.secret.bytes()),
         ]
         .join(".")
     }
 
     /// What `text`, as [`Paired::to_text`] wrote it, keeps; `None` for
-    /// anything else.
+    /// anything else, such as a pairing kept before pre-shared keys.
     #[must_use]
     pub fn from_text(text: &str) -> Option<Self> {
         let parts: Vec<&str> = text.split('.').collect();
-        let [room, computer, private, public] = parts[..] else {
+        let [room, computer, private, public, secret] = parts[..] else {
             return None;
         };
         Some(Self {
             room: unhex(room).ok()?,
             computer: unhex(computer).ok()?,
             keys: KeyPair::from_halves(unhex(private).ok()?, unhex(public).ok()?),
+            secret: Secret::from_bytes(unhex(secret).ok()?),
         })
     }
 }
 
 /// How far the phone has got.
 enum Stage {
-    /// Pairing as `name`, the handshake's last message to write.
+    /// Pairing as `name`, the handshake's last message, which introduces
+    /// the phone, to write.
     Pairing(Handshake, String),
     /// Paired, waiting for the desk's yes.
     Asked(Channel),
@@ -146,12 +153,12 @@ pub enum PhoneError {
 }
 
 impl Phone {
-    /// A pairing as `name` from `link`, with a new key pair; the messages
-    /// that start it.
+    /// A pairing as `name` from `link`, with a new key pair and a new
+    /// pre-shared key; the messages that start it.
     ///
     /// # Errors
     ///
-    /// Returns why no key pair or handshake could be made.
+    /// Returns why no key pair, pre-shared key or handshake could be made.
     pub fn pair(link: &Link, name: &str) -> Result<(Self, Vec<Vec<u8>>), Error> {
         let keys = KeyPair::generate()?;
         let hello = Hello::Pairing.to_bytes();
@@ -161,6 +168,7 @@ impl Phone {
             room: link.room,
             computer: link.computer,
             keys,
+            secret: Secret::generate()?,
         };
         let phone = Self {
             paired,
@@ -183,8 +191,13 @@ impl Phone {
     /// Returns why no handshake could be made.
     pub fn reconnect(paired: Paired) -> Result<(Self, Vec<Vec<u8>>), Error> {
         let hello = Hello::Reconnecting(*paired.keys.public()).to_bytes();
-        let mut handshake =
-            Handshake::reconnecting(Side::Phone, &paired.keys, &paired.computer, &hello)?;
+        let mut handshake = Handshake::reconnecting(
+            Side::Phone,
+            &paired.keys,
+            &paired.computer,
+            &paired.secret,
+            &hello,
+        )?;
         let first = handshake.write(b"")?;
         let phone = Self {
             paired,
@@ -222,7 +235,7 @@ impl Phone {
         let (stage, heard) = match (stage, frame) {
             (Stage::Pairing(mut handshake, name), Frame::Handshake(message)) => {
                 handshake.read(&message)?;
-                let last = handshake.write(name.as_bytes())?;
+                let last = handshake.write(&introduction(&self.paired.secret, &name))?;
                 let channel = handshake.finish()?.expecting(&self.paired.computer)?;
                 let code = channel.code().to_string();
                 let heard = vec![

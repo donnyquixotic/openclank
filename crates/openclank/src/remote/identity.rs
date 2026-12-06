@@ -1,9 +1,10 @@
 //! The computer's side of the remote that outlives a session: its key pair
-//! and its room at the relay, made on first use, and the relays' secrets.
-//! They're kept together, as a provider key is, in the keychain or, where it
-//! can't take the first of them, in private files in the configuration's
-//! `keys` folder, and `[remote] secrets` records which. Every read goes only
-//! to that place, so a keychain that fails is never taken for one holding
+//! and its room at the relay, made on first use, the relays' secrets, and
+//! the pre-shared key each paired phone reconnects with. They're kept
+//! together, as a provider key is, in the keychain or, where it can't take
+//! the first of them, in private files in the configuration's `keys`
+//! folder, and `[remote] secrets` records which. Every read goes only to
+//! that place, so a keychain that fails is never taken for one holding
 //! nothing.
 
 use std::cell::Cell;
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
-use openclank_noise::{KEY_LENGTH, KeyPair, ROOM_LENGTH};
+use openclank_noise::{KEY_LENGTH, KeyPair, PublicKey, ROOM_LENGTH, Secret};
 
 use crate::keys::file::{self, FileError};
 use crate::keys::{KEYS_DIR, Keychain, KeychainError};
@@ -25,6 +26,10 @@ const RELAY: &str = "remote.relay";
 
 /// The account of the secret of the relay this computer runs for a tunnel.
 const LOCAL: &str = "remote.local";
+
+/// The start of the account of a paired phone's pre-shared key, which its
+/// public key in hex ends.
+const PHONE: &str = "remote.phone.";
 
 /// Where the remote's secrets are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -151,6 +156,59 @@ impl<'a> Secrets<'a> {
         Ok(secret)
     }
 
+    /// The pre-shared key of the phone whose public key is `phone`; none
+    /// while it has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecretError`] when it can't be read.
+    pub(crate) fn phone(&self, phone: &PublicKey) -> Result<Option<Secret>, SecretError> {
+        let account = phone_account(phone);
+        let Some(text) = self.read(&account)? else {
+            return Ok(None);
+        };
+        STANDARD_NO_PAD
+            .decode(text)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(|bytes| Some(Secret::from_bytes(bytes)))
+            .ok_or_else(|| SecretError::Unreadable(self.file(&account)))
+    }
+
+    /// Keeps `secret` as the pre-shared key of the phone whose public key
+    /// is `phone`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecretError`] when it can't be kept.
+    pub(crate) fn keep_phone(&self, phone: &PublicKey, secret: &Secret) -> Result<(), SecretError> {
+        self.write(
+            &phone_account(phone),
+            &STANDARD_NO_PAD.encode(secret.bytes()),
+        )
+    }
+
+    /// Removes the pre-shared key of the phone whose public key is `phone`,
+    /// if one is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecretError`] when it can't be removed.
+    pub(crate) fn forget_phone(&self, phone: &PublicKey) -> Result<(), SecretError> {
+        let account = phone_account(phone);
+        match self.kept.get() {
+            None => Ok(()),
+            Some(Kept::Keychain) => self
+                .keychain
+                .delete(&account)
+                .map_err(SecretError::Keychain),
+            Some(Kept::File) => {
+                let path = self.file(&account);
+                file::remove(&path).map_err(|source| SecretError::File { path, source })
+            }
+        }
+    }
+
     /// The relays' secrets this computer keeps, for the redactor to mask.
     /// A secret that can't be read now isn't known to this process, so
     /// there's nothing of it to mask, and it's left out.
@@ -220,6 +278,12 @@ impl<'a> Secrets<'a> {
     fn file(&self, account: &str) -> PathBuf {
         self.dir.join(KEYS_DIR).join(account)
     }
+}
+
+/// The account of the pre-shared key of the phone whose public key is
+/// `phone`.
+fn phone_account(phone: &PublicKey) -> String {
+    format!("{PHONE}{}", openclank_noise::hex(phone))
 }
 
 /// The identity `text` keeps: the private key, the public key and the

@@ -23,14 +23,14 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use self::connection::{Desk, Joining, Pairing, ToPhone, lock};
-use self::identity::Secrets;
+use self::identity::{Kept, Secrets};
 use self::owner::Owner;
 use self::page::Offer;
 use self::phones::Forget;
 use self::settings::Line;
 pub(crate) use self::settings::{RawRemote, Relay, Settings, SettingsError};
 use crate::config;
-use crate::keys::Keychain;
+use crate::keys::{self, Keychain};
 
 /// What `openclank remote` does.
 #[derive(Debug, clap::Subcommand)]
@@ -54,7 +54,7 @@ pub(crate) fn main(action: &Action) -> ExitCode {
         .ok_or_else(|| {
             "there is no configuration directory; set OPENCLANK_CONFIG_DIR or HOME".to_owned()
         })
-        .and_then(|dir| phones::forget(&dir, which).map_err(|error| error.to_string()))
+        .and_then(|dir| forget(keys::os_keychain().as_ref(), &dir, which))
         .and_then(|gone| forgotten(which, &gone));
     let written = match &said {
         Ok(said) => writeln!(io::stdout().lock(), "{said}"),
@@ -65,6 +65,27 @@ pub(crate) fn main(action: &Action) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Forgets the phones `which` names in the configuration directory `dir`,
+/// with their pre-shared keys, kept where `[remote] secrets` says; says
+/// which went.
+fn forget(
+    keychain: &dyn Keychain,
+    dir: &Path,
+    which: Forget<'_>,
+) -> Result<Vec<phones::Phone>, String> {
+    let kept = kept_in(dir).map_err(|error| error.to_string())?;
+    phones::forget(dir, &Secrets::new(keychain, dir, kept), which)
+        .map_err(|error| error.to_string())
+}
+
+/// Where the remote's secrets are kept, as `[remote] secrets` in the
+/// configuration in `dir` records it.
+fn kept_in(dir: &Path) -> Result<Option<Kept>, config::ConfigError> {
+    Ok(config::load(dir, None)?
+        .and_then(|config| config.remote)
+        .and_then(|settings| settings.kept))
 }
 
 /// What forgetting `which` says, with `gone` the phones that went; naming
@@ -94,6 +115,8 @@ enum RemoteError {
     Config(#[from] config::ConfigError),
     #[error(transparent)]
     Secret(#[from] identity::SecretError),
+    #[error(transparent)]
+    Phones(#[from] phones::PhonesError),
     #[error("remote: {0}")]
     Io(#[from] io::Error),
 }
@@ -121,6 +144,8 @@ struct On {
     address: Url,
     room: [u8; ROOM_LENGTH],
     computer: PublicKey,
+    /// Where the remote's secrets are kept, as `[remote] secrets` records.
+    kept: Option<Kept>,
 }
 
 /// The relay this process runs for a tunnel, in one place for the whole
@@ -238,6 +263,7 @@ impl Runner {
             secrets.set_token(secret)?;
         }
         let identity = secrets.identity()?;
+        let paired = phones::pre_shared(&self.config, &secrets)?;
         let (secret, local) = match settings.relay {
             Relay::Server(_) => (secrets.token()?.ok_or(RemoteError::NoLine)?, None),
             Relay::Local(port) => {
@@ -258,7 +284,10 @@ impl Runner {
         };
         let (sender, state) = watch::channel(RemoteState::Connecting);
         let stop = CancellationToken::new();
-        let desk = Arc::default();
+        let desk = Arc::new(Mutex::new(Desk {
+            paired,
+            ..Desk::default()
+        }));
         let (answers, answered) = mpsc::unbounded_channel();
         let (to_phone, for_phone) = mpsc::unbounded_channel();
         let (sent, events) = mpsc::unbounded_channel();
@@ -290,6 +319,7 @@ impl Runner {
             address: settings.address,
             room: identity.room,
             computer,
+            kept: settings.kept,
         });
         Ok(())
     }
@@ -331,13 +361,14 @@ impl Remote for Runner {
     }
 
     fn asking(&self) -> Option<Asking> {
-        lock(&self.on.as_ref()?.desk).asking.clone()
+        let desk = lock(&self.on.as_ref()?.desk);
+        desk.asking.as_ref().map(|(asking, _)| asking.clone())
     }
 
     fn answer(&mut self, asking: &Asking, yes: bool) {
         if let Some(on) = &self.on {
-            // A connection that has ended has no phone to answer.
-            let _ = on.answers.send((asking.clone(), yes));
+            let secrets = Secrets::new(self.keychain.as_ref(), &self.config, on.kept);
+            connection::answer(&on.desk, &on.answers, &secrets, &self.config, asking, yes);
         }
     }
 
@@ -351,9 +382,14 @@ impl Remote for Runner {
     }
 
     fn forget(&mut self, phone: &str) -> Result<(), String> {
-        phones::forget(&self.config, Forget::Named(phone))
-            .map(drop)
-            .map_err(|error| error.to_string())
+        let gone = forget(self.keychain.as_ref(), &self.config, Forget::Named(phone))?;
+        if let Some(on) = &self.on {
+            let mut desk = lock(&on.desk);
+            for key in gone.iter().filter_map(phones::Phone::key) {
+                desk.paired.remove(&key);
+            }
+        }
+        Ok(())
     }
 
     fn phone(&self) -> Option<PhoneScreen> {
@@ -388,11 +424,7 @@ impl Drop for Runner {
 /// the next session on. A configuration that can't be read is the launch's
 /// to report, and a secret too short or long to mask was never kept.
 pub(crate) fn mask_kept_secrets(keychain: &dyn Keychain, dir: &Path, redactor: &mut Redactor) {
-    let kept = config::load(dir, None)
-        .ok()
-        .flatten()
-        .and_then(|config| config.remote)
-        .and_then(|settings| settings.kept);
+    let kept = kept_in(dir).ok().flatten();
     for secret in Secrets::new(keychain, dir, kept).kept() {
         let _ = redactor.add_key(&secret);
     }
