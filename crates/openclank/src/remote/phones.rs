@@ -2,7 +2,7 @@
 //! each one's name, public key and when it was paired, changed under the
 //! configuration's lock.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -174,9 +174,7 @@ fn change<T>(dir: &Path, apply: impl FnOnce(&mut Vec<Phone>) -> T) -> Result<T, 
 /// Replaces the file at `path`, in `dir`, with `text`, whole.
 fn replace(dir: &Path, path: &Path, text: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    filesystem::replace_whole(path, text.as_bytes(), |staged| {
-        OpenOptions::new().write(true).create_new(true).open(staged)
-    })
+    filesystem::replace(path, text.as_bytes(), None)
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! the edit's one exact replacement, classified when it cannot apply, and
 //! the description shown before the change is saved.
 
+use std::borrow::Cow;
 use std::io;
 use std::time::Duration;
 
@@ -35,7 +36,20 @@ pub(crate) fn apply_edit(args: &EditArgs, before: &[u8]) -> Result<Vec<u8>, Writ
     if old == new {
         return Err(malformed("old_string and new_string are identical"));
     }
-    let finder = memmem::Finder::new(old);
+    // `read` shows a file with Windows line endings without their `\r`, so
+    // the model's lines end in a bare `\n`; they match the file's own
+    // endings, and what replaces them ends its lines the same way.
+    let windows = |text: &str| text.replace("\r\n", "\n").replace('\n', "\r\n");
+    let (old, new) = if old.contains('\n')
+        && !old.contains('\r')
+        && memmem::find(before, b"\r\n").is_some()
+        && memmem::find(before, old.as_bytes()).is_none()
+    {
+        (Cow::Owned(windows(old)), Cow::Owned(windows(new)))
+    } else {
+        (Cow::Borrowed(old), Cow::Borrowed(new))
+    };
+    let finder = memmem::Finder::new(old.as_bytes());
     let path = args.path();
     // Each search is linear, so a repetitive file and string cannot make
     // the check quadratic; an occurrence overlapping the first still makes

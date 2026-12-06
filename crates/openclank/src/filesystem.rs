@@ -1,10 +1,10 @@
 //! Files OpenClank keeps for itself: the private data directory, and files
 //! replaced whole, such as the configuration and the key file.
 
+use std::fs;
 #[cfg(windows)]
 use std::fs::OpenOptions;
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Creates a missing data directory privately without changing existing permissions.
@@ -19,51 +19,44 @@ pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-/// Replaces the file at `path` with `bytes`, whole: they are written to a
-/// file beside it that this process alone owns, made by `create`, which
-/// must fail if the file exists, then synced and renamed over `path`. An
-/// error can come after the rename, from the directory's sync, so a caller
-/// that must leave the old file on failure puts it back itself.
-pub(crate) fn replace_whole(
+/// Replaces the file at `path` with `bytes`, whole, as
+/// [`openclank_core::staged::replace`] does with `permissions`, then makes
+/// the rename durable. An error can come after the rename, from
+/// the directory's sync, so a caller that must leave the old file on
+/// failure puts it back itself.
+pub(crate) fn replace(
     path: &Path,
     bytes: &[u8],
-    create: impl Fn(&Path) -> io::Result<File>,
+    permissions: Option<fs::Permissions>,
 ) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("the file has no directory"))?;
-    let (staged, mut file) = staged(path, create)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&staged, path));
-    if let Err(error) = written {
-        // The staged file is this process's alone, and a failure to remove
-        // it leaves only an unused file; the write's error is the one to
-        // report.
-        let _ = fs::remove_file(&staged);
-        return Err(error);
-    }
+    openclank_core::staged::replace(path, bytes, permissions)?;
     sync_dir(dir)
 }
 
-/// A new file beside `path`, named for this process and an attempt, made
-/// by `create`; a name another writer holds is passed over, never reused.
-fn staged(path: &Path, create: impl Fn(&Path) -> io::Result<File>) -> io::Result<(PathBuf, File)> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::other("the file has no name"))?
-        .to_string_lossy();
-    let process = std::process::id();
-    for attempt in 0..u16::MAX {
-        let candidate = path.with_file_name(format!("{name}.{process}-{attempt}.new"));
-        match create(&candidate) {
-            Ok(file) => return Ok((candidate, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
+/// `path`, or the file its links lead to, made or not: a configuration
+/// kept in a dotfiles repository and linked here stays linked when it's
+/// written, even before the file it names exists.
+///
+/// # Errors
+///
+/// Returns an error for a chain of more than 40 links.
+pub(crate) fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_owned();
+    for _ in 0..40 {
+        // An error is a file that isn't a link, or none at all.
+        let Ok(target) = fs::read_link(&path) else {
+            return Ok(path);
+        };
+        // An absolute target replaces the directory it's joined to.
+        path = match path.parent() {
+            Some(dir) => dir.join(target),
+            None => target,
+        };
     }
-    Err(io::Error::other("no name beside the file is free"))
+    Err(io::Error::other("too many links"))
 }
 
 /// Makes `dir`'s entries durable.
@@ -77,7 +70,7 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 fn sync_dir_entries(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
+    fs::File::open(dir)?.sync_all()
 }
 
 /// A directory opens on Windows only with backup semantics, and its entries
