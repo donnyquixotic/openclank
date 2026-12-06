@@ -20,10 +20,14 @@ use web_sys::{
 
 use crate::grid::Grid;
 use crate::paint;
-use crate::phone::{Heard, Outbox, Paired, Phone, Unsent};
+use crate::phone::{self, Heard, Outbox, Paired, Phone, Refused, UPDATE_THE_RELAY, Unsent};
 
 /// Where the page keeps a paired phone.
 const KEPT: &str = "openclank-phone";
+
+/// Where the page marks, for its tab, that it loaded itself again for a
+/// refusal of its version.
+const RELOADED: &str = "openclank-reloaded";
 
 /// The first wait before connecting again, in milliseconds; each failure
 /// doubles it, up to [`LONGEST_WAIT`].
@@ -398,6 +402,9 @@ impl Page {
                 {
                     let _ = storage.set_item(KEPT, &phone.paired().to_text());
                 }
+                if let Ok(Some(storage)) = self.window.session_storage() {
+                    let _ = storage.remove_item(RELOADED);
+                }
                 self.link = None;
                 self.wait = FIRST_WAIT;
                 self.say(CONNECTED);
@@ -424,16 +431,39 @@ impl Page {
 
     fn refused(&mut self, refusal: Refusal) {
         self.again = false;
-        self.say(match refusal {
-            Refusal::Version(_) => {
-                "Update the relay: it serves another version of OpenClank than your computer runs."
-            }
-            Refusal::Expired => "This code has expired. /remote shows a new one.",
-            Refusal::NotPaired => {
-                "This phone isn't paired. Scan the code /remote shows to pair it."
-            }
-        });
         self.drop_socket();
+        let text = match phone::refused(refusal, self.reloaded()) {
+            Refused::Say(text) => text,
+            Refused::Reload if self.reload().is_ok() => return,
+            Refused::Reload => UPDATE_THE_RELAY,
+        };
+        self.say(text);
+    }
+
+    /// Whether the page has loaded itself again for a refusal since it was
+    /// last connected; when it can't tell, it says so, so it never loops.
+    fn reloaded(&self) -> bool {
+        self.window
+            .session_storage()
+            .ok()
+            .flatten()
+            .is_none_or(|storage| storage.get_item(RELOADED).ok().flatten().is_some())
+    }
+
+    /// Loads the page again, marked as reloaded, with the pairing's link
+    /// back in the address for the page to pair from.
+    fn reload(&self) -> Result<(), JsValue> {
+        self.window
+            .session_storage()?
+            .ok_or("no session storage")?
+            .set_item(RELOADED, "")?;
+        if let Some(link) = &self.link {
+            let address = format!("#{}", link.fragment());
+            self.window
+                .history()?
+                .replace_state_with_url(&JsValue::NULL, "", Some(&address))?;
+        }
+        self.window.location().reload()
     }
 
     /// The connection ended, `replaced` when another device took the

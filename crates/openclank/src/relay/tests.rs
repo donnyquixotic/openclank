@@ -229,6 +229,23 @@ async fn the_relay_serves_the_page_its_script_and_webassembly_gzipped_and_says_w
 }
 
 #[tokio::test]
+async fn a_browser_asks_again_for_each_file_of_the_page_before_using_a_copy_it_kept() {
+    let dir = Scratch::created("relay-revalidated");
+    let (address, _) = relay(&dir).await;
+
+    for path in [
+        "/",
+        "/start.js",
+        "/openclank_page.js",
+        "/openclank_page_bg.wasm",
+    ] {
+        let (head, _) = get(address, path, "").await;
+        assert!(head.contains("cache-control: no-cache"), "{path}: {head}");
+        assert!(head.contains("etag: \""), "{path}: {head}");
+    }
+}
+
+#[tokio::test]
 async fn anything_but_the_two_upgrades_is_refused() {
     let dir = Scratch::created("relay-other");
     let (address, _) = relay(&dir).await;
