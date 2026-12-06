@@ -45,6 +45,9 @@ pub struct Word {
     /// `{a,b}` or `{1..3}`, turning the word into others the reader never
     /// sees.
     braced: bool,
+    /// Whether an unquoted `*`, `?` or `[` could match file names, turning
+    /// the word into names the reader never sees, an option among them.
+    globbed: bool,
 }
 
 impl CommandLine {
@@ -147,6 +150,12 @@ impl Word {
         self.braced
     }
 
+    /// Whether an unquoted `*`, `?` or `[` could match file names.
+    #[must_use]
+    pub const fn globbed(&self) -> bool {
+        self.globbed
+    }
+
     /// Whether the shell expands the word: a `$` expansion, a substitution
     /// or a leading `~`.
     #[must_use]
@@ -169,6 +178,7 @@ impl Word {
             written,
             expanded: false,
             braced: false,
+            globbed: false,
         }
     }
 }
@@ -495,6 +505,7 @@ impl Lexer {
                 written: String::new(),
                 expanded: false,
                 braced: false,
+                globbed: false,
             },
             plain: true,
             assignment: false,
@@ -528,6 +539,7 @@ impl Lexer {
                 _ => {
                     raw.word.expanded |= c == '~' && raw.word.text.is_empty();
                     raw.word.braced |= c == '{';
+                    raw.word.globbed |= matches!(c, '*' | '?' | '[');
                     raw.word.text.push(c);
                     self.pos += 1;
                     continue;

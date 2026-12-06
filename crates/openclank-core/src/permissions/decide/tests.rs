@@ -38,6 +38,9 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
     for program in [
         "bin/cargo",
         "bin/node",
+        "bin/git",
+        "bin/make",
+        "bin/yarn",
         "bin/time",
         "bin/exec",
         "repo/bin/devtool",
@@ -86,17 +89,19 @@ impl Fixture {
         leaving: bool,
     ) -> Verdict {
         let rules = self.files.load();
-        // The `PATH` finds `cargo` and `node` outside the workspace,
-        // `devtool` inside it, `climbs` through `..` into it, and `dangling`
-        // where nothing resolves.
+        // The `PATH` finds `git`, `cargo` and the others named here
+        // outside the workspace, `gcc` inside it, `clang`
+        // through `..` into it, and `bash` where nothing resolves.
         let outside = self.workspace.root().parent().unwrap();
         let locate = |program: &str| match program {
-            "cargo" | "node" | "time" | "exec" => Some(outside.join("bin").join(program)),
+            "cargo" | "node" | "git" | "make" | "yarn" | "time" | "exec" => {
+                Some(outside.join("bin").join(program))
+            }
             // As a PowerShell command names them, an extension included.
-            "cargo.exe" => Some(outside.join("bin/cargo")),
-            "devtool" | "git.cmd" => Some(self.workspace.root().join("bin/devtool")),
-            "climbs" => Some(outside.join("bin/../repo/bin/climbs")),
-            "dangling" => Some(outside.join("missing/dangling")),
+            "git.exe" => Some(outside.join("bin/git")),
+            "gcc" | "git.cmd" => Some(self.workspace.root().join("bin/devtool")),
+            "clang" => Some(outside.join("bin/../repo/bin/climbs")),
+            "bash" => Some(outside.join("missing/dangling")),
             _ => None,
         };
         let context = Context {
@@ -205,24 +210,31 @@ fn a_compound_command_names_the_parts_that_ask_when_others_would_run() {
 }
 
 #[test]
-fn a_version_check_of_a_program_outside_the_workspace_runs() {
+fn a_version_check_of_a_named_program_outside_the_workspace_runs() {
     fixture("", None).check(&[
-        (AskMode, "cargo --version", Allow),
-        (ReadOnly, "node --version", Allow),
-        (AutoEdit, "cargo --version", Allow),
+        (AskMode, "git --version", Allow),
+        (ReadOnly, "make --version", Allow),
+        (AutoEdit, "git --version", Allow),
+        // Each reads the project's files to choose what runs: `.yarnrc`,
+        // `rust-toolchain.toml`, a version manager's pins.
+        (AskMode, "yarn --version", Ask),
+        (AskMode, "cargo --version", Ask),
+        (AskMode, "node --version", Ask),
         // `-V` is verbose in vi and others, not always the version.
-        (AskMode, "node -V", Ask),
-        (AskMode, "devtool --version", Ask),
-        (AskMode, "climbs --version", Ask),
-        (AskMode, "dangling --version", Ask),
-        (AskMode, "missing --version", Ask),
-        (AskMode, "./cargo --version", Ask),
-        (AskMode, "cargo --version --verbose", Ask),
-        (AskMode, "cargo -v", Ask),
-        (AskMode, "PATH=bin cargo --version", Ask),
-        (AskMode, "CI=1 cargo --version", Ask),
-        (AskMode, "timeout 5 cargo --version", Ask),
-        (AskMode, "time -p cargo --version", Ask),
+        (AskMode, "git -V", Ask),
+        // Listed, but found inside the workspace, through `..` into it,
+        // where nothing resolves, or not at all.
+        (AskMode, "gcc --version", Ask),
+        (AskMode, "clang --version", Ask),
+        (AskMode, "bash --version", Ask),
+        (AskMode, "docker --version", Ask),
+        (AskMode, "./git --version", Ask),
+        (AskMode, "git --version --verbose", Ask),
+        (AskMode, "git -v", Ask),
+        (AskMode, "PATH=bin git --version", Ask),
+        (AskMode, "CI=1 git --version", Ask),
+        (AskMode, "timeout 5 git --version", Ask),
+        (AskMode, "time -p git --version", Ask),
         (AskMode, "$TOOL --version", Ask),
         (AskMode, "time --version", Ask),
         (AskMode, "exec --version", Ask),
@@ -234,10 +246,10 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
 #[test]
 fn a_version_check_runs_without_asking_only_as_the_whole_command() {
     fixture("", None).check(&[
-        (AskMode, "cargo --version && node --version", Ask),
-        (AskMode, "git status && node --version", Ask),
-        (AskMode, "cd src && cargo --version", Ask),
-        (AutoEdit, "cp src/main.rs bin/cargo && cargo --version", Ask),
+        (AskMode, "git --version && make --version", Ask),
+        (AskMode, "git status && make --version", Ask),
+        (AskMode, "cd src && git --version", Ask),
+        (AutoEdit, "cp src/main.rs bin/git && git --version", Ask),
     ]);
 }
 
@@ -399,6 +411,63 @@ fn built_in_read_only_commands_ask_for_flags_that_write_or_run() {
         (AskMode, "tree -o out", Ask),
         (AskMode, "date -s now", Ask),
         (AskMode, "grep -n 'end$' src/main.rs", Allow),
+    ]);
+}
+
+#[test]
+fn read_only_commands_that_can_write_or_run_take_only_their_safe_options() {
+    fixture("", None).check(&[
+        // GNU tools take any unambiguous prefix of a long option.
+        (
+            AskMode,
+            "sort --compress-prog=sh -S 100K --batch-size=2 big.txt",
+            Ask,
+        ),
+        (AskMode, "sort --o=x names", Ask),
+        (AskMode, "sort --outp=x names", Ask),
+        (AskMode, "sort -rn -k2 -t, names", Allow),
+        (
+            AskMode,
+            "sort -k 2 --field-separator=, --reverse names",
+            Allow,
+        ),
+        (AskMode, "tree -ao x", Ask),
+        (AskMode, "tree -a -L 2 --dirsfirst", Allow),
+        (AskMode, "rg --hostname-bin=x TODO", Ask),
+        (AskMode, "rg --pre=x TODO", Ask),
+        (AskMode, "rg --pre-glob '*.gz' TODO", Ask),
+        (AskMode, "rg -z TODO", Ask),
+        (AskMode, "rg -i -g '*.rs' -C 2 --hidden TODO src", Allow),
+        // A value that looks like an option is the value.
+        (AskMode, "rg -e --pre=x src", Allow),
+        // `--` ends no expression of `find`'s.
+        (AskMode, "find -- . -maxdepth 0 -exec id ;", Ask),
+        (AskMode, "rg -- --pre=x src", Ask),
+        // `tree` takes `-I`'s value from the next word, then reads `o`.
+        (AskMode, "tree -Io pattern victim", Ask),
+        (AskMode, "tree -I target -L 2", Allow),
+        (AskMode, "date --se=2020-01-01", Ask),
+        (AskMode, "date -Is", Ask),
+        // `d` is `-I`'s value here, and `--set` still `date`'s.
+        (AskMode, "date -Id --set=2020-01-01", Ask),
+        (AskMode, "date -I", Allow),
+        (AskMode, "date -u +%s", Allow),
+        (AskMode, "date -d yesterday --iso-8601=date", Allow),
+        (AskMode, "file -C x", Ask),
+        (AskMode, "file -b --mime-type Cargo.toml", Allow),
+        (AskMode, "find . -fprint out", Ask),
+        (
+            AskMode,
+            "find . -type f -name '*.rs' -maxdepth 2 -print0",
+            Allow,
+        ),
+        (AskMode, "find . -name -delete", Allow),
+        // A glob could match a file named as an option, as `--output=victim`.
+        (AskMode, "sort *", Ask),
+        (AskMode, "rg x src/*.rs", Ask),
+        (AskMode, "find . -name *.rs", Ask),
+        (AskMode, "sed -n 1p *", Ask),
+        (AskMode, "cat src/*.rs", Allow),
     ]);
 }
 
