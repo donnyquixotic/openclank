@@ -40,7 +40,7 @@ impl Autonomy {
     pub const fn warning(self) -> &'static str {
         match self {
             Self::Git => {
-                "These run as your own user account, with the repository's hooks, including ones a command could plant in the project. A Git option that names a program still asks; Git may add others."
+                "A convenience, not a boundary: these run as you, outside the sandbox, with the repository's hooks. A command in the sandbox can plant a hook, or a nested repository a later fetch or pull runs, and fetch and pull reach any address. A Git option that names a program still asks."
             }
             Self::PushOrigin => {
                 "Your commits leave this computer for origin unasked, and a push can delete a branch or tag there. Includes force pushes, which can rewrite a branch's history. Protect branches you never want rewritten in your Git host's settings. Another address still asks, and so does `--mirror`."

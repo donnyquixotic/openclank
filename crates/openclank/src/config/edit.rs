@@ -5,7 +5,7 @@
 //! exactly as the configuration is read, and only then replaces the file,
 //! whole, through a rename.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -74,7 +74,12 @@ pub(crate) fn rewrite(
     dir: &Path,
     apply: impl FnOnce(&mut DocumentMut) -> Result<(), &'static str>,
 ) -> Result<PathBuf, ConfigError> {
-    let path = dir.join(FILE);
+    // A failed save puts back or removes the file a link names, never the
+    // link.
+    let path = filesystem::resolved(&dir.join(FILE)).map_err(|source| ConfigError::Write {
+        path: dir.join(FILE),
+        source,
+    })?;
     let before = read(&path)?;
     let edited = edit(&path, before.as_deref().unwrap_or_default(), apply)?;
     if let Err(source) = replace(dir, &path, &edited) {
@@ -261,9 +266,7 @@ fn new_entry(model: &ModelRef, entry: &NewEntry) -> Table {
 /// Replaces the file at `path`, in `dir`, with `text`, whole.
 fn replace(dir: &Path, path: &Path, text: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    filesystem::replace_whole(path, text.as_bytes(), |staged| {
-        OpenOptions::new().write(true).create_new(true).open(staged)
-    })
+    filesystem::replace(path, text.as_bytes(), None)
 }
 
 #[cfg(test)]
