@@ -3,14 +3,11 @@
 //! a page joins one only while its session is there. A newcomer on either
 //! side replaces the one before, whose connection then ends, and a room ends
 //! with its session. A page that leaves, rather than being replaced, is
-//! said to its session by an empty message.
-//! Failed joins are bounded per minute, and rooms in all.
+//! said to its session by an empty message. Rooms are bounded in all.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
@@ -20,13 +17,6 @@ use super::token::Token;
 
 /// The most rooms at once.
 const MOST_ROOMS: usize = 64;
-
-/// The most joins a minute that may fail, by a wrong token or a room no
-/// session holds, before every join is refused until the minute ends.
-const MOST_FAILURES: u32 = 20;
-
-/// The window [`MOST_FAILURES`] counts in.
-const FAILURE_WINDOW: Duration = Duration::from_mins(1);
 
 /// A room's name: 128 bits, written as 32 hexadecimal digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,8 +48,6 @@ pub(super) enum Side {
 /// Why a join was refused.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Refused {
-    /// Too many joins failed this minute.
-    TooManyFailures,
     WrongToken,
     NoSuchRoom,
     Full,
@@ -100,9 +88,6 @@ impl Peers {
 #[derive(Default)]
 struct State {
     rooms: HashMap<Room, Peers>,
-    /// Each address's failed joins, and when the window they count in
-    /// began; an address leaves once its window has passed.
-    failures: HashMap<IpAddr, (Instant, u32)>,
     next_id: u64,
 }
 
@@ -137,37 +122,20 @@ impl Rooms {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether `side` may join `room`, a session presenting `token`;
-    /// counts a failure.
-    pub(super) fn admit(
-        &self,
-        room: Room,
-        side: Side,
-        token: Option<&str>,
-        from: IpAddr,
-    ) -> Result<(), Refused> {
-        let mut state = self.state();
-        let now = Instant::now();
-        state
-            .failures
-            .retain(|_, (since, _)| now - *since < FAILURE_WINDOW);
-        let owner = side == Side::Session && token.is_some_and(|token| self.token.matches(token));
-        // The bound guards against a flood from one address; the owner's
-        // session, with the token, is never kept out by another's.
-        if !owner
-            && state
-                .failures
-                .get(&from)
-                .is_some_and(|(_, failures)| *failures >= MOST_FAILURES)
-        {
-            return Err(Refused::TooManyFailures);
-        }
-        let refused = match side {
-            Side::Session if !owner => Refused::WrongToken,
+    /// Whether `side` may join `room`, a session presenting `token`. A
+    /// token and a room name can't be guessed, so failed joins aren't
+    /// counted: behind a tunnel every join comes from one address, and a
+    /// count would keep the phone out.
+    pub(super) fn admit(&self, room: Room, side: Side, token: Option<&str>) -> Result<(), Refused> {
+        let state = self.state();
+        match side {
+            Side::Session if !token.is_some_and(|token| self.token.matches(token)) => {
+                Err(Refused::WrongToken)
+            }
             Side::Session
                 if !state.rooms.contains_key(&room) && state.rooms.len() >= MOST_ROOMS =>
             {
-                return Err(Refused::Full);
+                Err(Refused::Full)
             }
             Side::Page
                 if state
@@ -175,12 +143,10 @@ impl Rooms {
                     .get(&room)
                     .is_none_or(|peers| peers.session.is_none()) =>
             {
-                Refused::NoSuchRoom
+                Err(Refused::NoSuchRoom)
             }
-            Side::Session | Side::Page => return Ok(()),
-        };
-        state.failures.entry(from).or_insert((now, 0)).1 += 1;
-        Err(refused)
+            Side::Session | Side::Page => Ok(()),
+        }
     }
 
     /// Puts the connection that receives on `to` at `side` of `room`,

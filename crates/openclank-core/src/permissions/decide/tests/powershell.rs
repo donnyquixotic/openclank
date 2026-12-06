@@ -180,8 +180,9 @@ fn a_root_named_as_a_parameters_value_is_still_refused() {
 #[test]
 fn a_version_check_finds_the_program_as_written() {
     fixture("", None).check_powershell(&[
-        (AskMode, "cargo --version", Allow),
-        (AskMode, "cargo.exe --version", Allow),
+        (AskMode, "git --version", Allow),
+        (AskMode, "git.exe --version", Allow),
+        (AskMode, "cargo --version", Ask),
         // The PATH finds `git.cmd` in the workspace, whatever `git` would be.
         (AskMode, "git.cmd --version", Ask),
     ]);
@@ -203,6 +204,31 @@ fn every_path_check_reads_an_options_value_too() {
     }
     assert_eq!(
         fixture.powershell(AskMode, "rg --files src").decision,
+        Allow
+    );
+}
+
+#[test]
+fn rg_takes_only_its_safe_options() {
+    let fixture = fixture("", None);
+    // Words are lowercased, so `-F` would read as `-f`, which takes a value.
+    for command in [
+        "rg --hostname-bin=x TODO",
+        "rg --pre=x TODO",
+        "rg --pr=x TODO",
+        "rg -F --pre=x TODO src",
+        "rg -i TODO src",
+    ] {
+        assert_eq!(
+            fixture.powershell(AskMode, command).decision,
+            Ask,
+            "{command}"
+        );
+    }
+    assert_eq!(
+        fixture
+            .powershell(AskMode, "rg --ignore-case TODO src")
+            .decision,
         Allow
     );
 }
