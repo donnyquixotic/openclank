@@ -1,7 +1,9 @@
 //! Replacing a file whole: the new bytes go to a file of their own beside it,
-//! named for this process and the attempt, which is then renamed over it, so
-//! a reader finds the old file or the new one and two writers, in one
-//! process or two, never share a staged file.
+//! named for this process and the attempt, synced and then renamed over it,
+//! so a reader finds the old file or the new one, even after a power cut,
+//! and two writers, in one process or two, never share a staged file. A link
+//! at the target is replaced, not followed: the workspace's tools write to
+//! paths whose links were resolved when they were checked.
 
 use std::fs;
 use std::io::{self, Write};
@@ -10,8 +12,8 @@ use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Replaces `target` with `bytes`, making its folder first if it's missing.
-/// The file keeps `permissions`, or else the ones `target` has, or else the
-/// defaults a new file gets.
+/// The file has `permissions`, or else the ones `target` has, or else the
+/// defaults a new file gets, before any byte is written to it.
 ///
 /// # Errors
 ///
@@ -49,17 +51,18 @@ pub fn replace(
     written
 }
 
-/// Creates `path`, which must not exist, holding `bytes` with `permissions`.
+/// Creates `path`, which must not exist, with `permissions`, then writes
+/// and syncs `bytes`.
 fn write_new(path: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)?;
-    file.write_all(bytes)?;
-    match permissions {
-        Some(permissions) => file.set_permissions(permissions),
-        None => Ok(()),
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
     }
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -69,6 +72,28 @@ mod tests {
 
     use super::replace;
     use crate::scratch::Scratch;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_keeps_its_mode_and_a_link_is_replaced_not_followed() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let scratch = Scratch::new();
+        let private = scratch.join("private.toml");
+        fs::write(&private, "old").unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+        replace(&private, b"new", None).unwrap();
+        let mode = fs::metadata(&private).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // A link the workspace checked could be swapped after; writing
+        // through it would reach wherever it now points.
+        let outside = scratch.join("outside.txt");
+        fs::write(&outside, "kept").unwrap();
+        let link = scratch.join("link.txt");
+        symlink(&outside, &link).unwrap();
+        replace(&link, b"new", None).unwrap();
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "kept");
+        assert!(!fs::symlink_metadata(&link).unwrap().is_symlink());
+    }
 
     #[test]
     fn two_saves_at_once_both_land_whole() {
