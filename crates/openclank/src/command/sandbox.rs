@@ -53,6 +53,9 @@ pub(crate) struct Sandbox {
     /// session started whose file systems keep permissions.
     #[cfg(windows)]
     drives: Vec<String>,
+    /// The trusted Dev Drives among `drives`, which a failed probe names.
+    #[cfg(windows)]
+    dev_drives: Vec<String>,
 }
 
 /// Why a command didn't run in the sandbox.
@@ -117,6 +120,11 @@ pub(crate) enum Unavailable {
     #[cfg(windows)]
     #[error("MXC failed: {0}")]
     Mxc(String),
+    /// Windows refused a container that reads the trusted Dev Drives named,
+    /// by their letters and colons.
+    #[cfg(windows)]
+    #[error("Windows refused to sandbox commands that can read the Dev Drive {0}")]
+    DevDrive(String),
     #[cfg(windows)]
     #[error(
         "OpenClank runs from {}, where a command could replace it; run it from outside the workspace",
