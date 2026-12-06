@@ -415,7 +415,7 @@ fn linked(path: &Path) -> io::Error {
 
 /// Runs `git` in `dir` with `args`: its standard output, or its error as
 /// the failure.
-fn git<I, S>(dir: &Path, args: I) -> io::Result<Vec<u8>>
+pub(crate) fn git<I, S>(dir: &Path, args: I) -> io::Result<Vec<u8>>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -434,7 +434,7 @@ where
 /// Runs `git -C dir` with `args`, however it ends, with no hook, no
 /// filesystem monitor and no submodule recursion: `core.hooksPath` names
 /// an empty folder of its own outside the repository, removed after.
-fn run<I, S>(dir: &Path, args: I) -> io::Result<Output>
+pub(crate) fn run<I, S>(dir: &Path, args: I) -> io::Result<Output>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -443,7 +443,7 @@ where
 }
 
 /// As [`run`], with `input` on `git`'s standard input.
-fn run_with<I, S>(dir: &Path, args: I, input: Option<&[u8]>) -> io::Result<Output>
+pub(crate) fn run_with<I, S>(dir: &Path, args: I, input: Option<&[u8]>) -> io::Result<Output>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
