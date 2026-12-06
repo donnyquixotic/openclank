@@ -741,6 +741,17 @@ fn models_lists_what_the_session_was_given_with_keys_redacted() {
 }
 
 #[test]
+fn esc_with_the_search_open_closes_it_and_a_second_stops_the_turn() {
+    let mut app = app();
+    app.apply(&turn_started());
+    app.key(ctrl('r'));
+    assert!(app.input.searching());
+    assert_eq!(app.key(key(KeyCode::Esc)), None, "the search takes it");
+    assert!(!app.input.searching());
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
+}
+
+#[test]
 fn model_alone_opens_a_list_that_the_arrows_pick_from() {
     let mut alone = app();
     let mut app = app().with_models(vec![
@@ -1619,9 +1630,10 @@ mod permissions {
     }
 
     #[test]
-    fn the_listing_names_the_rules_and_warning_of_each_switch_and_enter_turns_one_on_or_off() {
+    fn the_listing_names_each_switch_opens_on_keeping_them_and_down_then_enter_turns_one_on() {
         use openclank_core::permissions::Autonomy;
 
+        let mut fresh = app();
         let mut app = app();
         app.apply(&event(EventKind::Permissions(Permissions {
             mode: PermissionMode::FullAuto,
@@ -1650,6 +1662,8 @@ mod permissions {
             screen.contains("Turn off: Push to origin without asking"),
             "{screen}"
         );
+        assert!(screen.contains("❯ Keep as it is"), "{screen}");
+        assert_eq!(app.key(key(KeyCode::Down)), None);
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::SetAutonomy {
@@ -1657,6 +1671,14 @@ mod permissions {
                 on: true
             })
         );
+        // Enter at once keeps every switch as it is.
+        fresh.apply(&event(EventKind::Permissions(Permissions {
+            mode: PermissionMode::FullAuto,
+            rules: vec![],
+            problems: vec![],
+            switches: vec![(Autonomy::Git, false)],
+        })));
+        assert_eq!(fresh.key(key(KeyCode::Enter)), None);
     }
 }
 

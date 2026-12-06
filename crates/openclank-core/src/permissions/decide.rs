@@ -456,9 +456,18 @@ const HARMLESS_GLOBALS: [&str; 15] = [
 /// finds itself and its repository; by a remote-helper address, such as
 /// `ext::`, where a subcommand takes a repository; or by an option of the
 /// subcommand that names the program run on the other end or a merge
-/// strategy's. Git's documentation names these; a version that adds
-/// another isn't followed.
+/// strategy's; or by any word the shell expands, braces or globs, which
+/// could become any of these. Git's documentation names these; a version
+/// that adds another isn't followed.
 pub(super) fn runs_a_program(arguments: &[Word]) -> bool {
+    // A word the shell expands could spell any option or address read
+    // below, as `"${X:---upload-pack=CMD;}"` and `--upload-pac{k,k}=CMD` do.
+    if arguments
+        .iter()
+        .any(|word| word.expanded() || word.braced() || word.globbed())
+    {
+        return true;
+    }
     // Before the subcommand, only what's known to be harmless is read past.
     let mut index = 0;
     while let Some(text) = arguments.get(index).map(Word::text) {
