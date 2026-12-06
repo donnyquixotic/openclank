@@ -274,3 +274,20 @@ deny = ["npm --prefix=app publish"]"#,
         assert_eq!(outside.decision, Ask, "{command}");
     }
 }
+
+#[test]
+fn a_rule_naming_a_secret_in_an_attached_value_lets_it_run_whichever_comes_first() {
+    for rules in [
+        "allow = [\"rg\", \"rg -f.env\"]\n",
+        "allow = [\"rg -f.env\", \"rg\"]\n",
+    ] {
+        let fixture = fixture(rules, None);
+        assert_eq!(
+            fixture.powershell(AskMode, "rg -f.env src").decision,
+            Allow,
+            "{rules}"
+        );
+    }
+    let broad = fixture("allow = [\"rg\"]\n", None);
+    assert_eq!(broad.powershell(AskMode, "rg -f.env src").decision, Ask);
+}

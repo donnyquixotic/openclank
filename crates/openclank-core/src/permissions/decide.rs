@@ -13,7 +13,7 @@ mod options;
 
 use super::command::{CommandLine, Part, Word, join, patterned, values};
 use super::powershell;
-use super::rules::{Rule, Rules};
+use super::rules::{Rule, Rules, most_specific};
 use crate::hash::ContentHash;
 use crate::record::PermissionMode;
 use crate::tools::command::Shell;
@@ -574,7 +574,7 @@ impl Context<'_> {
         })
     }
 
-    /// The first rule with `decision` that `part` starts with, words read
+    /// The most specific rule with `decision` that `part` starts with, words read
     /// as the shell reads them.
     fn matching(&self, decision: Decision, part: &Part) -> Option<&Rule> {
         if decision == Decision::Allow && self.runs_by_git(part) {
@@ -588,13 +588,13 @@ impl Context<'_> {
                     .and_then(|words| self.rules.matching_words(decision, words))
             }),
             Shell::PowerShell | Shell::WindowsPowerShell => {
-                self.rules.rules().iter().find(|rule| {
+                most_specific(self.rules.rules().iter().filter(|rule| {
                     rule.decision() == decision
                         && (powershell::matches(rule, part)
                             || reordered.as_deref().is_some_and(|words| {
                                 powershell::starts(rule, words.iter().copied())
                             }))
-                })
+                }))
             }
         }
     }
@@ -808,7 +808,9 @@ impl Context<'_> {
     /// Whether `word` names a secret-excluded file, relative to the
     /// workspace, also as an option's value.
     fn secret(&self, word: &Word) -> bool {
-        values(word).any(|text| self.secret_text(text))
+        values(word)
+            .chain(cluster_rests(word.text()))
+            .any(|text| self.secret_text(text))
     }
 
     /// Whether `text`, as a path in the workspace, is secret-excluded.
@@ -1025,6 +1027,20 @@ fn plain_text(text: &str) -> bool {
         && !Path::new(text)
             .components()
             .any(|component| component == Component::ParentDir)
+}
+
+/// Every rest of a short option's cluster, as `.env` in `-if.env`: any of
+/// its letters may take the rest as its value. Read only for secrets, where
+/// a rest that isn't a value can do no more than ask.
+fn cluster_rests(text: &str) -> impl Iterator<Item = &str> {
+    let cluster = text
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))
+        .unwrap_or_default();
+    cluster
+        .char_indices()
+        .skip(1)
+        .map(move |(at, _)| &cluster[at..])
 }
 
 /// Whether any argument is one of `options`, alone or as `--option=value`.
