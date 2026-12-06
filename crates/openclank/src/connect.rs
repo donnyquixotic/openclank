@@ -5,6 +5,7 @@
 //! built in and needs neither a configuration nor a key.
 
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 
 use openclank_core::session::DEFAULT_MAX_AGENTS;
 use std::collections::BTreeMap;
@@ -300,6 +301,25 @@ impl Switchable {
         })
     }
 
+    /// The endpoints the configuration in `dir` names, read when asked,
+    /// that it didn't name as the session started: a session reads keys
+    /// only as it starts, so it can't switch to them.
+    pub(crate) fn added(&self, dir: Option<PathBuf>) -> impl Fn() -> Vec<EndpointId> + use<> {
+        let known: Vec<EndpointId> = self.endpoints.keys().cloned().collect();
+        move || {
+            let config = dir
+                .as_deref()
+                .and_then(|dir| crate::config::load(dir, None).ok().flatten());
+            config.map_or_else(Vec::new, |config| {
+                config
+                    .endpoints
+                    .into_keys()
+                    .filter(|id| !known.contains(id))
+                    .collect()
+            })
+        }
+    }
+
     /// Whether a model takes an effort level, as the catalog says.
     pub(crate) fn reasoning(&self) -> impl Fn(&ModelRef) -> bool + use<> {
         let catalog = self.catalog.clone();
@@ -412,6 +432,7 @@ impl Connection {
         self.models.redactor = Arc::clone(&self.redactor);
         self.mcp_servers = config.mcp_servers;
         self.hooks = config.hooks;
+        self.models.endpoints = config.endpoints;
         self
     }
 }
