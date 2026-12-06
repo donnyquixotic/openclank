@@ -51,9 +51,11 @@ pub(crate) fn resolved(path: &Path) -> io::Result<PathBuf> {
         let Ok(target) = fs::read_link(&path) else {
             return Ok(path);
         };
-        path = path
-            .parent()
-            .map_or(target.clone(), |dir| dir.join(&target));
+        // An absolute target replaces the directory it's joined to.
+        path = match path.parent() {
+            Some(dir) => dir.join(target),
+            None => target,
+        };
     }
     Err(io::Error::other("too many links"))
 }
