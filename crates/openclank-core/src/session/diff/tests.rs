@@ -61,7 +61,8 @@ fn output(command: &mut Command) -> String {
         .unwrap();
     let mut text = String::from_utf8(output.stdout).unwrap();
     text.push_str(&String::from_utf8(output.stderr).unwrap());
-    text
+    // PowerShell's pipeline may end Git's lines with `\r\n`.
+    text.replace("\r\n", "\n")
 }
 
 fn repository() -> Scratch {
