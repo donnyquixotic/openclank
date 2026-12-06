@@ -38,7 +38,8 @@ pub trait Remote {
     /// none.
     fn answer(&mut self, asking: &Asking, yes: bool);
 
-    /// Why the last phone you said yes to wasn't paired, until one is.
+    /// Why the last phone you said yes to wasn't paired, or a paired phone
+    /// wasn't let in, until one is.
     fn problem(&self) -> Option<String>;
 
     /// The paired phones' names.

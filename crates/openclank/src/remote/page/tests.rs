@@ -1,6 +1,12 @@
-use openclank_noise::{Frame, Handshake, Hello, KeyPair, Side};
+use openclank_noise::{Frame, Handshake, Hello, KeyPair, Side, introduction};
 
 use super::*;
+
+/// The pre-shared key the phone makes when it pairs.
+const PRE_SHARED: Secret = Secret::from_bytes([6; 32]);
+
+/// No phone is paired.
+const NONE: fn(&PublicKey) -> Result<Option<Secret>, SecretError> = |_| Ok(None);
 
 /// The computer's keys, a phone's, and an offer good now.
 fn fixture() -> (KeyPair, KeyPair, Option<Offer>) {
@@ -24,18 +30,18 @@ fn pair(
         .map_or_else(|| Secret::from_bytes([0; 32]), |offer| offer.secret.clone());
     let hello = Hello::Pairing.to_bytes();
     let mut handshake = Handshake::pairing(Side::Phone, phone, &secret, &hello).unwrap();
-    let none = |_: &PublicKey| false;
-    page.take(&Frame::Hello(hello).to_bytes(), computer, offer, none)?;
+    page.take(&Frame::Hello(hello).to_bytes(), computer, offer, NONE)?;
     let first = Frame::Handshake(handshake.write(b"").unwrap()).to_bytes();
-    let FromPage::Reply(Some(reply)) = page.take(&first, computer, offer, none)? else {
+    let FromPage::Reply(Some(reply)) = page.take(&first, computer, offer, NONE)? else {
         panic!("no reply")
     };
     let Ok(Frame::Handshake(reply)) = Frame::from_bytes(&reply) else {
         panic!("not a handshake")
     };
     handshake.read(&reply).unwrap();
-    let last = Frame::Handshake(handshake.write(b"Pixel 9").unwrap()).to_bytes();
-    page.take(&last, computer, offer, none)
+    let intro = introduction(&PRE_SHARED, "Pixel 9");
+    let last = Frame::Handshake(handshake.write(&intro).unwrap()).to_bytes();
+    page.take(&last, computer, offer, NONE)
 }
 
 #[test]
@@ -56,6 +62,7 @@ fn a_phone_pairs_with_the_offer_once_and_the_desk_confirms_it() {
     };
     assert_eq!(asked.name, "Pixel 9");
     assert_eq!(&asked.key, phone.public());
+    assert_eq!(asked.secret, PRE_SHARED);
     page.answer(true);
     assert_eq!(page.key(), Some(phone.public()));
 }
@@ -88,16 +95,17 @@ fn only_a_paired_phone_reconnects_and_a_tampered_message_ends_its_channel() {
     let (computer, phone, mut offer) = fixture();
     let hello = Hello::Reconnecting(*phone.public()).to_bytes();
     let mut handshake =
-        Handshake::reconnecting(Side::Phone, &phone, computer.public(), &hello).unwrap();
+        Handshake::reconnecting(Side::Phone, &phone, computer.public(), &PRE_SHARED, &hello)
+            .unwrap();
     let mut page = Page::Waiting;
     let unknown = page.take(
         &Frame::Hello(hello.clone()).to_bytes(),
         &computer,
         &mut offer,
-        |_: &PublicKey| false,
+        NONE,
     );
     assert!(matches!(unknown, Err(PageError::NotPaired)));
-    let known = |key: &PublicKey| key == phone.public();
+    let known = |key: &PublicKey| Ok((key == phone.public()).then_some(PRE_SHARED));
     page.take(
         &Frame::Hello(hello).to_bytes(),
         &computer,
@@ -142,13 +150,12 @@ fn a_pairing_that_outlasts_its_offer_is_refused_before_the_desk_is_asked() {
     let hello = Hello::Pairing.to_bytes();
     let mut handshake = Handshake::pairing(Side::Phone, &phone, &secret, &hello).unwrap();
     let mut page = Page::Waiting;
-    let none = |_: &PublicKey| false;
-    page.take(&Frame::Hello(hello).to_bytes(), &computer, &mut offer, none)
+    page.take(&Frame::Hello(hello).to_bytes(), &computer, &mut offer, NONE)
         .unwrap();
     std::thread::sleep(Duration::from_millis(200));
     let first = Frame::Handshake(handshake.write(b"").unwrap()).to_bytes();
     assert!(matches!(
-        page.take(&first, &computer, &mut offer, none),
+        page.take(&first, &computer, &mut offer, NONE),
         Err(PageError::NoOffer)
     ));
     assert!(page.asking().is_none());
@@ -164,7 +171,7 @@ fn a_malformed_frame_on_an_open_channel_ends_it() {
         let mut connected = std::mem::replace(&mut page, Page::Waiting);
         assert!(
             matches!(
-                connected.take(malformed, &computer, &mut None, |_: &PublicKey| true),
+                connected.take(malformed, &computer, &mut None, NONE),
                 Err(PageError::Tampered)
             ),
             "{malformed:?}"
@@ -176,7 +183,7 @@ fn a_malformed_frame_on_an_open_channel_ends_it() {
     }
     // Before a channel, it's only unexpected.
     assert!(matches!(
-        Page::Waiting.take(b"", &computer, &mut None, |_: &PublicKey| true),
+        Page::Waiting.take(b"", &computer, &mut None, NONE),
         Err(PageError::Unexpected)
     ));
 }

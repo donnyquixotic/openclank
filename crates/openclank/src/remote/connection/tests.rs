@@ -10,10 +10,12 @@ use crate::fixture::Scratch;
 fn connected() -> (Page, Channel) {
     let (computer, phone) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
     let hello = Hello::Reconnecting(*phone.public()).to_bytes();
+    let pre_shared = Secret::from_bytes([6; 32]);
     let mut handshake =
-        Handshake::reconnecting(Side::Phone, &phone, computer.public(), &hello).unwrap();
+        Handshake::reconnecting(Side::Phone, &phone, computer.public(), &pre_shared, &hello)
+            .unwrap();
     let mut page = Page::Waiting;
-    let known = |key: &PublicKey| key == phone.public();
+    let known = |key: &PublicKey| Ok((key == phone.public()).then(|| pre_shared.clone()));
     let mut take = |bytes: Vec<u8>| page.take(&bytes, &computer, &mut None, known).unwrap();
     take(Frame::Hello(hello).to_bytes());
     let FromPage::Reply(Some(reply)) =
@@ -78,6 +80,8 @@ async fn a_connection_whose_writes_have_stalled_ends_once_the_phone_would_be_gon
     let mut pairing = Pairing {
         keys: KeyPair::generate().unwrap(),
         dir: dir.to_path_buf(),
+        keychain: Arc::new(crate::keys::fake::FakeKeychain::default()),
+        kept: Some(Kept::Keychain),
         desk: Arc::default(),
         answers: answered,
         to_phone: for_phone,
@@ -103,6 +107,8 @@ async fn turning_off_ends_a_connection_whose_writes_have_stalled() {
     let mut pairing = Pairing {
         keys: KeyPair::generate().unwrap(),
         dir: dir.to_path_buf(),
+        keychain: Arc::new(crate::keys::fake::FakeKeychain::default()),
+        kept: Some(Kept::Keychain),
         desk: Arc::default(),
         answers: answered,
         to_phone: for_phone,

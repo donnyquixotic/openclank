@@ -35,8 +35,9 @@ pub use update::{Cell, Closing, Color, NotFromTheSession, Style, Taken, Update};
 const PAIRING: &str = "Noise_XXpsk3_25519_AESGCM_SHA256";
 
 /// The pattern that reconnects a paired phone: each end knows the other's
-/// key already.
-const RECONNECTING: &str = "Noise_KK_25519_AESGCM_SHA256";
+/// key already, and the pre-shared key the phone made when it paired is
+/// mixed in first, so recorded sessions need it as well as a broken X25519.
+const RECONNECTING: &str = "Noise_KKpsk0_25519_AESGCM_SHA256";
 
 /// The longest message either end sends, as Noise and the relay bound it.
 pub const LONGEST_MESSAGE: usize = 65_535;
@@ -60,7 +61,7 @@ pub const STILL_HERE_EVERY: Duration = Duration::from_secs(10);
 /// that end to be gone: three of its messages missed.
 pub const GONE_AFTER: Duration = Duration::from_secs(30);
 
-/// The length of a key, either half of a key pair, and of a pairing secret.
+/// The length of a key, either half of a key pair, and of a [`Secret`].
 pub const KEY_LENGTH: usize = 32;
 
 /// A public key.
@@ -86,25 +87,39 @@ pub enum Error {
     /// The plaintext is longer than [`LONGEST_TEXT`].
     #[error("a message of {0} bytes is longer than the channel carries")]
     TooLong(usize),
-    /// The name a pairing phone sent isn't one.
-    #[error("the phone's name isn't one line of at most {LONGEST_NAME} characters")]
-    Name,
+    /// The pairing's last message isn't a phone's introduction.
+    #[error(
+        "the phone's pairing didn't end with a secret and a name of one line of at most {LONGEST_NAME} characters"
+    )]
+    Introduction,
 }
 
-/// The name a phone sent at the end of its pairing, for the desk to show:
-/// text of one to [`LONGEST_NAME`] characters, none of them a control
-/// character, which could move the desk's cursor.
+/// What a phone sends in its pairing's last message: `secret`, the
+/// pre-shared key it made for its reconnects, then `name`, what it calls
+/// itself.
+#[must_use]
+pub fn introduction(secret: &Secret, name: &str) -> Vec<u8> {
+    [secret.bytes(), name.as_bytes()].concat()
+}
+
+/// The pre-shared key and the name a pairing's last message carries, as
+/// [`introduction`] wrote them. The name, for the desk to show, is text of
+/// one to [`LONGEST_NAME`] characters, none of them a control character,
+/// which could move the desk's cursor.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Name`] for anything else.
-pub fn phone_name(payload: &[u8]) -> Result<&str, Error> {
-    let name = std::str::from_utf8(payload).map_err(|_| Error::Name)?;
+/// Returns [`Error::Introduction`] for anything else.
+pub fn introduced(payload: &[u8]) -> Result<(Secret, &str), Error> {
+    let (secret, name) = payload
+        .split_first_chunk::<KEY_LENGTH>()
+        .ok_or(Error::Introduction)?;
+    let name = std::str::from_utf8(name).map_err(|_| Error::Introduction)?;
     let length = name.chars().count();
     if (1..=LONGEST_NAME).contains(&length) && !name.chars().any(char::is_control) {
-        Ok(name)
+        Ok((Secret(*secret), name))
     } else {
-        Err(Error::Name)
+        Err(Error::Introduction)
     }
 }
 
@@ -166,7 +181,8 @@ impl fmt::Debug for KeyPair {
     }
 }
 
-/// The one-time secret a pairing's QR code carries.
+/// A secret of [`KEY_LENGTH`] random bytes: the one-time secret a pairing's
+/// QR code carries, or the pre-shared key a paired phone reconnects with.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret([u8; KEY_LENGTH]);
 
@@ -186,13 +202,14 @@ impl Secret {
         Ok(Self(bytes))
     }
 
-    /// The secret whose bytes are `bytes`, as read from a QR code.
+    /// The secret whose bytes are `bytes`, as read from a QR code or from
+    /// where it was kept.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; KEY_LENGTH]) -> Self {
         Self(bytes)
     }
 
-    /// The bytes, for the QR code.
+    /// The bytes, for the QR code or the store that keeps it.
     #[must_use]
     pub const fn bytes(&self) -> &[u8; KEY_LENGTH] {
         &self.0
@@ -252,7 +269,8 @@ impl Handshake {
     }
 
     /// The handshake that reconnects to `remote`, the other end's key from
-    /// its pairing, binding `hello` as [`Self::pairing`] does.
+    /// its pairing, with `secret`, the pre-shared key the phone made then,
+    /// binding `hello` as [`Self::pairing`] does.
     ///
     /// # Errors
     ///
@@ -261,12 +279,13 @@ impl Handshake {
         side: Side,
         keys: &KeyPair,
         remote: &PublicKey,
+        secret: &Secret,
         hello: &[u8],
     ) -> Result<Self, Error> {
-        start(
-            builder(RECONNECTING, keys, hello)?.remote_public_key(remote)?,
-            side,
-        )
+        let builder = builder(RECONNECTING, keys, hello)?
+            .remote_public_key(remote)?
+            .psk(0, &secret.0)?;
+        start(builder, side)
     }
 
     /// The next message to send, carrying `payload`, which is encrypted

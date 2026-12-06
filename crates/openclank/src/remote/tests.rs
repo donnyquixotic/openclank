@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -166,30 +167,44 @@ fn free_port() -> (u16, String) {
 /// Starts the connection to `address` with `secret`, and hands back what
 /// it says and its task.
 fn start(address: &str, secret: &str, owner: Owner) -> (watch::Receiver<State>, JoinHandle<()>) {
-    let (state, _, task) = start_pairing(address, secret, owner, Scratch::created("remote-desk"));
+    let dir = Scratch::created("remote-desk");
+    let kept = (Arc::default(), Kept::Keychain);
+    let (state, _, task) = start_pairing(address, secret, owner, dir, kept);
     (state, task)
 }
 
 /// What a test keeps of a connection's pairing: the computer's keys, the
 /// desk, the ways to answer it, to send the phone its screen and to hear
-/// what it sent, and its configuration directory.
+/// what it sent, and where its secrets and phones are kept.
 struct Desked {
     computer: openclank_noise::KeyPair,
-    desk: std::sync::Arc<std::sync::Mutex<Desk>>,
+    desk: Arc<std::sync::Mutex<Desk>>,
     answers: tokio::sync::mpsc::UnboundedSender<(openclank_tui::Asking, bool)>,
     to_phone: tokio::sync::mpsc::UnboundedSender<(u64, connection::ToPhone)>,
     events: tokio::sync::mpsc::UnboundedReceiver<(u64, openclank_noise::Event)>,
     /// Turns remote off.
     stop: CancellationToken,
+    keychain: Arc<FakeKeychain>,
+    kept: Kept,
     dir: Scratch,
 }
 
-/// As [`start`], with the phones in `dir`, and what pairs with it.
+impl Desked {
+    /// The secrets the connection keeps, the phones' pre-shared keys among
+    /// them.
+    fn secrets(&self) -> Secrets<'_> {
+        Secrets::new(self.keychain.as_ref(), &self.dir, Some(self.kept))
+    }
+}
+
+/// As [`start`], with the phones in `dir` and their pre-shared keys in
+/// `keychain` or the files there, as `kept` says, and what pairs with it.
 fn start_pairing(
     address: &str,
     secret: &str,
     owner: Owner,
     dir: Scratch,
+    (keychain, kept): (Arc<FakeKeychain>, Kept),
 ) -> (watch::Receiver<State>, Desked, JoinHandle<()>) {
     let (sender, state) = watch::channel(State::Connecting);
     let joining = Joining {
@@ -197,14 +212,16 @@ fn start_pairing(
         secret: secret.to_owned(),
     };
     let computer = openclank_noise::KeyPair::generate().unwrap();
-    let desk = std::sync::Arc::default();
+    let desk = Arc::default();
     let (answers, answered) = tokio::sync::mpsc::unbounded_channel();
     let (to_phone, for_phone) = tokio::sync::mpsc::unbounded_channel();
     let (sent, events) = tokio::sync::mpsc::unbounded_channel();
     let pairing = Pairing {
         keys: computer.clone(),
         dir: dir.to_path_buf(),
-        desk: std::sync::Arc::clone(&desk),
+        keychain: Arc::clone(&keychain) as Arc<dyn crate::keys::Keychain>,
+        kept: Some(kept),
+        desk: Arc::clone(&desk),
         answers: answered,
         to_phone: for_phone,
         events: sent,
@@ -226,6 +243,8 @@ fn start_pairing(
         to_phone,
         events,
         stop,
+        keychain,
+        kept,
         dir,
     };
     (state, desked, task)

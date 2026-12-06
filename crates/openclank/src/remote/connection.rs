@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt as _, StreamExt as _};
 use openclank_noise::{
     Closing, Event, Frame, GONE_AFTER, HelloError, KeyPair, PublicKey, Refusal, STILL_HERE,
-    STILL_HERE_EVERY, Taken, Update, VERSION,
+    STILL_HERE_EVERY, Secret, Taken, Update, VERSION,
 };
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
@@ -32,9 +32,11 @@ use url::Url;
 use openclank_tui::{Asking, PhoneScreen, RemoteState};
 
 use super::LocalRelay;
+use super::identity::{Kept, SecretError, Secrets};
 use super::owner::Owner;
 use super::page::{FromPage, Offer, Page, PageError, Paired};
-use super::phones::{self, Phone};
+use super::phones;
+use crate::keys::Keychain;
 
 /// The first wait before opening the connection again; each failure
 /// doubles it, up to [`LONGEST_WAIT`].
@@ -68,7 +70,8 @@ pub(crate) struct Desk {
     pub(crate) offer: Option<Offer>,
     /// The phone that has paired and waits for the desk's answer.
     pub(crate) asking: Option<Asking>,
-    /// Why the last phone the desk said yes to wasn't kept, until one is.
+    /// Why the last phone the desk said yes to wasn't kept, or a paired
+    /// phone wasn't let in, until one is.
     pub(crate) problem: Option<String>,
     /// The connected phone's screen, once its page has said its size.
     pub(crate) phone: Option<PhoneScreen>,
@@ -85,6 +88,11 @@ pub(crate) struct Pairing {
     /// The configuration directory, whose phones file is read whenever a
     /// phone is looked up, so that one forgotten from a shell is too.
     pub(crate) dir: PathBuf,
+    /// The keychain, which holds the phones' pre-shared keys when `kept`
+    /// says so.
+    pub(crate) keychain: Arc<dyn Keychain>,
+    /// Where the remote's secrets are kept, as `[remote] secrets` records.
+    pub(crate) kept: Option<Kept>,
     pub(crate) desk: Arc<Mutex<Desk>>,
     /// The desk's answers, each to the question it was given for.
     pub(crate) answers: mpsc::UnboundedReceiver<(Asking, bool)>,
@@ -366,6 +374,7 @@ const fn refusal(error: &PageError) -> Option<Refusal> {
         PageError::NoOffer => Some(Refusal::Expired),
         PageError::NotPaired => Some(Refusal::NotPaired),
         PageError::Hello(HelloError::Malformed)
+        | PageError::Secret(_)
         | PageError::Noise(_)
         | PageError::Unexpected
         | PageError::Tampered => None,
@@ -459,23 +468,47 @@ fn asking(paired: &Paired) -> Asking {
 
 impl Pairing {
     /// Takes the page's message `bytes` into `page`, with the desk's offer;
-    /// the reply to send, or what the phone sent.
+    /// the reply to send, or what the phone sent. A paired phone whose
+    /// pre-shared key can't be read isn't let in, and the desk says why
+    /// until a phone is; its page tries again by itself.
     fn take(&self, page: &mut Page, bytes: &[u8]) -> Result<FromPage, PageError> {
         let mut desk = lock(&self.desk);
-        page.take(bytes, &self.keys, &mut desk.offer, |key| self.paired(key))
+        let taken = page.take(bytes, &self.keys, &mut desk.offer, |key| {
+            self.pre_shared(key)
+        });
+        match &taken {
+            Err(PageError::Secret(error)) => {
+                desk.problem = Some(format!("Remote: a paired phone can't connect: {error}"));
+            }
+            Ok(FromPage::Reply(Some(_))) if page.key().is_some() => desk.problem = None,
+            _ => {}
+        }
+        taken
+    }
+
+    /// The secrets the remote keeps, the phones' pre-shared keys among
+    /// them.
+    fn secrets(&self) -> Secrets<'_> {
+        Secrets::new(self.keychain.as_ref(), &self.dir, self.kept)
     }
 
     /// The desk's answer, `yes` or no, to `asked`, applied only while
     /// `page` asks exactly that: an answer to a phone since replaced or
     /// gone neither pairs nor dismisses the one asking now. A phone is
-    /// connected only once it's kept in the phones file; one that can't be
-    /// is not, and the desk says why.
+    /// connected only once it's kept, with its pre-shared key; one that
+    /// can't be is not, and the desk says why.
     fn answer(&self, page: &mut Page, asked: &Asking, yes: bool) {
         let Some(paired) = page.asking().filter(|paired| asking(paired) == *asked) else {
             return;
         };
         let kept = yes
-            && match phones::add(&self.dir, Phone::new(&paired.name, &paired.key)) {
+            && match phones::add(
+                &self.dir,
+                &self.secrets(),
+                &paired.name,
+                &paired.key,
+                &paired.secret,
+            ) {
                 Ok(()) => {
                     lock(&self.desk).problem = None;
                     true
@@ -489,10 +522,10 @@ impl Pairing {
         page.answer(kept);
     }
 
-    /// Drops the phone connected to `page` once it isn't paired any more;
-    /// the word that tells it so, to send.
+    /// Drops the phone connected to `page` once it isn't listed any more,
+    /// as forgetting it ends with; the word that tells it so, to send.
     fn cut_off_forgotten(&self, page: &mut Page) -> Vec<Message> {
-        if page.key().is_none_or(|key| self.paired(key)) {
+        if page.key().is_none_or(|key| self.listed(key)) {
             return Vec::new();
         }
         let told = page.seal(&Closing::Forgotten.to_bytes());
@@ -500,9 +533,18 @@ impl Pairing {
         told.and_then(Result::ok).map(binary).into_iter().collect()
     }
 
-    /// Whether the phone with `key` is paired; a phones file that can't be
-    /// read pairs none.
-    fn paired(&self, key: &PublicKey) -> bool {
+    /// The pre-shared key of the phone with `key`, none unless it's paired:
+    /// listed in the phones file, which is read first, and its key kept.
+    fn pre_shared(&self, key: &PublicKey) -> Result<Option<Secret>, SecretError> {
+        if !self.listed(key) {
+            return Ok(None);
+        }
+        self.secrets().phone(key)
+    }
+
+    /// Whether the phone with `key` is in the phones file; a phones file
+    /// that can't be read lists none.
+    fn listed(&self, key: &PublicKey) -> bool {
         phones::read(&self.dir)
             .is_ok_and(|phones| phones.iter().any(|phone| phone.key().as_ref() == Some(key)))
     }

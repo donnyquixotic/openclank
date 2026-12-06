@@ -1,6 +1,7 @@
 //! The phones you paired, in `phones.toml` in the configuration folder:
 //! each one's name, public key and when it was paired, changed under the
-//! configuration's lock.
+//! configuration's lock. Each one's pre-shared key is kept apart, with the
+//! computer's own key, and a phone is paired only while both are there.
 
 use std::fs;
 use std::io;
@@ -9,9 +10,10 @@ use std::time::SystemTime;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
-use openclank_noise::PublicKey;
+use openclank_noise::{PublicKey, Secret};
 use serde::{Deserialize, Serialize};
 
+use super::identity::{SecretError, Secrets};
 use crate::config::{self, ConfigError};
 use crate::filesystem;
 
@@ -32,7 +34,7 @@ pub(crate) struct Phone {
 
 impl Phone {
     /// The phone named `name` with `key`, paired now.
-    pub(crate) fn new(name: &str, key: &PublicKey) -> Self {
+    fn new(name: &str, key: &PublicKey) -> Self {
         Self {
             name: name.to_owned(),
             key: STANDARD_NO_PAD.encode(key),
@@ -83,6 +85,8 @@ pub(crate) enum PhonesError {
     },
     #[error(transparent)]
     Config(#[from] ConfigError),
+    #[error(transparent)]
+    Secret(#[from] SecretError),
 }
 
 /// The phones paired with this computer, in `dir`.
@@ -102,38 +106,63 @@ pub(crate) fn read(dir: &Path) -> Result<Vec<Phone>, PhonesError> {
         .map_err(|source| PhonesError::Unreadable { path, source })
 }
 
-/// Adds `phone` in `dir`, in place of one paired before with its key.
+/// Pairs the phone named `name` with `key` in `dir`, in place of one paired
+/// before with its key, keeping `secret`, its pre-shared key, in `secrets`
+/// first: a phone whose secret can't be kept isn't listed.
 ///
 /// # Errors
 ///
-/// Returns [`PhonesError`] when the file can't be read or written.
-pub(crate) fn add(dir: &Path, phone: Phone) -> Result<(), PhonesError> {
+/// Returns [`PhonesError`] when the secret can't be kept or the file can't
+/// be read or written.
+pub(crate) fn add(
+    dir: &Path,
+    secrets: &Secrets<'_>,
+    name: &str,
+    key: &PublicKey,
+    secret: &Secret,
+) -> Result<(), PhonesError> {
+    let phone = Phone::new(name, key);
     change(dir, |phones| {
+        secrets.keep_phone(key, secret)?;
         phones.retain(|paired| paired.key != phone.key);
         phones.push(phone);
+        Ok(())
     })
-    .map(drop)
 }
 
-/// Forgets the phones `which` names in `dir`, and says which went.
+/// Forgets the phones `which` names in `dir`, their pre-shared keys in
+/// `secrets` first, and says which went. A secret that can't be removed
+/// leaves the file as it was, to be tried again.
 ///
 /// # Errors
 ///
-/// Returns [`PhonesError`] when the file can't be read or written.
-pub(crate) fn forget(dir: &Path, which: Forget<'_>) -> Result<Vec<Phone>, PhonesError> {
+/// Returns [`PhonesError`] when a secret can't be removed or the file
+/// can't be read or written.
+pub(crate) fn forget(
+    dir: &Path,
+    secrets: &Secrets<'_>,
+    which: Forget<'_>,
+) -> Result<Vec<Phone>, PhonesError> {
     change(dir, |phones| {
-        let (gone, kept) = phones
+        let (gone, kept): (Vec<Phone>, _) = phones
             .drain(..)
             .partition(|phone| which == Forget::All || Forget::Named(&phone.name) == which);
+        for key in gone.iter().filter_map(Phone::key) {
+            secrets.forget_phone(&key)?;
+        }
         *phones = kept;
-        gone
+        Ok(gone)
     })
 }
 
 /// Applies `apply` to the phones in `dir` under the configuration's lock,
-/// and writes them back whole. A write that fails puts back the file that
-/// was there, so a phone whose saving failed is never left paired.
-fn change<T>(dir: &Path, apply: impl FnOnce(&mut Vec<Phone>) -> T) -> Result<T, PhonesError> {
+/// and writes them back whole unless it fails. A write that fails puts back
+/// the file that was there, so a phone whose saving failed is never left
+/// listed.
+fn change<T>(
+    dir: &Path,
+    apply: impl FnOnce(&mut Vec<Phone>) -> Result<T, PhonesError>,
+) -> Result<T, PhonesError> {
     let _lock = config::lock(dir)?;
     let path = dir.join(FILE);
     let before = match fs::read_to_string(&path) {
@@ -142,7 +171,7 @@ fn change<T>(dir: &Path, apply: impl FnOnce(&mut Vec<Phone>) -> T) -> Result<T, 
         Err(source) => return Err(PhonesError::Io { path, source }),
     };
     let mut phones = read(dir)?;
-    let applied = apply(&mut phones);
+    let applied = apply(&mut phones)?;
     let text = toml::to_string(&Listed { phones }).map_err(|source| PhonesError::Unwritable {
         path: path.clone(),
         source,
@@ -181,22 +210,28 @@ fn replace(dir: &Path, path: &Path, text: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::fixture::Scratch;
+    use crate::keys::fake::FakeKeychain;
+    use crate::remote::identity::Kept;
 
     #[test]
     fn a_save_that_fails_after_the_new_file_is_in_place_leaves_the_phones_as_they_were() {
         let dir = Scratch::created("phones-unsynced");
+        let keychain = FakeKeychain::default();
+        let secrets = Secrets::new(&keychain, &dir, Some(Kept::Keychain));
+        let secret = Secret::from_bytes([5; 32]);
         let kept = openclank_noise::KeyPair::generate().unwrap();
-        add(&dir, Phone::new("iPad", kept.public())).unwrap();
+        add(&dir, &secrets, "iPad", kept.public(), &secret).unwrap();
         let before = fs::read_to_string(dir.join(FILE)).unwrap();
         let unkept = openclank_noise::KeyPair::generate().unwrap();
         // The directory's sync after the rename fails.
         filesystem::faults::fail_sync_after(0);
-        let failed = add(&dir, Phone::new("Pixel 9", unkept.public()));
+        let failed = add(&dir, &secrets, "Pixel 9", unkept.public(), &secret);
         assert!(matches!(failed, Err(PhonesError::Io { .. })), "{failed:?}");
         assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), before);
         let first = Scratch::created("phones-unsynced-first");
+        let secrets = Secrets::new(&keychain, &first, Some(Kept::Keychain));
         filesystem::faults::fail_sync_after(0);
-        assert!(add(&first, Phone::new("Pixel 9", unkept.public())).is_err());
+        assert!(add(&first, &secrets, "Pixel 9", unkept.public(), &secret).is_err());
         assert!(
             !first.join(FILE).exists(),
             "no file is left for the first phone"
