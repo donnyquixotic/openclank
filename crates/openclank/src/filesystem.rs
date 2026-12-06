@@ -1,9 +1,9 @@
 //! Files OpenClank keeps for itself: the private data directory, and files
 //! replaced whole, such as the configuration and the key file.
 
+use std::fs;
 #[cfg(windows)]
 use std::fs::OpenOptions;
-use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -70,7 +70,7 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 fn sync_dir_entries(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
+    fs::File::open(dir)?.sync_all()
 }
 
 /// A directory opens on Windows only with backup semantics, and its entries
