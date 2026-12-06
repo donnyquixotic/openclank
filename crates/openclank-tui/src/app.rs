@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
-use openclank_core::provider::ModelRef;
+use openclank_core::provider::{EndpointId, ModelRef};
 use std::collections::{HashMap, VecDeque};
 
 use openclank_core::permissions::Autonomy;
@@ -87,6 +87,8 @@ pub struct App {
     screen: Screen,
     /// Whether a model takes an effort level; `None` when none does.
     reasoning: Option<Reasons>,
+    /// The endpoints the configuration gained since the session started.
+    added: Option<Box<dyn Fn() -> Vec<EndpointId>>>,
     /// The session the program opens once this one has ended: the one
     /// `/resume` picked, or a new one `/clear` asked for.
     next: Option<Next>,
@@ -245,6 +247,14 @@ impl App {
     #[must_use]
     pub fn with_listing(mut self, listing: Vec<String>) -> Self {
         self.listing = listing;
+        self
+    }
+
+    /// The interface naming, as `/model` and `/models` open, the endpoints
+    /// `added` says the configuration gained since the session started.
+    #[must_use]
+    pub fn with_added_endpoints(mut self, added: impl Fn() -> Vec<EndpointId> + 'static) -> Self {
+        self.added = Some(Box::new(added));
         self
     }
 
@@ -846,8 +856,30 @@ impl App {
         self.transcript.notice(&lines);
     }
 
+    /// Says which endpoints the configuration gained since the session
+    /// started, and how to use them.
+    fn note_added_endpoints(&mut self) {
+        let added = self.added.as_ref().map(|added| added()).unwrap_or_default();
+        let (it, names) = match added.as_slice() {
+            [] => return,
+            [one] => ("it", one.to_string()),
+            more => (
+                "them",
+                more.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+        };
+        let line = format!(
+            "Added {names}. Start a new session to use {it}; `openclank --continue` picks this conversation up there."
+        );
+        self.transcript.notice(&[self.redactor.redact(&line)]);
+    }
+
     /// Shows what `/models` lists, redacted.
     fn show_models(&mut self) {
+        self.note_added_endpoints();
         let lines: Vec<String> = iter::once("models, per million tokens:".to_owned())
             .chain(
                 self.listing
@@ -869,6 +901,7 @@ impl App {
 
     /// Opens `/model`'s list, the model in force marked and selected.
     fn pick_model(&mut self) {
+        self.note_added_endpoints();
         let offered = self.offered();
         let names: Vec<String> = offered
             .iter()

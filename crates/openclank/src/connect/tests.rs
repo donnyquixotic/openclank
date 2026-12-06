@@ -415,3 +415,34 @@ fn an_endpoint_at_this_computers_loopback_address_is_local() {
         assert!(!loopback(remote), "{remote}");
     }
 }
+
+#[test]
+fn an_endpoint_the_configuration_gains_during_a_session_is_named_as_added() {
+    let keychain = FakeKeychain::with("openrouter", KEY);
+    let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
+    let dir = scratch();
+    let added = connection.models.added(Some(dir.to_path_buf()));
+    assert_eq!(added(), Vec::<EndpointId>::new());
+
+    let gained = format!(
+        "{CONFIG}\n[endpoints.gained]\nprotocol = \"openai_compatible\"\nbase_url = \"https://example.com/v1\"\n"
+    );
+    fs::write(dir.join(config::FILE), gained).unwrap();
+    assert_eq!(added(), ["gained".parse::<EndpointId>().unwrap()]);
+
+    // An echo session started without a configuration knows of none.
+    let echo = echo(&model("echo", "echo")).unwrap();
+    assert_eq!(echo.models.added(Some(dir.to_path_buf()))().len(), 6);
+    // One started with a configuration knows of what it named.
+    let configured = echo_configured(&dir);
+    assert_eq!(
+        configured.models.added(Some(dir.to_path_buf()))(),
+        Vec::<EndpointId>::new()
+    );
+    assert_eq!(connection.models.added(None)(), Vec::<EndpointId>::new());
+}
+
+fn echo_configured(dir: &Scratch) -> Connection {
+    let config = config::load(dir, None).unwrap().unwrap();
+    echo(&model("echo", "echo")).unwrap().configured(config)
+}
