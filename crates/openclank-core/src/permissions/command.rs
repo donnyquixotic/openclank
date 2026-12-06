@@ -229,8 +229,9 @@ pub(super) fn word_lists(text: &str) -> Option<Vec<Vec<Word>>> {
 
 /// The word, and an option's value: what follows the first `=` in an
 /// `--option=value`, or else the first `:` in PowerShell's
-/// `-Parameter:value`. Every check of what a word names reads it through
-/// this.
+/// `-Parameter:value`, and every rest of a short option's cluster, since
+/// any of its letters may take the rest as its value, as `-f.env` does.
+/// Every check of what a word names reads it through this.
 pub(super) fn values(word: &Word) -> impl Iterator<Item = &str> {
     let text = word.text();
     let value = text
@@ -238,7 +239,15 @@ pub(super) fn values(word: &Word) -> impl Iterator<Item = &str> {
         .then(|| text.split_once('=').or_else(|| text.split_once(':')))
         .flatten()
         .map(|(_, value)| value);
-    std::iter::once(text).chain(value)
+    let cluster = text
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))
+        .unwrap_or_default();
+    let attached = cluster
+        .char_indices()
+        .skip(1)
+        .map(move |(at, _)| &cluster[at..]);
+    std::iter::once(text).chain(value).chain(attached)
 }
 
 /// `words` as a shell would read them back.
