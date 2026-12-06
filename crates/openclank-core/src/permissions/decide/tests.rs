@@ -441,6 +441,8 @@ fn read_only_commands_that_can_write_or_run_take_only_their_safe_options() {
         // A short option's value may be attached; it's still a path.
         (AskMode, "rg -f/etc/os-release src", Ask),
         (AskMode, "rg -f.env src", Ask),
+        (AskMode, "rg -inf.env src", Ask),
+        (AskMode, "rg -fconfig/patterns src", Allow),
         (AskMode, "rg -inw TODO src", Allow),
         // A value that looks like an option is the value.
         (AskMode, "rg -e --pre=x src", Allow),

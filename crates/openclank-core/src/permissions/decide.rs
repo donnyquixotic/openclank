@@ -789,7 +789,9 @@ impl Context<'_> {
             && match program {
                 "set-location" => self.cd_inside(arguments),
                 "git" => !changes_directory && git_reads(arguments),
-                "rg" => options::only_safe(arguments, &options::RG_IN_POWERSHELL),
+                "rg" => options::only_safe(arguments, &options::RG_IN_POWERSHELL, |value| {
+                    self.attached_reads(value)
+                }),
                 _ => true,
             }
     }
@@ -797,11 +799,20 @@ impl Context<'_> {
     /// Whether `word` names a secret-excluded file, relative to the
     /// workspace, also as an option's value.
     fn secret(&self, word: &Word) -> bool {
-        values(word).any(|text| {
-            self.rules
-                .exclusions()
-                .excludes(&self.workspace.root().join(text))
-        })
+        values(word).any(|text| self.secret_text(text))
+    }
+
+    /// Whether `text`, as a path in the workspace, is secret-excluded.
+    fn secret_text(&self, text: &str) -> bool {
+        self.rules
+            .exclusions()
+            .excludes(&self.workspace.root().join(text))
+    }
+
+    /// Whether a value a short option takes attached, as `-f.env`, names
+    /// nothing a read-only command asks for, as its own word would.
+    fn attached_reads(&self, value: &str) -> bool {
+        plain_text(value) && !self.secret_text(value)
     }
 
     /// Whether `part` is a built-in read-only command with nothing that
@@ -821,15 +832,25 @@ impl Context<'_> {
             .iter()
             .all(|word| plain_path(word) && !word.braced())
             && match program {
-                "file" => options::only_safe(arguments, &options::FILE),
-                "date" => options::only_safe(arguments, &options::DATE),
+                "file" => options::only_safe(arguments, &options::FILE, |value| {
+                    self.attached_reads(value)
+                }),
+                "date" => options::only_safe(arguments, &options::DATE, |value| {
+                    self.attached_reads(value)
+                }),
                 // `printf -v` and `%n` set a variable later parts run with.
                 "printf" => printf_reads(arguments),
                 // `-v` evaluates an array subscript, which can assign.
                 "test" | "[" => !arguments.iter().any(|w| w.text() == "-v"),
-                "find" => options::only_safe(arguments, &options::FIND),
-                "rg" => options::only_safe(arguments, &options::RG),
-                "sort" => options::only_safe(arguments, &options::SORT),
+                "find" => options::only_safe(arguments, &options::FIND, |value| {
+                    self.attached_reads(value)
+                }),
+                "rg" => {
+                    options::only_safe(arguments, &options::RG, |value| self.attached_reads(value))
+                }
+                "sort" => options::only_safe(arguments, &options::SORT, |value| {
+                    self.attached_reads(value)
+                }),
                 "uniq" => {
                     arguments
                         .iter()
@@ -837,7 +858,9 @@ impl Context<'_> {
                         .count()
                         <= 1
                 }
-                "tree" => options::only_safe(arguments, &options::TREE),
+                "tree" => options::only_safe(arguments, &options::TREE, |value| {
+                    self.attached_reads(value)
+                }),
                 "ps" => !arguments
                     .iter()
                     .any(|w| !w.text().starts_with('-') && w.text().contains('e')),
@@ -982,14 +1005,17 @@ impl Context<'_> {
 /// absolute path, a path starting with `~`, a `..` component or an
 /// expansion.
 fn plain_path(word: &Word) -> bool {
-    !word.expanded()
-        && values(word).all(|text| {
-            !text.starts_with('/')
-                && !text.starts_with('~')
-                && !Path::new(text)
-                    .components()
-                    .any(|component| component == Component::ParentDir)
-        })
+    !word.expanded() && values(word).all(plain_text)
+}
+
+/// Whether `text`, as a path, stays in the workspace: not absolute, not
+/// from `~`, and never climbing out with `..`.
+fn plain_text(text: &str) -> bool {
+    !text.starts_with('/')
+        && !text.starts_with('~')
+        && !Path::new(text)
+            .components()
+            .any(|component| component == Component::ParentDir)
 }
 
 /// Whether any argument is one of `options`, alone or as `--option=value`.

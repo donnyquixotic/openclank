@@ -231,6 +231,13 @@ fn rg_takes_only_its_safe_options() {
             .decision,
         Allow
     );
+    // A named parameter's value is the value, not a root.
+    assert_ne!(
+        fixture
+            .powershell(AskMode, "Remove-Item -Recurse -Path:build/")
+            .decision,
+        Deny
+    );
 }
 
 #[test]
