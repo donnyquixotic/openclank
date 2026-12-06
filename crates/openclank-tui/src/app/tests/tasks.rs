@@ -479,6 +479,17 @@ fn ctrl_t_opens_tasks_and_with_only_a_todo_list_tasks_shows_it() {
 }
 
 #[test]
+fn ctrl_t_under_the_slash_menu_closes_the_menu_the_keys_would_pass() {
+    let mut app = app();
+    app.apply(&todo(40, &[("one", "in_progress")]));
+    app.paste("/mo");
+    assert!(app.menu_typed().is_some(), "the menu is open");
+    app.key(ctrl(KeyCode::Char('t')));
+    assert!(app.tasks.is_some());
+    assert!(app.menu_typed().is_none(), "what shows takes the keys");
+}
+
+#[test]
 fn a_rejected_todo_call_keeps_the_last_list_and_an_empty_one_is_no_list() {
     let mut app = app();
     app.apply(&todo(40, &[("one", "done"), ("two", "pending")]));

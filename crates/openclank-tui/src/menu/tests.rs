@@ -109,6 +109,9 @@ fn the_menus_commands_are_the_interfaces_own() {
         .filter(|entry| entry.group != Group::Skills)
         .map(|entry| entry.name)
         .collect();
+    // `/quit` is `/exit`'s other name, with no entry of its own, and no
+    // skill may take it.
+    commands.push("quit");
     commands.sort_unstable();
     assert_eq!(commands, COMMANDS);
 }

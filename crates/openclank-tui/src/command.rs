@@ -162,7 +162,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 20] = [
+pub const COMMANDS: [&str; 21] = [
     "clear",
     "compact",
     "config",
@@ -178,6 +178,7 @@ pub const COMMANDS: [&str; 20] = [
     "models",
     "permissions",
     "plan",
+    "quit",
     "remote",
     "resume",
     "tasks",
