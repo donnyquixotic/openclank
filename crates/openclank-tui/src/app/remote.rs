@@ -186,7 +186,9 @@ impl App {
                 asking.phone, asking.code
             );
             let items = vec!["Pair it".to_owned(), "Don't pair it".to_owned()];
-            self.pairing = Picker::new(&heading, items, 0).map(|picker| (picker, asking));
+            // It starts on no, so Enter pressed for something else as it
+            // appears pairs nobody.
+            self.pairing = Picker::new(&heading, items, 1).map(|picker| (picker, asking));
             // A key already on its way answers no question it wasn't shown.
             self.pairings += 1;
             changed = true;

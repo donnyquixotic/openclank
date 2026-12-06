@@ -460,6 +460,54 @@ fn the_fold_adds_every_outcomes_cost_and_notes_a_price_unknown() {
     );
 }
 
+/// A session as 1.0.0 writes it, one line of each record type, taken from
+/// sessions its own tests wrote. Every later version reads it as it is: a
+/// change that breaks it needs another schema.
+const WRITTEN_BY_1_0_0: &str = include_str!("fixtures/1.0.0.jsonl");
+
+#[test]
+fn every_record_type_as_1_0_0_wrote_it_still_reads() {
+    let scratch = Scratch::new();
+    let id: SessionId = "019a6d0e-7c00-7000-8000-0000000000a1".parse().unwrap();
+    let path = file(&scratch, id);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, WRITTEN_BY_1_0_0).unwrap();
+    let records = read(&scratch, id).unwrap();
+    assert_eq!(records.len(), WRITTEN_BY_1_0_0.lines().count());
+    let types: std::collections::BTreeSet<String> = records
+        .iter()
+        .map(|record| serde_json::to_value(record).unwrap()["type"].to_string())
+        .collect();
+    assert_eq!(types.len(), 39, "one of each type 1.0.0 writes");
+    // Everything written reads back as it was, nothing dropped or renamed;
+    // a field a later version adds may be there too.
+    for (record, line) in records.iter().zip(WRITTEN_BY_1_0_0.lines()) {
+        let written: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(
+            holds(&serde_json::to_value(record).unwrap(), &written),
+            "{line}"
+        );
+    }
+}
+
+/// Whether `read` holds everything `written` does, with the same values.
+fn holds(read: &serde_json::Value, written: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (read, written) {
+        (Value::Object(read), Value::Object(written)) => written
+            .iter()
+            .all(|(key, value)| read.get(key).is_some_and(|read| holds(read, value))),
+        (Value::Array(read), Value::Array(written)) => {
+            read.len() == written.len()
+                && read
+                    .iter()
+                    .zip(written)
+                    .all(|(read, written)| holds(read, written))
+        }
+        _ => read == written,
+    }
+}
+
 #[test]
 fn a_session_id_is_a_canonical_version_seven_uuid() {
     let id = SessionId::generate();

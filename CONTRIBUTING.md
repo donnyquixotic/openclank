@@ -85,7 +85,7 @@ Releases are tags on `main`, cut after the checks below.
 3. Tag the squash commit with a signed tag, `git tag -s vX.Y.Z -m vX.Y.Z`, and push the tag.
 4. The tag runs the release workflow:
    - it builds `openclank` for Linux x86_64 and aarch64, as static musl binaries, for macOS arm64 and x86_64, and for Windows x86_64 and aarch64, checking that each Windows binary keeps MXC's events local;
-   - it archives each build with `LICENSE` and `README.md`, as `.tar.gz` or on Windows `.zip`, and sums the archives in `SHA256SUMS`;
+   - it archives each build with `LICENSE`, `README.md` and `THIRD-PARTY-NOTICES.txt`, which `cargo about` writes from `about.toml` and `about.hbs`, as `.tar.gz` or on Windows `.zip`, and sums the archives in `SHA256SUMS`;
    - it makes a draft release of them, `install.sh` and `install.ps1`, with the notes in `.github/release-notes/vX.Y.Z.md` when the version has them, or else notes git-cliff writes from the pull request titles since the last tag, as `cliff.toml` sets them: features, fixes and speed-ups;
    - it installs the draft with `install.sh`, or `install.ps1` on Windows, on a clean runner of each platform, and checks `openclank --version`, `openclank doctor` and an `exec` on the echo model;
    - once all six pass, it attests the archives' build provenance, while the repository is public, and publishes the release.
@@ -93,4 +93,4 @@ Releases are tags on `main`, cut after the checks below.
 
 `gh workflow run release.yml --ref <branch>` is the dry run: everything but the release. `ci/install_test.sh` pins `install.sh` itself, and runs in the Linux CI job.
 
-macOS builds are signed with a Developer ID, with a hardened runtime, and notarized when the repository has the `APPLE_CERTIFICATE` (a base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY` (the App Store Connect `.p8` key's text), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` secrets. Without them they are signed ad hoc, and the run's summary says so.
+macOS builds are signed with a Developer ID, with a hardened runtime, and notarized when the repository has the `APPLE_CERTIFICATE` (a base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY` (the App Store Connect `.p8` key's text), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` secrets. Without them a dry run signs them ad hoc and its summary says so, while a tag fails. A notarization whose status isn't `Accepted` fails the run too.
