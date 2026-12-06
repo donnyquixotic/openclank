@@ -38,6 +38,9 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
     for program in [
         "bin/cargo",
         "bin/node",
+        "bin/git",
+        "bin/make",
+        "bin/yarn",
         "bin/time",
         "bin/exec",
         "repo/bin/devtool",
@@ -86,14 +89,16 @@ impl Fixture {
         leaving: bool,
     ) -> Verdict {
         let rules = self.files.load();
-        // The `PATH` finds `cargo` and `node` outside the workspace,
-        // `devtool` inside it, `climbs` through `..` into it, and `dangling`
-        // where nothing resolves.
+        // The `PATH` finds `git`, `cargo` and the others named here
+        // outside the workspace, `devtool` inside it, `climbs` through `..`
+        // into it, and `dangling` where nothing resolves.
         let outside = self.workspace.root().parent().unwrap();
         let locate = |program: &str| match program {
-            "cargo" | "node" | "time" | "exec" => Some(outside.join("bin").join(program)),
+            "cargo" | "node" | "git" | "make" | "yarn" | "time" | "exec" => {
+                Some(outside.join("bin").join(program))
+            }
             // As a PowerShell command names them, an extension included.
-            "cargo.exe" => Some(outside.join("bin/cargo")),
+            "git.exe" => Some(outside.join("bin/git")),
             "devtool" | "git.cmd" => Some(self.workspace.root().join("bin/devtool")),
             "climbs" => Some(outside.join("bin/../repo/bin/climbs")),
             "dangling" => Some(outside.join("missing/dangling")),
@@ -205,24 +210,29 @@ fn a_compound_command_names_the_parts_that_ask_when_others_would_run() {
 }
 
 #[test]
-fn a_version_check_of_a_program_outside_the_workspace_runs() {
+fn a_version_check_of_a_named_program_outside_the_workspace_runs() {
     fixture("", None).check(&[
-        (AskMode, "cargo --version", Allow),
-        (ReadOnly, "node --version", Allow),
-        (AutoEdit, "cargo --version", Allow),
+        (AskMode, "git --version", Allow),
+        (ReadOnly, "make --version", Allow),
+        (AutoEdit, "git --version", Allow),
+        // Each reads the project's files to choose what runs: `.yarnrc`,
+        // `rust-toolchain.toml`, a version manager's pins.
+        (AskMode, "yarn --version", Ask),
+        (AskMode, "cargo --version", Ask),
+        (AskMode, "node --version", Ask),
         // `-V` is verbose in vi and others, not always the version.
-        (AskMode, "node -V", Ask),
+        (AskMode, "git -V", Ask),
         (AskMode, "devtool --version", Ask),
         (AskMode, "climbs --version", Ask),
         (AskMode, "dangling --version", Ask),
         (AskMode, "missing --version", Ask),
-        (AskMode, "./cargo --version", Ask),
-        (AskMode, "cargo --version --verbose", Ask),
-        (AskMode, "cargo -v", Ask),
-        (AskMode, "PATH=bin cargo --version", Ask),
-        (AskMode, "CI=1 cargo --version", Ask),
-        (AskMode, "timeout 5 cargo --version", Ask),
-        (AskMode, "time -p cargo --version", Ask),
+        (AskMode, "./git --version", Ask),
+        (AskMode, "git --version --verbose", Ask),
+        (AskMode, "git -v", Ask),
+        (AskMode, "PATH=bin git --version", Ask),
+        (AskMode, "CI=1 git --version", Ask),
+        (AskMode, "timeout 5 git --version", Ask),
+        (AskMode, "time -p git --version", Ask),
         (AskMode, "$TOOL --version", Ask),
         (AskMode, "time --version", Ask),
         (AskMode, "exec --version", Ask),
@@ -234,10 +244,10 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
 #[test]
 fn a_version_check_runs_without_asking_only_as_the_whole_command() {
     fixture("", None).check(&[
-        (AskMode, "cargo --version && node --version", Ask),
-        (AskMode, "git status && node --version", Ask),
-        (AskMode, "cd src && cargo --version", Ask),
-        (AutoEdit, "cp src/main.rs bin/cargo && cargo --version", Ask),
+        (AskMode, "git --version && make --version", Ask),
+        (AskMode, "git status && make --version", Ask),
+        (AskMode, "cd src && git --version", Ask),
+        (AutoEdit, "cp src/main.rs bin/git && git --version", Ask),
     ]);
 }
 

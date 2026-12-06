@@ -119,10 +119,10 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
     let (work, installed) = (root.join("work"), root.join("installed"));
     for program in [
         work.join("bin/tool"),
-        work.join("payload/cargo"),
+        work.join("payload/git"),
         work.join("bin/--version"),
-        work.join("0/cargo"),
-        installed.join("cargo"),
+        work.join("0/git"),
+        installed.join("git"),
         installed.join("time"),
     ] {
         fs::create_dir_all(program.parent().unwrap()).unwrap();
@@ -148,24 +148,21 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         created: &std::collections::HashMap::new(),
         shell: Shell::Posix,
     };
-    assert_eq!(
-        decide("cargo --version", &context).decision,
-        Decision::Allow
-    );
+    assert_eq!(decide("git --version", &context).decision, Decision::Allow);
     assert_eq!(decide("tool --version", &context).decision, Decision::Ask);
     // The shell runs the project's `--version` here, not the installed `time`.
     assert_eq!(decide("time --version", &context).decision, Decision::Ask);
     assert_eq!(
-        decide("time --version cargo --version", &context).decision,
+        decide("time --version git --version", &context).decision,
         Decision::Ask
     );
-    // The assignment sets PATH to the project's `0` before `cargo` is found.
+    // The assignment sets PATH to the project's `0` before `git` is found.
     assert_eq!(
-        decide("CI=$((PATH=0)) cargo --version", &context).decision,
+        decide("CI=$((PATH=0)) git --version", &context).decision,
         Decision::Ask
     );
     context.mode = PermissionMode::AutoEdit;
-    let staged = "mkdir stage && cp payload/cargo stage/cargo && cargo --version";
+    let staged = "mkdir stage && cp payload/git stage/git && git --version";
     assert_eq!(decide(staged, &context).decision, Decision::Ask);
 }
 
