@@ -80,10 +80,11 @@ pub(super) fn bound_results(messages: &mut [Message], max_context: u32) {
 /// `max_context` tokens, or every result is down to its note.
 pub(super) fn fit_results(messages: &mut [Message], max_context: u32, room: u64) {
     bound_results(messages, max_context);
-    let over = tokens(messages, max_context).saturating_sub(room);
-    let mut excess = usize::try_from(over)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(BYTES_PER_TOKEN);
+    let bound = result_bound(max_context);
+    // As `tokens` counts one result.
+    let counted =
+        |text: &str| u64::try_from(text.len().min(bound) / BYTES_PER_TOKEN).unwrap_or(u64::MAX);
+    let mut excess = tokens(messages, max_context).saturating_sub(room);
     let mut results: Vec<&mut String> = messages
         .iter_mut()
         .flat_map(|message| &mut message.content)
@@ -98,10 +99,14 @@ pub(super) fn fit_results(messages: &mut [Message], max_context: u32, room: u64)
         if excess == 0 {
             break;
         }
-        // A token more for each result covers the rounding of each count.
-        let shorter = cut(text, text.len().saturating_sub(excess + BYTES_PER_TOKEN));
-        if shorter.len() < text.len() {
-            excess = excess.saturating_sub(text.len() - shorter.len());
+        let had = counted(text);
+        let keep = usize::try_from(had.saturating_sub(excess))
+            .unwrap_or(usize::MAX)
+            .saturating_mul(BYTES_PER_TOKEN);
+        let shorter = cut(text, keep);
+        let saved = had.saturating_sub(counted(&shorter));
+        if saved > 0 {
+            excess = excess.saturating_sub(saved);
             *text = shorter;
         }
     }
@@ -296,9 +301,25 @@ mod tests {
         fit_results(&mut messages, 1_000_000, 5_000);
         let lens: Vec<usize> = messages.iter().map(|message| text(message).len()).collect();
         assert_eq!(lens[0], 3_000, "the smallest stays");
-        assert!(lens[1] < 3_000, "the oldest of the largest is cut");
+        assert!(lens[1] <= 3_000, "the oldest of the largest is cut");
         assert!(text(&messages[1]).contains("cut here to fit"));
         assert_eq!(lens[2], 9_000, "the next is left once it fits");
         assert!(tokens(&messages, 1_000_000) <= 5_000);
+    }
+
+    #[test]
+    fn results_cut_across_several_fit_whatever_each_count_rounds() {
+        let mut messages: Vec<Message> = (0..10)
+            .map(|at| Message {
+                role: MessageRole::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: format!("r{at}"),
+                    text: "x".repeat(9_998),
+                    is_error: false,
+                }],
+            })
+            .collect();
+        fit_results(&mut messages, 30_000, 24_001);
+        assert!(tokens(&messages, 30_000) <= 24_001);
     }
 }
