@@ -74,6 +74,44 @@ pub(super) fn bound_results(messages: &mut [Message], max_context: u32) {
     }
 }
 
+/// Cuts the tool results in `messages` further, the largest first and the
+/// oldest of equal ones first, each with the usual note, until `messages`
+/// take at most `room` tokens in a request to a model with a window of
+/// `max_context` tokens, or every result is down to its note.
+pub(super) fn fit_results(messages: &mut [Message], max_context: u32, room: u64) {
+    bound_results(messages, max_context);
+    let bound = result_bound(max_context);
+    // As `tokens` counts one result.
+    let counted =
+        |text: &str| u64::try_from(text.len().min(bound) / BYTES_PER_TOKEN).unwrap_or(u64::MAX);
+    let mut excess = tokens(messages, max_context).saturating_sub(room);
+    let mut results: Vec<&mut String> = messages
+        .iter_mut()
+        .flat_map(|message| &mut message.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    // Stable, so equal results keep their order, oldest first.
+    results.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    for text in results {
+        if excess == 0 {
+            break;
+        }
+        let had = counted(text);
+        let keep = usize::try_from(had.saturating_sub(excess))
+            .unwrap_or(usize::MAX)
+            .saturating_mul(BYTES_PER_TOKEN);
+        let shorter = cut(text, keep);
+        let saved = had.saturating_sub(counted(&shorter));
+        if saved > 0 {
+            excess = excess.saturating_sub(saved);
+            *text = shorter;
+        }
+    }
+}
+
 /// What a model that takes no images reads where an image was attached.
 const IMAGE_LEFT_OUT: &str = "[The user attached an image here; this model takes no images.]";
 
@@ -246,5 +284,42 @@ mod tests {
         // 3,000 bytes, then 4 + 5,985 + 17 for the tool.
         assert_eq!(prefix_tokens(&system, &[]), 1_000);
         assert_eq!(prefix_tokens(&system, &[tool]), 3_002);
+    }
+
+    #[test]
+    fn results_are_cut_further_largest_first_then_oldest_until_they_fit() {
+        let result = |id: &str, len: usize| Message {
+            role: MessageRole::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: id.to_owned(),
+                text: "x".repeat(len),
+                is_error: false,
+            }],
+        };
+        let mut messages = vec![result("a", 3_000), result("b", 9_000), result("c", 9_000)];
+        // 7,000 tokens, 2,000 over.
+        fit_results(&mut messages, 1_000_000, 5_000);
+        let lens: Vec<usize> = messages.iter().map(|message| text(message).len()).collect();
+        assert_eq!(lens[0], 3_000, "the smallest stays");
+        assert!(lens[1] <= 3_000, "the oldest of the largest is cut");
+        assert!(text(&messages[1]).contains("cut here to fit"));
+        assert_eq!(lens[2], 9_000, "the next is left once it fits");
+        assert!(tokens(&messages, 1_000_000) <= 5_000);
+    }
+
+    #[test]
+    fn results_cut_across_several_fit_whatever_each_count_rounds() {
+        let mut messages: Vec<Message> = (0..10)
+            .map(|at| Message {
+                role: MessageRole::Tool,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: format!("r{at}"),
+                    text: "x".repeat(9_998),
+                    is_error: false,
+                }],
+            })
+            .collect();
+        fit_results(&mut messages, 30_000, 24_001);
+        assert!(tokens(&messages, 30_000) <= 24_001);
     }
 }

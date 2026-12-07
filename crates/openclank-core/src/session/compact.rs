@@ -2,9 +2,11 @@
 //! and the summary takes its place, freeing room in the context window.
 //! `/compact` keeps the last turns as they were. Automatic compaction does
 //! too while they take at most half the window, and otherwise keeps the
-//! messages that started the running turn and the model's last reply with
-//! what followed it. The summary request is recorded like any request, its
-//! text in the compaction's record rather than as the model's output.
+//! messages that started the latest turn and the model's last reply with
+//! what followed it, or only the turn's message when it has no reply yet.
+//! The summary request is recorded like any request, its tool results cut
+//! further when it wouldn't fit, and its text in the compaction's record
+//! rather than as the model's output.
 
 use tokio_util::sync::CancellationToken;
 
@@ -16,15 +18,18 @@ use super::step::Ended;
 use crate::frontend::EventKind;
 use crate::provider::{Capabilities, ContentBlock, Message, MessageRole, ToolChoice};
 use crate::record::{
-    Compacted, CompactedInTurn, Conversation, ErrorClass, Op, RecordBody, ReplyCut, RequestOutcome,
-    RequestStarted, RequestStatus,
+    Compacted, CompactedInTurn, Conversation, Cut, CutAt, ErrorClass, Op, RecordBody,
+    RequestOutcome, RequestStarted, RequestStatus,
 };
 
 /// The turns a compaction keeps as they were, the last one included.
 const KEPT_TURNS: u32 = 2;
 
-/// Why a turn stops when compacting cannot free room.
+/// Why a turn stops when two compactions in a row couldn't free room.
 pub(super) const STILL_FULL: &str = "The context is still full after two compactions: the latest results are too large for this model's window. Ask for less at once, or switch to a model with a larger window.";
+
+/// Why a turn stops when what a cut would keep can't fit by itself.
+pub(super) const TOO_LARGE_ALONE: &str = "Nothing was compacted: the latest step alone is too large for this model's window. Send your next message to compact the conversation before it, or switch to a model with a larger window.";
 
 /// The compactions that may follow one another, each refused or leaving the
 /// window as full, before the turn stops.
@@ -75,26 +80,34 @@ impl Session {
         Ok(true)
     }
 
-    /// Summarizes everything before the model's last reply, as `cut` says,
-    /// and records the summary in its place. Returns whether it compacted.
-    async fn compact_in_turn(
+    /// Summarizes everything before `cut` and records the summary in its
+    /// place. Returns whether it compacted.
+    async fn compact_at(
         &mut self,
-        cut: ReplyCut<'_>,
+        cut: Cut<'_>,
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
         let Some((op, summary)) = self.summarize(cut.before, cancel).await? else {
             return Ok(false);
         };
-        self.append(RecordBody::CompactedInTurn(CompactedInTurn {
-            op,
-            kept_reply: cut.reply,
-            summary,
-        }))?;
+        self.append(match cut.at {
+            CutAt::Reply(kept_reply) => RecordBody::CompactedInTurn(CompactedInTurn {
+                op,
+                kept_reply,
+                summary,
+            }),
+            CutAt::Turn(kept_from) => RecordBody::Compacted(Compacted {
+                op,
+                kept_from,
+                summary,
+            }),
+        })?;
         Ok(true)
     }
 
-    /// Asks the model for a summary of `messages`, and says why when there
-    /// is none. Returns the request's operation and the summary.
+    /// Asks the model for a summary of `messages`, their tool results cut
+    /// further where the request wouldn't fit otherwise, and says why when
+    /// there is none. Returns the request's operation and the summary.
     async fn summarize(
         &mut self,
         messages: &[Message],
@@ -106,7 +119,10 @@ impl Session {
                 text: SUMMARY_PROMPT.to_owned(),
             }],
         };
-        let messages = messages.iter().cloned().chain([prompt]).collect();
+        let mut messages: Vec<Message> = messages.iter().cloned().chain([prompt]).collect();
+        let caps = self.capabilities();
+        let room = u64::from(caps.max_context).saturating_sub(self.prefix_and_reply(&caps));
+        bound::fit_results(&mut messages, caps.max_context, room);
         match self.ask_aside(messages, cancel).await? {
             (op, Aside::Text(summary)) => Ok(Some((op, summary))),
             (_, Aside::Failed { why, .. }) => {
@@ -212,14 +228,15 @@ impl Session {
     /// the last completed request held, what the conversation gained since,
     /// and the reply the request asks for. Keeps the last turns while they
     /// take at most half the window, and cuts before the model's last reply
-    /// otherwise. Returns `false` when the turn must stop: two compactions
-    /// in a row compacted nothing or freed too little, or a cut would leave
-    /// nothing to summarize, or what it keeps wouldn't fit beside the system
-    /// prompt, the tools and the reply.
+    /// otherwise, or before the message that started the turn when it has
+    /// no reply yet. Returns why the turn must stop, as the user is told:
+    /// two compactions in a row compacted nothing or freed too little, or a
+    /// cut would leave nothing to summarize, or what it keeps wouldn't fit
+    /// beside the system prompt, the tools and the reply.
     pub(super) async fn compact_if_full(
         &mut self,
         cancel: &CancellationToken,
-    ) -> Result<bool, SessionError> {
+    ) -> Result<Option<&'static str>, SessionError> {
         let caps = self.capabilities();
         // Nothing known since the last compaction: the next request says
         // whether it freed enough.
@@ -228,11 +245,11 @@ impl Session {
             .is_none_or(|needed| needed <= u64::from(caps.max_context))
         {
             self.compactions_in_a_row = 0;
-            return Ok(true);
+            return Ok(None);
         }
         if self.compactions_in_a_row >= MAX_COMPACTIONS_IN_A_ROW {
             self.refuse(Refusal::Compact, STILL_FULL)?;
-            return Ok(false);
+            return Ok(Some(STILL_FULL));
         }
         let folded = self.fold()?;
         let half = u64::from(caps.max_context / 2);
@@ -240,28 +257,23 @@ impl Session {
         let cut = if bound::tokens(last_turns, caps.max_context) <= half {
             None
         } else {
-            let tools = self
-                .offering
-                .as_ref()
-                .map_or(&[][..], |offering| offering.specs());
-            let prefix_and_reply = bound::prefix_tokens(&self.prefix, tools)
-                .saturating_add(u64::from(self.reply_limit(&caps)));
-            let fits = |cut: &ReplyCut<'_>| {
+            let prefix_and_reply = self.prefix_and_reply(&caps);
+            let fits = |cut: &Cut<'_>| {
                 bound::tokens(cut.opening, caps.max_context)
                     .saturating_add(bound::tokens(cut.latest, caps.max_context))
                     .saturating_add(prefix_and_reply)
                     <= u64::from(caps.max_context)
             };
-            let Some(cut) = folded.reply_cut().filter(fits) else {
-                self.refuse(Refusal::Compact, STILL_FULL)?;
-                return Ok(false);
+            let Some(cut) = folded.cut().filter(fits) else {
+                self.refuse(Refusal::Compact, TOO_LARGE_ALONE)?;
+                return Ok(Some(TOO_LARGE_ALONE));
             };
             Some(cut)
         };
         self.compactions_in_a_row += 1;
         let compacted = match cut {
             None => self.compact(cancel).await?,
-            Some(cut) => self.compact_in_turn(cut, cancel).await?,
+            Some(cut) => self.compact_at(cut, cancel).await?,
         };
         // The second refusal in a row stops the turn at once; a cancel ends
         // it as a cancel instead.
@@ -270,9 +282,20 @@ impl Session {
             && self.compactions_in_a_row >= MAX_COMPACTIONS_IN_A_ROW
         {
             self.refuse(Refusal::Compact, STILL_FULL)?;
-            return Ok(false);
+            return Ok(Some(STILL_FULL));
         }
-        Ok(true)
+        Ok(None)
+    }
+
+    /// About how many tokens a request to the model `caps` describes takes
+    /// besides its messages: the system prompt, the running turn's tools,
+    /// and the reply it asks for.
+    fn prefix_and_reply(&self, caps: &Capabilities) -> u64 {
+        let tools = self
+            .offering
+            .as_ref()
+            .map_or(&[][..], |offering| offering.specs());
+        bound::prefix_tokens(&self.prefix, tools).saturating_add(u64::from(self.reply_limit(caps)))
     }
 }
 
