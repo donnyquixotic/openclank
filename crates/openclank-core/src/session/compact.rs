@@ -29,7 +29,7 @@ const KEPT_TURNS: u32 = 2;
 pub(super) const STILL_FULL: &str = "The context is still full after two compactions: the latest results are too large for this model's window. Ask for less at once, or switch to a model with a larger window.";
 
 /// Why a turn stops when what a cut would keep can't fit by itself.
-pub(super) const TOO_LARGE_ALONE: &str = "Nothing was compacted: the latest step alone is too large for this model's window. Your next message compacts the conversation before it, or switch to a model with a larger window.";
+pub(super) const TOO_LARGE_ALONE: &str = "Nothing was compacted: the latest step alone is too large for this model's window. Send your next message to compact the conversation before it, or switch to a model with a larger window.";
 
 /// The compactions that may follow one another, each refused or leaving the
 /// window as full, before the turn stops.
