@@ -67,19 +67,27 @@ pub struct Conversation {
     last_reply: Option<(Op, usize)>,
 }
 
-/// Where compacting inside the running turn cuts the conversation: before
-/// the model's last reply.
+/// Where compacting inside a turn cuts the conversation.
 #[derive(Debug)]
-pub struct ReplyCut<'a> {
-    /// The reply's operation.
-    pub reply: Op,
-    /// Every message before the reply, which the summary replaces.
+pub struct Cut<'a> {
+    /// Where the summary ends and what is kept starts.
+    pub at: CutAt,
+    /// Every message before the cut, which the summary replaces.
     pub before: &'a [Message],
     /// The messages that started the latest turn, when they come before
-    /// the reply; kept as they were.
+    /// the cut; kept as they were.
     pub opening: &'a [Message],
-    /// The reply and every message after it, kept as they were.
+    /// Every message from the cut on, kept as they were.
     pub latest: &'a [Message],
+}
+
+/// What a cut falls just before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CutAt {
+    /// The model's last reply, by its operation.
+    Reply(Op),
+    /// The message that started the latest turn, which has no reply yet.
+    Turn(u32),
 }
 
 /// A tool use of the model's that has no outcome.
@@ -318,19 +326,33 @@ impl Conversation {
         &self.messages[at..]
     }
 
-    /// Where compacting inside the running turn would cut; `None` when
-    /// there is no reply, or nothing but the messages that started the
-    /// turn comes before it.
+    /// Where compacting inside a turn would cut: before the model's last
+    /// reply, or before the message that started the latest turn when no
+    /// reply has come since. `None` when nothing but that turn's opening
+    /// comes before the cut.
     #[must_use]
-    pub fn reply_cut(&self) -> Option<ReplyCut<'_>> {
-        let (reply, at) = self.last_reply?;
-        let opening = self.opening(at);
-        (at > opening.len()).then(|| ReplyCut {
-            reply,
-            before: &self.messages[..at],
-            opening: &self.messages[opening],
-            latest: &self.messages[at..],
-        })
+    pub fn cut(&self) -> Option<Cut<'_>> {
+        let start = self.starts.get(&self.turn).copied();
+        match self.last_reply {
+            Some((reply, at)) if start.is_none_or(|start| start <= at) => {
+                let opening = self.opening(at);
+                (at > opening.len()).then(|| Cut {
+                    at: CutAt::Reply(reply),
+                    before: &self.messages[..at],
+                    opening: &self.messages[opening],
+                    latest: &self.messages[at..],
+                })
+            }
+            _ => {
+                let start = start.filter(|&start| start > 0)?;
+                Some(Cut {
+                    at: CutAt::Turn(self.turn),
+                    before: &self.messages[..start],
+                    opening: &[],
+                    latest: &self.messages[start..],
+                })
+            }
+        }
     }
 
     /// Where the messages that started the latest turn are, running or

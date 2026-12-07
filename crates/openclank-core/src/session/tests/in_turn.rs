@@ -13,7 +13,7 @@ use super::*;
 use crate::frontend::{Command, Submission};
 use crate::provider::ToolChoice;
 use crate::record::{CompactedInTurn, Goal, GoalStop};
-use crate::session::compact::STILL_FULL;
+use crate::session::compact::{STILL_FULL, TOO_LARGE_ALONE};
 use crate::session::inbox::Inbound;
 use crate::tools::FileTools;
 
@@ -261,7 +261,7 @@ fn a_reply_with_nothing_before_it_but_the_request_stops_with_no_summary() {
     assert_eq!(h.say("read it all").reason, TurnEnd::Error);
     assert_eq!(h.provider.requests().len(), 1);
     assert_eq!(cuts(h.bodies()), []);
-    assert_eq!(errors(&h), [STILL_FULL]);
+    assert_eq!(errors(&h), [TOO_LARGE_ALONE]);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn a_last_step_too_large_for_the_window_alone_stops_with_no_summary() {
     assert_eq!(h.say("read it all").reason, TurnEnd::Error);
     assert_eq!(h.provider.requests().len(), 2);
     assert_eq!(cuts(h.bodies()), []);
-    assert_eq!(errors(&h), [STILL_FULL]);
+    assert_eq!(errors(&h), [TOO_LARGE_ALONE]);
 }
 
 #[test]
@@ -289,7 +289,7 @@ fn a_last_step_that_fits_alone_but_not_beside_the_system_prompt_stops_with_no_su
     assert_eq!(h.say("read it all").reason, TurnEnd::Error);
     assert_eq!(h.provider.requests().len(), 2);
     assert_eq!(cuts(h.bodies()), []);
-    assert_eq!(errors(&h), [STILL_FULL]);
+    assert_eq!(errors(&h), [TOO_LARGE_ALONE]);
 }
 
 #[test]
@@ -466,7 +466,7 @@ fn a_finished_turn_with_only_its_opening_before_the_last_reply_pauses_the_goal_w
     assert_eq!(cuts(bodies.clone()), []);
     assert!(bodies.iter().any(|body| matches!(
         body,
-        RecordBody::Goal(Goal::Stopped { why: GoalStop::Unusable { message } }) if message == STILL_FULL
+        RecordBody::Goal(Goal::Stopped { why: GoalStop::Unusable { message } }) if message == TOO_LARGE_ALONE
     )));
 }
 
@@ -498,4 +498,47 @@ fn the_next_goal_turn_counts_what_a_cut_before_the_judge_kept() {
         )),
         "the second turn is cut too, not refused"
     );
+}
+
+#[test]
+fn a_message_after_a_step_too_large_alone_compacts_what_came_before_it_and_is_answered() {
+    let (mut h, _root) = project(vec![
+        reads(&["r1", "r2", "r3", "r4", "r5"], 5_000),
+        reply("The summary."),
+        reply("Five files."),
+    ]);
+    assert_eq!(h.say("read them all").reason, TurnEnd::Error);
+    assert_eq!(errors(&h), [TOO_LARGE_ALONE]);
+    assert_eq!(
+        h.say("Which files did you read?").reason,
+        TurnEnd::Completed
+    );
+    let [record] = compacted(&h).try_into().unwrap();
+    assert_eq!(record.kept_from, 2, "everything before the new message");
+    let requests = h.provider.requests();
+    assert_eq!(requests.len(), 3);
+    let summary = &requests[1];
+    let held = bound::tokens(&summary.messages, WINDOW)
+        + bound::prefix_tokens(&summary.system, &summary.tools)
+        + u64::from(summary.limits.max_output_tokens);
+    assert!(
+        held <= u64::from(WINDOW),
+        "the summary request fits: {held}"
+    );
+    let after = &requests[2].messages;
+    assert!(first_text(&after[0]).ends_with("The summary."));
+    assert_eq!(first_text(&after[1]), "Which files did you read?");
+    assert_eq!(after.len(), 2, "the summary and the message, as they were");
+}
+
+#[test]
+fn a_goal_turn_whose_step_is_too_large_alone_pauses_the_goal_saying_so() {
+    let (_, records, _) = run(
+        Command::SetGoal(submission("read them all")),
+        vec![reads(&["r1", "r2", "r3", "r4", "r5"], 5_000)],
+    );
+    assert!(records.iter().any(|record| matches!(
+        &record.body,
+        RecordBody::Goal(Goal::Stopped { why: GoalStop::Unusable { message } }) if message == TOO_LARGE_ALONE
+    )));
 }

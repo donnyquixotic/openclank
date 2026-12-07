@@ -13,7 +13,7 @@ use std::mem;
 use tokio_util::sync::CancellationToken;
 
 use super::commands::Refusal;
-use super::compact::{Aside, STILL_FULL};
+use super::compact::{Aside, STILL_FULL, TOO_LARGE_ALONE};
 use super::{Session, SessionError};
 use crate::frontend::Submission;
 use crate::provider::{ContentBlock, Message, MessageRole};
@@ -128,8 +128,8 @@ impl Session {
             return self.stop_goal(GoalStop::NoProgress);
         }
         // As before any request: the conversation compacts when full.
-        if !self.compact_if_full(cancel).await? {
-            let message = STILL_FULL.to_owned();
+        if let Some(why) = self.compact_if_full(cancel).await? {
+            let message = why.to_owned();
             return self.stop_goal(GoalStop::Unusable { message });
         }
         let Some((set, condition)) = self
@@ -236,7 +236,9 @@ impl Session {
                     .as_ref()
                     .filter(|error| error.class == ErrorClass::Refused)
                     .map(|error| error.message.clone()),
-                RecordBody::Error(error) if error.message == STILL_FULL => {
+                RecordBody::Error(error)
+                    if error.message == STILL_FULL || error.message == TOO_LARGE_ALONE =>
+                {
                     Some(error.message.clone())
                 }
                 _ => None,
