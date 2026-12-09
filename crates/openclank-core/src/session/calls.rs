@@ -181,7 +181,7 @@ impl Offering {
         mcp_tools.sort_by(|one, other| one.name.cmp(&other.name));
         let specs: Vec<ToolSpec> = tools
             .iter()
-            .map(|tool| tool.spec(agents, shell.map_or(Shell::Posix, |shell| shell.shell())))
+            .map(|tool| tool.spec(agents, shell.map_or(Shell::Bash, |shell| shell.shell())))
             .chain(mcp_tools)
             .collect();
         (!specs.is_empty()).then(|| Self {

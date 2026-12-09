@@ -13,7 +13,7 @@ use super::*;
 fn sandboxed(shell: &Path, work: &Path, runs: FullAuto) -> Backend {
     Backend {
         shell: shell.to_owned(),
-        runs_in: Shell::Posix,
+        runs_in: Shell::Bash,
         workspace: work.to_owned(),
         environment: Environment::new(
             [
@@ -146,7 +146,7 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         project_rules: Path::new(""),
         locate: &locate,
         created: &std::collections::HashMap::new(),
-        shell: Shell::Posix,
+        shell: Shell::Bash,
     };
     assert_eq!(decide("git --version", &context).decision, Decision::Allow);
     // Listed, but the project supplies it, through a link into the workspace.

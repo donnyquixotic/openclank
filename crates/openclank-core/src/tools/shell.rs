@@ -15,8 +15,9 @@ use crate::record::JsonObject;
 pub const DEFAULT_TIMEOUT_S: u64 = 120;
 const MAX_TIMEOUT_S: u64 = 3600;
 
-/// The description where commands run in bash.
-const POSIX: &str = "Run a command with bash in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network unless the user turned it on, reach no Unix socket, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network is reachable on Linux only from inside its own command, and on macOS not at all; to reach it from the next command or the user's browser, start it with outside_sandbox.";
+/// The description where commands run in bash or sh, after the shell's
+/// name.
+const POSIX: &str = " in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network unless the user turned it on, reach no Unix socket, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network is reachable on Linux only from inside its own command, and on macOS not at all; to reach it from the next command or the user's browser, start it with outside_sandbox.";
 
 /// The description where commands run in PowerShell 7.
 const POWERSHELL: &str = "Run a command with PowerShell 7 in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh PowerShell without the user's profile, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $env:TEMP, reach no network, your machine's own included, unless the user turned it on, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network can't be reached, even from its own command; to reach it, start it with outside_sandbox.";
@@ -116,9 +117,10 @@ impl ShellCall {
     /// The tool's definition for commands that run in `shell`.
     pub(crate) fn spec(shell: Shell) -> ToolSpec {
         let (language, description) = match shell {
-            Shell::Posix => ("bash", POSIX),
-            Shell::PowerShell => ("PowerShell", POWERSHELL),
-            Shell::WindowsPowerShell => ("PowerShell", WINDOWS_POWERSHELL),
+            Shell::Bash => ("bash", format!("Run a command with bash{POSIX}")),
+            Shell::Sh => ("sh", format!("Run a command with sh{POSIX}")),
+            Shell::PowerShell => ("PowerShell", POWERSHELL.to_owned()),
+            Shell::WindowsPowerShell => ("PowerShell", WINDOWS_POWERSHELL.to_owned()),
         };
         let mut parameters = JsonObject::new();
         parameters.insert("type".into(), json!("object"));
@@ -150,7 +152,7 @@ impl ShellCall {
         parameters.insert("additionalProperties".into(), json!(false));
         ToolSpec {
             name: "shell".into(),
-            description: description.into(),
+            description,
             parameters,
         }
     }
@@ -177,6 +179,23 @@ mod tests {
         assert!(!call.background());
         let call = validate(&json!({"command": "npm run dev", "background": true})).unwrap();
         assert!(call.background());
+    }
+
+    #[test]
+    fn the_description_names_the_shell_commands_run_in() {
+        for (shell, name) in [(Shell::Bash, "bash"), (Shell::Sh, "sh")] {
+            let spec = ShellCall::spec(shell);
+            assert!(
+                spec.description
+                    .starts_with(&format!("Run a command with {name} in the workspace")),
+                "{}",
+                spec.description
+            );
+            assert_eq!(
+                spec.parameters["properties"]["command"]["description"],
+                format!("The command, as you would type it in {name}.")
+            );
+        }
     }
 
     #[test]

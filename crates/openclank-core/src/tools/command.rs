@@ -65,8 +65,10 @@ pub trait CommandBackend: Send + Sync {
 /// describes itself and how a command is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shell {
-    /// bash, or `/bin/sh` where there is no bash.
-    Posix,
+    /// bash, found on the `PATH`.
+    Bash,
+    /// `/bin/sh`, where there is no bash.
+    Sh,
     /// PowerShell 7, `pwsh`.
     PowerShell,
     /// Windows PowerShell 5.1, which has no `&&` or `||`.

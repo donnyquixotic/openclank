@@ -208,7 +208,7 @@ fn deploys_refused(workspace: &Path) -> bool {
         project_rules: Path::new(""),
         locate: &|_| None,
         created: &std::collections::HashMap::new(),
-        shell: openclank_core::tools::command::Shell::Posix,
+        shell: openclank_core::tools::command::Shell::Bash,
     };
     decide("make deploy", &context).decision == Decision::Deny
 }

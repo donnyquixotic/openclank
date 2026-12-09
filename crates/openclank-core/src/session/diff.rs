@@ -37,7 +37,7 @@ impl Session {
             return Ok(());
         };
         let script = match backend.shell() {
-            Shell::Posix => DIFF_SCRIPT,
+            Shell::Bash | Shell::Sh => DIFF_SCRIPT,
             Shell::PowerShell | Shell::WindowsPowerShell => DIFF_SCRIPT_POWERSHELL,
         };
         let call = ShellCall::new(script.to_owned(), DEFAULT_TIMEOUT_S);

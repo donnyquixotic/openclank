@@ -213,7 +213,7 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
 /// follow, which asks in every mode.
 fn read(command: &str, shell: Shell) -> Option<CommandLine> {
     match shell {
-        Shell::Posix => CommandLine::parse(command),
+        Shell::Bash | Shell::Sh => CommandLine::parse(command),
         Shell::PowerShell | Shell::WindowsPowerShell => powershell::read(command),
     }
 }
@@ -560,7 +560,7 @@ impl Context<'_> {
     /// Why a deny rule refuses `part`, if one does.
     fn denial(&self, part: &Part) -> Option<String> {
         let built_in = match self.shell {
-            Shell::Posix => built_in_denial(part),
+            Shell::Bash | Shell::Sh => built_in_denial(part),
             Shell::PowerShell | Shell::WindowsPowerShell => powershell::built_in_denial(part),
         };
         if let Some(what) = built_in {
@@ -582,7 +582,7 @@ impl Context<'_> {
         }
         let reordered = self.push_options_after(part);
         match self.shell {
-            Shell::Posix => self.rules.matching(decision, part).or_else(|| {
+            Shell::Bash | Shell::Sh => self.rules.matching(decision, part).or_else(|| {
                 reordered
                     .as_deref()
                     .and_then(|words| self.rules.matching_words(decision, words))
@@ -642,7 +642,7 @@ impl Context<'_> {
     /// Whether `part` changes the directory later parts run in.
     fn changes_directory(&self, part: &Part) -> bool {
         let program = match self.shell {
-            Shell::Posix => "cd",
+            Shell::Bash | Shell::Sh => "cd",
             Shell::PowerShell | Shell::WindowsPowerShell => "set-location",
         };
         part.program() == program && part.arguments().iter().any(|w| w.text() != ".")
@@ -730,7 +730,9 @@ impl Context<'_> {
         if alone && self.version_check(part) {
             return Need::Runs("A version check of a program outside the workspace.".to_owned());
         }
-        if self.mode == PermissionMode::AutoEdit && self.shell == Shell::Posix && !changes_directory
+        if self.mode == PermissionMode::AutoEdit
+            && matches!(self.shell, Shell::Bash | Shell::Sh)
+            && !changes_directory
         {
             if self.file_command(part) {
                 return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
@@ -747,7 +749,8 @@ impl Context<'_> {
         let words = part.words();
         let program = self.basename(part.program());
         let exact = EXACT.contains(&program)
-            || (self.shell != Shell::Posix && EXACT_IN_POWERSHELL.contains(&program));
+            || (!matches!(self.shell, Shell::Bash | Shell::Sh)
+                && EXACT_IN_POWERSHELL.contains(&program));
         let take = if exact {
             words.len()
         } else {
@@ -762,7 +765,7 @@ impl Context<'_> {
     /// The name a version check of `part` looks for on the `PATH`.
     fn located_name(&self, part: &Part) -> Option<String> {
         match self.shell {
-            Shell::Posix => Some(part.program().to_owned()),
+            Shell::Bash | Shell::Sh => Some(part.program().to_owned()),
             Shell::PowerShell | Shell::WindowsPowerShell => powershell::located_name(part),
         }
     }
@@ -770,7 +773,7 @@ impl Context<'_> {
     /// The program's name without its directory.
     fn basename<'b>(&self, program: &'b str) -> &'b str {
         match self.shell {
-            Shell::Posix => basename(program),
+            Shell::Bash | Shell::Sh => basename(program),
             Shell::PowerShell | Shell::WindowsPowerShell => powershell::basename(program),
         }
     }
@@ -779,7 +782,7 @@ impl Context<'_> {
     /// makes it ask, in the shell's list.
     fn reads(&self, part: &Part, changes_directory: bool) -> bool {
         match self.shell {
-            Shell::Posix => self.read_only(part, changes_directory),
+            Shell::Bash | Shell::Sh => self.read_only(part, changes_directory),
             Shell::PowerShell | Shell::WindowsPowerShell => {
                 self.reads_in_powershell(part, changes_directory)
             }

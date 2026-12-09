@@ -51,7 +51,7 @@ impl Default for Backend {
             checkout_full_auto: None,
             network: Mutex::default(),
             runs_on: None,
-            shell: Shell::Posix,
+            shell: Shell::Bash,
         }
     }
 }

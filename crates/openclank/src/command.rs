@@ -26,8 +26,12 @@ fn shell(path: Option<&std::ffi::OsStr>, _workspace: &Path) -> io::Result<(PathB
         .flat_map(env::split_paths)
         .map(|directory| directory.join("bash"))
         .find(|candidate| candidate.is_absolute() && executable(candidate))
-        .or_else(|| Some(PathBuf::from("/bin/sh")).filter(|sh| executable(sh)))
-        .map(|found| (found, Shell::Posix))
+        .map(|bash| (bash, Shell::Bash))
+        .or_else(|| {
+            Some(PathBuf::from("/bin/sh"))
+                .filter(|sh| executable(sh))
+                .map(|sh| (sh, Shell::Sh))
+        })
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "neither bash nor /bin/sh"))
 }
 
@@ -164,10 +168,10 @@ mod tests {
         let path = env::join_paths(env::split_paths(&path).chain([none.clone()])).unwrap();
         let workspace = root.join("workspace");
         let found = |path: Option<&std::ffi::OsStr>| shell(path, &workspace).unwrap();
-        assert_eq!(found(Some(&path)), (first.join("bash"), Shell::Posix));
+        assert_eq!(found(Some(&path)), (first.join("bash"), Shell::Bash));
         let path = env::join_paths([&none]).unwrap();
-        assert_eq!(found(Some(&path)), (PathBuf::from("/bin/sh"), Shell::Posix));
-        assert_eq!(found(None), (PathBuf::from("/bin/sh"), Shell::Posix));
+        assert_eq!(found(Some(&path)), (PathBuf::from("/bin/sh"), Shell::Sh));
+        assert_eq!(found(None), (PathBuf::from("/bin/sh"), Shell::Sh));
     }
 
     #[cfg(windows)]
