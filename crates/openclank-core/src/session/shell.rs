@@ -20,7 +20,9 @@ use crate::record::{
     ToolIntent, ToolOutcome, ToolStatus,
 };
 use crate::tools::command::{CommandBackend, CommandError, FullAuto};
-use crate::tools::{CommandOutput, FileTools, OutputCollector, ShellCall, Stop, Stopped};
+use crate::tools::{
+    CommandOutput, FileTools, MAX_TIMEOUT_S, OutputCollector, ShellCall, Stop, Stopped,
+};
 
 impl Session {
     /// Decides and runs `call` in `files`' workspace, writing its intent and
@@ -109,6 +111,10 @@ impl Session {
         sandbox: Sandbox,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
+        let timed_out = format!(
+            "The command reached its {}-second timeout and was stopped. Set timeout_s, at most {MAX_TIMEOUT_S}, for a longer run, or background for a command that doesn't end by itself.",
+            call.timeout().as_secs()
+        );
         let began = Instant::now();
         let stop = Stop::new(cancel.clone(), began + call.timeout());
         let redactor = Arc::clone(&self.redactor);
@@ -120,23 +126,28 @@ impl Session {
             })
             .await?;
         let duration_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.record_command(op, ended, sandbox, &output, duration_ms)
+        self.record_command(op, ended, sandbox, &output, &timed_out, duration_ms)
     }
 
     /// How a command that ran under `op` ended, saving the whole of output
-    /// too long to show.
+    /// too long to show; `timed_out` is the heading if it reached its
+    /// timeout.
     pub(super) fn describe(
         &self,
         op: Op,
         ended: Result<Exit, CommandError>,
         sandbox: Sandbox,
         output: &CommandOutput,
+        timed_out: &str,
     ) -> Described {
-        let (status, exit, class, mut heading) = ending_in(ended, sandbox);
+        let (status, exit, class, mut heading) = ending_in(ended, sandbox, timed_out);
         if let Some(saved) = &output.saved {
             heading = match self.writer.save_output(op, saved) {
-                Ok(()) => format!(
+                Ok(()) if output.saved_whole() => format!(
                     "{heading} The whole output is saved; read_output with id {op} reads any part of it."
+                ),
+                Ok(()) => format!(
+                    "{heading} The first 8 MB of the output is saved; read_output with id {op} reads any part of it."
                 ),
                 Err(failure) => format!("{heading} The full output could not be saved: {failure}."),
             };
@@ -163,6 +174,7 @@ impl Session {
         ended: Result<Exit, CommandError>,
         sandbox: Sandbox,
         output: &CommandOutput,
+        timed_out: &str,
         duration_ms: u64,
     ) -> Result<Ran, SessionError> {
         let Described {
@@ -171,7 +183,7 @@ impl Session {
             class,
             heading,
             text,
-        } = self.describe(op, ended, sandbox, output);
+        } = self.describe(op, ended, sandbox, output, timed_out);
         let error = class.map(|class| ErrorInfo {
             class,
             message: error_message(&self.redactor, &heading),
@@ -211,8 +223,9 @@ pub(super) struct Described {
 pub(super) fn ending_in(
     ended: Result<Exit, CommandError>,
     sandbox: Sandbox,
+    timed_out: &str,
 ) -> (ToolStatus, Option<Exit>, Option<ErrorClass>, String) {
-    let (status, exit, class, mut heading) = ending(ended);
+    let (status, exit, class, mut heading) = ending(ended, timed_out);
     // Said, never guessed at: a failure inside may be the sandbox's.
     if sandbox != Sandbox::Outside && status == ToolStatus::Error && exit.is_some() {
         heading.push_str(" It ran in the sandbox.");
@@ -224,6 +237,7 @@ pub(super) fn ending_in(
 /// error, and the sentence its result starts with.
 fn ending(
     ended: Result<Exit, CommandError>,
+    timed_out: &str,
 ) -> (ToolStatus, Option<Exit>, Option<ErrorClass>, String) {
     match ended {
         Ok(Exit::Code(0)) => (
@@ -254,7 +268,7 @@ fn ending(
             ToolStatus::Timeout,
             None,
             Some(ErrorClass::Timeout),
-            "The command timed out and was stopped.".into(),
+            timed_out.to_owned(),
         ),
         Err(CommandError::Start(error)) => (
             ToolStatus::Error,

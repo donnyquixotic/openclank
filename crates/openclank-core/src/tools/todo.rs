@@ -109,11 +109,21 @@ impl TodoArgs {
                     "items": {
                         "type": "array",
                         "maxItems": MAX_ITEMS,
+                        "description": "The whole list, in order.",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "text": { "type": "string", "minLength": 1, "maxLength": MAX_TEXT_CHARS },
-                                "status": { "type": "string", "enum": ["pending", "in_progress", "done"] },
+                                "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": MAX_TEXT_CHARS,
+                                    "description": "The step, in a few words.",
+                                },
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["pending", "in_progress", "done"],
+                                    "description": "pending, in_progress or done.",
+                                },
                             },
                             "required": ["text", "status"],
                             "additionalProperties": false,

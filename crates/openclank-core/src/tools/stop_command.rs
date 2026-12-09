@@ -44,7 +44,11 @@ impl StopCommandArgs {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "integer", "minimum": 1 },
+                    "id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The number the shell result gave this command.",
+                    },
                 },
                 "required": ["id"],
                 "additionalProperties": false,

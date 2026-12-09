@@ -56,7 +56,9 @@ impl Session {
                 (ended, output.finish())
             })
             .await?;
-        let described = self.describe(input, ended, Sandbox::Outside, &output);
+        let timed_out =
+            format!("The command reached its {DEFAULT_TIMEOUT_S}-second timeout and was stopped.");
+        let described = self.describe(input, ended, Sandbox::Outside, &output, &timed_out);
         self.append_ran(input, described.exit, described.text)
     }
 

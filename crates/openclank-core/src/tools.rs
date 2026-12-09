@@ -33,7 +33,7 @@ pub use delegate::DelegateArgs;
 pub use files::{Change, FileTools, ReadFailure};
 pub(crate) use output::{CommandOutput, OutputCollector};
 pub use read_output::ReadOutputArgs;
-pub use shell::{DEFAULT_TIMEOUT_S, ShellCall};
+pub use shell::{DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S, ShellCall};
 pub use stop::{Stop, Stopped};
 pub use stop_command::StopCommandArgs;
 pub use todo::{TodoArgs, TodoStatus};
