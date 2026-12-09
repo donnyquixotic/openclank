@@ -164,7 +164,8 @@ fn cancelled_once_ready(
 /// Runs `launch`, cancelling it once the file `ready` appears in
 /// `workspace`.
 fn launched_and_cancelled_once_ready(launch: Launch, workspace: &Path) -> Cancelled {
-    let stop = within(20);
+    // The longest timeout a model may set: a cancel doesn't wait on it.
+    let stop = within(3600);
     let token = stop.cancel().clone();
     let ready = workspace.join("ready");
     let canceller = thread::spawn(move || {
