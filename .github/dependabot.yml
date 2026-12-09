@@ -10,6 +10,10 @@ updates:
     groups:
       cargo:
         update-types: [minor, patch]
+    ignore:
+      # rustls 0.23.48 deprecates the ring provider this build uses; the
+      # move to aws-lc-rs is its own change, after v1.0.0.
+      - dependency-name: rustls
     open-pull-requests-limit: 5
   - package-ecosystem: github-actions
     directory: /
