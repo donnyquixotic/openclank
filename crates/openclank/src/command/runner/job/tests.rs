@@ -141,7 +141,8 @@ fn a_timeout_ends_everything_the_command_started_and_keeps_the_output() {
 fn a_cancel_ends_everything_the_command_started_at_once() {
     let workspace = Scratch::created("runner");
     let token = CancellationToken::new();
-    let stop = Stop::new(token.clone(), Instant::now() + Duration::from_secs(60));
+    // The longest timeout a model may set: a cancel doesn't wait on it.
+    let stop = Stop::new(token.clone(), Instant::now() + Duration::from_secs(3600));
     let pid = workspace.join("pid");
     let watched = pid.clone();
     let cancel = thread::spawn(move || {
