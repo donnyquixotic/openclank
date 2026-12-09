@@ -17,11 +17,51 @@ pub const MAX_LINES: u32 = 2000;
 /// The path a listing or search starts from when the call names none.
 const ROOT: &str = ".";
 
-/// Arguments that do not satisfy the tool's schema; the model is told only
-/// to follow it, so no detail is kept.
+/// Arguments that do not satisfy the tool's schema: the first argument
+/// found wrong, and how, which the model is told.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("`{argument}` {problem}")]
+pub struct InvalidArguments {
+    /// The argument's name; a list item's is `items[2].status`.
+    argument: String,
+    problem: Problem,
+}
+
+impl InvalidArguments {
+    pub(crate) fn new(argument: impl Into<String>, problem: Problem) -> Self {
+        Self {
+            argument: argument.into(),
+            problem,
+        }
+    }
+}
+
+/// What is wrong with one argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the arguments do not satisfy the tool's parameter schema")]
-pub struct InvalidArguments;
+pub(crate) enum Problem {
+    #[error("is not an argument this tool takes")]
+    Unknown,
+    #[error("is required")]
+    Required,
+    /// Of the wrong JSON type; it holds the type wanted, with its article.
+    #[error("must be {0}")]
+    Type(&'static str),
+    #[error("must be from {min} to {max}")]
+    Range { min: u64, max: u64 },
+    #[error("must not be empty")]
+    Empty,
+    #[error("must be at most {0} characters")]
+    Chars(usize),
+    #[error("must be at most {0} bytes")]
+    Bytes(usize),
+    #[error("must not contain a NUL character")]
+    Nul,
+    /// Not one of the values it holds, written out.
+    #[error("must be one of {0}")]
+    OneOf(&'static str),
+    #[error("must have at most {0} items")]
+    Items(usize),
+}
 
 /// A validated call of one read tool.
 #[expect(missing_docs, reason = "each variant carries its tool's arguments")]
@@ -58,7 +98,7 @@ impl ReadArgs {
     pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["path", "offset", "limit"])?;
         Ok(Self {
-            path: path(args)?.ok_or(InvalidArguments)?,
+            path: required(path(args)?, "path")?,
             offset: integer(args, "offset", u32::MAX)?.unwrap_or(1),
             limit: integer(args, "limit", MAX_LINES)?.unwrap_or(MAX_LINES),
         })
@@ -125,7 +165,7 @@ impl GlobArgs {
     pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["pattern", "path"])?;
         Ok(Self {
-            pattern: string(args, "pattern", MAX_PATTERN_CHARS)?.ok_or(InvalidArguments)?,
+            pattern: required(string(args, "pattern", MAX_PATTERN_CHARS)?, "pattern")?,
             path: path(args)?.unwrap_or_else(|| ROOT.to_owned()),
         })
     }
@@ -158,7 +198,7 @@ impl GrepArgs {
     pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["pattern", "path", "glob", "ignore_case"])?;
         Ok(Self {
-            pattern: string(args, "pattern", MAX_PATTERN_CHARS)?.ok_or(InvalidArguments)?,
+            pattern: required(string(args, "pattern", MAX_PATTERN_CHARS)?, "pattern")?,
             path: path(args)?.unwrap_or_else(|| ROOT.to_owned()),
             glob: string(args, "glob", MAX_PATTERN_CHARS)?,
             ignore_case: boolean(args, "ignore_case")?.unwrap_or(false),
@@ -191,13 +231,17 @@ impl GrepArgs {
     }
 }
 
-/// Refuses any field outside `known`.
+/// Refuses any field outside `known`, naming the first.
 pub(super) fn only(args: &JsonObject, known: &[&str]) -> Result<(), InvalidArguments> {
-    if args.keys().all(|key| known.contains(&key.as_str())) {
-        Ok(())
-    } else {
-        Err(InvalidArguments)
+    match args.keys().find(|key| !known.contains(&key.as_str())) {
+        Some(unknown) => Err(InvalidArguments::new(unknown, Problem::Unknown)),
+        None => Ok(()),
     }
+}
+
+/// `value`, or the argument `key` is required.
+pub(super) fn required<T>(value: Option<T>, key: &str) -> Result<T, InvalidArguments> {
+    value.ok_or_else(|| InvalidArguments::new(key, Problem::Required))
 }
 
 pub(super) fn path(args: &JsonObject) -> Result<Option<String>, InvalidArguments> {
@@ -210,13 +254,14 @@ pub(super) fn string(
     key: &str,
     max_chars: usize,
 ) -> Result<Option<String>, InvalidArguments> {
-    match args.get(key) {
-        None => Ok(None),
-        Some(Value::String(text)) if !text.is_empty() && text.chars().count() <= max_chars => {
-            Ok(Some(text.clone()))
-        }
-        Some(_) => Err(InvalidArguments),
-    }
+    let problem = match args.get(key) {
+        None => return Ok(None),
+        Some(Value::String(text)) if text.is_empty() => Problem::Empty,
+        Some(Value::String(text)) if text.chars().count() > max_chars => Problem::Chars(max_chars),
+        Some(Value::String(text)) => return Ok(Some(text.clone())),
+        Some(_) => Problem::Type("a string"),
+    };
+    Err(InvalidArguments::new(key, problem))
 }
 
 /// A whole-number field from 1 to `max`, if present. JSON Schema counts
@@ -226,16 +271,27 @@ pub(super) fn integer(
     key: &str,
     max: u32,
 ) -> Result<Option<u32>, InvalidArguments> {
-    match args.get(key) {
-        None => Ok(None),
-        Some(value) => value
-            .as_u64()
-            .and_then(|number| u32::try_from(number).ok())
-            .or_else(|| value.as_f64().and_then(integral))
-            .filter(|number| (1..=max).contains(number))
-            .map(Some)
-            .ok_or(InvalidArguments),
+    let Some(value) = args.get(key) else {
+        return Ok(None);
+    };
+    if value.as_f64().is_none_or(|number| number.fract() != 0.0) {
+        return Err(InvalidArguments::new(key, Problem::Type("an integer")));
     }
+    value
+        .as_u64()
+        .and_then(|number| u32::try_from(number).ok())
+        .or_else(|| value.as_f64().and_then(integral))
+        .filter(|number| (1..=max).contains(number))
+        .map(Some)
+        .ok_or_else(|| {
+            InvalidArguments::new(
+                key,
+                Problem::Range {
+                    min: 1,
+                    max: max.into(),
+                },
+            )
+        })
 }
 
 /// `number` as a `u32` when it is a whole number in range.
@@ -256,6 +312,6 @@ fn boolean(args: &JsonObject, key: &str) -> Result<Option<bool>, InvalidArgument
     match args.get(key) {
         None => Ok(None),
         Some(Value::Bool(flag)) => Ok(Some(*flag)),
-        Some(_) => Err(InvalidArguments),
+        Some(_) => Err(InvalidArguments::new(key, Problem::Type("true or false"))),
     }
 }

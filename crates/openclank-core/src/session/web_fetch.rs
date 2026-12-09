@@ -33,8 +33,8 @@ impl Session {
     ) -> Result<Ran, SessionError> {
         let call = match WebFetchArgs::validate(&args) {
             Ok(call) => call,
-            Err(Refused::Arguments) => {
-                self.invalid_arguments(op, WebFetchArgs::NAME, None)?;
+            Err(Refused::Arguments(invalid)) => {
+                self.invalid_arguments(op, WebFetchArgs::NAME, &invalid)?;
                 return Ok(Ran::Finished);
             }
             Err(refused) => {

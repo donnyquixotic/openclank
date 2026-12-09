@@ -27,8 +27,8 @@ use crate::tools::command::{CommandBackend, Shell};
 use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use crate::tools::{
-    DelegateArgs, FileTools, ReadOutputArgs, ReadTool, ShellCall, StopCommandArgs, TodoArgs,
-    WebFetchArgs, WriteTool,
+    DelegateArgs, FileTools, InvalidArguments, Problem, ReadOutputArgs, ReadTool, ShellCall,
+    StopCommandArgs, TodoArgs, WebFetchArgs, WriteTool,
 };
 
 /// The tools a session can offer a model, by name, which tells a call
@@ -455,7 +455,7 @@ impl Session {
                             .await?,
                     ));
                 }
-                Err(_) => self.invalid_arguments(op, "shell", None)?,
+                Err(invalid) => self.invalid_arguments(op, "shell", &invalid)?,
             },
             Route::Rejected(reason) => {
                 self.not_executed(op, Some(DenyReason::Rejected), rejected(reason))?;
@@ -465,7 +465,8 @@ impl Session {
             }
             Route::Stopping => self.not_executed(op, None, STOPPING)?,
             Route::UnknownArgument(tool, argument) => {
-                self.invalid_arguments(op, &tool, Some(&argument))?;
+                let invalid = InvalidArguments::new(argument, Problem::Unknown);
+                self.invalid_arguments(op, &tool, &invalid)?;
             }
             Route::Read(tool, backend, args) => match tool.validate(&args) {
                 Ok(call) => {
@@ -477,19 +478,19 @@ impl Session {
                     };
                     return Ok(Some(self.run_read(backend, admitted, cancel).await?));
                 }
-                Err(_) => self.invalid_arguments(op, tool.name(), None)?,
+                Err(invalid) => self.invalid_arguments(op, tool.name(), &invalid)?,
             },
             Route::Todo(args) => match TodoArgs::validate(&args) {
                 Ok(todo) => self.set_todo(op, args, &todo)?,
-                Err(_) => self.invalid_arguments(op, TodoArgs::NAME, None)?,
+                Err(invalid) => self.invalid_arguments(op, TodoArgs::NAME, &invalid)?,
             },
             Route::ReadOutput(args) => match ReadOutputArgs::validate(&args) {
                 Ok(call) => self.read_output(op, args, &call)?,
-                Err(_) => self.invalid_arguments(op, ReadOutputArgs::NAME, None)?,
+                Err(invalid) => self.invalid_arguments(op, ReadOutputArgs::NAME, &invalid)?,
             },
             Route::StopCommand(args) => match StopCommandArgs::validate(&args) {
                 Ok(call) => self.stop_command(op, args, call).await?,
-                Err(_) => self.invalid_arguments(op, StopCommandArgs::NAME, None)?,
+                Err(invalid) => self.invalid_arguments(op, StopCommandArgs::NAME, &invalid)?,
             },
             Route::WebFetch(fetcher, args) => {
                 return Ok(Some(self.web_fetch(op, fetcher, args, cancel).await?));
@@ -499,14 +500,14 @@ impl Session {
             }
             Route::Delegate(args) => match DelegateArgs::validate(&args) {
                 Ok(call) => self.delegate(op, args, call, cancel).await?,
-                Err(_) => self.invalid_arguments(op, DelegateArgs::NAME, None)?,
+                Err(invalid) => self.invalid_arguments(op, DelegateArgs::NAME, &invalid)?,
             },
             Route::Write(tool, backend, args) => match tool.validate(&args) {
                 Ok(call) => {
                     let admitted = AdmittedWrite { op, args, call };
                     return Ok(Some(self.run_write(backend, admitted, cancel).await?));
                 }
-                Err(_) => self.invalid_arguments(op, tool.name(), None)?,
+                Err(invalid) => self.invalid_arguments(op, tool.name(), &invalid)?,
             },
         }
         Ok(None)
@@ -530,23 +531,15 @@ impl Session {
     }
 
     /// Answers a call to `name` whose arguments fail its schema, before any
-    /// permission is decided, naming
-    /// the `unknown` argument it carries, if that's why, so the model can
-    /// leave it out next time.
+    /// permission is decided, naming the argument and what is wrong with it
+    /// so the model can correct the call.
     pub(super) fn invalid_arguments(
         &mut self,
         op: Op,
         name: &str,
-        unknown: Option<&str>,
+        invalid: &InvalidArguments,
     ) -> Result<(), SessionError> {
-        let text = match unknown {
-            Some(argument) => format!(
-                "Invalid arguments for \"{name}\": unknown argument `{argument}`; follow the tool's parameter schema."
-            ),
-            None => {
-                format!("Invalid arguments for \"{name}\"; follow the tool's parameter schema.")
-            }
-        };
+        let text = format!("Invalid arguments for \"{name}\": {invalid}.");
         let error = ErrorInfo {
             class: ErrorClass::PreExecution,
             message: text.clone(),

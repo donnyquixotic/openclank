@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::arguments::{integer, only};
+use super::arguments::{integer, only, required};
 use super::files::text;
 use super::{InvalidArguments, MAX_LINES};
 use crate::provider::ToolSpec;
@@ -32,7 +32,7 @@ impl ReadOutputArgs {
     pub fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["id", "offset", "limit"])?;
         Ok(Self {
-            id: integer(args, "id", u32::MAX)?.ok_or(InvalidArguments)?,
+            id: required(integer(args, "id", u32::MAX)?, "id")?,
             offset: integer(args, "offset", u32::MAX)?.unwrap_or(1),
             limit: integer(args, "limit", MAX_LINES)?.unwrap_or(MAX_LINES),
         })
