@@ -473,3 +473,58 @@ fn globs_narrow_a_single_file_search_and_negated_globs_drop_only_their_matches()
         "{globbed}"
     );
 }
+
+#[test]
+fn a_file_over_the_limit_is_named_by_grep_and_refused_by_read_and_write() {
+    let root = Scratch::new();
+    root.file("small.log", "needle\n");
+    let big = root.file("big.log", "needle\n");
+    fs::File::options()
+        .write(true)
+        .open(big)
+        .unwrap()
+        .set_len(MAX_EDIT_BYTES + 1)
+        .unwrap();
+    let tools = tools(&root);
+    let skipped =
+        "[Not searched, larger than 16 MiB: big.log. Search them with a shell command.]\n";
+    assert_eq!(
+        run(&tools, ReadTool::Grep, json!({"pattern": "needle"})).unwrap(),
+        format!("small.log:1: needle\n{skipped}")
+    );
+    assert_eq!(
+        run(&tools, ReadTool::Grep, json!({"pattern": "haystack"})).unwrap(),
+        format!("No matches.\n{skipped}")
+    );
+    let Err(ReadFailure::Failed(refused)) = run(&tools, ReadTool::Read, json!({"path": "big.log"}))
+    else {
+        panic!("read the big file");
+    };
+    assert_eq!(
+        refused,
+        "big.log is larger than 16 MiB, which read and grep don't open; search or page through it with a shell command."
+    );
+    let Err(WriteFailure::Refused(refused)) = change(
+        &tools,
+        WriteTool::Write,
+        json!({"path": "big.log", "content": "x"}),
+    ) else {
+        panic!("wrote the big file");
+    };
+    assert_eq!(
+        refused,
+        "big.log is larger than 16 MiB, which edit and write don't replace; change it with a shell command."
+    );
+}
+
+#[test]
+fn a_listing_cut_at_its_limit_points_to_glob_for_the_rest() {
+    let root = Scratch::new();
+    for index in 0..=1000 {
+        root.file(&format!("f{index:04}"), "");
+    }
+    let shown = run(&tools(&root), ReadTool::List, json!({})).unwrap();
+    assert!(shown.ends_with(
+        "f0999\n[Showing the first 1000 entries of more; use glob with a pattern here to find the others.]\n"
+    ), "{}", &shown[shown.len() - 120..]);
+}
