@@ -1,0 +1,44 @@
+---
+source: crates/openclank-core/src/skills/tests.rs
+expression: all
+---
+# commit
+Commit the changes in this repository.
+
+1. Run `git status` and `git diff HEAD` to see what changed. If nothing did, say so and stop.
+2. Read the subjects of recent commits with `git log --oneline -20`, and any commit conventions in AGENTS.md. Write the message in that style: its form, its tense and its length. Say what changed and why, not how.
+3. Stage only the files that belong to this change, by name, and commit in one shell call, so you are asked once: `git add <paths>` then `git commit -m "<subject>" -m "<body>"`, chained the way the shell tool describes. Leave the body out when the subject says it all. Never use `--no-verify`, and never amend a commit you did not just make.
+4. If a hook fails, fix what it reports and commit again as a new commit.
+5. Show the commit with `git log -1 --stat`. Don't push.
+
+# fix
+Fix a problem in this repository.
+
+1. Fix what the user names. If they name nothing, fix the findings of the most recent review in this conversation, and if there is none, the failures of the project's build or tests.
+2. Read the code involved and find the cause before changing anything. Make the smallest change that fixes it, in the style of the surrounding code.
+3. Add or update a test that would have caught it, where the project has tests.
+4. Run the relevant tests, and the linter if the project has one, and report what you changed and what they showed.
+
+# pr
+Open a pull request for the current work.
+
+1. Run `git status`. If there are uncommitted changes that belong to the work, commit them first, as the commit skill does: in the repository's own style, staged by name, in one command.
+2. Find the default branch with `gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`. If you are on it, create a branch named `openclank/<slug>`, where the slug is a few lowercase words for the change joined by hyphens: `git switch -c openclank/<slug>`.
+3. Push the branch with `git push -u origin <branch>`. Never force a push.
+4. Read the commits the branch adds with `git log <default>..HEAD`, and the template in `.github/pull_request_template.md` or `.github/PULL_REQUEST_TEMPLATE.md` if there is one. Write a title in the style of the repository's recent pull requests or commits, and a body that follows the template: what changed, why, and how it was checked.
+5. Open it with `gh pr create --title "<title>" --body "<body>"`, and report its link.
+
+# review
+Review the current changes in this repository.
+
+1. Call `delegate` with the agent `reviewer` and a task that says what to review: the working tree's changes against the last commit, or what the user names. Pass on anything the user said to focus on. Don't review the changes yourself first; the reviewer sees none of this conversation, so the task must say everything it needs.
+2. The reviewer runs in the background: once it has started, say so and end your reply. When its report arrives as a message, pass on what it found, most severe first, as it gave it: each finding with its file and line, and the checks it ran. Add nothing it didn't find.
+3. Don't change any file. The user fixes the findings with /fix.
+
+# test
+Run this project's tests and report the result.
+
+1. Find how its tests run: AGENTS.md first, then the README, the CI configuration and the build files.
+2. Run them, narrowed to what the user names if they name anything.
+3. If everything passes, say so in one line, with the count when the runner gives one.
+4. If something fails, read the failing tests and the code they exercise, and explain each failure's cause. Don't change any file unless the user asks you to.

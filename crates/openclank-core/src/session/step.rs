@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::admit::Ran;
 use super::calls::{ToolUse, tool_uses};
+use super::commands::Refusal;
 use super::inbox::Woke;
 use super::{Session, SessionError, Totals, error_message};
 use crate::frontend::{ContextUse, EventKind};
@@ -31,6 +32,9 @@ pub(super) enum Next {
     Continue,
     End(TurnEnd),
 }
+
+/// What the user is told of a reply with neither text nor a call.
+const EMPTY_REPLY: &str = "The model returned an empty reply.";
 
 impl Session {
     /// Combines the model result and its calls before any retry.
@@ -351,6 +355,10 @@ impl Session {
         totals: &mut Totals,
     ) -> Result<(Next, Option<Vec<ToolUse>>), SessionError> {
         let cost = self.cost(&ended.usage)?;
+        let empty = ended
+            .completion
+            .as_ref()
+            .is_some_and(|completion| completion.content.is_empty());
         let uses = match ended.completion {
             Some(completion) if !completion.content.is_empty() => {
                 let stopping = ended.end.is_some();
@@ -383,6 +391,12 @@ impl Session {
         let next = match ended.end {
             Some(end) => Next::End(end),
             None if called => Next::Continue,
+            // Kept out of the history, which no provider takes an empty
+            // message in; the user is told instead of seeing nothing.
+            None if empty => {
+                self.refuse(Refusal::Reply, EMPTY_REPLY)?;
+                Next::End(TurnEnd::Error)
+            }
             None => Next::End(TurnEnd::Completed),
         };
         Ok((next, called.then_some(uses)))

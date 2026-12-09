@@ -48,7 +48,7 @@ impl WriteTool {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Edit => {
-                "Replace one exact, unique string in a file you have read. If the file changed since, the edit still applies when old_string matches exactly once. On no_match, ambiguous, stale or malformed, read the file again before retrying."
+                "Replace one exact, unique string in a file you have read. If the file changed since, the edit still applies when old_string matches exactly once. The result names what went wrong: on no_match or stale, read the file again; on ambiguous, include more of the surrounding text; malformed means old_string was empty or equal to new_string."
             }
             Self::Write => {
                 "Create a file, or replace a whole file you have read that has not changed since. Prefer edit for a small change."

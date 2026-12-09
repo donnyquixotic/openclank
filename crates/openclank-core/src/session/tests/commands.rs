@@ -347,3 +347,20 @@ fn a_quit_signalled_between_turns_ends_the_session() {
     );
     assert!(Ran { store, provider }.ends_with_shutdown());
 }
+
+#[test]
+fn an_empty_reply_ends_the_turn_as_an_error_the_user_is_told_of() {
+    let ran = drive(
+        vec![empty_reply()],
+        vec![say("Hello.")],
+        Some(Box::new(quit_after(1))),
+    );
+    assert_eq!(ran.turns()[0].1, TurnEnd::Error);
+    assert_eq!(
+        ran.errors(),
+        [(
+            "reply".to_owned(),
+            "The model returned an empty reply.".to_owned()
+        )]
+    );
+}

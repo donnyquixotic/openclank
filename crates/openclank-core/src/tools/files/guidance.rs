@@ -109,11 +109,15 @@ fn shown(scope: &Path) -> String {
 }
 
 fn labeled(name: &str, scope: Option<&Path>, content: &str) -> String {
+    let end = if content.ends_with('\n') { "" } else { "\n" };
     let applies = match scope {
-        None => "every project".to_owned(),
+        None => {
+            return format!(
+                "The user's own guidance from {name} (applies to every project):\n{content}{end}\n"
+            );
+        }
         Some(scope) if scope.as_os_str().is_empty() => "the whole repository".to_owned(),
         Some(scope) => format!("{}/", scope.display()),
     };
-    let end = if content.ends_with('\n') { "" } else { "\n" };
     format!("Repository guidance from {name} (applies to {applies}):\n{content}{end}\n")
 }
