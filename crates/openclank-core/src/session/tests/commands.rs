@@ -5,6 +5,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::frontend::{Command, Submission};
+use crate::provider::StopReason;
 use crate::record::{InputState, ShutdownReason, UserInput};
 
 mod model;
@@ -349,18 +350,24 @@ fn a_quit_signalled_between_turns_ends_the_session() {
 }
 
 #[test]
-fn an_empty_reply_ends_the_turn_as_an_error_the_user_is_told_of() {
-    let ran = drive(
-        vec![empty_reply()],
-        vec![say("Hello.")],
-        Some(Box::new(quit_after(1))),
-    );
-    assert_eq!(ran.turns()[0].1, TurnEnd::Error);
-    assert_eq!(
-        ran.errors(),
-        [(
-            "reply".to_owned(),
-            "The model returned an empty reply.".to_owned()
-        )]
-    );
+fn an_empty_reply_ends_the_turn_as_an_error_that_says_why() {
+    for (stop, why) in [
+        (StopReason::End, "The model returned an empty reply."),
+        (
+            StopReason::Refusal,
+            "The model declined to answer: the endpoint reported a refusal.",
+        ),
+        (
+            StopReason::ContentFilter,
+            "The endpoint's content filter stopped the reply.",
+        ),
+    ] {
+        let ran = drive(
+            vec![empty_reply(stop)],
+            vec![say("Hello.")],
+            Some(Box::new(quit_after(1))),
+        );
+        assert_eq!(ran.turns()[0].1, TurnEnd::Error);
+        assert_eq!(ran.errors(), [("reply".to_owned(), why.to_owned())]);
+    }
 }
