@@ -33,8 +33,17 @@ pub(super) enum Next {
     End(TurnEnd),
 }
 
-/// What the user is told of a reply with neither text nor a call.
-const EMPTY_REPLY: &str = "The model returned an empty reply.";
+/// What the user is told of a reply with neither text nor a call, by why
+/// the endpoint said it stopped.
+const fn empty_reply(stop: Option<&WireStop>) -> &'static str {
+    match stop {
+        Some(WireStop::Refusal) => "The model declined to answer: the endpoint reported a refusal.",
+        Some(WireStop::ContentFilter) => "The endpoint's content filter stopped the reply.",
+        // A reply the output limit cut has its own error and never gets here.
+        Some(WireStop::End | WireStop::ToolUse | WireStop::MaxTokens | WireStop::Other(_))
+        | None => "The model returned an empty reply.",
+    }
+}
 
 impl Session {
     /// Combines the model result and its calls before any retry.
@@ -394,7 +403,7 @@ impl Session {
             // Kept out of the history, which no provider takes an empty
             // message in; the user is told instead of seeing nothing.
             None if empty => {
-                self.refuse(Refusal::Reply, EMPTY_REPLY)?;
+                self.refuse(Refusal::Reply, empty_reply(ended.stop.as_ref()))?;
                 Next::End(TurnEnd::Error)
             }
             None => Next::End(TurnEnd::Completed),

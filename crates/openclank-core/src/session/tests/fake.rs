@@ -201,11 +201,11 @@ pub(super) fn reply(text: &str) -> Vec<Scripted> {
     ]
 }
 
-/// A response with neither text nor a call.
-pub(super) fn empty_reply() -> Vec<Scripted> {
+/// A response with neither text nor a call, stopped for `stop`.
+pub(super) fn empty_reply(stop: StopReason) -> Vec<Scripted> {
     vec![
         event(StreamEvent::Started { response_id: None }),
-        event(StreamEvent::Stop(StopReason::End)),
+        event(StreamEvent::Stop(stop)),
         final_usage(20),
         event(StreamEvent::Done),
     ]
