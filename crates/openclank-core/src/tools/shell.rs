@@ -14,7 +14,7 @@ use crate::record::JsonObject;
 /// How long a command runs, in seconds, when nothing says otherwise.
 pub const DEFAULT_TIMEOUT_S: u64 = 120;
 /// The longest a command may run, in seconds, when the call says.
-pub const MAX_TIMEOUT_S: u64 = 600;
+pub const MAX_TIMEOUT_S: u64 = 3600;
 
 /// The description where commands run in bash.
 const POSIX: &str = "Run a command with bash in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network unless the user turned it on, reach no Unix socket, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network is reachable on Linux only from inside its own command, and on macOS not at all; to reach it from the next command or the user's browser, start it with outside_sandbox.";
@@ -52,7 +52,7 @@ impl ShellCall {
     /// # Errors
     ///
     /// Rejects unknown fields, an empty command or one holding NUL, a
-    /// timeout outside 1 to 600 seconds, and a `background` or an
+    /// timeout outside 1 to 3,600 seconds, and a `background` or an
     /// `outside_sandbox` that isn't a boolean.
     pub fn validate(fields: &JsonObject) -> Result<Self, InvalidArguments> {
         if fields.keys().any(|key| {
@@ -135,7 +135,7 @@ impl ShellCall {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_TIMEOUT_S,
-                    "description": "Seconds before the command is stopped; defaults to 120. Not for a background command."
+                    "description": "Seconds before the command is stopped, at most 3600; defaults to 120. Not for a background command."
                 },
                 "background": {
                     "type": "boolean",
@@ -170,8 +170,8 @@ mod tests {
         let call = validate(&json!({"command": "cargo test 2>&1 | tail"})).unwrap();
         assert_eq!(call.command(), "cargo test 2>&1 | tail");
         assert_eq!(call.timeout(), Duration::from_secs(120));
-        let call = validate(&json!({"command": "ls", "timeout_s": 600})).unwrap();
-        assert_eq!(call.timeout(), Duration::from_secs(600));
+        let call = validate(&json!({"command": "ls", "timeout_s": 3600})).unwrap();
+        assert_eq!(call.timeout(), Duration::from_secs(3600));
         assert!(!call.outside_sandbox());
         let call = validate(&json!({"command": "npm install", "outside_sandbox": true})).unwrap();
         assert!(call.outside_sandbox());
@@ -188,7 +188,7 @@ mod tests {
             json!({"command": "a\u{0}b"}),
             json!({"command": 1}),
             json!({"command": "ls", "timeout_s": 0}),
-            json!({"command": "ls", "timeout_s": 601}),
+            json!({"command": "ls", "timeout_s": 3601}),
             json!({"command": "ls", "cwd": "/"}),
             json!({"command": "ls", "outside_sandbox": "yes"}),
             json!({"command": "ls", "background": 1}),
