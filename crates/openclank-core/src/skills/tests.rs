@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::*;
 use crate::scratch::Scratch;
 
@@ -342,9 +344,11 @@ fn a_built_in_skill_sends_its_text_and_one_of_yours_replaces_it() {
 
 #[test]
 fn the_built_in_skills_say_what_they_say() {
-    let all: String = BUILT_IN
+    let all = BUILT_IN
         .iter()
-        .map(|(name, body)| format!("# {name}\n{body}\n"))
-        .collect();
+        .fold(String::new(), |mut all, (name, body)| {
+            writeln!(all, "# {name}\n{body}").unwrap();
+            all
+        });
     insta::assert_snapshot!(all);
 }

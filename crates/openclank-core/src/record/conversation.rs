@@ -118,11 +118,8 @@ impl Conversation {
     /// range of money.
     pub fn of(records: &[Record]) -> Result<Self, SpendingOverflow> {
         let mut state = Self::default();
-        let mut inputs = BTreeMap::new();
-        // The inputs that carry a goal's condition: each is the record
-        // right after its goal was set.
-        let mut goals = BTreeSet::new();
-        let mut after_goal_set = false;
+        // The inputs no turn has delivered yet, and which carry a goal.
+        let (mut inputs, goals) = (BTreeMap::new(), goal_conditions(records));
         let mut skills = BTreeMap::new();
         // Where each delivered input's message is, for the files attached
         // to it once its turn started.
@@ -135,19 +132,12 @@ impl Conversation {
         // while no turn ran, each with whether it starts a turn.
         let mut reports: Vec<(Vec<ContentBlock>, bool)> = Vec::new();
         for record in records {
-            let follows_goal_set = mem::replace(
-                &mut after_goal_set,
-                matches!(record.body, RecordBody::Goal(Goal::Set { .. })),
-            );
             match &record.body {
                 RecordBody::Header(header) => state.model = Some(header.model.clone()),
                 RecordBody::Model(set) => state.model = Some(set.model.clone()),
                 RecordBody::Mode(set) => state.mode = Some(set.mode),
                 RecordBody::UserInput(input) => {
                     inputs.insert(record.seq, input);
-                    if follows_goal_set {
-                        goals.insert(record.seq);
-                    }
                 }
                 RecordBody::CommandStarted(command) => started.push(command.input),
                 RecordBody::CommandRan(command) => {
@@ -562,6 +552,18 @@ impl Conversation {
             }],
         );
     }
+}
+
+/// The inputs that carry a goal's condition: each is the record right
+/// after its goal was set.
+fn goal_conditions(records: &[Record]) -> BTreeSet<Seq> {
+    records
+        .windows(2)
+        .filter_map(|pair| match (&pair[0].body, &pair[1].body) {
+            (RecordBody::Goal(Goal::Set { .. }), RecordBody::UserInput(_)) => Some(pair[1].seq),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The inputs no turn has delivered yet, the skill text each invoked,
