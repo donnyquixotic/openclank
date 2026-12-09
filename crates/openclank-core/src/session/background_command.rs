@@ -168,7 +168,8 @@ impl Session {
             } else {
                 (CommandEnding::Exited, "ended")
             };
-            let (_, exit, _, heading) = super::shell::ending_in(result, ended.sandbox);
+            // A background command has no timeout.
+            let (_, exit, _, heading) = super::shell::ending_in(result, ended.sandbox, "");
             let printed = output.saved.unwrap_or(output.shown);
             // The output stays out of the message, which no model's window
             // could then be too small for.

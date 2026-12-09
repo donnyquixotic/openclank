@@ -60,9 +60,22 @@ impl ReadOutputArgs {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "integer", "minimum": 1 },
-                    "offset": { "type": "integer", "minimum": 1 },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LINES },
+                    "id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The number the cut result's note or the background command's start gave.",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The first line to read, from 1; defaults to 1.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_LINES,
+                        "description": "The most lines to read; defaults to 2000.",
+                    },
                 },
                 "required": ["id"],
                 "additionalProperties": false,

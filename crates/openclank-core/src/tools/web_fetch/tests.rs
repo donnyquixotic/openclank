@@ -68,11 +68,12 @@ fn a_result_names_the_page_and_notes_a_cut() {
     let long = "é".repeat(MAX_TEXT_BYTES);
     let shown = result(&asked, &page(&long, true), &redactor);
     assert!(
-        shown.ends_with("[Cut at 100 KB of 200 KB of text.]"),
+        shown.ends_with("[Cut at 100 KB of 200 KB of text; web_fetch can't return the rest.]"),
         "{}",
         &shown[shown.len() - 60..]
     );
-    assert!(shown.len() < MAX_TEXT_BYTES + 100);
+    // The heading and the note are all that is added to the cut text.
+    assert!(shown.len() < MAX_TEXT_BYTES + 150);
     let target = Url::parse("https://other.example/").unwrap();
     assert_eq!(
         result(&asked, &Fetched::Redirect(target), &redactor),

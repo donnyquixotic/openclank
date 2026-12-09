@@ -13,7 +13,8 @@ use crate::record::JsonObject;
 
 /// How long a command runs, in seconds, when nothing says otherwise.
 pub const DEFAULT_TIMEOUT_S: u64 = 120;
-const MAX_TIMEOUT_S: u64 = 3600;
+/// The longest a command may run, in seconds, when the call says.
+pub const MAX_TIMEOUT_S: u64 = 3600;
 
 /// The description where commands run in bash.
 const POSIX: &str = "Run a command with bash in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network unless the user turned it on, reach no Unix socket, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network is reachable on Linux only from inside its own command, and on macOS not at all; to reach it from the next command or the user's browser, start it with outside_sandbox.";
@@ -138,7 +139,7 @@ impl ShellCall {
                 },
                 "background": {
                     "type": "boolean",
-                    "description": "Return at once with an id while the command runs on, for one that doesn't end by itself soon, such as a dev server or a watcher. read_output reads its output so far, stop_command stops it, and its end comes as a message when it exits by itself. It stops when your work in this thread ends."
+                    "description": "Return at once with an id while the command runs on, for one that doesn't end by itself soon, such as a dev server or a watcher. read_output reads its output so far, stop_command stops it, and its end comes as a message when it exits by itself. It runs on after your reply, until it exits, stop_command stops it, or the session ends; one an agent starts ends with the agent's task."
                 },
                 "outside_sandbox": {
                     "type": "boolean",
