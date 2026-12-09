@@ -142,7 +142,7 @@ impl FileTools {
         }
         if metadata.len() > MAX_EDIT_BYTES {
             return Err(ReadFailure::Failed(format!(
-                "{} is larger than {} MiB; search it with grep instead.",
+                "{} is larger than {} MiB, which read and grep don't open; search or page through it with a shell command.",
                 location.shown(),
                 MAX_EDIT_BYTES >> 20
             )));

@@ -8,12 +8,12 @@ use crate::frontend::{Command, Permissions, PromptAnswer};
 use crate::permissions::RuleFiles;
 use crate::record::{ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
-use crate::tools::Stop;
 use crate::tools::web_fetch::{FetchError, Fetched, Fetcher, Page};
+use crate::tools::{Stop, Stopped};
 use crate::workspace::Workspace;
 
 /// Answers every fetch with the same page, keeping the URLs it was asked
-/// for.
+/// for; a fetch of `/slow` reaches its time limit instead.
 #[derive(Default)]
 pub(super) struct FakeFetcher {
     asked: Mutex<Vec<String>>,
@@ -22,6 +22,9 @@ pub(super) struct FakeFetcher {
 impl Fetcher for FakeFetcher {
     fn fetch(&self, url: &url::Url, _stop: &Stop) -> Result<Fetched, FetchError> {
         self.asked.lock().unwrap().push(url.to_string());
+        if url.path() == "/slow" {
+            return Err(FetchError::Stopped(Stopped::TimedOut));
+        }
         Ok(Fetched::Page(Page {
             url: url.clone(),
             text: "The page.".to_owned(),
@@ -184,6 +187,16 @@ fn a_documentation_host_is_fetched_over_https_without_asking() {
     assert_eq!(
         outcome.result,
         "Fetched https://docs.rs/serde.\n\nThe page."
+    );
+}
+
+#[test]
+fn a_fetch_stopped_at_its_limit_says_the_limit() {
+    let (outcome, _, _) = fetch("https://docs.rs/slow", Ending::Interactive, vec![]);
+    assert_eq!(outcome.status, ToolStatus::Timeout);
+    assert_eq!(
+        outcome.result,
+        "web_fetch was stopped at its 60-second limit."
     );
 }
 
