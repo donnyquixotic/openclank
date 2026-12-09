@@ -1,4 +1,8 @@
+use std::num::NonZeroUsize;
+
 use serde_json::{Value, json};
+
+use super::command::Shell;
 
 use super::*;
 
@@ -39,6 +43,90 @@ fn read_descriptions_match_runtime() {
         assert_eq!(spec.description, tool.description());
         assert_eq!(spec.parameters, tool.parameters());
         assert_eq!(spec.parameters["additionalProperties"], json!(false));
+    }
+}
+
+/// The paths in `schema` of properties that carry no description.
+fn undescribed(schema: &Value, at: &str) -> Vec<String> {
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return schema
+            .get("items")
+            .map(|items| undescribed(items, at))
+            .unwrap_or_default();
+    };
+    properties
+        .iter()
+        .flat_map(|(name, property)| {
+            let here = format!("{at}.{name}");
+            let mut missing = undescribed(property, &here);
+            if property.get("description").is_none() {
+                missing.push(here);
+            }
+            missing
+        })
+        .collect()
+}
+
+#[test]
+fn every_parameter_of_every_built_in_tool_is_described() {
+    let at_once = NonZeroUsize::new(3).unwrap();
+    let specs = ReadTool::ALL
+        .map(ReadTool::spec)
+        .into_iter()
+        .chain(WriteTool::ALL.map(WriteTool::spec))
+        .chain([
+            ShellCall::spec(Shell::Posix),
+            TodoArgs::spec(),
+            ReadOutputArgs::spec(),
+            StopCommandArgs::spec(),
+            WebFetchArgs::spec(),
+            DelegateArgs::spec("", at_once),
+        ]);
+    for spec in specs {
+        let missing = undescribed(&Value::Object(spec.parameters), &spec.name);
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+}
+
+#[test]
+fn delegate_says_how_many_agents_run_at_once() {
+    let spec = DelegateArgs::spec("", NonZeroUsize::new(3).unwrap());
+    assert!(
+        spec.description.contains("up to 3 run at once"),
+        "{}",
+        spec.description
+    );
+}
+
+#[test]
+fn a_read_tool_stopped_at_its_limit_says_the_limit_and_searches_say_how_to_narrow() {
+    assert_eq!(
+        ReadTool::ALL.map(ReadTool::timed_out),
+        [
+            "glob was stopped at its 60-second limit. Narrow the path or the pattern.",
+            "grep was stopped at its 60-second limit. Narrow the path or the pattern.",
+            "list was stopped at its 30-second limit.",
+            "read was stopped at its 30-second limit.",
+        ]
+    );
+}
+
+#[test]
+fn every_file_path_says_an_absolute_path_outside_the_workspace_asks() {
+    let paths = ReadTool::ALL
+        .map(|tool| tool.parameters()["properties"]["path"]["description"].clone())
+        .into_iter()
+        .chain(
+            [WriteTool::Edit, WriteTool::Write]
+                .map(|tool| tool.spec().parameters["properties"]["path"]["description"].clone()),
+        );
+    for description in paths {
+        assert!(
+            description.as_str().unwrap().contains(
+                "relative to the workspace or absolute; one outside the workspace asks the user first"
+            ),
+            "{description}"
+        );
     }
 }
 

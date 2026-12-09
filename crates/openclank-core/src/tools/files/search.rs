@@ -81,7 +81,12 @@ impl FileTools {
             });
         }
         entries.sort();
-        let shown = bounded(&entries, MAX_ENTRIES, "entries", "list a subdirectory");
+        let shown = bounded(
+            &entries,
+            MAX_ENTRIES,
+            "entries",
+            "use glob with a pattern here to find the others",
+        );
         Ok(with_unreadable(shown, unreadable))
     }
 
@@ -118,7 +123,12 @@ impl FileTools {
         let shown = if paths.is_empty() {
             "No files match.\n".to_owned()
         } else {
-            bounded(&paths, MAX_PATHS, "paths", "narrow the pattern")
+            bounded(
+                &paths,
+                MAX_PATHS,
+                "paths",
+                "narrow the pattern to see the rest",
+            )
         };
         Ok(with_unreadable(shown, unreadable))
     }
@@ -149,6 +159,7 @@ impl FileTools {
             .transpose()?;
         let walker = Self::walker(location.path(), exclusions);
         let found = Mutex::new(Vec::new());
+        let too_large = Mutex::new(Vec::new());
         let unreadable = walk(&walker, stop, |entry| {
             if !entry.file_type().is_some_and(|kind| kind.is_file())
                 || filter
@@ -157,9 +168,13 @@ impl FileTools {
             {
                 return Step::Next;
             }
-            let bytes = match text_file(entry.path()) {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => return Step::Next,
+            let bytes = match searchable(entry.path()) {
+                Ok(Searchable::Text(bytes)) => bytes,
+                Ok(Searchable::Binary) => return Step::Next,
+                Ok(Searchable::TooLarge) => {
+                    lock(&too_large).push(self.shown(entry.path()));
+                    return Step::Next;
+                }
                 Err(_) => return Step::Unreadable,
             };
             let shown = self.shown(entry.path());
@@ -191,10 +206,17 @@ impl FileTools {
                 &lines,
                 MAX_MATCHES,
                 "matches",
-                "narrow the path, glob or pattern",
+                "narrow the path, glob or pattern to see the rest",
             )
         };
-        Ok(with_unreadable(shown, unreadable))
+        let mut too_large = too_large
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        too_large.sort();
+        Ok(with_too_large(
+            with_unreadable(shown, unreadable),
+            &too_large,
+        ))
     }
 
     /// A walker from `start` that honors `.gitignore` and skips `.git` and
@@ -284,13 +306,39 @@ fn pattern_filter(location: &Location, pattern: &str) -> Result<Override, ReadFa
     builder.build().map_err(invalid)
 }
 
-/// The bytes of a file small enough to search that is not binary.
-fn text_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+/// Whether grep searches a file.
+enum Searchable {
+    Text(Vec<u8>),
+    Binary,
+    /// Over [`MAX_EDIT_BYTES`], so not read.
+    TooLarge,
+}
+
+fn searchable(path: &Path) -> io::Result<Searchable> {
     if fs::metadata(path)?.len() > MAX_EDIT_BYTES {
-        return Ok(None);
+        return Ok(Searchable::TooLarge);
     }
     let bytes = fs::read(path)?;
-    Ok((!super::text::is_binary(&bytes)).then_some(bytes))
+    Ok(if super::text::is_binary(&bytes) {
+        Searchable::Binary
+    } else {
+        Searchable::Text(bytes)
+    })
+}
+
+/// `shown` with a note naming the files grep skipped for their size, so a
+/// search that skipped them does not read as complete.
+fn with_too_large(mut shown: String, too_large: &[String]) -> String {
+    if !too_large.is_empty() {
+        // Writing to a String cannot fail.
+        let _ = writeln!(
+            shown,
+            "[Not searched, larger than {} MiB: {}. Search them with a shell command.]",
+            MAX_EDIT_BYTES >> 20,
+            too_large.join(", ")
+        );
+    }
+    shown
 }
 
 /// A matching line as shown: lossily decoded, without its carriage return,
@@ -312,7 +360,7 @@ fn bounded(items: &[String], limit: usize, what: &str, advice: &str) -> String {
         // Writing to a String cannot fail.
         let _ = writeln!(
             shown,
-            "[Showing the first {limit} {what} of more; {advice} to see the rest.]"
+            "[Showing the first {limit} {what} of more; {advice}.]"
         );
     }
     shown

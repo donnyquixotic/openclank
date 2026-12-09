@@ -143,11 +143,15 @@ impl WebFetchArgs {
     pub(crate) fn spec() -> ToolSpec {
         ToolSpec {
             name: Self::NAME.to_owned(),
-            description: "Fetch a web page and return its text. http is upgraded to https. A redirect to another host is not followed: the result names the target, to fetch next if wanted. Pages outside a documentation list ask the user first.".to_owned(),
+            description: "Fetch a public web page over https and return its text, HTML rendered as text, up to 100 KB; the rest of a longer page is not available. http is upgraded to https. A redirect to another host is not followed: the result names the target, to fetch next if wanted. localhost, hosts without a dot and URLs carrying a user name or password are refused; reach a local server with the shell. Hosts outside the documentation list and the user's saved hosts ask the user first.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "maxLength": MAX_URL_CHARS },
+                    "url": {
+                        "type": "string",
+                        "maxLength": MAX_URL_CHARS,
+                        "description": "An absolute http or https URL.",
+                    },
                 },
                 "required": ["url"],
                 "additionalProperties": false,
@@ -179,7 +183,7 @@ pub fn result(asked: &Url, fetched: &Fetched, redactor: &Redactor) -> String {
     }
     let note = if end < text.len() {
         format!(
-            "\n\n[Cut at {} KB of {} KB of text.]",
+            "\n\n[Cut at {} KB of {} KB of text; web_fetch can't return the rest.]",
             MAX_TEXT_BYTES / 1024,
             text.len().div_ceil(1024)
         )

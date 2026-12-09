@@ -136,7 +136,7 @@ fn path_schema() -> Value {
         "type": "string",
         "minLength": 1,
         "maxLength": MAX_PATH_CHARS,
-        "description": "A file relative to the workspace.",
+        "description": "A file, relative to the workspace or absolute; one outside the workspace asks the user first.",
     })
 }
 

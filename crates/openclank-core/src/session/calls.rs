@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::num::NonZeroUsize;
 
 use std::sync::Arc;
 
@@ -107,9 +108,9 @@ impl Tool {
         }
     }
 
-    /// Its definition, `delegate`'s listing `agents` and `shell`'s
+    /// Its definition, `delegate`'s describing `delegation` and `shell`'s
     /// describing the shell its commands run in.
-    fn spec(self, agents: &Agents, shell: Shell) -> ToolSpec {
+    fn spec(self, delegation: Delegation<'_>, shell: Shell) -> ToolSpec {
         match self {
             Self::Read(tool) => tool.spec(),
             Self::Write(tool) => tool.spec(),
@@ -118,9 +119,16 @@ impl Tool {
             Self::ReadOutput => ReadOutputArgs::spec(),
             Self::StopCommand => StopCommandArgs::spec(),
             Self::WebFetch => WebFetchArgs::spec(),
-            Self::Delegate => DelegateArgs::spec(&agents.listing()),
+            Self::Delegate => DelegateArgs::spec(&delegation.agents.listing(), delegation.at_once),
         }
     }
+}
+
+/// The agents `delegate` offers, and how many may run at once.
+#[derive(Clone, Copy)]
+pub(super) struct Delegation<'a> {
+    pub(super) agents: &'a Agents,
+    pub(super) at_once: NonZeroUsize,
 }
 
 /// The tools a turn offers, frozen with their definitions when it starts;
@@ -141,7 +149,7 @@ impl Offering {
     /// The tools `mode` offers among those `allowed` names, all when it is
     /// `None`, or `None` when there are none. Read-only offers no edit tool.
     /// The shell runs in the file tools' workspace, so it is offered only
-    /// with them, and so is `delegate`, when there are `agents`;
+    /// with them, and so is `delegate`, when `delegation` has agents;
     /// `web_fetch` is offered in every mode, since it asks outside the
     /// documentation list, and so are the servers' tools, which ask unless a
     /// rule allows them.
@@ -150,7 +158,7 @@ impl Offering {
         shell: Option<&Arc<dyn CommandBackend>>,
         fetcher: Option<&Arc<dyn Fetcher>>,
         mcp: Option<&Arc<dyn McpServers>>,
-        agents: &Agents,
+        delegation: Delegation<'_>,
         mode: PermissionMode,
         allowed: Option<&[&str]>,
     ) -> Option<Self> {
@@ -167,7 +175,11 @@ impl Offering {
                 .flat_map(|_| [Tool::Shell, Tool::ReadOutput, Tool::StopCommand]),
         );
         tools.extend(fetcher.map(|_| Tool::WebFetch));
-        tools.extend(files.filter(|_| !agents.is_empty()).map(|_| Tool::Delegate));
+        tools.extend(
+            files
+                .filter(|_| !delegation.agents.is_empty())
+                .map(|_| Tool::Delegate),
+        );
         // The list of steps goes with the tools that do the steps.
         if !tools.is_empty() {
             tools.push(Tool::Todo);
@@ -181,7 +193,12 @@ impl Offering {
         mcp_tools.sort_by(|one, other| one.name.cmp(&other.name));
         let specs: Vec<ToolSpec> = tools
             .iter()
-            .map(|tool| tool.spec(agents, shell.map_or(Shell::Posix, |shell| shell.shell())))
+            .map(|tool| {
+                tool.spec(
+                    delegation,
+                    shell.map_or(Shell::Posix, |shell| shell.shell()),
+                )
+            })
             .chain(mcp_tools)
             .collect();
         (!specs.is_empty()).then(|| Self {

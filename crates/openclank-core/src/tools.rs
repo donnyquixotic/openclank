@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 pub use apply::WriteFailure;
-pub(crate) use apply::{apply_edit, changed_since_read, describe, not_read, too_large_to_edit};
+pub(crate) use apply::{apply_edit, changed_since_read, describe, not_read};
 pub(crate) use arguments::Problem;
 pub use arguments::{
     GlobArgs, GrepArgs, InvalidArguments, ListArgs, MAX_LINES, MAX_PATH_CHARS, MAX_PATTERN_CHARS,
@@ -34,7 +34,7 @@ pub use delegate::DelegateArgs;
 pub use files::{Change, FileTools, ReadFailure};
 pub(crate) use output::{CommandOutput, OutputCollector};
 pub use read_output::ReadOutputArgs;
-pub use shell::{DEFAULT_TIMEOUT_S, ShellCall};
+pub use shell::{DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S, ShellCall};
 pub use stop::{Stop, Stopped};
 pub use stop_command::StopCommandArgs;
 pub use todo::{TodoArgs, TodoStatus};
@@ -78,7 +78,7 @@ impl ReadTool {
                 "Find files by name pattern, such as **/*.rs or src/**/test_*.py, newest first. Skips files ignored by .gitignore and secret-excluded files."
             }
             Self::Grep => {
-                "Search file contents with a regular expression, optionally narrowed by a path and a glob. Returns path:line: text for each matching line. Skips files ignored by .gitignore, binary files and secret-excluded files."
+                "Search file contents with a regular expression, optionally narrowed by a path and a glob. Returns path:line: text for each matching line. Skips files ignored by .gitignore, binary files, files over 16 MiB and secret-excluded files."
             }
             Self::List => {
                 "List the entries of one directory; directories end with /. Skips files ignored by .gitignore and secret-excluded files."
@@ -113,7 +113,7 @@ impl ReadTool {
             Self::Glob => (
                 json!({
                     "pattern": glob("A glob in .gitignore syntax, such as **/*.rs."),
-                    "path": path("The directory to search, relative to the workspace; defaults to the workspace."),
+                    "path": path("The directory to search, relative to the workspace or absolute; one outside the workspace asks the user first. Defaults to the workspace."),
                 }),
                 &["pattern"],
             ),
@@ -125,7 +125,7 @@ impl ReadTool {
                         "maxLength": MAX_PATTERN_CHARS,
                         "description": "A regular expression matched against each line.",
                     },
-                    "path": path("A file or directory relative to the workspace; defaults to the workspace."),
+                    "path": path("A file or directory, relative to the workspace or absolute; one outside the workspace asks the user first. Defaults to the workspace."),
                     "glob": glob("Only search files matching this glob, such as *.rs."),
                     "ignore_case": {
                         "type": "boolean",
@@ -136,13 +136,13 @@ impl ReadTool {
             ),
             Self::List => (
                 json!({
-                    "path": path("A directory relative to the workspace; defaults to the workspace."),
+                    "path": path("A directory, relative to the workspace or absolute; one outside the workspace asks the user first. Defaults to the workspace."),
                 }),
                 &[],
             ),
             Self::Read => (
                 json!({
-                    "path": path("A file, relative to the workspace or absolute."),
+                    "path": path("A file, relative to the workspace or absolute; one outside the workspace asks the user first."),
                     "offset": {
                         "type": "integer",
                         "minimum": 1,
@@ -176,6 +176,20 @@ impl ReadTool {
             Self::Glob | Self::Grep => Duration::from_secs(60),
             Self::List | Self::Read => Duration::from_secs(30),
         }
+    }
+
+    /// What the model is told when the call reaches [`Self::timeout`].
+    #[must_use]
+    pub fn timed_out(self) -> String {
+        let advice = match self {
+            Self::Glob | Self::Grep => " Narrow the path or the pattern.",
+            Self::List | Self::Read => "",
+        };
+        format!(
+            "{} was stopped at its {}-second limit.{advice}",
+            self.name(),
+            self.timeout().as_secs()
+        )
     }
 
     /// The definition a request carries.

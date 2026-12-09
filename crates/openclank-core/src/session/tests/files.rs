@@ -551,3 +551,19 @@ fn a_call_with_an_argument_its_tool_doesnt_take_is_refused_naming_it() {
             .any(|body| matches!(body, RecordBody::ToolIntent(_)))
     );
 }
+
+#[test]
+fn a_read_of_a_missing_path_names_it() {
+    let root = Scratch::new();
+    let (bodies, _) = turn(
+        &root,
+        PermissionMode::Ask,
+        &[("a", "read", r#"{"path":"src/gone.rs"}"#)],
+        Vec::new(),
+    );
+    let [outcome] = outcomes(&bodies)[..] else {
+        panic!("{bodies:?}");
+    };
+    assert_eq!(outcome.status, ToolStatus::Error);
+    assert_eq!(text(outcome), "src/gone.rs does not exist.");
+}
