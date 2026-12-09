@@ -5,7 +5,7 @@ use super::*;
 use crate::permissions::Autonomy;
 
 /// Every shell commands are read in.
-const SHELLS: [Shell; 3] = [Shell::Posix, Shell::PowerShell, Shell::WindowsPowerShell];
+const SHELLS: [Shell; 3] = [Shell::Bash, Shell::PowerShell, Shell::WindowsPowerShell];
 
 /// A fixture with no rules of its own and `switches` turned on.
 fn switched(switches: &[Autonomy]) -> Fixture {
@@ -20,7 +20,7 @@ fn switched(switches: &[Autonomy]) -> Fixture {
 /// full-auto.
 fn outside(fixture: &Fixture, command: &str) -> Decision {
     fixture
-        .verdict_in(Shell::Posix, FullAuto, command, true)
+        .verdict_in(Shell::Bash, FullAuto, command, true)
         .decision
 }
 
@@ -254,7 +254,7 @@ fn the_fetch_switch_writes_any_host_and_a_project_can_set_no_switch() {
     assert!(problem.contains("unknown field"), "{problem}");
     assert_eq!(
         project
-            .verdict_in(Shell::Posix, FullAuto, "git commit -m x", true)
+            .verdict_in(Shell::Bash, FullAuto, "git commit -m x", true)
             .decision,
         Ask
     );

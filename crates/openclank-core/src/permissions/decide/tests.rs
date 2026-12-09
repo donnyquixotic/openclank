@@ -76,7 +76,7 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
 
 impl Fixture {
     fn verdict(&self, mode: PermissionMode, command: &str) -> Verdict {
-        self.verdict_in(Shell::Posix, mode, command, false)
+        self.verdict_in(Shell::Bash, mode, command, false)
     }
 
     /// The verdict on `command` in `shell`, for a call that asks to leave

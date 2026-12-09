@@ -11,7 +11,7 @@ use crate::tools::command::Shell;
 /// Asks for the diff, with the backend printing `output`, and returns what
 /// `/diff` showed, the commands that ran, the records and the provider.
 fn diff_shown(output: &str) -> (Vec<String>, Vec<String>, Vec<RecordBody>, Arc<FakeProvider>) {
-    diff_shown_in(Shell::Posix, output)
+    diff_shown_in(Shell::Bash, output)
 }
 
 /// [`diff_shown`], with the backend running commands in `kind`.

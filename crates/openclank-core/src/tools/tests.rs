@@ -75,7 +75,8 @@ fn every_parameter_of_every_built_in_tool_is_described() {
         .into_iter()
         .chain(WriteTool::ALL.map(WriteTool::spec))
         .chain([
-            ShellCall::spec(Shell::Posix),
+            ShellCall::spec(Shell::Bash),
+            ShellCall::spec(Shell::Sh),
             TodoArgs::spec(),
             ReadOutputArgs::spec(),
             StopCommandArgs::spec(),
