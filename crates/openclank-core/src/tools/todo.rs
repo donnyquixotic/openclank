@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use super::InvalidArguments;
+use super::arguments::{Problem, only, required};
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 
@@ -39,36 +40,18 @@ impl TodoArgs {
     /// Rejects unknown fields, more than 50 steps, a step whose text is
     /// empty or longer than 500 characters, and an unknown status.
     pub fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
-        if args.keys().any(|key| key != "items") {
-            return Err(InvalidArguments);
-        }
-        let items = args
-            .get("items")
-            .and_then(Value::as_array)
-            .filter(|items| items.len() <= MAX_ITEMS)
-            .ok_or(InvalidArguments)?;
+        only(args, &["items"])?;
+        let items = match required(args.get("items"), "items")? {
+            Value::Array(items) if items.len() > MAX_ITEMS => {
+                return Err(InvalidArguments::new("items", Problem::Items(MAX_ITEMS)));
+            }
+            Value::Array(items) => items,
+            _ => return Err(InvalidArguments::new("items", Problem::Type("an array"))),
+        };
         let items = items
             .iter()
-            .map(|item| {
-                let item = item.as_object().ok_or(InvalidArguments)?;
-                if item.keys().any(|key| key != "text" && key != "status") {
-                    return Err(InvalidArguments);
-                }
-                let text = item
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .filter(|text| {
-                        !text.trim().is_empty() && text.chars().count() <= MAX_TEXT_CHARS
-                    })
-                    .ok_or(InvalidArguments)?;
-                let status = match item.get("status").and_then(Value::as_str) {
-                    Some("pending") => TodoStatus::Pending,
-                    Some("in_progress") => TodoStatus::InProgress,
-                    Some("done") => TodoStatus::Done,
-                    _ => return Err(InvalidArguments),
-                };
-                Ok((text.to_owned(), status))
-            })
+            .enumerate()
+            .map(|(index, item)| step(index, item))
             .collect::<Result<_, _>>()?;
         Ok(Self { items })
     }
@@ -130,6 +113,45 @@ impl TodoArgs {
     }
 }
 
+/// The step `item` at `index` of the list, checked.
+fn step(index: usize, item: &Value) -> Result<(String, TodoStatus), InvalidArguments> {
+    let at = |field: &str| format!("items[{index}].{field}");
+    let Value::Object(item) = item else {
+        return Err(InvalidArguments::new(
+            format!("items[{index}]"),
+            Problem::Type("an object"),
+        ));
+    };
+    if let Some(unknown) = item.keys().find(|key| *key != "text" && *key != "status") {
+        return Err(InvalidArguments::new(at(unknown), Problem::Unknown));
+    }
+    let text = match required(item.get("text"), &at("text"))? {
+        Value::String(text) if text.trim().is_empty() => {
+            return Err(InvalidArguments::new(at("text"), Problem::Empty));
+        }
+        Value::String(text) if text.chars().count() > MAX_TEXT_CHARS => {
+            return Err(InvalidArguments::new(
+                at("text"),
+                Problem::Chars(MAX_TEXT_CHARS),
+            ));
+        }
+        Value::String(text) => text,
+        _ => return Err(InvalidArguments::new(at("text"), Problem::Type("a string"))),
+    };
+    let status = match required(item.get("status"), &at("status"))?.as_str() {
+        Some("pending") => TodoStatus::Pending,
+        Some("in_progress") => TodoStatus::InProgress,
+        Some("done") => TodoStatus::Done,
+        _ => {
+            return Err(InvalidArguments::new(
+                at("status"),
+                Problem::OneOf("pending, in_progress or done"),
+            ));
+        }
+    };
+    Ok((text.clone(), status))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -158,15 +180,30 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_list_is_refused() {
-        for bad in [
-            json!({}),
-            json!({ "items": [{ "text": "", "status": "done" }] }),
-            json!({ "items": [{ "text": "x", "status": "maybe" }] }),
-            json!({ "items": [{ "text": "x", "status": "done", "extra": 1 }] }),
-            json!({ "items": [], "extra": 1 }),
+    fn a_malformed_list_is_refused_naming_the_step_and_field() {
+        let done = json!({ "text": "x", "status": "done" });
+        for (bad, why) in [
+            (json!({}), "`items` is required"),
+            (
+                json!({ "items": [{ "text": " ", "status": "done" }] }),
+                "`items[0].text` must not be empty",
+            ),
+            (
+                json!({ "items": [done, { "text": "x", "status": "maybe" }] }),
+                "`items[1].status` must be one of pending, in_progress or done",
+            ),
+            (
+                json!({ "items": [{ "text": "x", "status": "done", "extra": 1 }] }),
+                "`items[0].extra` is not an argument this tool takes",
+            ),
+            (
+                json!({ "items": [], "extra": 1 }),
+                "`extra` is not an argument this tool takes",
+            ),
+            (json!({ "items": "x" }), "`items` must be an array"),
         ] {
-            assert!(TodoArgs::validate(&args(bad.clone())).is_err(), "{bad}");
+            let refused = TodoArgs::validate(&args(bad.clone())).unwrap_err();
+            assert_eq!(refused.to_string(), why, "{bad}");
         }
     }
 }

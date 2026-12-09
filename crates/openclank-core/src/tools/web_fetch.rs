@@ -1,10 +1,11 @@
 //! `web_fetch`: the text of a web page. The engine checks the address and
 //! bounds the result; a [`Fetcher`] does the network request.
 
-use serde_json::{Value, json};
+use serde_json::json;
 use url::{Host, Url};
 
-use super::arguments::only;
+use super::InvalidArguments;
+use super::arguments::{only, required, string};
 use super::{Stop, Stopped};
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
@@ -68,11 +69,11 @@ pub enum FetchError {
 }
 
 /// Why a `web_fetch` call is refused before anything is fetched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     /// The arguments do not match the schema.
-    #[error("invalid arguments")]
-    Arguments,
+    #[error(transparent)]
+    Arguments(#[from] InvalidArguments),
     /// Not an absolute `http` or `https` URL.
     #[error("web_fetch takes an absolute http or https URL")]
     NotUrl,
@@ -102,13 +103,9 @@ impl WebFetchArgs {
     /// that is not absolute `http` or `https`, one that carries credentials,
     /// and a host that is `localhost` or has no dot.
     pub fn validate(args: &JsonObject) -> Result<Self, Refused> {
-        only(args, &["url"]).map_err(|_| Refused::Arguments)?;
-        let text = args
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|text| text.chars().count() <= MAX_URL_CHARS)
-            .ok_or(Refused::Arguments)?;
-        let mut url = Url::parse(text).map_err(|_| Refused::NotUrl)?;
+        only(args, &["url"])?;
+        let text = required(string(args, "url", MAX_URL_CHARS)?, "url")?;
+        let mut url = Url::parse(&text).map_err(|_| Refused::NotUrl)?;
         match url.scheme() {
             "https" => {}
             "http" => url.set_scheme("https").map_err(|()| Refused::NotUrl)?,

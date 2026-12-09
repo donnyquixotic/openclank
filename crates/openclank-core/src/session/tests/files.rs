@@ -539,11 +539,11 @@ fn a_call_with_an_argument_its_tool_doesnt_take_is_refused_naming_it() {
     assert_eq!(unknown.status, ToolStatus::Error);
     assert_eq!(
         text(unknown),
-        r#"Invalid arguments for "read": unknown argument `description`; follow the tool's parameter schema."#
+        r#"Invalid arguments for "read": `description` is not an argument this tool takes."#
     );
     assert_eq!(
         text(wrong),
-        r#"Invalid arguments for "read"; follow the tool's parameter schema."#
+        r#"Invalid arguments for "read": `path` must be a string."#
     );
     assert!(
         !bodies

@@ -5,7 +5,7 @@
 use serde_json::json;
 
 use super::InvalidArguments;
-use super::arguments::{only, string};
+use super::arguments::{only, required, string};
 use crate::provider::{MAX_ARGS_BYTES, ToolSpec};
 use crate::record::JsonObject;
 use crate::skills::MAX_NAME_CHARS;
@@ -31,8 +31,8 @@ impl DelegateArgs {
     pub fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["agent", "task"])?;
         Ok(Self {
-            agent: string(args, "agent", MAX_NAME_CHARS)?.ok_or(InvalidArguments)?,
-            task: string(args, "task", MAX_ARGS_BYTES)?.ok_or(InvalidArguments)?,
+            agent: required(string(args, "agent", MAX_NAME_CHARS)?, "agent")?,
+            task: required(string(args, "task", MAX_ARGS_BYTES)?, "task")?,
         })
     }
 

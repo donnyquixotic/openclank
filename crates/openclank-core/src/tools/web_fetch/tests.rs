@@ -1,4 +1,4 @@
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -40,8 +40,10 @@ fn local_hosts_credentials_and_other_schemes_are_refused() {
     }
     let extra = json!({ "url": "https://example.com", "prompt": "x" });
     assert_eq!(
-        WebFetchArgs::validate(extra.as_object().unwrap()),
-        Err(Refused::Arguments)
+        WebFetchArgs::validate(extra.as_object().unwrap())
+            .unwrap_err()
+            .to_string(),
+        "`prompt` is not an argument this tool takes"
     );
 }
 
