@@ -94,6 +94,15 @@ fn not_met_starts_the_next_turn_on_its_reason_and_met_ends_the_goal() {
         3,
         "the conversation, then the question"
     );
+    // The records keep the bare text; the model is told whose it is.
+    assert_eq!(
+        last_text(&requests[0].messages),
+        "The user set a goal. Work until this condition holds: ship it"
+    );
+    assert_eq!(
+        last_text(&requests[2].messages),
+        "The goal isn't met yet, by a check of the conversation: the tests still fail"
+    );
 }
 
 #[test]

@@ -66,6 +66,8 @@ pub(super) enum Refusal {
     Goal,
     /// A `Stop` hook that kept sending the model back.
     Hook,
+    /// A reply with neither text nor a call.
+    Reply,
 }
 
 impl Refusal {
@@ -85,6 +87,7 @@ impl Refusal {
             Self::Checkouts => "checkouts",
             Self::Goal => "goal",
             Self::Hook => "hook",
+            Self::Reply => "reply",
         }
     }
 }

@@ -3,16 +3,16 @@
 //! the session has spent. A live session and a resumed one fold the same
 //! records, so a resumed model sees exactly what the live one did.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::iter;
 use std::mem;
 use std::ops::Range;
 
 use super::{
-    AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, CompactedInTurn, HookRan,
-    HookResult, Op, PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq,
-    Spending, ToolStatus, Undone, Usage, UserInput,
+    AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, CompactedInTurn, Goal,
+    HookRan, HookResult, InputSource, Op, PermissionMode, Record, RecordBody, RequestOutcome,
+    RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -119,6 +119,10 @@ impl Conversation {
     pub fn of(records: &[Record]) -> Result<Self, SpendingOverflow> {
         let mut state = Self::default();
         let mut inputs = BTreeMap::new();
+        // The inputs that carry a goal's condition: each is the record
+        // right after its goal was set.
+        let mut goals = BTreeSet::new();
+        let mut after_goal_set = false;
         let mut skills = BTreeMap::new();
         // Where each delivered input's message is, for the files attached
         // to it once its turn started.
@@ -131,12 +135,19 @@ impl Conversation {
         // while no turn ran, each with whether it starts a turn.
         let mut reports: Vec<(Vec<ContentBlock>, bool)> = Vec::new();
         for record in records {
+            let follows_goal_set = mem::replace(
+                &mut after_goal_set,
+                matches!(record.body, RecordBody::Goal(Goal::Set { .. })),
+            );
             match &record.body {
                 RecordBody::Header(header) => state.model = Some(header.model.clone()),
                 RecordBody::Model(set) => state.model = Some(set.model.clone()),
                 RecordBody::Mode(set) => state.mode = Some(set.mode),
                 RecordBody::UserInput(input) => {
                     inputs.insert(record.seq, input);
+                    if follows_goal_set {
+                        goals.insert(record.seq);
+                    }
                 }
                 RecordBody::CommandStarted(command) => started.push(command.input),
                 RecordBody::CommandRan(command) => {
@@ -164,7 +175,7 @@ impl Conversation {
                 }
                 RecordBody::TurnStarted(started) => {
                     state.starts.insert(started.turn, state.messages.len());
-                    let waiting = (&mut inputs, &mut skills, &ran);
+                    let waiting = (&mut inputs, &mut skills, &ran, &goals);
                     state.deliver(&started.inputs, waiting, &mut delivered);
                     state.push(MessageRole::User, mem::take(&mut undone));
                     for (report, _) in reports.drain(..) {
@@ -174,7 +185,7 @@ impl Conversation {
                     state.open_turn = Some(started.turn);
                 }
                 RecordBody::InputDelivered(given) => {
-                    let waiting = (&mut inputs, &mut skills, &ran);
+                    let waiting = (&mut inputs, &mut skills, &ran, &goals);
                     state.deliver(&given.inputs, waiting, &mut delivered);
                 }
                 RecordBody::TurnFinished(_) => state.open_turn = None,
@@ -254,13 +265,14 @@ impl Conversation {
     fn deliver(
         &mut self,
         seqs: &[Seq],
-        (inputs, skills, ran): Waiting<'_, '_>,
+        (inputs, skills, ran, goals): Waiting<'_, '_>,
         delivered: &mut BTreeMap<Seq, usize>,
     ) {
         for seq in seqs {
             if let Some(input) = inputs.remove(seq) {
                 let skill = skills.remove(seq);
-                let content = input_content(input, ran.get(seq).copied(), skill);
+                let content =
+                    input_content(input, ran.get(seq).copied(), skill, goals.contains(seq));
                 self.push(MessageRole::User, content);
                 delivered.insert(*seq, self.messages.len() - 1);
             }
@@ -552,26 +564,47 @@ impl Conversation {
     }
 }
 
-/// The inputs no turn has delivered yet, the skill text each invoked, and
-/// each `!command`'s result.
+/// The inputs no turn has delivered yet, the skill text each invoked,
+/// each `!command`'s result, and the inputs that carry a goal's condition.
 type Waiting<'m, 'a> = (
     &'m mut BTreeMap<Seq, &'a UserInput>,
     &'m mut BTreeMap<Seq, &'a str>,
     &'m BTreeMap<Seq, &'a str>,
+    &'m BTreeSet<Seq>,
 );
 
-/// What a delivered input sends the model: its text, or for a `!command`
-/// that ran, the command and `result`, then any skill text it invoked.
+/// What a delivered input sends the model: its text, said as a `goal`'s
+/// condition, a judge's reason or a hook's where it is one, or for a
+/// `!command` that ran, the command and `result`; then any skill text it
+/// invoked.
 fn input_content(
     input: &UserInput,
     result: Option<&str>,
     skill: Option<&str>,
+    goal: bool,
 ) -> Vec<ContentBlock> {
     let text = match (input.command(), result) {
         (Some(command), Some(result)) => {
             format!("The user typed `!{command}` to run it themselves. {result}")
         }
-        _ => input.text.clone(),
+        _ if goal => format!(
+            "The user set a goal. Work until this condition holds: {}",
+            input.text
+        ),
+        _ => match input.source {
+            InputSource::Goal => format!(
+                "The goal isn't met yet, by a check of the conversation: {}",
+                input.text
+            ),
+            InputSource::Hook => format!(
+                "One of the user's Stop hooks sent the turn back. Its reason: {}",
+                input.text
+            ),
+            InputSource::Tui
+            | InputSource::Stdin
+            | InputSource::ExecArg
+            | InputSource::Delegate => input.text.clone(),
+        },
     };
     iter::once(text)
         .chain(skill.map(str::to_owned))

@@ -114,6 +114,8 @@ fn guidance_comes_from_the_personal_file_and_the_repository_down_to_the_workspac
         .map(|text| guidance.find(text).unwrap())
         .collect();
     assert!(order.is_sorted(), "{guidance}");
+    assert!(guidance.starts_with("The user's own guidance from "));
+    assert!(guidance.contains(" (applies to every project):\nMine.\n"));
     assert!(guidance.contains("Repository guidance from crates/AGENTS.md (applies to crates/):"));
     assert!(!guidance.contains("Nested rules."));
 

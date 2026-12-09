@@ -322,7 +322,10 @@ fn a_long_reason_from_a_stop_hook_is_cut_as_an_agents_report_is_and_sent_as_text
     let ContentBlock::Text { text } = &sent.last().unwrap().content[0] else {
         panic!("{sent:?}");
     };
-    assert_eq!(text, recorded);
+    assert_eq!(
+        text,
+        &format!("One of the user's Stop hooks sent the turn back. Its reason: {recorded}")
+    );
 }
 
 #[test]

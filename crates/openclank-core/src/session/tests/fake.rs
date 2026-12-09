@@ -201,6 +201,16 @@ pub(super) fn reply(text: &str) -> Vec<Scripted> {
     ]
 }
 
+/// A response with neither text nor a call.
+pub(super) fn empty_reply() -> Vec<Scripted> {
+    vec![
+        event(StreamEvent::Started { response_id: None }),
+        event(StreamEvent::Stop(StopReason::End)),
+        final_usage(20),
+        event(StreamEvent::Done),
+    ]
+}
+
 /// A response that calls each `(id, name, arguments)` and waits.
 pub(super) fn calls(calls: &[(&str, &str, &str)]) -> Vec<Scripted> {
     let mut script = vec![event(StreamEvent::Started { response_id: None })];
