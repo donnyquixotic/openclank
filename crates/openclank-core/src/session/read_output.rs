@@ -37,7 +37,7 @@ impl Session {
             Err(error) => {
                 let text = if error.kind() == io::ErrorKind::NotFound {
                     format!(
-                        "No output is saved for id {}; only a command whose result was cut has one.",
+                        "No output is saved for id {}: only a command whose result was cut, or a background command that printed something, has one.",
                         call.id()
                     )
                 } else {

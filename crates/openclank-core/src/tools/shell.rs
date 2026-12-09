@@ -7,13 +7,15 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::InvalidArguments;
+use super::arguments::{Problem, only, required};
 use super::command::Shell;
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 
 /// How long a command runs, in seconds, when nothing says otherwise.
 pub const DEFAULT_TIMEOUT_S: u64 = 120;
-const MAX_TIMEOUT_S: u64 = 3600;
+/// The longest a command may run, in seconds, when the call says.
+pub const MAX_TIMEOUT_S: u64 = 3600;
 
 /// The description where commands run in bash or sh, after the shell's
 /// name.
@@ -55,31 +57,41 @@ impl ShellCall {
     /// timeout outside 1 to 3,600 seconds, and a `background` or an
     /// `outside_sandbox` that isn't a boolean.
     pub fn validate(fields: &JsonObject) -> Result<Self, InvalidArguments> {
-        if fields.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "command" | "timeout_s" | "background" | "outside_sandbox"
-            )
-        }) {
-            return Err(InvalidArguments);
-        }
-        let command = fields
-            .get("command")
-            .and_then(Value::as_str)
-            .filter(|command| !command.trim().is_empty() && !command.contains('\0'))
-            .ok_or(InvalidArguments)?;
+        only(
+            fields,
+            &["command", "timeout_s", "background", "outside_sandbox"],
+        )?;
+        let invalid = |problem| InvalidArguments::new("command", problem);
+        let command = match required(fields.get("command"), "command")? {
+            Value::String(command) if command.trim().is_empty() => {
+                return Err(invalid(Problem::Empty));
+            }
+            Value::String(command) if command.contains('\0') => return Err(invalid(Problem::Nul)),
+            Value::String(command) => command,
+            _ => return Err(invalid(Problem::Type("a string"))),
+        };
         let timeout_s = fields
             .get("timeout_s")
             .map_or(Ok(DEFAULT_TIMEOUT_S), |value| {
                 value
                     .as_u64()
                     .filter(|seconds| (1..=MAX_TIMEOUT_S).contains(seconds))
-                    .ok_or(InvalidArguments)
+                    .ok_or_else(|| {
+                        InvalidArguments::new(
+                            "timeout_s",
+                            Problem::Range {
+                                min: 1,
+                                max: MAX_TIMEOUT_S,
+                            },
+                        )
+                    })
             })?;
         let flag = |name| {
-            fields
-                .get(name)
-                .map_or(Ok(false), |value| value.as_bool().ok_or(InvalidArguments))
+            fields.get(name).map_or(Ok(false), |value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| InvalidArguments::new(name, Problem::Type("true or false")))
+            })
         };
         Ok(Self {
             command: command.to_owned(),
@@ -140,7 +152,7 @@ impl ShellCall {
                 },
                 "background": {
                     "type": "boolean",
-                    "description": "Return at once with an id while the command runs on, for one that doesn't end by itself soon, such as a dev server or a watcher. read_output reads its output so far, stop_command stops it, and its end comes as a message when it exits by itself. It stops when your work in this thread ends."
+                    "description": "Return at once with an id while the command runs on, for one that doesn't end by itself soon, such as a dev server or a watcher. read_output reads its output so far, stop_command stops it, and its end comes as a message when it exits by itself. It runs on after your reply, until it exits, stop_command stops it, or the session ends; one an agent starts ends with the agent's task."
                 },
                 "outside_sandbox": {
                     "type": "boolean",
@@ -200,19 +212,40 @@ mod tests {
 
     #[test]
     fn invalid_arguments_are_refused() {
-        for value in [
-            json!({}),
-            json!({"command": " "}),
-            json!({"command": "a\u{0}b"}),
-            json!({"command": 1}),
-            json!({"command": "ls", "timeout_s": 0}),
-            json!({"command": "ls", "timeout_s": 3601}),
-            json!({"command": "ls", "cwd": "/"}),
-            json!({"command": "ls", "outside_sandbox": "yes"}),
-            json!({"command": "ls", "background": 1}),
-            json!({"argv": ["ls"]}),
+        for (value, why) in [
+            (json!({}), "`command` is required"),
+            (json!({"command": " "}), "`command` must not be empty"),
+            (
+                json!({"command": "a\u{0}b"}),
+                "`command` must not contain a NUL character",
+            ),
+            (json!({"command": 1}), "`command` must be a string"),
+            (
+                json!({"command": "ls", "timeout_s": 0}),
+                "`timeout_s` must be from 1 to 3600",
+            ),
+            (
+                json!({"command": "ls", "timeout_s": 3601}),
+                "`timeout_s` must be from 1 to 3600",
+            ),
+            (
+                json!({"command": "ls", "cwd": "/"}),
+                "`cwd` is not an argument this tool takes",
+            ),
+            (
+                json!({"command": "ls", "outside_sandbox": "yes"}),
+                "`outside_sandbox` must be true or false",
+            ),
+            (
+                json!({"command": "ls", "background": 1}),
+                "`background` must be true or false",
+            ),
+            (
+                json!({"argv": ["ls"]}),
+                "`argv` is not an argument this tool takes",
+            ),
         ] {
-            assert_eq!(validate(&value), Err(InvalidArguments), "{value}");
+            assert_eq!(validate(&value).unwrap_err().to_string(), why, "{value}");
         }
     }
 }

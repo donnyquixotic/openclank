@@ -128,12 +128,6 @@ pub(crate) fn changed_since_read(path: &str) -> WriteFailure {
     )
 }
 
-/// The failure of a change to a file larger than an edit replaces.
-#[must_use]
-pub(crate) fn too_large_to_edit() -> WriteFailure {
-    WriteFailure::Refused("File is too large to edit.".to_owned())
-}
-
 /// The description of `call`'s change from `before`, `None` for a new
 /// file, to `after`: a header naming the tool, the path as the model
 /// wrote it and the lines added and removed, or a new file's lines, then a

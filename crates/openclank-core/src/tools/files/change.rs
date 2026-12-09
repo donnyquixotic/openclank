@@ -13,7 +13,6 @@ use crate::record::EditClass;
 use crate::staged;
 use crate::tools::{
     MAX_EDIT_BYTES, WriteCall, WriteFailure, apply_edit, changed_since_read, describe, not_read,
-    too_large_to_edit,
 };
 use crate::workspace::Location;
 
@@ -83,7 +82,12 @@ impl FileTools {
                     "{path} is not a regular file."
                 )));
             }
-            Ok(metadata) if metadata.len() > MAX_EDIT_BYTES => return Err(too_large_to_edit()),
+            Ok(metadata) if metadata.len() > MAX_EDIT_BYTES => {
+                return Err(WriteFailure::Refused(format!(
+                    "{path} is larger than {} MiB, which edit and write don't replace; change it with a shell command.",
+                    MAX_EDIT_BYTES >> 20
+                )));
+            }
             Ok(_) => Some(fs::read(location.path())?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),

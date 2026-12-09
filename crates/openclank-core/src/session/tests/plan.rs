@@ -58,7 +58,7 @@ fn accepting_brings_back_the_mode_and_starts_the_work_from_the_conversation() {
         [
             "Plan: add x",
             "1. Add x to lib.rs.",
-            "The plan is accepted. Implement it now."
+            "The plan is accepted, and the session is back in the mode it was in before planning. Implement it now."
         ]
     );
 }
@@ -85,7 +85,7 @@ fn accepting_with_a_clear_start_replaces_every_turn_with_the_plan() {
         texts(&request.messages),
         [
             "Turns 1 to 1 of this conversation were compacted into this summary:\n\n1. Add x to lib.rs.",
-            "The plan is accepted. Implement it now."
+            "The plan is accepted, and the session is back in the mode it was in before planning. Implement it now."
         ]
     );
     assert_eq!(
@@ -160,7 +160,7 @@ fn a_running_session_accepts_the_plan_once_the_planning_turn_ends() {
                     mode: PermissionMode::Ask
                 }),
                 RecordBody::UserInput(UserInput { text, .. }),
-            ] if text == "The plan is accepted. Implement it now."
+            ] if text == "The plan is accepted, and the session is back in the mode it was in before planning. Implement it now."
         ),
         "{after_plan:?}"
     );

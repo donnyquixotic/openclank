@@ -10,7 +10,7 @@ use crate::frontend::EventKind;
 use crate::provider::{ContentBlock, IdError, Message, MessageRole, Prices};
 use crate::record::{TurnEnd, TurnFinished};
 use crate::scratch::Scratch;
-use fake::{FakeModels, FakeProvider, Scripted, Waits, block_on, calls, reply};
+use fake::{FakeModels, FakeProvider, Scripted, Waits, block_on, calls, empty_reply, reply};
 
 mod applying;
 mod attach;

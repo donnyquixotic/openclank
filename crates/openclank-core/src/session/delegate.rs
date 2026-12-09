@@ -28,6 +28,7 @@ use super::inbox::{Inbound, Woke};
 use super::model::{Active, Roles};
 use super::{Session, SessionError, Setup};
 use crate::agents::{Agent, AgentModel, Agents};
+use crate::behavior::agent_prompt;
 use crate::frontend::Command;
 use crate::permissions::Rules;
 use crate::provider::{ModelRef, SystemBlock};
@@ -306,7 +307,7 @@ impl Session {
             prices: model.prices,
             models: Arc::clone(&self.models),
             system: vec![SystemBlock {
-                text: agent.prompt.clone(),
+                text: agent_prompt(&agent.prompt),
                 cache_boundary: true,
             }],
             limits: self.limits,

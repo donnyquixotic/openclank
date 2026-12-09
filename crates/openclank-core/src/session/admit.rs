@@ -4,6 +4,7 @@
 //! intent is recorded, then the tool runs on its own thread, and the outcome
 //! says how the read ended.
 
+use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
@@ -32,9 +33,7 @@ const EXCLUDED: &str = "The requested path is excluded from file tools.";
 /// What the model is told of a call the turn stopped before it ran.
 pub(super) const STOPPING: &str = "The turn ended before this call could run.";
 
-const CANCELLED: &str = "Read cancelled.";
-
-const TIMED_OUT: &str = "Read timed out.";
+const CANCELLED: &str = "The call was cancelled.";
 
 /// Whether later calls of the output may run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,9 +130,10 @@ impl Session {
             sandbox: None,
         }))?;
         if cancel.is_cancelled() {
-            self.stopped(op, Stopped::Cancelled, 0)?;
+            self.stopped(op, Stopped::Cancelled, &tool.timed_out(), 0)?;
             return Ok(Ran::Stopped);
         }
+        let path = call.path().to_owned();
         let started = Instant::now();
         let result = match located {
             Ok(location) => {
@@ -144,7 +144,7 @@ impl Session {
             Err(error) => Err(ReadFailure::Io(error)),
         };
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.finish_read(op, result, elapsed)
+        self.finish_read(op, tool, &path, result, elapsed)
     }
 
     /// Whether the user allowed reads beneath `location`'s directory for the
@@ -176,10 +176,12 @@ impl Session {
         }
     }
 
-    /// Writes the outcome of a read that ran.
+    /// Writes the outcome of a read of `path` that ran.
     fn finish_read(
         &mut self,
         op: Op,
+        tool: ReadTool,
+        path: &str,
         result: ReadResult,
         duration_ms: u64,
     ) -> Result<Ran, SessionError> {
@@ -189,10 +191,16 @@ impl Session {
                 return Ok(Ran::Finished);
             }
             Err(ReadFailure::Stopped(stopped)) => {
-                self.stopped(op, stopped, duration_ms)?;
+                self.stopped(op, stopped, &tool.timed_out(), duration_ms)?;
                 return Ok(Ran::Stopped);
             }
-            Err(ReadFailure::Io(error)) => (ErrorClass::Io, error.kind().to_string()),
+            Err(ReadFailure::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                (ErrorClass::Io, format!("{path} does not exist."))
+            }
+            Err(ReadFailure::Io(error)) => (
+                ErrorClass::Io,
+                format!("Could not read {path}: {}.", error.kind()),
+            ),
             Err(ReadFailure::Failed(text)) => (ErrorClass::Execution, text),
         };
         let message = error_message(&self.redactor, &message);
@@ -212,16 +220,17 @@ impl Session {
     }
 
     /// Writes the outcome of a read or fetch that was stopped after its
-    /// intent.
+    /// intent; `timed_out` is what the model is told if it reached its limit.
     pub(super) fn stopped(
         &mut self,
         op: Op,
         stopped: Stopped,
+        timed_out: &str,
         duration_ms: u64,
     ) -> Result<(), SessionError> {
         let (status, class, text) = match stopped {
             Stopped::Cancelled => (ToolStatus::Cancelled, ErrorClass::Cancelled, CANCELLED),
-            Stopped::TimedOut => (ToolStatus::Timeout, ErrorClass::Timeout, TIMED_OUT),
+            Stopped::TimedOut => (ToolStatus::Timeout, ErrorClass::Timeout, timed_out),
         };
         let error = ErrorInfo {
             class,
