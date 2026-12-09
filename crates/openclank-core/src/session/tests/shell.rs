@@ -15,7 +15,7 @@ use crate::permissions::RuleFiles;
 use crate::record::{DenyReason, Exit, Sandbox, ToolIntent, ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
 use crate::tools::command::{CommandBackend, CommandError, FullAuto, Shell};
-use crate::tools::{FileTools, ShellCall, Stop, Stopped};
+use crate::tools::{FileTools, MAX_TIMEOUT_S, ShellCall, Stop, Stopped};
 use crate::workspace::Workspace;
 
 /// Runs nothing: remembers each command it was asked to run and where,
@@ -708,12 +708,38 @@ fn long_output_is_shown_cut_and_saved_whole_beside_the_records() {
 }
 
 #[test]
+fn output_past_what_is_saved_says_only_its_first_8_mb_is() {
+    let (ran, _, outcome) = ran_alone(Backend {
+        output: "x\n".repeat(4_200_000).into_bytes(),
+        ..Backend::default()
+    });
+    let hint = format!(
+        "Exit code 0. The first 8 MB of the output is saved; read_output with id {} reads any part of it.\n",
+        outcome.op
+    );
+    assert!(
+        outcome.result.starts_with(&hint),
+        "{}",
+        &outcome.result[..120]
+    );
+    let saved = ran
+        .store
+        .session_dir()
+        .join("output")
+        .join(format!("{}.txt", outcome.op));
+    assert_eq!(fs::metadata(saved).unwrap().len(), 8 * 1024 * 1024);
+}
+
+#[test]
 fn a_stopped_command_says_so_and_keeps_its_output() {
+    let timed_out = format!(
+        "The command reached its 120-second timeout and was stopped. Set timeout_s, at most {MAX_TIMEOUT_S}, for a longer run, or background for a command that doesn't end by itself."
+    );
     for (end, status, heading) in [
         (
             (|| Err(Stopped::TimedOut.into())) as fn() -> Result<Exit, CommandError>,
             ToolStatus::Timeout,
-            "The command timed out and was stopped.",
+            timed_out.as_str(),
         ),
         (
             || Err(Stopped::Cancelled.into()),
@@ -821,10 +847,9 @@ fn read_output_returns_any_part_of_a_saved_output_without_asking() {
         outcomes[0].1
     );
     assert_eq!(outcomes[1].0, ToolStatus::Error);
-    assert!(
-        outcomes[1].1.starts_with("No output is saved for id 99"),
-        "{}",
-        outcomes[1].1
+    assert_eq!(
+        outcomes[1].1,
+        "No output is saved for id 99: only a command whose result was cut, or a background command that printed something, has one."
     );
 }
 

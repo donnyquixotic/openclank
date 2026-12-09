@@ -1,10 +1,11 @@
 //! `web_fetch`: the text of a web page. The engine checks the address and
 //! bounds the result; a [`Fetcher`] does the network request.
 
-use serde_json::{Value, json};
+use serde_json::json;
 use url::{Host, Url};
 
-use super::arguments::only;
+use super::InvalidArguments;
+use super::arguments::{only, required, string};
 use super::{Stop, Stopped};
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
@@ -68,11 +69,11 @@ pub enum FetchError {
 }
 
 /// Why a `web_fetch` call is refused before anything is fetched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     /// The arguments do not match the schema.
-    #[error("invalid arguments")]
-    Arguments,
+    #[error(transparent)]
+    Arguments(#[from] InvalidArguments),
     /// Not an absolute `http` or `https` URL.
     #[error("web_fetch takes an absolute http or https URL")]
     NotUrl,
@@ -102,13 +103,9 @@ impl WebFetchArgs {
     /// that is not absolute `http` or `https`, one that carries credentials,
     /// and a host that is `localhost` or has no dot.
     pub fn validate(args: &JsonObject) -> Result<Self, Refused> {
-        only(args, &["url"]).map_err(|_| Refused::Arguments)?;
-        let text = args
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|text| text.chars().count() <= MAX_URL_CHARS)
-            .ok_or(Refused::Arguments)?;
-        let mut url = Url::parse(text).map_err(|_| Refused::NotUrl)?;
+        only(args, &["url"])?;
+        let text = required(string(args, "url", MAX_URL_CHARS)?, "url")?;
+        let mut url = Url::parse(&text).map_err(|_| Refused::NotUrl)?;
         match url.scheme() {
             "https" => {}
             "http" => url.set_scheme("https").map_err(|()| Refused::NotUrl)?,
@@ -146,11 +143,15 @@ impl WebFetchArgs {
     pub(crate) fn spec() -> ToolSpec {
         ToolSpec {
             name: Self::NAME.to_owned(),
-            description: "Fetch a web page and return its text. http is upgraded to https. A redirect to another host is not followed: the result names the target, to fetch next if wanted. Pages outside a documentation list ask the user first.".to_owned(),
+            description: "Fetch a public web page over https and return its text, HTML rendered as text, up to 100 KB; the rest of a longer page is not available. http is upgraded to https. A redirect to another host is not followed: the result names the target, to fetch next if wanted. localhost, hosts without a dot and URLs carrying a user name or password are refused; reach a local server with the shell. Hosts outside the documentation list and the user's saved hosts ask the user first.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "maxLength": MAX_URL_CHARS },
+                    "url": {
+                        "type": "string",
+                        "maxLength": MAX_URL_CHARS,
+                        "description": "An absolute http or https URL.",
+                    },
                 },
                 "required": ["url"],
                 "additionalProperties": false,
@@ -182,7 +183,7 @@ pub fn result(asked: &Url, fetched: &Fetched, redactor: &Redactor) -> String {
     }
     let note = if end < text.len() {
         format!(
-            "\n\n[Cut at {} KB of {} KB of text.]",
+            "\n\n[Cut at {} KB of {} KB of text; web_fetch can't return the rest.]",
             MAX_TEXT_BYTES / 1024,
             text.len().div_ceil(1024)
         )

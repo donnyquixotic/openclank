@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use super::InvalidArguments;
-use super::arguments::{integer, only};
+use super::arguments::{integer, only, required};
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 
@@ -26,7 +26,7 @@ impl StopCommandArgs {
     pub fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["id"])?;
         Ok(Self {
-            id: integer(args, "id", u32::MAX)?.ok_or(InvalidArguments)?,
+            id: required(integer(args, "id", u32::MAX)?, "id")?,
         })
     }
 
@@ -44,7 +44,11 @@ impl StopCommandArgs {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "integer", "minimum": 1 },
+                    "id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The number the shell result gave this command.",
+                    },
                 },
                 "required": ["id"],
                 "additionalProperties": false,

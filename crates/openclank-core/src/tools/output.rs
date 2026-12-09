@@ -31,6 +31,15 @@ pub(crate) struct CommandOutput {
     pub(crate) shown: String,
     /// The output to save, up to 8 MB, when `shown` was cut.
     pub(crate) saved: Option<String>,
+    /// How many bytes were printed, redacted, in all.
+    pub(crate) printed: usize,
+}
+
+impl CommandOutput {
+    /// Whether [`Self::saved`] holds all that was printed.
+    pub(crate) const fn saved_whole(&self) -> bool {
+        self.printed <= SAVED_BYTES
+    }
 }
 
 impl<R: Deref<Target = Redactor>> OutputCollector<R> {
@@ -66,6 +75,7 @@ impl<R: Deref<Target = Redactor>> OutputCollector<R> {
             return CommandOutput {
                 shown: self.saved,
                 saved: None,
+                printed: self.total,
             };
         }
         let head = &self.saved[..self.saved.floor_char_boundary(half)];
@@ -76,6 +86,7 @@ impl<R: Deref<Target = Redactor>> OutputCollector<R> {
         CommandOutput {
             shown: format!("{head}\n[{omitted} bytes of output omitted]\n{tail}"),
             saved: Some(self.saved),
+            printed: self.total,
         }
     }
 

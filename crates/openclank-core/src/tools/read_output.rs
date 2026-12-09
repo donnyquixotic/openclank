@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::arguments::{integer, only};
+use super::arguments::{integer, only, required};
 use super::files::text;
 use super::{InvalidArguments, MAX_LINES};
 use crate::provider::ToolSpec;
@@ -32,7 +32,7 @@ impl ReadOutputArgs {
     pub fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["id", "offset", "limit"])?;
         Ok(Self {
-            id: integer(args, "id", u32::MAX)?.ok_or(InvalidArguments)?,
+            id: required(integer(args, "id", u32::MAX)?, "id")?,
             offset: integer(args, "offset", u32::MAX)?.unwrap_or(1),
             limit: integer(args, "limit", MAX_LINES)?.unwrap_or(MAX_LINES),
         })
@@ -60,9 +60,22 @@ impl ReadOutputArgs {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "integer", "minimum": 1 },
-                    "offset": { "type": "integer", "minimum": 1 },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LINES },
+                    "id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The number the cut result's note or the background command's start gave.",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The first line to read, from 1; defaults to 1.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_LINES,
+                        "description": "The most lines to read; defaults to 2000.",
+                    },
                 },
                 "required": ["id"],
                 "additionalProperties": false,

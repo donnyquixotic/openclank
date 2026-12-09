@@ -6,7 +6,7 @@ use std::io;
 
 use tokio_util::sync::CancellationToken;
 
-use super::calls::Offering;
+use super::calls::{Delegation, Offering};
 use super::{Session, SessionError, Totals, step};
 use crate::hash::ContentHash;
 use crate::record::{FileAtEnd, RecordBody, Seq, TurnEnd, TurnFiles, TurnFinished, TurnStarted};
@@ -117,7 +117,10 @@ impl Session {
                 self.shell.as_ref(),
                 self.fetcher.as_ref(),
                 self.mcp.as_ref(),
-                &self.agents,
+                Delegation {
+                    agents: &self.agents,
+                    at_once: self.max_agents,
+                },
                 self.mode(),
                 self.agent_tools.as_deref(),
             )

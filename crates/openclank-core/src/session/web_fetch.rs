@@ -33,8 +33,8 @@ impl Session {
     ) -> Result<Ran, SessionError> {
         let call = match WebFetchArgs::validate(&args) {
             Ok(call) => call,
-            Err(Refused::Arguments) => {
-                self.invalid_arguments(op, WebFetchArgs::NAME, None)?;
+            Err(Refused::Arguments(invalid)) => {
+                self.invalid_arguments(op, WebFetchArgs::NAME, &invalid)?;
                 return Ok(Ran::Finished);
             }
             Err(refused) => {
@@ -78,7 +78,12 @@ impl Session {
                 Ok(Ran::Finished)
             }
             Err(FetchError::Stopped(stopped)) => {
-                self.stopped(op, stopped, duration_ms)?;
+                let timed_out = format!(
+                    "{} was stopped at its {}-second limit.",
+                    WebFetchArgs::NAME,
+                    FETCH_TIMEOUT.as_secs()
+                );
+                self.stopped(op, stopped, &timed_out, duration_ms)?;
                 Ok(Ran::Stopped)
             }
             Err(failure) => {

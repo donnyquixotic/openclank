@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-use super::arguments::{only, path};
+use super::arguments::{Problem, only, path, required};
 use super::{InvalidArguments, MAX_PATH_CHARS};
 use crate::provider::{MAX_ARGS_BYTES, ToolSpec};
 use crate::record::JsonObject;
@@ -115,7 +115,7 @@ impl WriteTool {
             Self::Edit => {
                 only(args, &["path", "old_string", "new_string"])?;
                 Ok(WriteCall::Edit(EditArgs {
-                    path: path(args)?.ok_or(InvalidArguments)?,
+                    path: required(path(args)?, "path")?,
                     old_string: text(args, "old_string", MAX_EDIT_STRING_BYTES)?,
                     new_string: text(args, "new_string", MAX_EDIT_STRING_BYTES)?,
                 }))
@@ -123,7 +123,7 @@ impl WriteTool {
             Self::Write => {
                 only(args, &["path", "content"])?;
                 Ok(WriteCall::Write(WriteArgs {
-                    path: path(args)?.ok_or(InvalidArguments)?,
+                    path: required(path(args)?, "path")?,
                     content: text(args, "content", MAX_WRITE_CONTENT_BYTES)?,
                 }))
             }
@@ -136,16 +136,18 @@ fn path_schema() -> Value {
         "type": "string",
         "minLength": 1,
         "maxLength": MAX_PATH_CHARS,
-        "description": "A file relative to the workspace.",
+        "description": "A file, relative to the workspace or absolute; one outside the workspace asks the user first.",
     })
 }
 
 /// A required string field of at most `max_bytes`, which may be empty.
 fn text(args: &JsonObject, key: &str, max_bytes: usize) -> Result<String, InvalidArguments> {
-    match args.get(key) {
-        Some(Value::String(text)) if text.len() <= max_bytes => Ok(text.clone()),
-        _ => Err(InvalidArguments),
-    }
+    let problem = match required(args.get(key), key)? {
+        Value::String(text) if text.len() > max_bytes => Problem::Bytes(max_bytes),
+        Value::String(text) => return Ok(text.clone()),
+        _ => Problem::Type("a string"),
+    };
+    Err(InvalidArguments::new(key, problem))
 }
 
 /// A validated call of one edit tool.
