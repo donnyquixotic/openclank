@@ -1,11 +1,12 @@
 name: Release
 run-name: ${{ github.event_name == 'push' && format('Release {0}', github.ref_name) || format('Release dry run on {0}', github.ref_name) }}
 
-# A signed vX.Y.Z tag on main builds the six archives and SHA256SUMS, makes
-# a draft release of them with the notes written for the version in
-# .github/release-notes, or else notes git-cliff writes from the pull requests
-# since the last tag (cliff.toml), installs it with install.sh or install.ps1
-# on a clean runner of each platform, and publishes it once all six pass.
+# A signed vX.Y.Z tag on main builds the six archives, with the macOS and
+# Windows binaries signed, and SHA256SUMS, makes a draft release of them with
+# the notes written for the version in .github/release-notes, or else notes
+# git-cliff writes from the pull requests since the last tag (cliff.toml),
+# installs it with install.sh or install.ps1 on a clean runner of each
+# platform, and publishes it once all six pass.
 # Run by hand on a branch, it does everything but the release, and shows the
 # notes so far in its summary.
 on:
@@ -138,24 +139,94 @@ jobs:
           mkdir -p staging dist
           cp "target/$TARGET/release/openclank" LICENSE README.md THIRD-PARTY-NOTICES.txt staging/
           tar -czf "dist/openclank-$VERSION-$TARGET.tar.gz" -C staging openclank LICENSE README.md THIRD-PARTY-NOTICES.txt
-      - name: Archive for Windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os != 'Windows'
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+      # Signing runs on an x64 runner only, so the sign job signs and archives
+      # both Windows binaries.
+      - name: Stage for Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force staging, dist | Out-Null
-          Copy-Item "target\$env:TARGET\release\openclank.exe", LICENSE, README.md, THIRD-PARTY-NOTICES.txt staging
-          Compress-Archive -Path staging\* -DestinationPath "dist\openclank-$env:VERSION-$env:TARGET.zip"
+          $folder = "staging\openclank-$env:VERSION-$env:TARGET"
+          New-Item -ItemType Directory -Force $folder | Out-Null
+          Copy-Item "target\$env:TARGET\release\openclank.exe", LICENSE, README.md, THIRD-PARTY-NOTICES.txt $folder
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: staging/
+          if-no-files-found: error
+
+  sign:
+    name: sign and archive the Windows binaries
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      signed: ${{ steps.secrets.outputs.signed }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unsigned-*
+          path: windows
+          merge-multiple: true
+      - name: Check the Artifact Signing secrets
+        id: secrets
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          if ($env:AZURE_TENANT_ID -and $env:AZURE_CLIENT_ID -and $env:AZURE_CLIENT_SECRET) {
+            'signed=true' >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          # A release is never unsigned; a dry run may be.
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
+            Write-Output "::error::The Artifact Signing secrets aren't set, so the Windows binaries can't be signed for a release."
+            exit 1
+          }
+          'signed=false' >> $env:GITHUB_OUTPUT
+          'The Windows binaries are unsigned: the Artifact Signing secrets aren''t set.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Sign
+        if: steps.secrets.outputs.signed == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: openclank
+          certificate-profile-name: openclank
+          files-folder: ${{ github.workspace }}\windows
+          files-folder-filter: exe
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          # A cache other runs can write isn't a boundary for code that signs.
+          cache-dependencies: false
+      - name: Archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          foreach ($folder in Get-ChildItem windows -Directory) {
+            Compress-Archive -Path "$($folder.FullName)\*" -DestinationPath "dist\$($folder.Name).zip"
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: archive-${{ matrix.target }}
-          path: |
-            dist/*.tar.gz
-            dist/*.zip
+          name: archive-windows
+          path: dist/*.zip
           if-no-files-found: error
 
   sums:
     name: SHA256SUMS and the draft release
-    needs: build
+    needs: [build, sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -212,7 +283,7 @@ jobs:
 
   install:
     name: install on ${{ matrix.os }}
-    needs: sums
+    needs: [sums, sign]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -252,6 +323,7 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ needs.sums.outputs.version }}
+          SIGNED: ${{ needs.sign.outputs.signed }}
         run: |
           # Its own profile folder, configuration and data, and no keychain.
           $env:OPENCLANK_CONFIG_DIR = "$env:RUNNER_TEMP\config"
@@ -264,6 +336,11 @@ jobs:
           ./release/install.ps1
           $openclank = "$env:OPENCLANK_INSTALL_DIR\openclank.exe"
           if ((& $openclank --version) -ne "openclank $env:VERSION") { throw 'the wrong version' }
+          if ($env:SIGNED -eq 'true') {
+            $signature = Get-AuthenticodeSignature $openclank
+            if ($signature.Status -ne 'Valid') { throw "the signature is $($signature.Status): $($signature.StatusMessage)" }
+            "Signed by $($signature.SignerCertificate.Subject), timestamped by $($signature.TimeStamperCertificate.Subject)." >> $env:GITHUB_STEP_SUMMARY
+          }
           Set-Location "$env:RUNNER_TEMP\work"
           & $openclank doctor
           if ($LASTEXITCODE) { throw 'doctor failed' }
