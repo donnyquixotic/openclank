@@ -209,6 +209,8 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+          # A cache other runs can write isn't a boundary for code that signs.
+          cache-dependencies: false
       - name: Archive
         shell: pwsh
         run: |
