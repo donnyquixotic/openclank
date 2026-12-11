@@ -14,7 +14,7 @@ use openclank_core::redact::{RedactError, Redactor};
 use openclank_core::workspace::Workspace;
 
 use crate::config::{self, Config, ConfigError, EndpointConfig, check_endpoint};
-use crate::connect::{self, ConnectError};
+use crate::connect;
 use crate::keys::{self, KeyStore, Keychain};
 use crate::{launch, models, paths};
 
@@ -357,7 +357,11 @@ fn model(config: Config, data_dir: Option<&Path>) -> Check {
         Err(error) => return fail(error.to_string()),
     };
     let Some(entry) = catalog.entry(&model) else {
-        return fail(ConnectError::NotInCatalog(name).to_string());
+        return Check::new(
+            Status::Note,
+            "model",
+            format!("{name} {}", connect::assumed_limits()),
+        );
     };
     let detail = entry.prices.map_or_else(
         || format!("{name}, price unknown: its cost is not counted"),

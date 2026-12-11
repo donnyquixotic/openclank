@@ -167,6 +167,14 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         sandboxing,
         printer(args, view, output.clone(), lines),
     )?;
+    if let Some(note) = &started.start.model_note {
+        writeln!(
+            io::stderr().lock(),
+            "openclank: `{}` {note}",
+            started.start.model
+        )
+        .map_err(ExecError::Output)?;
+    }
     // The signal listener runs on the worker, so a session that never
     // yields cannot keep Ctrl-C or SIGTERM from being seen.
     let runtime = launch::runtime().map_err(ExecError::Runtime)?;
