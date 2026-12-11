@@ -42,6 +42,14 @@ pub enum McpHttpError {
     /// Another failure status.
     #[error("the server answered HTTP {0}")]
     Status(u16),
+    /// The connection to the server's address never opened.
+    #[error("couldn't connect to {address}: {cause}")]
+    Unreachable {
+        /// `host:port`, without the path, which may carry a secret.
+        address: String,
+        /// In words, such as "connection refused".
+        cause: String,
+    },
     /// The request could not be sent, or its answer not read.
     #[error("{0}")]
     Transport(String),
@@ -188,6 +196,12 @@ async fn answer_in_stream(mut response: Response, id: &Value) -> Result<Value, M
 }
 
 fn transport(error: reqwest::Error) -> McpHttpError {
+    if error.is_connect() {
+        return McpHttpError::Unreachable {
+            address: crate::http::address(&error),
+            cause: crate::http::connect_cause(&error),
+        };
+    }
     McpHttpError::Transport(error.without_url().to_string())
 }
 

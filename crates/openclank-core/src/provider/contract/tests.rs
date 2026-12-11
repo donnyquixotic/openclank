@@ -11,8 +11,7 @@ fn status(code: u16, retry_after: Option<Duration>) -> ProviderError {
 
 #[test]
 fn retries_follow_the_table_and_never_after_accepted_content() {
-    let refused = |reason| ProviderError::Refused { reason };
-    assert!(refused(RefusedReason::ConnectionRefused).retryable(false));
+    assert!(unreachable().retryable(false));
     for code in [408, 429, 500, 502, 503, 504, 529] {
         assert!(status(code, None).retryable(false), "{code}");
         assert!(!status(code, None).retryable(true), "{code} after content");
@@ -67,12 +66,17 @@ fn a_retry_after_is_honored_up_to_thirty_seconds_and_otherwise_final() {
     assert_eq!(asked(31).retry_delay(2, 0.0), None);
 }
 
-/// One failure of every variant, every refused reason included.
+fn unreachable() -> ProviderError {
+    ProviderError::Unreachable {
+        address: "127.0.0.1:9".to_owned(),
+        cause: "connection refused".to_owned(),
+    }
+}
+
+/// One failure of every variant.
 fn every_failure() -> Vec<ProviderError> {
     let usage = UsageSeen::default();
-    let mut failures = vec![ProviderError::Refused {
-        reason: RefusedReason::ConnectionRefused,
-    }];
+    let mut failures = vec![unreachable()];
     failures.push(ProviderError::Unsupported {
         capability: "images".to_owned(),
     });
@@ -97,7 +101,7 @@ fn every_failure() -> Vec<ProviderError> {
 /// Whether the retry table allows another attempt.
 fn table_allows(error: &ProviderError, accepted: bool) -> bool {
     match error {
-        ProviderError::Refused { reason } => *reason == RefusedReason::ConnectionRefused,
+        ProviderError::Unreachable { .. } => true,
         ProviderError::Status { code, .. } => {
             !accepted && [408, 429, 500, 502, 503, 504, 529].contains(code)
         }
