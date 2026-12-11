@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use openclank_core::tools::command::Shell;
 
 mod backend;
-mod environment;
+pub(crate) mod environment;
 mod hook;
 mod runner;
 pub(crate) mod sandbox;

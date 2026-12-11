@@ -1,7 +1,7 @@
 use openclank_core::frontend::{Event, EventKind, View};
 use openclank_core::record::{
-    Appended, Exit, HookRan, HookResult, Record, RecordBody, Seq, SessionId, ToolCall, ToolOutcome,
-    ToolStatus,
+    Appended, ErrorClass, ErrorInfo, Exit, HookRan, HookResult, Record, RecordBody, RequestOutcome,
+    RequestStatus, Seq, SessionId, ToolCall, ToolOutcome, ToolStatus, Usage,
 };
 use openclank_core::redact::Redactor;
 
@@ -202,5 +202,39 @@ fn a_line_on_standard_error_starts_on_its_own_after_the_answer_so_far() {
     assert_eq!(
         String::from_utf8(joined.0.take()).unwrap(),
         "say fix and I'll do it.\nopenclank: Stop hook `check`: lint first\nDone."
+    );
+}
+
+#[test]
+fn a_retry_that_fails_the_same_way_is_printed_once() {
+    let failed = |attempt| {
+        record(RecordBody::RequestOutcome(RequestOutcome {
+            op: Seq(2),
+            attempt,
+            status: RequestStatus::Error,
+            error: Some(ErrorInfo {
+                class: ErrorClass::Retryable,
+                message: "couldn't connect to 127.0.0.1:9: connection refused".to_owned(),
+            }),
+            usage: Usage::default(),
+            cost_usd: None,
+            stop_reason: None,
+        }))
+    };
+    let mut text = Text::new(
+        View::Normal,
+        Terminals {
+            out: false,
+            err: false,
+        },
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    for attempt in 1..=3 {
+        text.print(&failed(attempt), &Redactor::new(), &mut out, &mut err)
+            .unwrap();
+    }
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "openclank: couldn't connect to 127.0.0.1:9: connection refused\n"
     );
 }

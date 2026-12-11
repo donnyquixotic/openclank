@@ -271,3 +271,36 @@ fn a_server_that_stops_reading_its_input_still_lets_a_call_stop_on_time() {
 }
 
 mod http;
+
+// Runs the program the shell finds by its full path, so `PATH`, which this
+// test's own environment always has, can be left out of the one given.
+#[cfg(unix)]
+#[test]
+fn a_program_gets_what_a_command_gets_and_its_own_variables() {
+    use super::program;
+    use crate::command::environment::Environment;
+
+    let given = [
+        ("OPENCLANK_DATA_DIR", "/data"),
+        ("OPENROUTER_API_KEY", "a key"),
+        ("HOME", "/home/you"),
+        ("ROOT", "yours"),
+    ]
+    .map(|(name, value)| (name.into(), value.into()));
+    let environment = Environment::new(given, &["OPENROUTER_API_KEY".to_owned()]);
+    let env = BTreeMap::from([("ROOT".to_owned(), "the server's".to_owned())]);
+    let args = ["-c".to_owned(), "env".to_owned()];
+    let output = program("/bin/sh", &args, Path::new("/"), &environment, &env)
+        .output()
+        .unwrap();
+    let mut seen: Vec<String> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter(|line| {
+            !line.starts_with("PWD=") && !line.starts_with("SHLVL=") && !line.starts_with("_=")
+        })
+        .map(str::to_owned)
+        .collect();
+    seen.sort();
+    assert_eq!(seen, ["HOME=/home/you", "ROOT=the server's"]);
+}

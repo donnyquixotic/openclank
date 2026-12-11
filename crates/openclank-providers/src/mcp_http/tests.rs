@@ -120,6 +120,23 @@ fn a_refused_token_names_the_way_through_mcp_remote() {
 }
 
 #[test]
+fn a_server_nothing_answers_at_is_named_by_its_address_and_the_cause() {
+    runtime().block_on(async {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = closed.local_addr().unwrap();
+        drop(closed);
+        let url = format!("http://{address}/mcp?token=secret")
+            .parse()
+            .unwrap();
+        let error = client(url, &[]).post(&call(), &[]).await.err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!("couldn't connect to {address}: connection refused")
+        );
+    });
+}
+
+#[test]
 fn a_redirect_is_not_followed() {
     runtime().block_on(async {
         let (url, _served) = serve(

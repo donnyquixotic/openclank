@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use tokio::runtime::{Handle, Runtime};
 use tokio_util::sync::CancellationToken;
 
+use crate::command::environment::Environment;
 use crate::config::{HttpServer, McpServer, Transport};
 use crate::process::{self, Pipes, Process};
 
@@ -325,19 +326,9 @@ impl Client {
                 env,
                 cwd,
             } => {
-                let mut program = Command::new(command);
-                program
-                    .args(args)
-                    .current_dir(cwd.as_deref().unwrap_or(workspace))
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null());
-                for variable in excluded {
-                    program.env_remove(variable);
-                }
-                for (variable, value) in env {
-                    program.env(variable, expand(value));
-                }
+                let started_in = cwd.as_deref().unwrap_or(workspace);
+                let environment = Environment::new(env::vars_os(), excluded);
+                let program = program(command, args, started_in, &environment, env);
                 Link::Program(
                     Program::start(name, program)
                         .map_err(|error| format!("`{command}`: {error}"))?,
@@ -784,6 +775,32 @@ fn answer(message: &Value) -> Option<(u64, Answer)> {
 
 fn client_info() -> Value {
     json!({ "name": "openclank", "version": env!("CARGO_PKG_VERSION") })
+}
+
+/// The command that starts a stdio server: `command` with `args` in
+/// `folder`, with what a command gets of your `environment`, which leaves
+/// out the keys and OpenClank's own variables, and the server's `env` over
+/// it.
+fn program(
+    command: &str,
+    args: &[String],
+    folder: &Path,
+    environment: &Environment,
+    env: &BTreeMap<String, String>,
+) -> Command {
+    let mut program = Command::new(command);
+    program
+        .args(args)
+        .current_dir(folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env_clear()
+        .envs(environment.variables());
+    for (variable, value) in env {
+        program.env(variable, expand(value));
+    }
+    program
 }
 
 /// `value` with each `${VAR}` replaced by the variable's value, or by

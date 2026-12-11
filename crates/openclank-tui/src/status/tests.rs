@@ -190,6 +190,30 @@ fn cost_sums_every_request_and_shows_the_meter() {
 }
 
 #[test]
+fn cost_on_a_model_on_this_computer_says_its_tokens_not_a_price() {
+    let mut status = priced("on-this-computer");
+    status.apply(&record(RecordBody::RequestOutcome(tokens(1_000, 200))));
+    status.apply(&event(EventKind::Meter(Spending {
+        usd: Money::ZERO,
+        unpriced: true,
+    })));
+    assert_eq!(
+        status.cost(),
+        [
+            "spent this session: 1.2k tokens",
+            "tokens: 1000 input, 200 output, 0 read from cache, 0 written to cache",
+            "requests: 1",
+        ]
+    );
+    let mut remote = priced("unlisted");
+    remote.apply(&event(EventKind::Meter(Spending {
+        usd: Money::ZERO,
+        unpriced: true,
+    })));
+    assert_eq!(remote.cost()[0], "spent this session: price unknown");
+}
+
+#[test]
 fn the_line_shows_how_full_the_window_is_once_a_request_says() {
     use openclank_core::frontend::ContextUse;
     let mut status = Status::default();

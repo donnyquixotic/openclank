@@ -8,8 +8,8 @@ use std::time::Duration;
 use super::fixture::{Fixture, Piece, Reply};
 use openclank_core::provider::{
     Cache, Capabilities, ContentBlock, EndpointId, InvalidReason, Limits, Message, MessageRole,
-    ModelId, ModelRef, ModelRequest, Provider, ProviderError, Reasoning, RefusedReason, StopReason,
-    StreamEvent, Tags, ToolChoice,
+    ModelId, ModelRef, ModelRequest, Provider, ProviderError, Reasoning, StopReason, StreamEvent,
+    Tags, ToolChoice,
 };
 use openclank_core::record::{Seq, SessionId};
 use openclank_core::redact::Redactor;
@@ -366,9 +366,14 @@ fn a_refused_connection_proves_nothing_was_sent() {
     let items = run(&adapter, request("Hi.", Duration::from_secs(5)), None);
     assert_eq!(
         last_error(&items),
-        &ProviderError::Refused {
-            reason: RefusedReason::ConnectionRefused
+        &ProviderError::Unreachable {
+            address: address.to_string(),
+            cause: "connection refused".to_owned()
         }
+    );
+    assert_eq!(
+        last_error(&items).to_string(),
+        format!("couldn't connect to {address}: connection refused")
     );
 }
 

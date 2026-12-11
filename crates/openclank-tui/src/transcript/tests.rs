@@ -1,6 +1,6 @@
 use openclank_core::frontend::Event;
 use openclank_core::record::{
-    EngineError, ErrorClass, ErrorInfo, FileAtEnd, InputSource, InputState, ModelOutput,
+    EngineError, ErrorClass, ErrorInfo, FileAtEnd, InputSource, InputState, ModelOutput, Money,
     RecordBody, RequestOutcome, RequestStatus, Seq, Spending, TurnEnd, TurnFiles, TurnFinished,
     Usage, UserInput,
 };
@@ -9,6 +9,7 @@ use ratatui::style::Color;
 
 use super::Transcript;
 use crate::row::Row;
+use crate::status::Price;
 use crate::testing::{
     OP, delta, draw, record, texts, turn_body, turn_finished, turn_started, written,
 };
@@ -183,6 +184,37 @@ fn shows_a_failed_request_and_an_engine_error() {
     );
 }
 
+#[test]
+fn a_retry_that_fails_the_same_way_is_shown_once() {
+    let mut transcript = transcript();
+    let failed = |attempt, message: &str| {
+        record(RecordBody::RequestOutcome(RequestOutcome {
+            op: OP,
+            attempt,
+            status: RequestStatus::Error,
+            error: Some(ErrorInfo {
+                class: ErrorClass::Retryable,
+                message: message.to_owned(),
+            }),
+            usage: Usage::default(),
+            cost_usd: None,
+            stop_reason: None,
+        }))
+    };
+    let refused = "couldn't connect to 127.0.0.1:9: connection refused";
+    transcript.apply(&failed(1, refused));
+    transcript.apply(&failed(2, refused));
+    transcript.apply(&failed(3, "the endpoint answered 503"));
+    assert_eq!(
+        finished(&mut transcript),
+        [
+            format!("error: {refused}"),
+            String::new(),
+            "error: the endpoint answered 503".to_owned()
+        ]
+    );
+}
+
 /// What a turn shows as it ends for `reason`, 4m 12s after it started
 /// as its records say, having changed `files` files and spent $0.31.
 fn turn_end(reason: TurnEnd, files: u64) -> Vec<Row> {
@@ -235,6 +267,30 @@ fn a_turn_ends_with_how_it_ended_its_time_its_files_and_its_cost_as_a4_draws_it(
     };
     assert_eq!(colors(TurnEnd::Completed), (Color::Green, Color::Reset));
     assert_eq!(colors(TurnEnd::Error), (Color::Red, Color::Red));
+}
+
+#[test]
+fn a_turn_on_a_model_on_this_computer_ends_with_its_tokens_not_a_price() {
+    let mut transcript = transcript();
+    transcript.set_price(Price::Local);
+    transcript.apply(&turn_started());
+    let ended = TurnFinished {
+        turn: 1,
+        reason: TurnEnd::Completed,
+        steps: 1,
+        usage: Usage {
+            input: 1_000,
+            output: 200,
+            cache_read: 21_000,
+            cache_write: 0,
+        },
+        cost_usd: Spending {
+            usd: Money::ZERO,
+            unpriced: true,
+        },
+    };
+    transcript.apply(&record(RecordBody::TurnFinished(ended)));
+    assert_eq!(finished(&mut transcript), ["● done · 22.2k tokens"]);
 }
 
 #[test]

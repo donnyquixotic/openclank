@@ -8,14 +8,14 @@ use std::ffi::{OsStr, OsString};
 
 /// The variables a command gets.
 #[derive(Clone)]
-pub(super) struct Environment {
+pub(crate) struct Environment {
     variables: BTreeMap<OsString, OsString>,
 }
 
 impl Environment {
     /// `variables` without the names `excluded` lists and the `OPENCLANK_*`
     /// ones.
-    pub(super) fn new(
+    pub(crate) fn new(
         variables: impl IntoIterator<Item = (OsString, OsString)>,
         excluded: &[String],
     ) -> Self {
@@ -42,7 +42,7 @@ impl Environment {
     }
 
     /// The variables as the runner passes them.
-    pub(super) const fn variables(&self) -> &BTreeMap<OsString, OsString> {
+    pub(crate) const fn variables(&self) -> &BTreeMap<OsString, OsString> {
         &self.variables
     }
 }

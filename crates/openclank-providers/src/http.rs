@@ -10,7 +10,7 @@ use std::sync::Once;
 use std::task::Poll;
 use std::time::Duration;
 
-use openclank_core::provider::{ProviderError, RefusedReason, UsageSeen};
+use openclank_core::provider::{ProviderError, UsageSeen};
 use openclank_core::redact::Redactor;
 use reqwest::header::RETRY_AFTER;
 use reqwest::{Client, Response, Url};
@@ -157,8 +157,44 @@ pub(crate) fn transport(reason: &str, usage: UsageSeen) -> ProviderError {
     }
 }
 
-pub(crate) const fn refused(reason: RefusedReason) -> ProviderError {
-    ProviderError::Refused { reason }
+/// The failure of a connection to `error`'s address that never opened.
+pub(crate) fn unreachable(error: &reqwest::Error) -> ProviderError {
+    ProviderError::Unreachable {
+        address: address(error),
+        cause: connect_cause(error),
+    }
+}
+
+/// `host:port` of the address `error` was for; the path is left out, since
+/// it may carry a secret.
+pub(crate) fn address(error: &reqwest::Error) -> String {
+    error.url().map_or_else(
+        || "the endpoint".to_owned(),
+        |url| match (url.host_str(), url.port_or_known_default()) {
+            (Some(host), Some(port)) => format!("{host}:{port}"),
+            (Some(host), None) => host.to_owned(),
+            (None, _) => "the endpoint".to_owned(),
+        },
+    )
+}
+
+/// Why a connection never opened, in words: the operating system's own
+/// for what it reported, or the innermost cause's.
+pub(crate) fn connect_cause(error: &reqwest::Error) -> String {
+    let mut innermost: &dyn std::error::Error = error;
+    let mut cause = std::error::Error::source(error);
+    while let Some(next) = cause {
+        if let Some(io) = next.downcast_ref::<std::io::Error>() {
+            return match io.kind() {
+                std::io::ErrorKind::ConnectionRefused => "connection refused".to_owned(),
+                std::io::ErrorKind::TimedOut => "it timed out".to_owned(),
+                _ => io.to_string(),
+            };
+        }
+        innermost = next;
+        cause = next.source();
+    }
+    innermost.to_string()
 }
 
 pub(crate) const fn cancelled(usage: UsageSeen) -> ProviderError {

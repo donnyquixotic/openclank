@@ -9,14 +9,14 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use openclank_core::provider::{
-    BoxStream, InvalidReason, ModelRequest, ProviderError, RefusedReason, StreamEvent, UsageSeen,
+    BoxStream, InvalidReason, ModelRequest, ProviderError, StreamEvent, UsageSeen,
 };
 use openclank_core::redact::Redactor;
 use reqwest::{RequestBuilder, Response};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::http::{Failed, Raced, cancelled, race, refused, status_failure, transport};
+use crate::http::{Failed, Raced, cancelled, race, status_failure, transport, unreachable};
 use crate::sse::{Frame, Framer};
 
 /// What one adapter sends and how it reads what comes back.
@@ -118,7 +118,7 @@ impl<W: Wire> Exchange<'_, W> {
             // A connection that never opened, refused or unresolved, carried
             // no byte of the request.
             Raced::Done(Err(error)) if error.is_connect() => {
-                return Err(Box::new(refused(RefusedReason::ConnectionRefused)));
+                return Err(Box::new(unreachable(&error)));
             }
             Raced::Done(Err(_)) => {
                 return Err(Box::new(transport(
