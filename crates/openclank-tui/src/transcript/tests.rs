@@ -183,6 +183,37 @@ fn shows_a_failed_request_and_an_engine_error() {
     );
 }
 
+#[test]
+fn a_retry_that_fails_the_same_way_is_shown_once() {
+    let mut transcript = transcript();
+    let failed = |attempt, message: &str| {
+        record(RecordBody::RequestOutcome(RequestOutcome {
+            op: OP,
+            attempt,
+            status: RequestStatus::Error,
+            error: Some(ErrorInfo {
+                class: ErrorClass::Retryable,
+                message: message.to_owned(),
+            }),
+            usage: Usage::default(),
+            cost_usd: None,
+            stop_reason: None,
+        }))
+    };
+    let refused = "couldn't connect to 127.0.0.1:9: connection refused";
+    transcript.apply(&failed(1, refused));
+    transcript.apply(&failed(2, refused));
+    transcript.apply(&failed(3, "the endpoint answered 503"));
+    assert_eq!(
+        finished(&mut transcript),
+        [
+            format!("error: {refused}"),
+            String::new(),
+            "error: the endpoint answered 503".to_owned()
+        ]
+    );
+}
+
 /// What a turn shows as it ends for `reason`, 4m 12s after it started
 /// as its records say, having changed `files` files and spent $0.31.
 fn turn_end(reason: TurnEnd, files: u64) -> Vec<Row> {

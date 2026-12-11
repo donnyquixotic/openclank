@@ -67,6 +67,9 @@ pub(crate) struct Transcript {
     turn_began: Option<u64>,
     /// How many files the turn ending changed with `edit` or `write`.
     turn_files: usize,
+    /// The request failure shown last, so a retry that fails the same way
+    /// isn't shown again.
+    failed: Option<(Op, String)>,
 }
 
 /// The reasoning summary of one attempt, as it streams.
@@ -306,7 +309,11 @@ impl Transcript {
             RecordBody::RequestOutcome(outcome) => {
                 self.end_reply_of(outcome.op, outcome.attempt);
                 if let Some(error) = &outcome.error {
-                    self.error(&error.message);
+                    let failed = Some((outcome.op, error.message.clone()));
+                    if self.failed != failed {
+                        self.error(&error.message);
+                        self.failed = failed;
+                    }
                 }
                 self.show_activity(body);
             }

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::provider::{ProviderError, RefusedReason, UsageSeen};
+use crate::provider::{ProviderError, UsageSeen};
 use crate::record::{ErrorClass, RequestOutcome, RequestStarted, RequestStatus};
 use fake::failing;
 
@@ -107,8 +107,9 @@ fn attempts_stop_at_three_with_backoff_doubling() {
 
 #[test]
 fn only_failures_the_policy_allows_are_retried() {
-    let refused = ProviderError::Refused {
-        reason: RefusedReason::ConnectionRefused,
+    let refused = ProviderError::Unreachable {
+        address: "127.0.0.1:9".to_owned(),
+        cause: "connection refused".to_owned(),
     };
     let mut h = harness(vec![failing(refused), reply("Connected.")]);
     assert_eq!(h.say("Go.").reason, TurnEnd::Completed);
