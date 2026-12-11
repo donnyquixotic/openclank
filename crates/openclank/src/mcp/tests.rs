@@ -10,7 +10,8 @@ use openclank_providers::Proxy;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::{Servers, plain, start};
+use super::{Servers, plain, program, start};
+use crate::command::environment::Environment;
 use crate::config::{McpServer, Transport};
 use crate::fixture::{Scratch, ends_within, running};
 
@@ -271,3 +272,24 @@ fn a_server_that_stops_reading_its_input_still_lets_a_call_stop_on_time() {
 }
 
 mod http;
+
+#[test]
+fn a_program_gets_what_a_command_gets_and_its_own_variables() {
+    let yours = [
+        ("PATH", "/usr/bin"),
+        ("OPENCLANK_DATA_DIR", "/data"),
+        ("OPENROUTER_API_KEY", "a key"),
+        ("HOME", "/home/you"),
+    ]
+    .map(|(name, value)| (name.into(), value.into()));
+    let environment = Environment::new(yours, &["OPENROUTER_API_KEY".to_owned()]);
+    let env = BTreeMap::from([("ROOT".to_owned(), "/try".to_owned())]);
+    let program = program("server", &[], Path::new("/"), &environment, &env);
+    let mut set: Vec<_> = program
+        .get_envs()
+        .filter(|(_, value)| value.is_some())
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    set.sort();
+    assert_eq!(set, ["HOME", "PATH", "ROOT"]);
+}
