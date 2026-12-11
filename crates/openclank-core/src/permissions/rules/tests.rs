@@ -334,3 +334,22 @@ fn a_project_config_cannot_turn_the_sandbox_network_on() {
     assert_eq!(problems.len(), 1);
     assert!(problems[0].contains("sandbox"), "{problems:?}");
 }
+
+#[test]
+fn disallow_takes_one_rule_out_and_leaves_a_file_without_it_unwritten() {
+    let scratch = Scratch::new();
+    let path = scratch.join("rules.toml");
+    assert!(!disallow_in(&path, "mcp__jira").unwrap());
+    assert!(!path.exists(), "a missing file isn't made");
+    let yours = "# Mine.\nallow = [\"cargo test\", \"mcp__jira\"]  # both\n";
+    fs::write(&path, yours).unwrap();
+    assert!(disallow_in(&path, "mcp__jira").unwrap());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# Mine.\nallow = [\"cargo test\"]  # both\n"
+    );
+    let without = "deny = [\"rm\"]\n";
+    fs::write(&path, without).unwrap();
+    assert!(!disallow_in(&path, "mcp__jira").unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), without);
+}

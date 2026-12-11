@@ -431,6 +431,7 @@ impl RuleFiles {
             rules.iter().map(ToString::to_string).collect(),
             true,
         )
+        .map(drop)
     }
 
     /// Adds `host` to the hosts the project's file lets `web_fetch` reach,
@@ -440,7 +441,7 @@ impl RuleFiles {
     ///
     /// Returns the failure to read, parse or write the file.
     pub fn save_fetch(&self, host: &str) -> Result<(), SaveError> {
-        edit(&self.project, "fetch", vec![host.to_owned()], true)
+        edit(&self.project, "fetch", vec![host.to_owned()], true).map(drop)
     }
 
     /// Turns `switch` on or off in your global `rules.toml`: adds the rules
@@ -459,7 +460,7 @@ impl RuleFiles {
                 .collect::<Vec<_>>()
         };
         edit(path, "allow", texts(switch.allow()), on)?;
-        edit(path, "fetch", texts(switch.fetch()), on)
+        edit(path, "fetch", texts(switch.fetch()), on).map(drop)
     }
 }
 
@@ -470,16 +471,26 @@ impl RuleFiles {
 ///
 /// Returns the failure to read, parse or write the file.
 pub fn allow_in(path: &Path, rule: &str) -> Result<(), SaveError> {
-    edit(path, "allow", vec![rule.to_owned()], true)
+    edit(path, "allow", vec![rule.to_owned()], true).map(drop)
+}
+
+/// Takes `rule` out of the allow list of the rules file at `path`, and says
+/// whether the file held it; a file that doesn't is left as it is.
+///
+/// # Errors
+///
+/// Returns the failure to read, parse or write the file.
+pub fn disallow_in(path: &Path, rule: &str) -> Result<bool, SaveError> {
+    edit(path, "allow", vec![rule.to_owned()], false)
 }
 
 /// Adds to the list `key` in the file at `path` each of `texts` it lacks, or
 /// with `add` false takes out every entry that is one of them, keeping what
-/// the file holds, comments included; with nothing in `texts`, the file is
-/// left as it is.
-fn edit(path: &Path, key: &str, texts: Vec<String>, add: bool) -> Result<(), SaveError> {
+/// the file holds, comments included, and says whether it changed the
+/// list; a file it doesn't change isn't written.
+fn edit(path: &Path, key: &str, texts: Vec<String>, add: bool) -> Result<bool, SaveError> {
     if texts.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let io = |source| SaveError::Io {
         path: path.to_owned(),
@@ -493,9 +504,13 @@ fn edit(path: &Path, key: &str, texts: Vec<String>, add: bool) -> Result<(), Sav
         Ok(text) => text
             .parse::<DocumentMut>()
             .map_err(|error| invalid(error.message().to_owned()))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !add => return Ok(false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
         Err(error) => return Err(io(error)),
     };
+    if !add && !document.contains_key(key) {
+        return Ok(false);
+    }
     let list = document
         .entry(key)
         .or_insert_with(|| toml_edit::value(Array::new()))
@@ -508,6 +523,7 @@ fn edit(path: &Path, key: &str, texts: Vec<String>, add: bool) -> Result<(), Sav
             .map_or_else(|_| text.to_owned(), |rule| rule.to_string()),
         _ => text.to_owned(),
     };
+    let before = list.len();
     for text in texts {
         let wanted = identity(&text);
         let same =
@@ -520,7 +536,11 @@ fn edit(path: &Path, key: &str, texts: Vec<String>, add: bool) -> Result<(), Sav
             list.retain(|value| !same(value));
         }
     }
-    staged::replace(path, document.to_string().as_bytes(), None).map_err(io)
+    if list.len() == before {
+        return Ok(false);
+    }
+    staged::replace(path, document.to_string().as_bytes(), None).map_err(io)?;
+    Ok(true)
 }
 
 /// The file at `path` parsed, `None` when it is missing, or when it is a
