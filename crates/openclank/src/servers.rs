@@ -220,34 +220,38 @@ fn add(dir: &Path, name: &str, server: &Added<'_>) -> Result<PathBuf, ConfigErro
     })
 }
 
-/// Removes the server `name` from the configuration in `dir`, and the
-/// servers' table once it's empty, and returns the file's path.
-fn remove(dir: &Path, name: &str) -> Result<PathBuf, ConfigError> {
-    config::rewrite(dir, |document| {
-        let servers = servers(document)?;
-        servers
-            .remove(name)
-            .ok_or("no MCP server of that name is configured")?;
-        if servers.is_empty() {
-            document.remove("mcp_servers");
-        }
-        Ok(())
-    })
-}
-
 /// Removes the server `name` from the configuration in `dir` and the rule
 /// allowing its tools, as [`disallow`] does, and returns the file's path
-/// and whether a rule went. The rule goes first, and only for a server the
-/// configuration holds, so a removal that fails can be run again.
+/// and whether a rule went. The rule goes only once the removal is known to
+/// succeed, and before it's written, so a removal that fails can be run
+/// again.
 fn remove_with_rule(
     dir: &Path,
     data: Option<&Path>,
     name: &str,
 ) -> Result<(PathBuf, bool), ServersError> {
-    let configured =
-        config::load(dir, None)?.is_some_and(|config| config.mcp_servers.contains_key(name));
-    let held = configured && disallow(dir, data, name)?;
+    config::rewritten(dir, |document| take_out(document, name))?;
+    let held = disallow(dir, data, name)?;
     Ok((remove(dir, name)?, held))
+}
+
+/// Removes the server `name` from the configuration in `dir`, and the
+/// servers' table once it's empty, and returns the file's path.
+fn remove(dir: &Path, name: &str) -> Result<PathBuf, ConfigError> {
+    config::rewrite(dir, |document| take_out(document, name))
+}
+
+/// `document` without the server `name`, or its servers' table once that
+/// is empty.
+fn take_out(document: &mut DocumentMut, name: &str) -> Result<(), &'static str> {
+    let servers = servers(document)?;
+    servers
+        .remove(name)
+        .ok_or("no MCP server of that name is configured")?;
+    if servers.is_empty() {
+        document.remove("mcp_servers");
+    }
+    Ok(())
 }
 
 /// Takes the rule allowing every tool of the server `name`, `mcp__<name>`,
@@ -439,6 +443,17 @@ mod tests {
             fs::read_to_string(dir.join("rules.toml")).unwrap(),
             "allow = []\n"
         );
+        // A server the configuration can't load is still removed, rule and
+        // all, since the configuration left behind loads.
+        fs::write(
+            dir.join(config::FILE),
+            "[mcp_servers.broken]\ncommand = \"run\"\nfolders = [\"relative\"]\n",
+        )
+        .unwrap();
+        fs::write(dir.join("rules.toml"), "allow = [\"mcp__broken\"]\n").unwrap();
+        let (_, held) = remove_with_rule(&dir, None, "broken").unwrap();
+        assert!(held);
+        assert_eq!(fs::read_to_string(dir.join(config::FILE)).unwrap(), "");
         // A name no server has changes no rules file.
         fs::write(dir.join("rules.toml"), "allow = [\"mcp__gone\"]\n").unwrap();
         assert!(remove_with_rule(&dir, None, "gone").is_err());

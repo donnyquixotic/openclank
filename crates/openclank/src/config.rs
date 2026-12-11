@@ -805,7 +805,7 @@ pub(crate) mod edit;
 pub(crate) mod panel;
 pub(crate) mod shown;
 
-pub(crate) use edit::{Change, NewEntry, edited, rewrite, write};
+pub(crate) use edit::{Change, NewEntry, edited, rewrite, rewritten, write};
 
 #[cfg(test)]
 mod tests;

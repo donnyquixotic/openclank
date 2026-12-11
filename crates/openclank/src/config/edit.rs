@@ -101,6 +101,24 @@ pub(crate) fn rewrite(
     Ok(path)
 }
 
+/// What [`rewrite`] would write to the configuration in `dir` after
+/// `apply`, refused as it would refuse it, without writing anything.
+///
+/// # Errors
+///
+/// As [`rewrite`], short of writing.
+pub(crate) fn rewritten(
+    dir: &Path,
+    apply: impl FnOnce(&mut DocumentMut) -> Result<(), &'static str>,
+) -> Result<String, ConfigError> {
+    let path = filesystem::resolved(&dir.join(FILE)).map_err(|source| ConfigError::Read {
+        path: dir.join(FILE),
+        source,
+    })?;
+    let before = read(&path)?;
+    edit(&path, before.as_deref().unwrap_or_default(), apply)
+}
+
 fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
