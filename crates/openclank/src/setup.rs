@@ -36,12 +36,6 @@ use openclank_core::tools::mcp::{CONTEXT7_KEY, CONTEXT7_OFFER};
 
 pub(crate) use console::{Console, Terminal};
 
-/// The limits setup gives a model the catalog lacks, which the user can
-/// raise in the configuration; its output takes a quarter of its context,
-/// so its input keeps the rest.
-const NEW_CONTEXT: u32 = 32_768;
-const NEW_MAX_OUTPUT: u32 = NEW_CONTEXT / 4;
-
 /// Why setup stopped. No message carries a key.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SetupError {
@@ -407,7 +401,9 @@ fn choose_model(
             }
         };
         cx.say(&format!(
-            "OpenClank does not know its price or limits: its cost shows as price unknown, with {NEW_CONTEXT} tokens of context and {NEW_MAX_OUTPUT} of output, which you can change in the configuration."
+            "OpenClank does not know its price or limits: its cost shows as price unknown, with {} tokens of context and {} of output, which you can change in the configuration.",
+            CatalogEntry::ASSUMED_CONTEXT,
+            CatalogEntry::ASSUMED_MAX_OUTPUT
         ))?;
         let model = ModelRef {
             endpoint: id.clone(),
@@ -415,8 +411,8 @@ fn choose_model(
         };
         let entry = NewEntry {
             name,
-            context: NEW_CONTEXT,
-            max_output: NEW_MAX_OUTPUT,
+            context: CatalogEntry::ASSUMED_CONTEXT,
+            max_output: CatalogEntry::ASSUMED_MAX_OUTPUT,
         };
         return Ok((model, Some(entry)));
     }

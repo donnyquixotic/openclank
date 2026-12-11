@@ -24,6 +24,8 @@ pub struct Start {
     pub folder: String,
     /// The session's model, shown as `endpoint/model`.
     pub model: Binding,
+    /// What follows the model's name when the catalog doesn't describe it.
+    pub model_note: Option<String>,
     /// Whether the session reads an `AGENTS.md`: yours, or one in the
     /// project from its top down to the folder.
     pub guidance: bool,
@@ -96,7 +98,10 @@ fn start_rows(start: &Start) -> Vec<Row> {
         ),
     ];
     let project = project.into_iter().flatten().collect::<Vec<_>>().join(sep);
-    let model = start.model.to_string();
+    let model = match &start.model_note {
+        Some(note) => format!("{}{sep}{note}", start.model),
+        None => start.model.to_string(),
+    };
     let found = Style::new();
     let sandbox = match start.sandbox {
         SandboxCheck::NotChecked => {
@@ -156,6 +161,7 @@ mod tests {
                 model: "anthropic/claude-haiku-5.5".to_owned(),
                 effort: None,
             },
+            model_note: None,
             guidance: true,
             skills: ["deploy", "release-notes", "triage", "upgrade"]
                 .map(|name| (name.to_owned(), format!("what {name} does")))
@@ -174,6 +180,18 @@ mod tests {
             "OpenClank {}{sep}~/src/openclank-demo",
             env!("CARGO_PKG_VERSION")
         )
+    }
+
+    #[test]
+    fn a_model_the_catalog_lacks_says_so_after_its_name() {
+        let start = Start {
+            model_note: Some("isn't in the catalog".to_owned()),
+            ..a1()
+        };
+        assert_eq!(
+            texts(&start_rows(&start), 120)[1],
+            "● model    openrouter/anthropic/claude-haiku-5.5 · isn't in the catalog"
+        );
     }
 
     #[test]

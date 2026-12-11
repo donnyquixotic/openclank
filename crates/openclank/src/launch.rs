@@ -404,7 +404,7 @@ const fn names_as_here(workspace: Workspace) -> Workspace {
 }
 
 /// Whether `error` says a model is no longer configured: no configuration,
-/// no endpoint for it, or no catalog entry.
+/// or no endpoint for it.
 const fn no_longer_configured(error: &LaunchError) -> bool {
     matches!(
         error,
@@ -413,7 +413,7 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
                 problem: config::Problem::ModelEndpoint(_),
                 ..
             })
-            | LaunchError::Connect(ConnectError::NotConfigured(_) | ConnectError::NotInCatalog(_))
+            | LaunchError::Connect(ConnectError::NotConfigured(_))
     )
 }
 
@@ -489,6 +489,7 @@ pub(crate) fn start(
     let start = openclank_tui::Start {
         folder: shown_folder(files.workspace().root()),
         model: connection.binding.clone(),
+        model_note: connection.assumed.then(connect::assumed_limits),
         guidance: !files.guidance().is_empty(),
         skills: menu_skills(&skills),
         mcp: mcp_found,
@@ -741,7 +742,6 @@ mod tests {
                 problem: config::Problem::ModelEndpoint("gone".to_owned()),
             }),
             LaunchError::Connect(ConnectError::NotConfigured("gone".to_owned())),
-            LaunchError::Connect(ConnectError::NotInCatalog("gone/model".to_owned())),
         ];
         assert!(removed.iter().all(no_longer_configured));
         let unreachable = [
