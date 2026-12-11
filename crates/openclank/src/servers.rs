@@ -110,8 +110,8 @@ fn run(action: &Action, out: &mut impl Write) -> Result<(), ServersError> {
         }
         Action::List => list(&dir)?,
         Action::Remove { name } => {
-            let path = remove(&dir, name)?;
-            let rule = if disallow(&dir, paths::data_dir().as_deref(), name)? {
+            let (path, held) = remove_with_rule(&dir, paths::data_dir().as_deref(), name)?;
+            let rule = if held {
                 ", and the rule that allowed its tools"
             } else {
                 ""
@@ -233,6 +233,21 @@ fn remove(dir: &Path, name: &str) -> Result<PathBuf, ConfigError> {
         }
         Ok(())
     })
+}
+
+/// Removes the server `name` from the configuration in `dir` and the rule
+/// allowing its tools, as [`disallow`] does, and returns the file's path
+/// and whether a rule went. The rule goes first, and only for a server the
+/// configuration holds, so a removal that fails can be run again.
+fn remove_with_rule(
+    dir: &Path,
+    data: Option<&Path>,
+    name: &str,
+) -> Result<(PathBuf, bool), ServersError> {
+    let configured =
+        config::load(dir, None)?.is_some_and(|config| config.mcp_servers.contains_key(name));
+    let held = configured && disallow(dir, data, name)?;
+    Ok((remove(dir, name)?, held))
 }
 
 /// Takes the rule allowing every tool of the server `name`, `mcp__<name>`,
@@ -399,6 +414,38 @@ mod tests {
         );
         assert!(!disallow(&dir, Some(&data), "context7").unwrap());
         assert!(!disallow(&dir, None, "jira").unwrap());
+    }
+
+    #[test]
+    fn a_removal_a_broken_rules_file_stops_keeps_the_server_to_remove_again() {
+        let dir = Scratch::created("servers-retry");
+        let run = args(&["run"]);
+        let program = Added::Program {
+            command: &run,
+            env: BTreeMap::new(),
+        };
+        add(&dir, "jira", &program).unwrap();
+        fs::write(dir.join("rules.toml"), "allow = [\"mcp__jira\"\n").unwrap();
+        assert!(matches!(
+            remove_with_rule(&dir, None, "jira"),
+            Err(ServersError::Rules(_))
+        ));
+        assert!(list(&dir).unwrap().starts_with("jira: run"));
+        fs::write(dir.join("rules.toml"), "allow = [\"mcp__jira\"]\n").unwrap();
+        let (_, held) = remove_with_rule(&dir, None, "jira").unwrap();
+        assert!(held);
+        assert!(list(&dir).unwrap().starts_with("No MCP servers."));
+        assert_eq!(
+            fs::read_to_string(dir.join("rules.toml")).unwrap(),
+            "allow = []\n"
+        );
+        // A name no server has changes no rules file.
+        fs::write(dir.join("rules.toml"), "allow = [\"mcp__gone\"]\n").unwrap();
+        assert!(remove_with_rule(&dir, None, "gone").is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("rules.toml")).unwrap(),
+            "allow = [\"mcp__gone\"]\n"
+        );
     }
 
     #[test]

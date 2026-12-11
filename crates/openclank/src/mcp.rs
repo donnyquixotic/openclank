@@ -777,8 +777,6 @@ fn client_info() -> Value {
     json!({ "name": "openclank", "version": env!("CARGO_PKG_VERSION") })
 }
 
-/// `value` with each `${VAR}` replaced by the variable's value, or by
-/// nothing when it isn't set.
 /// The command that starts a stdio server: `command` with `args` in
 /// `folder`, with what a command gets of your `environment`, which leaves
 /// out the keys and OpenClank's own variables, and the server's `env` over
@@ -805,6 +803,8 @@ fn program(
     program
 }
 
+/// `value` with each `${VAR}` replaced by the variable's value, or by
+/// nothing when it isn't set.
 fn expand(value: &str) -> String {
     let mut expanded = String::new();
     let mut rest = value;
