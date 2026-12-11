@@ -4,14 +4,15 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::fs;
 use std::io::{self, Write};
 use std::iter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table};
 
-use openclank_core::tools::mcp::{CONTEXT7_KEY, CONTEXT7_URL};
+use openclank_core::tools::mcp::{CONTEXT7_KEY, CONTEXT7_URL, PREFIX};
 
 use crate::config::{self, ConfigError, Transport};
 use crate::paths;
@@ -63,6 +64,8 @@ pub(crate) enum ServersError {
     Rules(#[from] openclank_core::permissions::SaveError),
     #[error("an MCP server named `context7` is configured already; remove it first")]
     Context7Configured,
+    #[error("reading {}: {source}", path.display())]
+    Projects { path: PathBuf, source: io::Error },
     #[error("writing the output: {0}")]
     Output(io::Error),
 }
@@ -107,8 +110,13 @@ fn run(action: &Action, out: &mut impl Write) -> Result<(), ServersError> {
         }
         Action::List => list(&dir)?,
         Action::Remove { name } => {
-            let path = remove(&dir, name)?;
-            format!("Removed MCP server `{name}` from {}.", path.display())
+            let (path, held) = remove_with_rule(&dir, paths::data_dir().as_deref(), name)?;
+            let rule = if held {
+                ", and the rule that allowed its tools"
+            } else {
+                ""
+            };
+            format!("Removed MCP server `{name}` from {}{rule}.", path.display())
         }
         Action::Context7 => add_context7(&dir, std::env::var_os(CONTEXT7_KEY).is_some())?,
     };
@@ -179,7 +187,7 @@ enum Added<'a> {
 /// Adds `server` as `name` to the configuration in `dir`, and returns the
 /// file's path. A server of that name already there is left as it is, and
 /// the addition refused.
-fn add(dir: &Path, name: &str, server: &Added<'_>) -> Result<std::path::PathBuf, ConfigError> {
+fn add(dir: &Path, name: &str, server: &Added<'_>) -> Result<PathBuf, ConfigError> {
     config::rewrite(dir, |document| {
         let servers = servers(document)?;
         if servers.contains_key(name) {
@@ -212,19 +220,71 @@ fn add(dir: &Path, name: &str, server: &Added<'_>) -> Result<std::path::PathBuf,
     })
 }
 
+/// Removes the server `name` from the configuration in `dir` and the rule
+/// allowing its tools, as [`disallow`] does, and returns the file's path
+/// and whether a rule went. The rule goes only once the removal is known to
+/// succeed, and before it's written, so a removal that fails can be run
+/// again.
+fn remove_with_rule(
+    dir: &Path,
+    data: Option<&Path>,
+    name: &str,
+) -> Result<(PathBuf, bool), ServersError> {
+    config::rewritten(dir, |document| take_out(document, name))?;
+    let held = disallow(dir, data, name)?;
+    Ok((remove(dir, name)?, held))
+}
+
 /// Removes the server `name` from the configuration in `dir`, and the
 /// servers' table once it's empty, and returns the file's path.
-fn remove(dir: &Path, name: &str) -> Result<std::path::PathBuf, ConfigError> {
-    config::rewrite(dir, |document| {
-        let servers = servers(document)?;
-        servers
-            .remove(name)
-            .ok_or("no MCP server of that name is configured")?;
-        if servers.is_empty() {
-            document.remove("mcp_servers");
+fn remove(dir: &Path, name: &str) -> Result<PathBuf, ConfigError> {
+    config::rewrite(dir, |document| take_out(document, name))
+}
+
+/// `document` without the server `name`, or its servers' table once that
+/// is empty.
+fn take_out(document: &mut DocumentMut, name: &str) -> Result<(), &'static str> {
+    let servers = servers(document)?;
+    servers
+        .remove(name)
+        .ok_or("no MCP server of that name is configured")?;
+    if servers.is_empty() {
+        document.remove("mcp_servers");
+    }
+    Ok(())
+}
+
+/// Takes the rule allowing every tool of the server `name`, `mcp__<name>`,
+/// out of your `rules.toml` in `dir` and each project's rules in `data`, so
+/// it can't allow a later server of that name; says whether any held it.
+fn disallow(dir: &Path, data: Option<&Path>, name: &str) -> Result<bool, ServersError> {
+    let rule = format!("{PREFIX}{name}");
+    let mut files = vec![dir.join("rules.toml")];
+    if let Some(projects) = data.map(|data| data.join("projects")) {
+        match fs::read_dir(&projects) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(|source| ServersError::Projects {
+                        path: projects.clone(),
+                        source,
+                    })?;
+                    files.push(entry.path().join("rules.toml"));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(ServersError::Projects {
+                    path: projects,
+                    source,
+                });
+            }
         }
-        Ok(())
-    })
+    }
+    let mut held = false;
+    for file in files {
+        held |= openclank_core::permissions::disallow_in(&file, &rule)?;
+    }
+    Ok(held)
 }
 
 /// The `[mcp_servers]` table, made when the file has none.
@@ -329,6 +389,78 @@ mod tests {
             remove(&dir, "files"),
             Err(ConfigError::Edit { .. })
         ));
+    }
+
+    #[test]
+    fn removing_a_server_takes_out_the_rule_that_allowed_its_tools_everywhere() {
+        let dir = Scratch::created("servers-rules");
+        let data = dir.join("data");
+        let project = data.join("projects").join("abc");
+        fs::create_dir_all(&project).unwrap();
+        let yours = "# Mine.\nallow = [\"cargo test\", \"mcp__context7\"]\n";
+        fs::write(dir.join("rules.toml"), yours).unwrap();
+        fs::write(project.join("rules.toml"), "allow = [\"mcp__context7\"]\n").unwrap();
+        let other = data.join("projects").join("def");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("rules.toml"), "allow = [\"mcp__files\"]\n").unwrap();
+        assert!(disallow(&dir, Some(&data), "context7").unwrap());
+        assert_eq!(
+            fs::read_to_string(dir.join("rules.toml")).unwrap(),
+            "# Mine.\nallow = [\"cargo test\"]\n"
+        );
+        assert_eq!(
+            fs::read_to_string(project.join("rules.toml")).unwrap(),
+            "allow = []\n"
+        );
+        assert_eq!(
+            fs::read_to_string(other.join("rules.toml")).unwrap(),
+            "allow = [\"mcp__files\"]\n"
+        );
+        assert!(!disallow(&dir, Some(&data), "context7").unwrap());
+        assert!(!disallow(&dir, None, "jira").unwrap());
+    }
+
+    #[test]
+    fn a_removal_a_broken_rules_file_stops_keeps_the_server_to_remove_again() {
+        let dir = Scratch::created("servers-retry");
+        let run = args(&["run"]);
+        let program = Added::Program {
+            command: &run,
+            env: BTreeMap::new(),
+        };
+        add(&dir, "jira", &program).unwrap();
+        fs::write(dir.join("rules.toml"), "allow = [\"mcp__jira\"\n").unwrap();
+        assert!(matches!(
+            remove_with_rule(&dir, None, "jira"),
+            Err(ServersError::Rules(_))
+        ));
+        assert!(list(&dir).unwrap().starts_with("jira: run"));
+        fs::write(dir.join("rules.toml"), "allow = [\"mcp__jira\"]\n").unwrap();
+        let (_, held) = remove_with_rule(&dir, None, "jira").unwrap();
+        assert!(held);
+        assert!(list(&dir).unwrap().starts_with("No MCP servers."));
+        assert_eq!(
+            fs::read_to_string(dir.join("rules.toml")).unwrap(),
+            "allow = []\n"
+        );
+        // A server the configuration can't load is still removed, rule and
+        // all, since the configuration left behind loads.
+        fs::write(
+            dir.join(config::FILE),
+            "[mcp_servers.broken]\ncommand = \"run\"\nfolders = [\"relative\"]\n",
+        )
+        .unwrap();
+        fs::write(dir.join("rules.toml"), "allow = [\"mcp__broken\"]\n").unwrap();
+        let (_, held) = remove_with_rule(&dir, None, "broken").unwrap();
+        assert!(held);
+        assert_eq!(fs::read_to_string(dir.join(config::FILE)).unwrap(), "");
+        // A name no server has changes no rules file.
+        fs::write(dir.join("rules.toml"), "allow = [\"mcp__gone\"]\n").unwrap();
+        assert!(remove_with_rule(&dir, None, "gone").is_err());
+        assert_eq!(
+            fs::read_to_string(dir.join("rules.toml")).unwrap(),
+            "allow = [\"mcp__gone\"]\n"
+        );
     }
 
     #[test]
