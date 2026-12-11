@@ -26,7 +26,7 @@ use crate::command;
 use crate::mark::{self, Mark};
 use crate::markdown;
 use crate::row::{self, Row};
-use crate::status;
+use crate::status::{self, Price};
 use crate::theme::{self, Role};
 
 /// The transcript of one session, fed its events in order.
@@ -67,6 +67,9 @@ pub(crate) struct Transcript {
     turn_began: Option<u64>,
     /// How many files the turn ending changed with `edit` or `write`.
     turn_files: usize,
+    /// What the session's model costs: on this computer, a turn's line
+    /// shows its tokens rather than a cost, as the status line does.
+    price: Price,
     /// The request failure shown last, so a retry that fails the same way
     /// isn't shown again.
     failed: Option<(Op, String)>,
@@ -90,6 +93,11 @@ struct Reply {
 }
 
 impl Transcript {
+    /// Says what the session's model costs, which a turn's line follows.
+    pub(crate) const fn set_price(&mut self, price: Price) {
+        self.price = price;
+    }
+
     /// The transcript as `view` shows it.
     pub(crate) fn new(view: View) -> Self {
         Self {
@@ -490,7 +498,7 @@ impl Transcript {
         self.running = false;
         self.end_reply();
         let took = status::between(self.turn_began.take(), written);
-        let row = turn_end(finished, took, self.turn_files);
+        let row = turn_end(finished, took, self.turn_files, self.price);
         self.finish(vec![row]);
         self.release_held();
     }
@@ -703,8 +711,9 @@ fn message_rows(text: &str, lead: &[Span<'static>], style: Style) -> Vec<Row> {
 }
 
 /// The line a turn ends with: how it ended, its time when its records give
-/// one, the files it changed and its cost.
-fn turn_end(finished: &TurnFinished, took: Option<Duration>, files: usize) -> Row {
+/// one, the files it changed and its cost, or its tokens on a model on this
+/// computer.
+fn turn_end(finished: &TurnFinished, took: Option<Duration>, files: usize, price: Price) -> Row {
     let (mark, how) = match finished.reason {
         TurnEnd::Completed => (Mark::Finished, "done"),
         TurnEnd::Cancelled => (Mark::Stopped, "cancelled"),
@@ -716,7 +725,11 @@ fn turn_end(finished: &TurnFinished, took: Option<Duration>, files: usize) -> Ro
         Some(how.to_owned()),
         took.map(status::elapsed),
         (files > 0).then(|| status::files_changed(files)),
-        Some(status::spent(finished.cost_usd)),
+        Some(if price == Price::Local {
+            status::tokens(status::all_tokens(finished.usage))
+        } else {
+            status::spent(finished.cost_usd)
+        }),
     ];
     let text = parts
         .into_iter()
