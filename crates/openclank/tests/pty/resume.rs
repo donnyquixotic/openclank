@@ -165,3 +165,59 @@ fn clear_opens_a_new_session_and_leaves_the_old_one_to_resume() {
         terminal.shown()
     );
 }
+
+#[test]
+fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() {
+    let dir = scratch("clear-mode");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "auto-edit"]);
+    terminal.trust();
+    terminal.wait_for("○ auto-edit · echo");
+    terminal.submit("/permissions read-only");
+    let turns = |count: usize| {
+        until(
+            || {
+                records(&dir)
+                    .iter()
+                    .filter(|record| record["type"] == "turn_finished")
+                    .count()
+                    == count
+            },
+            "the turn to end",
+            || terminal.shown(),
+        );
+    };
+    let headers = |count: usize| {
+        until(
+            || {
+                records(&dir)
+                    .iter()
+                    .filter(|record| record["type"] == "header")
+                    .count()
+                    == count
+            },
+            "a session to start",
+            || terminal.shown(),
+        );
+    };
+    terminal.submit("before-the-clear");
+    turns(1);
+    terminal.submit("/clear");
+    headers(2);
+    terminal.wait_for("○ read-only · echo");
+    terminal.submit("after-the-clear");
+    turns(2);
+    terminal.submit("/resume");
+    terminal.wait_for("Enter to pick");
+    terminal.send(b"\r");
+    terminal.wait_for("resumed;");
+    terminal.submit("after-the-resume");
+    turns(3);
+    let modes: Vec<Value> = records(&dir)
+        .into_iter()
+        .filter(|record| record["type"] == "turn_started")
+        .map(|record| record["mode"].clone())
+        .collect();
+    assert_eq!(modes, ["read-only"; 3], "{}", terminal.shown());
+    assert!(terminal.quit());
+}
