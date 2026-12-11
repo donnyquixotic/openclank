@@ -4,6 +4,7 @@
 //! switch to with what it read as it started. The offline `echo/echo` is
 //! built in and needs neither a configuration nor a key.
 
+use std::borrow::Cow;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
@@ -60,6 +61,19 @@ pub(crate) struct Connection {
     /// The MCP servers a session starts, by name.
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
     pub(crate) hooks: Hooks,
+    /// The catalog doesn't describe the session's model, so it runs on what
+    /// [`CatalogEntry::assumed`] says.
+    pub(crate) assumed: bool,
+}
+
+/// What follows a model's name when the catalog doesn't describe it: what
+/// it runs with, and how to describe it.
+pub(crate) fn assumed_limits() -> String {
+    format!(
+        "isn't in the catalog, so it runs with {} tokens of context and {} of output, no images or reasoning, and price unknown; a [[models]] entry in config.toml describes it",
+        CatalogEntry::ASSUMED_CONTEXT,
+        CatalogEntry::ASSUMED_MAX_OUTPUT
+    )
 }
 
 /// Why the model cannot be used. No message carries a key.
@@ -67,8 +81,6 @@ pub(crate) struct Connection {
 pub(crate) enum ConnectError {
     #[error(transparent)]
     Catalog(#[from] CatalogError),
-    #[error("`{0}` is not in the catalog: add a [[models]] entry for it")]
-    NotInCatalog(String),
     #[error("`{0}` is not configured")]
     NotConfigured(String),
     #[error(
@@ -102,8 +114,7 @@ pub(crate) fn is_echo(model: &ModelRef) -> bool {
 ///
 /// # Errors
 ///
-/// Returns [`ConnectError`] when the model is not in the catalog, or its
-/// endpoint is not configured, speaks a protocol this build lacks, has no
+/// Returns [`ConnectError`] when the model's endpoint is not configured, speaks a protocol this build lacks, has no
 /// usable key, or has an unusable URL.
 pub(crate) fn connect(
     model: &ModelRef,
@@ -188,6 +199,7 @@ pub(crate) fn connect_with(
     if let Some(key) = key {
         others.insert(model.endpoint.clone(), key);
     }
+    let assumed = catalog.entry(model).is_none();
     let models = Switchable {
         catalog: Some(catalog),
         endpoints,
@@ -220,6 +232,7 @@ pub(crate) fn connect_with(
         max_agents,
         mcp_servers,
         hooks,
+        assumed,
     })
 }
 
@@ -275,9 +288,10 @@ impl Switchable {
         if endpoint.key.is_some() && key.is_none() {
             return Err(ConnectError::KeyAtStart(model.endpoint.to_string()));
         }
-        let entry = catalog
-            .entry(model)
-            .ok_or_else(|| ConnectError::NotInCatalog(model.to_string()))?;
+        let entry = catalog.entry(model).map_or_else(
+            || Cow::Owned(CatalogEntry::assumed(model.clone())),
+            Cow::Borrowed,
+        );
         let provider = endpoint
             .adapter(
                 model.endpoint.clone(),
@@ -474,6 +488,7 @@ pub(crate) fn echo(model: &ModelRef, redactor: &Redactor) -> Result<Connection, 
         max_agents: DEFAULT_MAX_AGENTS,
         mcp_servers: BTreeMap::new(),
         hooks: Hooks::default(),
+        assumed: false,
     })
 }
 

@@ -149,23 +149,23 @@ fn a_configured_echo_runs_without_an_endpoint() {
 
 #[test]
 fn a_chosen_model_passes_over_a_stale_configured_one() {
-    let stale = "model = \"gone/m\"\n\n[endpoints.gw]\nprotocol = \"openai_compatible\"\nbase_url = \"https://gw.example/v1\"\n";
+    // A port nothing listens on, so nothing reaches the network.
+    let stale = "model = \"gone/m\"\n\n[endpoints.gw]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\n";
     let unchosen = exec_configured("exec-stale", stale, &[], None);
     let stderr = String::from_utf8(unchosen.stderr).unwrap();
     assert!(
         stderr.contains("names endpoint `gone`, which is not configured"),
         "{stderr}"
     );
-    // Chosen either way, the model gets past the stale one to the catalog,
-    // which does not know it; nothing reaches the network.
+    // Chosen either way, the model gets past the stale one and starts.
     for output in [
         exec_configured("exec-stale-flag", stale, &["--model", "gw/m"], None),
         exec_configured("exec-stale-variable", stale, &[], Some("gw/m")),
     ] {
-        assert_eq!(output.status.code(), Some(1));
-        assert_eq!(
-            String::from_utf8(output.stderr).unwrap().trim_end(),
-            "openclank: `gw/m` is not in the catalog: add a [[models]] entry for it"
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.starts_with("openclank: `gw/m` isn't in the catalog"),
+            "{stderr}"
         );
     }
 }
@@ -615,4 +615,28 @@ fn exec_says_it_reads_the_task_from_standard_input_once_it_has_waited_a_while() 
     assert!(quiet.contains(line), "{quiet}");
     assert_eq!(answered, "Hello.\n");
     assert!(!prompt.contains(line), "{prompt}");
+}
+
+#[test]
+fn exec_says_once_that_a_model_the_catalog_lacks_runs_on_what_is_assumed() {
+    let data = data_dir("exec-assumed-limits");
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    // A port nothing listens on: the request fails, after the line.
+    std::fs::write(
+        config.join("config.toml"),
+        "model = \"local/vendor/brand-new\"\n\n[endpoints.local]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+        .current_dir(worktree())
+        .args(["exec", "Hello."])
+        .env("OPENCLANK_DATA_DIR", &data)
+        .env("OPENCLANK_CONFIG_DIR", &config)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let line = "openclank: `local/vendor/brand-new` isn't in the catalog, so it runs with 32768 tokens of context and 8192 of output, no images or reasoning, and price unknown; a [[models]] entry in config.toml describes it\n";
+    assert_eq!(stderr.matches(line).count(), 1, "{stderr}");
 }
