@@ -397,6 +397,12 @@ impl App {
         self.next
     }
 
+    /// The session's mode, once its records name it.
+    #[must_use]
+    pub const fn mode(&self) -> Option<PermissionMode> {
+        self.status.mode()
+    }
+
     /// Shows the records a resumed session already held, as the transcript
     /// and the status line saw them then; no prompt among them opens again.
     pub fn history(&mut self, records: &[Record]) {
