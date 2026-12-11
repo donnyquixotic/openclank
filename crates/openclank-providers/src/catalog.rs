@@ -269,6 +269,34 @@ fn negative(prices: &Prices) -> bool {
 }
 
 impl CatalogEntry {
+    /// The context, in tokens, assumed for a model the catalog doesn't
+    /// describe: what a small local server commonly serves.
+    pub const ASSUMED_CONTEXT: u32 = 32_768;
+    /// The output cap assumed for such a model, a quarter of its context, so
+    /// its input keeps the rest.
+    pub const ASSUMED_MAX_OUTPUT: u32 = Self::ASSUMED_CONTEXT / 4;
+
+    /// What is assumed of `model` when the catalog doesn't describe it:
+    /// [`Self::ASSUMED_CONTEXT`] and [`Self::ASSUMED_MAX_OUTPUT`], tools, no
+    /// images, no reasoning and no price. A `[[models]]` entry that leaves
+    /// fields out gets the same.
+    #[must_use]
+    pub fn assumed(model: ModelRef) -> Self {
+        Self {
+            name: model.model.to_string(),
+            model,
+            context: Self::ASSUMED_CONTEXT,
+            max_output: Self::ASSUMED_MAX_OUTPUT,
+            prices: None,
+            images: false,
+            tools: true,
+            reasoning: Reasoning::None,
+            open_weight: false,
+            recommended: false,
+            cache_requested: false,
+        }
+    }
+
     /// Checks what one entry can get wrong on its own.
     ///
     /// # Errors
@@ -316,23 +344,20 @@ impl CatalogEntry {
     }
 }
 
-/// An entry as the data spells it.
+/// An entry as the data spells it; only the endpoint and the model are
+/// required, and the rest default to what [`CatalogEntry::assumed`] says.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent yes-or-no facts about a model, not states"
-)]
 struct RawEntry {
     endpoint: EndpointId,
     model: ModelId,
-    name: String,
-    context: u32,
-    max_output: u32,
+    name: Option<String>,
+    context: Option<u32>,
+    max_output: Option<u32>,
     prices: Option<RawPrices>,
-    images: bool,
-    tools: bool,
-    reasoning: Reasoning,
+    images: Option<bool>,
+    tools: Option<bool>,
+    reasoning: Option<Reasoning>,
     #[serde(default)]
     open_weight: bool,
     #[serde(default)]
@@ -353,26 +378,27 @@ struct RawPrices {
 
 impl From<RawEntry> for CatalogEntry {
     fn from(raw: RawEntry) -> Self {
+        let assumed = Self::assumed(ModelRef {
+            endpoint: raw.endpoint,
+            model: raw.model,
+        });
         Self {
-            model: ModelRef {
-                endpoint: raw.endpoint,
-                model: raw.model,
-            },
-            name: raw.name,
-            context: raw.context,
-            max_output: raw.max_output,
+            name: raw.name.unwrap_or(assumed.name),
+            context: raw.context.unwrap_or(assumed.context),
+            max_output: raw.max_output.unwrap_or(assumed.max_output),
             prices: raw.prices.map(|prices| Prices {
                 input: prices.input,
                 output: prices.output,
                 cache_read: prices.cache_read,
                 cache_write: prices.cache_write,
             }),
-            images: raw.images,
-            tools: raw.tools,
-            reasoning: raw.reasoning,
+            images: raw.images.unwrap_or(assumed.images),
+            tools: raw.tools.unwrap_or(assumed.tools),
+            reasoning: raw.reasoning.unwrap_or(assumed.reasoning),
             open_weight: raw.open_weight,
             recommended: raw.recommended,
             cache_requested: raw.cache_requested,
+            model: assumed.model,
         }
     }
 }
