@@ -1666,6 +1666,14 @@ mod permissions {
         })));
         let shown = finished(&mut app).join("\n");
         assert!(
+            shown
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("turning one off removes these rules, even ones you'd written yourself:"),
+            "{shown}"
+        );
+        assert!(
             shown.contains("off  Git without asking: allow `git add`, allow `git commit`"),
             "{shown}"
         );
