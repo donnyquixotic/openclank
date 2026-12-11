@@ -65,6 +65,12 @@ enum Answered {
 }
 
 impl Session {
+    /// Whether a question can reach you: in the interface, not in `exec`,
+    /// which refuses whatever would ask.
+    pub(super) fn can_ask(&self) -> bool {
+        self.ending == Ending::Interactive && self.inbox.is_some()
+    }
+
     /// Asks the user to approve what `op` does, showing `display`, and
     /// records the answer; a session that cannot ask tells the model `why`
     /// the call needed approval. Returns `Ok` when the call may go on, and
@@ -93,7 +99,7 @@ impl Session {
             outside_sandbox,
             call: self.call,
         }))?;
-        let can_ask = self.ending == Ending::Interactive && self.inbox.is_some();
+        let can_ask = self.can_ask();
         let answered = if can_ask {
             let prompt = OpenPrompt {
                 op,

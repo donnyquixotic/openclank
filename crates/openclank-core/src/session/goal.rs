@@ -32,6 +32,10 @@ pub(super) const IDLE_TURNS: u32 = 8;
 /// condition.
 const JUDGE_PROMPT: &str = "Judge whether the conversation above has met the condition below. Don't continue the work and call no tool. Reply on one line: `met`, `not met` or `impossible`, then a colon and one sentence saying why, such as `not met: two tests still fail`.";
 
+/// Why a goal ends in `exec` when a turn needed an approval: nobody is
+/// there to give it.
+const NEEDS_APPROVAL: &str = "a call needed an approval, which exec can't ask for";
+
 /// The goal being pursued.
 pub(super) struct Pursuit {
     /// The record that set it, which a judge's answer must still match.
@@ -139,6 +143,7 @@ impl Session {
         else {
             return Ok(());
         };
+        let refused_unasked = !self.can_ask() && self.last_turn_asked();
         let mut messages = self.fold()?.messages;
         messages.push(Message {
             role: MessageRole::User,
@@ -187,6 +192,11 @@ impl Session {
         match verdict {
             Verdict::Met => self.stop_goal(GoalStop::Met),
             Verdict::Impossible => self.stop_goal(GoalStop::Impossible),
+            // Nobody can give the approval the turn needed, so another turn
+            // would only be refused again.
+            Verdict::NotMet if refused_unasked => self.stop_goal(GoalStop::Unusable {
+                message: NEEDS_APPROVAL.to_owned(),
+            }),
             Verdict::NotMet => self
                 .record_input(reason, InputSource::Goal, InputState::Immediate)
                 .map(drop),
@@ -243,6 +253,15 @@ impl Session {
                 }
                 _ => None,
             })
+    }
+
+    /// Whether the last turn asked for an approval.
+    fn last_turn_asked(&self) -> bool {
+        self.records
+            .iter()
+            .rev()
+            .take_while(|record| !matches!(record.body, RecordBody::TurnStarted(_)))
+            .any(|record| matches!(record.body, RecordBody::ApprovalRequested(_)))
     }
 
     /// Whether the last turn called a tool.
