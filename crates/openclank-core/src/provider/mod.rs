@@ -20,8 +20,7 @@ use serde_json::Value;
 
 pub use assembler::{Assembler, MAX_ARGS_BYTES, Outcome, Shown};
 pub use contract::{
-    BoxStream, Cache, Capabilities, InvalidReason, MAX_ATTEMPTS, Provider, ProviderError,
-    Reasoning, RefusedReason,
+    BoxStream, Cache, Capabilities, InvalidReason, MAX_ATTEMPTS, Provider, ProviderError, Reasoning,
 };
 pub use id::{
     ENDPOINT_ID_RULE, EndpointId, IdError, MAX_ENDPOINT_ID_BYTES, MAX_MODEL_ID_BYTES, ModelId,

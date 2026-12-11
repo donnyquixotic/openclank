@@ -29,5 +29,5 @@ pub use decide::{
 };
 pub use exclusions::Exclusions;
 pub use fetch::{DOCUMENTATION_HOSTS, fetch_allowed};
-pub use rules::{InvalidRule, Rule, RuleFiles, Rules, SaveError, allow_in};
+pub use rules::{InvalidRule, Rule, RuleFiles, Rules, SaveError, allow_in, disallow_in};
 pub use secret_names::matches_builtin_secret_name;

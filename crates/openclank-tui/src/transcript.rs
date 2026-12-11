@@ -70,6 +70,9 @@ pub(crate) struct Transcript {
     /// What the session's model costs: on this computer, a turn's line
     /// shows its tokens rather than a cost, as the status line does.
     price: Price,
+    /// The request failure shown last, so a retry that fails the same way
+    /// isn't shown again.
+    failed: Option<(Op, String)>,
 }
 
 /// The reasoning summary of one attempt, as it streams.
@@ -314,7 +317,11 @@ impl Transcript {
             RecordBody::RequestOutcome(outcome) => {
                 self.end_reply_of(outcome.op, outcome.attempt);
                 if let Some(error) = &outcome.error {
-                    self.error(&error.message);
+                    let failed = Some((outcome.op, error.message.clone()));
+                    if self.failed != failed {
+                        self.error(&error.message);
+                        self.failed = failed;
+                    }
                 }
                 self.show_activity(body);
             }
