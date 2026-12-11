@@ -15,6 +15,7 @@ use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread;
 
 use openclank_core::frontend::Command;
+use openclank_core::record::PermissionMode;
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, SessionError};
 use openclank_tui::{App, Next};
@@ -112,11 +113,19 @@ fn sessions(
     // too.
     let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
     let signals = Signals::listen(&runtime).map_err(InteractiveError::Signal)?;
+    // The session `/clear` or `/resume` opens keeps the mode the one before
+    // it ended in, not the one the program started in.
+    let mut kept = None;
     loop {
-        match run(opening, flags, redactor, known, &runtime, &signals)? {
+        match run(opening, kept, flags, redactor, known, &runtime, &signals)? {
             Some(_) if signals.quit.is_cancelled() => return Ok(()),
-            Some(Next::Resume(picked)) => opening = Opening::Resume(picked),
-            Some(Next::New) => opening = Opening::New,
+            Some((next, mode)) => {
+                opening = match next {
+                    Next::Resume(picked) => Opening::Resume(picked),
+                    Next::New => Opening::New,
+                };
+                kept = mode;
+            }
             None => return Ok(()),
         }
     }
@@ -240,18 +249,21 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
 }
 
 /// Runs one session on `runtime` to its end, a quit when `signals` say so,
-/// and returns the session `/resume` picked to open next, if any.
+/// in the `kept` mode if the session before it left one, and returns the
+/// session `/clear` or `/resume` opens next, if any, with the mode this one
+/// ended in.
 fn run(
     opening: Opening,
+    kept: Option<PermissionMode>,
     flags: &Flags,
     redactor: &mut Redactor,
     known: &Known,
     runtime: &Runtime,
     signals: &Signals,
-) -> Result<Option<Next>, InteractiveError> {
+) -> Result<Option<(Next, Option<PermissionMode>)>, InteractiveError> {
     let mut place = launch::place(opening)?;
     let connection = launch::connection_at(&place, flags.model.as_deref(), redactor)?;
-    let mode = launch::mode(flags.mode, connection.mode);
+    let mode = kept.unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
     let sandboxing = flags.sandboxing;
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
@@ -342,7 +354,7 @@ fn run(
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
-    Ok(app.next())
+    Ok(app.next().map(|next| (next, app.mode())))
 }
 
 #[cfg(test)]
