@@ -208,7 +208,12 @@ impl Transcript {
                 .map(|problem| format!("  ! {problem}")),
         );
         if !permissions.switches.is_empty() {
-            lines.push("Autonomy, off by default, written to your own rules.toml:".to_owned());
+            // A rule doesn't record who wrote it, so turning a switch off
+            // takes out a rule of yours that reads the same.
+            lines.push(
+                "Autonomy, off by default, written to your own rules.toml; turning one off removes these rules, even ones you'd written yourself:"
+                    .to_owned(),
+            );
         }
         for &(switch, on) in &permissions.switches {
             let state = if on { "on " } else { "off" };
