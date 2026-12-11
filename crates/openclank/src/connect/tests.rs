@@ -167,11 +167,24 @@ fn an_unpriced_model_connects_without_a_price_and_a_keyless_endpoint_needs_no_ke
 }
 
 #[test]
+fn a_model_the_catalog_lacks_runs_on_what_is_assumed() {
+    let keychain = FakeKeychain::with("openrouter", KEY);
+    let connection = attempt(&keychain, "openrouter", "vendor/brand-new").unwrap();
+    assert!(connection.assumed);
+    assert_eq!(connection.prices, None);
+    let capabilities = connection
+        .provider
+        .capabilities(&"vendor/brand-new".parse().unwrap());
+    assert_eq!(capabilities.max_context, 32_768);
+    assert_eq!(capabilities.max_output, 8_192);
+    assert!(capabilities.tools && !capabilities.images);
+    assert_eq!(capabilities.reasoning, Reasoning::None);
+    let described = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
+    assert!(!described.assumed);
+}
+
+#[test]
 fn what_cannot_be_used_is_refused() {
-    assert!(matches!(
-        failure("openrouter", "no/such-model"),
-        ConnectError::NotInCatalog(name) if name == "openrouter/no/such-model"
-    ));
     assert!(matches!(failure("broken", "m"), ConnectError::Endpoint(_)));
     assert!(matches!(
         failure("elsewhere", "m"),

@@ -111,10 +111,21 @@ fn an_unpriced_model_passes_with_its_price_unknown() {
 #[test]
 fn the_variable_chooses_the_model_checked() {
     let text = format!("model = \"openrouter/anthropic/claude-sonnet-5.5\"\n{ENDPOINTS}");
-    let checks = report(Some(&text), Some("openrouter/no/such-model"));
+    let checks = report(Some(&text), Some("openrouter/vendor/brand-new"));
     let model = line(&checks, "model");
-    assert_eq!(model.status, Status::Fail);
-    assert!(model.detail.contains("not in the catalog"), "{model:?}");
+    assert!(model.detail.starts_with("openrouter/vendor/brand-new "));
+}
+
+#[test]
+fn a_model_the_catalog_lacks_is_a_note_saying_what_it_runs_with() {
+    let text = format!("model = \"openrouter/vendor/brand-new\"\n{ENDPOINTS}");
+    let checks = report(Some(&text), None);
+    let model = line(&checks, "model");
+    assert_eq!(model.status, Status::Note);
+    assert_eq!(
+        model.detail,
+        "openrouter/vendor/brand-new isn't in the catalog, so it runs with 32768 tokens of context and 8192 of output, no images or reasoning, and price unknown; a [[models]] entry in config.toml describes it"
+    );
 }
 
 #[test]

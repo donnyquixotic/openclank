@@ -241,6 +241,46 @@ fn malformed_data_does_not_parse() {
 }
 
 #[test]
+fn an_entry_needs_only_its_endpoint_and_model_and_assumes_the_rest() {
+    let text = format!("{PRESET}[[models]]\nendpoint = \"gateway\"\nmodel = \"vendor/new\"\n");
+    let catalog = Catalog::parse(&text).unwrap();
+    let new = model("gateway", "vendor/new");
+    assert_eq!(
+        catalog.entry(&new),
+        Some(&CatalogEntry::assumed(new.clone()))
+    );
+    let assumed = CatalogEntry::assumed(new);
+    assert_eq!(assumed.name, "vendor/new");
+    assert_eq!((assumed.context, assumed.max_output), (32_768, 8_192));
+    assert_eq!(assumed.prices, None);
+    assert!(assumed.tools && !assumed.images);
+    assert_eq!(assumed.reasoning, Reasoning::None);
+}
+
+#[test]
+fn the_documented_entry_for_a_local_model_parses() {
+    let text = format!(
+        "{}{}",
+        PRESET.replace("gateway", "local"),
+        r#"
+[[models]]
+endpoint = "local"
+model = "qwen3-coder"
+name = "Qwen3 Coder"
+context = 131072
+max_output = 32768
+prices = { input = "0", output = "0" }
+tools = true
+"#
+    );
+    let catalog = Catalog::parse(&text).unwrap();
+    let entry = catalog.entry(&model("local", "qwen3-coder")).unwrap();
+    assert_eq!((entry.context, entry.max_output), (131_072, 32_768));
+    assert!(!entry.images);
+    assert_eq!(entry.reasoning, Reasoning::None);
+}
+
+#[test]
 fn user_entries_replace_the_seed_and_extend_it() {
     let text = format!(
         "{PRESET}{}{}",
