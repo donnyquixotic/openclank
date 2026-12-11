@@ -10,8 +10,7 @@ use openclank_providers::Proxy;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::{Servers, plain, program, start};
-use crate::command::environment::Environment;
+use super::{Servers, plain, start};
 use crate::config::{McpServer, Transport};
 use crate::fixture::{Scratch, ends_within, running};
 
@@ -278,6 +277,9 @@ mod http;
 #[cfg(unix)]
 #[test]
 fn a_program_gets_what_a_command_gets_and_its_own_variables() {
+    use super::program;
+    use crate::command::environment::Environment;
+
     let given = [
         ("OPENCLANK_DATA_DIR", "/data"),
         ("OPENROUTER_API_KEY", "a key"),
