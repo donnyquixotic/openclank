@@ -7,6 +7,9 @@ use super::*;
 use crate::frontend::{Command, Submission};
 use crate::provider::ToolChoice;
 use crate::record::{Goal, GoalStop, InputSource, Verdict};
+use crate::scratch::Scratch;
+use crate::tools::FileTools;
+use crate::workspace::Workspace;
 
 /// Runs a session on `replies` that is given `/goal ship it` and nothing
 /// else, as `exec` runs one, and returns what it recorded and asked.
@@ -190,4 +193,55 @@ fn a_condition_that_reads_as_a_command_is_refused() {
         body,
         RecordBody::Error(error) if error.message.contains("not a !command")
     )));
+}
+
+#[test]
+fn a_turn_refused_an_approval_nobody_can_give_ends_the_goal_once_it_is_judged() {
+    let touch = r#"{"command": "touch done.txt"}"#;
+    let judged = |verdict: &str| {
+        let store = Store::new();
+        let provider = Arc::new(FakeProvider::new(vec![
+            calls(&[("c0", "shell", touch)]),
+            reply("It needs your approval."),
+            reply(verdict),
+            // What another turn would get, were one started.
+            reply("Tried again."),
+            reply("impossible: it still needs approval"),
+        ]));
+        let (sender, commands) = mpsc::channel(8);
+        sender
+            .try_send(Command::SetGoal(Submission {
+                text: "done.txt exists".to_owned(),
+                source: InputSource::ExecArg,
+            }))
+            .unwrap();
+        drop(sender);
+        let scratch = Scratch::new();
+        let mut setup = setup(Arc::clone(&provider), &PLAIN);
+        setup.files = Some(Arc::new(FileTools::new(
+            Workspace::open(&scratch, &[]).unwrap(),
+            None,
+            &crate::permissions::Exclusions::default(),
+            Arc::default(),
+        )));
+        setup.shell = Some(Arc::new(shell::Backend::default()));
+        let session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
+        block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+        (goals(&files::bodies_of(&store)), provider.requests().len())
+    };
+    let (goals, requests) = judged("not met: done.txt doesn't exist");
+    assert!(
+        matches!(
+            goals.last(),
+            Some(Goal::Stopped { why: GoalStop::Unusable { message } })
+                if message == "a call needed an approval, which exec can't ask for"
+        ),
+        "{goals:?}"
+    );
+    assert_eq!(requests, 3, "no turn follows the verdict");
+    let (goals, _) = judged("met: the model made it another way");
+    assert!(matches!(
+        goals.last(),
+        Some(Goal::Stopped { why: GoalStop::Met })
+    ));
 }

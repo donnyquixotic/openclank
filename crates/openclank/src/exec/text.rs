@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use openclank_core::frontend::{
     Activity, Event, EventKind, Shown, View, delegation_line, hook_line,
 };
-use openclank_core::record::{Goal, RecordBody};
+use openclank_core::record::{Goal, Op, RecordBody};
 use openclank_core::redact::Redactor;
 
 /// Which streams are terminals, where control characters are shown as
@@ -30,6 +30,9 @@ pub(super) struct Text {
     /// Whether the answer was printed since standard output's last line
     /// ended.
     answering: bool,
+    /// The request failure printed last, so a retry that fails the same way
+    /// isn't printed again.
+    failed: Option<(Op, String)>,
 }
 
 impl Text {
@@ -40,6 +43,7 @@ impl Text {
             terminals,
             reasoning: false,
             answering: false,
+            failed: None,
         }
     }
 
@@ -110,11 +114,15 @@ impl Text {
             ),
             RecordBody::RequestOutcome(outcome) => {
                 if let Some(error) = &outcome.error {
-                    self.line(
-                        out,
-                        err,
-                        &redactor.redact(&format!("openclank: {}", error.message)),
-                    )?;
+                    let failed = Some((outcome.op, error.message.clone()));
+                    if self.failed != failed {
+                        self.line(
+                            out,
+                            err,
+                            &redactor.redact(&format!("openclank: {}", error.message)),
+                        )?;
+                        self.failed = failed;
+                    }
                 }
                 let shown = self.activity.record(body);
                 self.shown(shown, out, err)

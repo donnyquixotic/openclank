@@ -30,9 +30,10 @@ pub(crate) type Names = Box<dyn Fn(&ModelRef) -> Option<String>>;
 pub(crate) type Prices = Box<dyn Fn(&ModelRef) -> Price>;
 
 /// What a model's requests cost, as the status line shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Price {
     /// The catalog prices it.
+    #[default]
     Known,
     /// It may cost something no price says.
     Unknown,
@@ -426,24 +427,9 @@ impl Status {
     /// unknown" with the tokens, from the start, for one without a price.
     fn usage_part(&self) -> String {
         let total = self.total();
-        let Usage {
-            input,
-            output,
-            cache_read,
-            cache_write,
-        } = self.used;
-        let tokens = tokens(
-            input
-                .saturating_add(output)
-                .saturating_add(cache_read)
-                .saturating_add(cache_write),
-        );
+        let tokens = tokens(all_tokens(self.used));
         let separator = mark::separator();
-        match self
-            .model
-            .as_deref()
-            .map_or(Price::Known, |model| self.price(model))
-        {
+        match self.session_price() {
             Price::Local => tokens,
             Price::Unknown => {
                 let spent = spent(Spending {
@@ -458,6 +444,13 @@ impl Status {
                 UsageShown::Both => format!("{}{separator}{tokens}", spent(total)),
             },
         }
+    }
+
+    /// What the session's model costs; known until the records name it.
+    pub(crate) fn session_price(&self) -> Price {
+        self.model
+            .as_deref()
+            .map_or(Price::Known, |model| self.price(model))
     }
 
     /// What `model`, an `endpoint/model`, costs; known when `prices` can't
@@ -725,7 +718,12 @@ impl Status {
             cache_read,
             cache_write,
         } = self.used;
-        let mut lines = vec![format!("spent this session: {}", spent(self.total()))];
+        let amount = if self.session_price() == Price::Local {
+            tokens(all_tokens(self.used))
+        } else {
+            spent(self.total())
+        };
+        let mut lines = vec![format!("spent this session: {amount}")];
         if self.by_model.len() > 1 {
             let amounts: Vec<String> = self
                 .by_model
@@ -772,9 +770,18 @@ pub(crate) fn between(began: Option<u64>, ended: Option<u64>) -> Option<Duration
     Some(Duration::from_millis(ended.saturating_sub(began)))
 }
 
+/// Every token in `usage`, cached ones included.
+pub(crate) const fn all_tokens(usage: Usage) -> u64 {
+    usage
+        .input
+        .saturating_add(usage.output)
+        .saturating_add(usage.cache_read)
+        .saturating_add(usage.cache_write)
+}
+
 /// `count` tokens, as the line shows them: `512 tokens`, `48.2k tokens`,
 /// `1.3M tokens`.
-fn tokens(count: u64) -> String {
+pub(crate) fn tokens(count: u64) -> String {
     #[expect(clippy::cast_precision_loss, reason = "shown to one decimal place")]
     let shown = count as f64;
     match count {

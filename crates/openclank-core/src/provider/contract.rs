@@ -95,9 +95,15 @@ fn said(body_excerpt: &str) -> String {
 /// How a request failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProviderError {
-    /// Proven to fail before any byte left the host.
-    #[error("the request was refused before it was sent: {reason:?}")]
-    Refused { reason: RefusedReason },
+    /// The connection never opened, so no byte of the request left the
+    /// host.
+    #[error("couldn't connect to {address}: {cause}")]
+    Unreachable {
+        /// `host:port`, without the path, which may carry a secret.
+        address: String,
+        /// In words, such as "connection refused".
+        cause: String,
+    },
     /// The request needs something the adapter or model lacks; raised
     /// before sending.
     #[error("the model does not support {capability}")]
@@ -124,14 +130,6 @@ pub enum ProviderError {
     /// The token fired mid-flight.
     #[error("the request was cancelled")]
     Cancelled { usage: UsageSeen },
-}
-
-/// Why a request was refused before it left the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefusedReason {
-    /// The connection never opened: refused, or the host did not resolve;
-    /// retryable.
-    ConnectionRefused,
 }
 
 /// How a stream broke its contract.
@@ -162,7 +160,7 @@ impl ProviderError {
     #[must_use]
     pub fn usage(&self) -> UsageSeen {
         match self {
-            Self::Refused { .. } | Self::Unsupported { .. } => UsageSeen::default(),
+            Self::Unreachable { .. } | Self::Unsupported { .. } => UsageSeen::default(),
             Self::Status { usage, .. }
             | Self::Transport { usage, .. }
             | Self::InvalidDelivery { usage, .. }
@@ -188,7 +186,7 @@ impl ProviderError {
             Self::Transport { reason, .. } => Self::Transport { reason, usage },
             Self::InvalidDelivery { reason, .. } => Self::InvalidDelivery { reason, usage },
             Self::Cancelled { .. } => Self::Cancelled { usage },
-            unsent @ (Self::Refused { .. } | Self::Unsupported { .. }) => unsent,
+            unsent @ (Self::Unreachable { .. } | Self::Unsupported { .. }) => unsent,
         }
     }
 
@@ -197,7 +195,7 @@ impl ProviderError {
     #[must_use]
     pub fn retryable(&self, accepted: bool) -> bool {
         match self {
-            Self::Refused { reason } => *reason == RefusedReason::ConnectionRefused,
+            Self::Unreachable { .. } => true,
             Self::Status { code, .. } => !accepted && RETRYABLE_STATUS.contains(code),
             Self::Transport { .. } => !accepted,
             Self::Unsupported { .. } | Self::InvalidDelivery { .. } | Self::Cancelled { .. } => {

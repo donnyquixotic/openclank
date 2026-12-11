@@ -3,7 +3,7 @@
 
 use super::fake::failing;
 use super::*;
-use crate::provider::{ContentBlock, ProviderError, RefusedReason, ToolChoice};
+use crate::provider::{ContentBlock, ProviderError, ToolChoice};
 use crate::record::{Compacted, Op};
 
 pub(super) fn compacted(h: &Harness) -> Vec<Compacted> {
@@ -196,8 +196,9 @@ fn the_compact_command_compacts_once_no_turn_runs() {
 
 #[test]
 fn a_retryable_failure_is_retried_under_the_same_operation() {
-    let refused = ProviderError::Refused {
-        reason: RefusedReason::ConnectionRefused,
+    let refused = ProviderError::Unreachable {
+        address: "127.0.0.1:9".to_owned(),
+        cause: "connection refused".to_owned(),
     };
     let mut h = harness(vec![
         reply("One."),
@@ -245,8 +246,9 @@ fn a_cancelled_summary_leaves_the_turns_as_they_were() {
 #[test]
 fn a_cancel_during_the_wait_for_another_attempt_is_reported_as_a_cancel() {
     let store = Store::new();
-    let refused = ProviderError::Refused {
-        reason: RefusedReason::ConnectionRefused,
+    let refused = ProviderError::Unreachable {
+        address: "127.0.0.1:9".to_owned(),
+        cause: "connection refused".to_owned(),
     };
     let provider = Arc::new(FakeProvider::new(vec![
         reply("One."),
