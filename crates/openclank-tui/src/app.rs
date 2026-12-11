@@ -423,6 +423,7 @@ impl App {
                 }
                 _ => {}
             }
+            self.transcript.set_price(self.status.session_price());
             self.transcript.history(record);
             self.status.record(&record.body);
         }
@@ -455,6 +456,7 @@ impl App {
         if self.agent_event(event) {
             return;
         }
+        self.transcript.set_price(self.status.session_price());
         self.transcript.apply(event);
         self.status.apply(event);
         if let EventKind::Permissions(permissions) = &event.kind {

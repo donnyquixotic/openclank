@@ -1,6 +1,6 @@
 use openclank_core::frontend::Event;
 use openclank_core::record::{
-    EngineError, ErrorClass, ErrorInfo, FileAtEnd, InputSource, InputState, ModelOutput,
+    EngineError, ErrorClass, ErrorInfo, FileAtEnd, InputSource, InputState, ModelOutput, Money,
     RecordBody, RequestOutcome, RequestStatus, Seq, Spending, TurnEnd, TurnFiles, TurnFinished,
     Usage, UserInput,
 };
@@ -9,6 +9,7 @@ use ratatui::style::Color;
 
 use super::Transcript;
 use crate::row::Row;
+use crate::status::Price;
 use crate::testing::{
     OP, delta, draw, record, texts, turn_body, turn_finished, turn_started, written,
 };
@@ -235,6 +236,30 @@ fn a_turn_ends_with_how_it_ended_its_time_its_files_and_its_cost_as_a4_draws_it(
     };
     assert_eq!(colors(TurnEnd::Completed), (Color::Green, Color::Reset));
     assert_eq!(colors(TurnEnd::Error), (Color::Red, Color::Red));
+}
+
+#[test]
+fn a_turn_on_a_model_on_this_computer_ends_with_its_tokens_not_a_price() {
+    let mut transcript = transcript();
+    transcript.set_price(Price::Local);
+    transcript.apply(&turn_started());
+    let ended = TurnFinished {
+        turn: 1,
+        reason: TurnEnd::Completed,
+        steps: 1,
+        usage: Usage {
+            input: 1_000,
+            output: 200,
+            cache_read: 21_000,
+            cache_write: 0,
+        },
+        cost_usd: Spending {
+            usd: Money::ZERO,
+            unpriced: true,
+        },
+    };
+    transcript.apply(&record(RecordBody::TurnFinished(ended)));
+    assert_eq!(finished(&mut transcript), ["● done · 22.2k tokens"]);
 }
 
 #[test]
