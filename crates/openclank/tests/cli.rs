@@ -6,13 +6,13 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use serde_json::Value;
 
 fn openclank(args: &[&str]) -> Output {
     let work = worktree();
-    Command::new(env!("CARGO_BIN_EXE_openclank"))
+    binary()
         .current_dir(&work)
         .env("OPENCLANK_CONFIG_DIR", work.join("no-config"))
         .env("OPENCLANK_DATA_DIR", work.join("data"))
@@ -77,7 +77,7 @@ fn no_arguments_fails_with_a_message() {
 
 #[path = "cli/fixture.rs"]
 mod fixture;
-use fixture::{data_dir, worktree};
+use fixture::{binary, data_dir, home, worktree};
 #[path = "cli/configuration.rs"]
 mod configuration;
 mod endpoint;
@@ -94,7 +94,7 @@ fn exec(data: &Path, args: &[&str], stdin: &str) -> Output {
 }
 
 fn exec_bytes(data: &Path, args: &[&str], stdin: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let mut child = binary()
         .current_dir(worktree())
         .arg("exec")
         .args(args)
@@ -144,6 +144,22 @@ fn exec_answers_a_prompt_as_text() {
     let output = exec(&data, &["Hello, echo."], "");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hello, echo.\n");
+}
+
+#[test]
+fn a_session_reads_skills_in_the_home_folder_it_runs_with_not_yours() {
+    // Joined as the session joins it, so it reads the same on Windows.
+    let skill = home().join(".agents/skills").join("unwritten");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "no frontmatter").unwrap();
+    let data = data_dir("exec-home");
+    let output = exec(&data, &["Hello, echo."], "");
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!("the skill in {} is left out", skill.display())),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -339,7 +355,7 @@ fn exec_without_a_prompt_fails_with_a_message() {
 #[test]
 fn exec_refuses_a_proxy_that_is_not_a_complete_url_naming_its_variable() {
     let data = data_dir("exec-proxy");
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -384,7 +400,7 @@ fn exec_reports_output_it_could_not_write_after_recording_the_session() {
         .write(true)
         .open("/dev/full")
         .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -409,7 +425,7 @@ fn exec_reports_output_it_could_not_write_after_recording_the_session() {
 /// Runs `openclank doctor` with its configuration in `config` and its data in
 /// `data`, the model variable unset.
 fn doctor(config: &Path, data: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_openclank"))
+    binary()
         .current_dir(worktree())
         .arg("doctor")
         .env("OPENCLANK_CONFIG_DIR", config)
@@ -478,7 +494,7 @@ fn a_session_records_the_directory_it_started_in_as_its_workspace() {
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::create_dir_all(worktree.join(".openclank")).unwrap();
     std::fs::write(worktree.join(".openclank").join("config.toml"), "").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .args(["exec", "Hello."])
         .current_dir(&nested)
         .env("OPENCLANK_DATA_DIR", data.join("data"))
@@ -502,7 +518,7 @@ fn an_unreadable_repository_is_a_warning_and_the_session_still_starts() {
     let worktree = data.join("work");
     std::fs::create_dir_all(&worktree).unwrap();
     std::os::unix::fs::symlink(".git", worktree.join(".git")).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .args(["exec", "Hello."])
         .current_dir(&worktree)
         .env("OPENCLANK_DATA_DIR", data.join("data"))
@@ -620,7 +636,7 @@ fn an_mcp_servers_token_quoted_back_is_redacted_in_doctor_and_an_echo_session() 
     )
     .unwrap();
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+        let output = binary()
             .current_dir(worktree())
             .args(args)
             .env("OPENCLANK_CONFIG_DIR", &config)
@@ -679,7 +695,7 @@ fn a_stop_hook_from_your_configuration_sends_the_model_back_once_and_doctor_list
     );
     std::fs::write(config.join("config.toml"), text).unwrap();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_openclank"))
+        binary()
             .current_dir(worktree())
             .args(args)
             .env("OPENCLANK_CONFIG_DIR", &config)
@@ -739,7 +755,7 @@ fn the_echo_masks_a_relays_kept_secret_as_any_model_does() {
         "model = \"echo/echo\"\n[remote]\naddress = \"https://tunnel.example.net\"\nrelay = \"local\"\nsecrets = \"file\"\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", &format!("The relay's secret is {secret}.")])
         .env("OPENCLANK_CONFIG_DIR", &config)
