@@ -3,14 +3,15 @@
 //! directory and the project's `.openclank/agents/`. A file's frontmatter
 //! gives its name, description, tools and model, and its text is the
 //! agent's system prompt; any other field is ignored, so a file can't set a
-//! mode. A name in both directories is yours, and a file named like a
-//! built-in agent replaces it. Agents are guidance and grant no
+//! mode. A name in both directories is the project's, and a file named
+//! like a built-in agent replaces it. Agents are guidance and grant no
 //! permissions: what an agent's calls may do is decided as the session's
 //! are.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
+use std::iter;
 use std::path::{Path, PathBuf};
 
 use saphyr::{LoadableYamlNode, Yaml};
@@ -128,8 +129,8 @@ pub struct Sources<'a> {
 }
 
 impl Agents {
-    /// The built-in agents and those `sources` hold, yours before the
-    /// project's, with a sentence for each file left out and each tool name
+    /// The built-in agents and those `sources` hold, the project's before
+    /// yours, with a sentence for each file left out and each tool name
     /// dropped. A file without a valid name and description, too large,
     /// excluded as a secret or unreadable is left out, and so is a
     /// directory that cannot be read; a tool name this build doesn't have
@@ -138,11 +139,8 @@ impl Agents {
     pub fn discover(sources: &Sources<'_>) -> (Self, Vec<String>) {
         let mut found = Self::default();
         let mut problems = Vec::new();
-        let dirs = sources
-            .user
-            .map(Path::to_owned)
-            .into_iter()
-            .chain([sources.project.join(".openclank/agents")]);
+        let dirs = iter::once(sources.project.join(".openclank/agents"))
+            .chain(sources.user.map(Path::to_owned));
         for dir in dirs {
             match files_in(&dir) {
                 Ok(files) => {

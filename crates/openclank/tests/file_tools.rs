@@ -129,6 +129,7 @@ fn skills_excluding(
     use openclank_core::skills::{Skills, Sources};
     Skills::discover(&Sources {
         user: Some(user),
+        home: None,
         project,
         reserved: &[],
         exclusions,
@@ -147,32 +148,31 @@ fn write_skill(dir: &Path, name: &str) {
 
 #[test]
 fn project_skills_that_lead_outside_the_project_are_left_out_and_unlock_nothing() {
-    let (root, outside) = (Scratch::new(), Scratch::new());
-    let project = root.0.join("project");
-    write_skill(&outside.0.join("away"), "away");
-    fs::create_dir_all(project.join(".openclank")).unwrap();
-    symlink(&outside.0, project.join(".openclank/skills")).unwrap();
-    let (skills, problems) = skills_of(&root.0.join("none"), &project);
-    assert_eq!(skills.get("away"), None);
-    assert!(!skills.holds(&outside.0.join("away/SKILL.md")));
-    assert!(
-        problems[0].ends_with("the directory leads outside the project"),
-        "{problems:?}"
-    );
+    for dir in [".openclank", ".agents"] {
+        let (root, outside) = (Scratch::new(), Scratch::new());
+        let project = root.0.join("project");
+        let skills_dir = project.join(dir).join("skills");
+        write_skill(&outside.0.join("away"), "away");
+        fs::create_dir_all(project.join(dir)).unwrap();
+        symlink(&outside.0, &skills_dir).unwrap();
+        let (skills, problems) = skills_of(&root.0.join("none"), &project);
+        assert_eq!(skills.get("away"), None);
+        assert!(!skills.holds(&outside.0.join("away/SKILL.md")));
+        assert!(
+            problems[0].ends_with("the directory leads outside the project"),
+            "{dir}: {problems:?}"
+        );
 
-    fs::remove_file(project.join(".openclank/skills")).unwrap();
-    fs::create_dir_all(project.join(".openclank/skills")).unwrap();
-    symlink(
-        outside.0.join("away"),
-        project.join(".openclank/skills/away"),
-    )
-    .unwrap();
-    let (skills, problems) = skills_of(&root.0.join("none"), &project);
-    assert_eq!(skills.get("away"), None);
-    assert!(
-        problems[0].ends_with("it leads outside the project"),
-        "{problems:?}"
-    );
+        fs::remove_file(&skills_dir).unwrap();
+        fs::create_dir_all(&skills_dir).unwrap();
+        symlink(outside.0.join("away"), skills_dir.join("away")).unwrap();
+        let (skills, problems) = skills_of(&root.0.join("none"), &project);
+        assert_eq!(skills.get("away"), None);
+        assert!(
+            problems[0].ends_with("it leads outside the project"),
+            "{dir}: {problems:?}"
+        );
+    }
 }
 
 #[test]

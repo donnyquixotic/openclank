@@ -21,6 +21,7 @@ fn a_skill_is_listed_invoked_with_its_arguments_and_read_without_asking() {
     );
     let (skills, _) = Skills::discover(&Sources {
         user: Some(&root.join("user")),
+        home: None,
         project: &root.join("work"),
         reserved: &[],
         exclusions: &crate::permissions::Exclusions::default(),
@@ -98,6 +99,7 @@ fn a_skill_excluded_while_the_session_is_idle_is_not_sent() {
     let rule_files = RuleFiles::new(&workspace, Some(&root.join("config")), &root.join("data"));
     let (skills, _) = Skills::discover(&Sources {
         user: None,
+        home: None,
         project: &root.join("work"),
         reserved: &[],
         exclusions: &crate::permissions::Exclusions::default(),

@@ -1,10 +1,11 @@
 //! Skills: instructions in a `SKILL.md` file, one directory per skill, from
-//! your skills directory and the project's `.openclank/skills/`. Each skill's
-//! name and description go in the prompt, and the model reads the file
-//! when it uses one; you invoke one with `/name`, which sends its text.
-//! The built-in skills are text only, and you invoke them; a skill of yours
-//! or the project's with the same name replaces one. Skills are guidance
-//! and grant no permissions.
+//! your skills directory, `~/.agents/skills/`, and the project's
+//! `.openclank/skills/` and `.agents/skills/`, which other tools read too.
+//! Each skill's name and description go in the prompt, and the model reads
+//! the file when it uses one; you invoke one with `/name`, which sends its
+//! text. The built-in skills are text only, and you invoke them; a skill of
+//! yours or the project's with the same name replaces one. Skills are
+//! guidance and grant no permissions.
 
 use std::fs;
 use std::io;
@@ -24,6 +25,13 @@ pub(crate) const MAX_NAME_CHARS: usize = 64;
 
 /// The most of a description the prompt lists.
 pub(crate) const MAX_DESCRIPTION_CHARS: usize = 1024;
+
+/// The skills directories other tools read too, under your home folder and
+/// the project, each after OpenClank's own there.
+const SHARED: &str = ".agents/skills";
+
+/// The project's own skills directory.
+const PROJECT: &str = ".openclank/skills";
 
 /// Where `/name` puts its arguments in a skill's text.
 const ARGUMENTS: &str = "$ARGUMENTS";
@@ -86,8 +94,10 @@ pub struct Skills {
 pub struct Sources<'a> {
     /// Your skills directory, whose links are yours to follow.
     pub user: Option<&'a Path>,
-    /// The project, whose skills are in `.openclank/skills/` and must stay
-    /// within it.
+    /// Your home folder, whose `.agents/skills/` is yours too.
+    pub home: Option<&'a Path>,
+    /// The project, whose skills are in `.openclank/skills/` and
+    /// `.agents/skills/` and must stay within it.
     pub project: &'a Path,
     /// The interface's own commands, which no skill may be named.
     pub reserved: &'a [&'a str],
@@ -98,28 +108,28 @@ pub struct Sources<'a> {
 }
 
 impl Skills {
-    /// The skills `sources` hold, yours first; a name both hold is yours.
-    /// A skill without a valid name and description, too large, named as a
-    /// command, excluded as a secret, or from the project but leading
-    /// outside it is left out, and so is a directory that cannot be read,
-    /// each with a sentence saying why.
+    /// The skills `sources` hold, yours first; a name both hold is yours,
+    /// and within yours or the project's, the one in OpenClank's own
+    /// directory. A skill without a valid name and description, too large,
+    /// named as a command, excluded as a secret, or from the project but
+    /// leading outside it is left out, and so is a directory that cannot be
+    /// read, each with a sentence saying why.
     #[must_use]
     pub fn discover(sources: &Sources<'_>) -> (Self, Vec<String>) {
         let mut found = Self::default();
         let mut problems = Vec::new();
         let project = fs::canonicalize(sources.project).ok();
-        let roots = sources
+        let yours = sources
             .user
-            .map(|user| (user.to_owned(), None))
+            .map(Path::to_owned)
             .into_iter()
-            .chain([(sources.project.join(".openclank/skills"), Some(project))]);
-        for (root, within) in roots {
-            let within = match within {
-                Some(Some(project)) => Some(project),
-                Some(None) => continue,
-                None => None,
-            };
-            match found.load_root(&root, within.as_deref(), sources) {
+            .chain(sources.home.map(|home| home.join(SHARED)))
+            .map(|root| (root, None));
+        let projects = project.iter().flat_map(|within| {
+            [PROJECT, SHARED].map(|dir| (sources.project.join(dir), Some(within.as_path())))
+        });
+        for (root, within) in yours.chain(projects) {
+            match found.load_root(&root, within, sources) {
                 Ok(left_out) => problems.extend(left_out),
                 Err(problem) => problems.push(format!(
                     "the skills in {} are left out: {problem}",
