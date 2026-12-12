@@ -15,7 +15,7 @@ fn exec_talks_to_the_configured_endpoint_with_its_key_in_one_header() {
     let config = data.join("config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.toml"), fixture_config(port)).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", &format!("Say hi; the key is {KEY}.")])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -55,7 +55,7 @@ fn exec_talks_to_the_configured_endpoint_with_its_key_in_one_header() {
 #[test]
 fn exec_without_a_configuration_says_where_it_looked() {
     let data = data_dir("exec-unconfigured");
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -77,7 +77,7 @@ fn exec_without_a_configuration_says_where_it_looked() {
 #[test]
 fn the_model_flag_wins_over_the_variable() {
     let data = data_dir("exec-flag");
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", "--model", "echo/echo", "Hello."])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -88,7 +88,7 @@ fn the_model_flag_wins_over_the_variable() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hello.\n");
-    let malformed = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let malformed = binary()
         .current_dir(worktree())
         .args(["exec", "--model", "echo", "Hello."])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -101,7 +101,7 @@ fn the_model_flag_wins_over_the_variable() {
         String::from_utf8(malformed.stderr).unwrap().trim_end(),
         "openclank: --model: `echo` is not `endpoint/model`"
     );
-    let variable = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let variable = binary()
         .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -123,7 +123,7 @@ fn exec_configured(name: &str, text: &str, extra: &[&str], variable: Option<&str
     let config = data.join("config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.toml"), text).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_openclank"));
+    let mut command = binary();
     command
         .current_dir(worktree())
         .arg("exec")
@@ -179,7 +179,7 @@ fn exec_withholds_a_key_it_read_from_a_later_error() {
     let config = data.join("config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.toml"), text).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -209,7 +209,7 @@ fn exec_screens_its_whole_error_with_the_key_it_read() {
     let config = data.join("config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.toml"), text).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -234,7 +234,7 @@ fn setup_tries_a_local_server_then_writes_the_configuration() {
     )]);
     let data = data_dir("setup-local");
     let config = data.join("config");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let mut child = binary()
         .current_dir(worktree())
         .arg("setup")
         .env("OPENCLANK_CONFIG_DIR", &config)
@@ -277,7 +277,7 @@ const UNREACHABLE: &str = "model = \"fixture/small\"\n\n[endpoints.fixture]\npro
 /// Runs `openclank exec` with `args` on the configuration in `data`, the key
 /// variable set to `key` when there is one.
 fn exec_keyed(data: &Path, args: &[&str], key: Option<&str>) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_openclank"));
+    let mut command = binary();
     command
         .current_dir(worktree())
         .arg("exec")
@@ -338,7 +338,7 @@ fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
         "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nkey = { env = \"OPENCLANK_TEST_KEY\" }\n\n[[models]]\nendpoint = \"fixture\"\nmodel = \"small\"\nname = \"Small\"\ncontext = 8192\nmax_output = 1024\nprices = { input = \"1\", output = \"2\" }\nimages = false\ntools = true\nreasoning = \"none\"\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .args(["exec", "Hello."])
         .current_dir(&inside)
         .env("OPENCLANK_DATA_DIR", &data)
@@ -374,7 +374,7 @@ fn a_run_that_completes_after_a_refusal_exits_0_and_says_what_was_refused() {
     let config = data.join("config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.toml"), fixture_config(port)).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", "What does example.com say?"])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -429,7 +429,7 @@ fn exec_starts_in_the_configured_mode_unless_the_flag_names_one() {
 #[cfg(unix)]
 fn full_auto(name: &str, dir: &Path, extra: &[&str], variables: &[(&str, &OsStr)]) -> Output {
     let data = data_dir(name);
-    Command::new(env!("CARGO_BIN_EXE_openclank"))
+    binary()
         .current_dir(dir)
         .args(["exec", "--mode", "full-auto"])
         .args(extra)
@@ -507,7 +507,7 @@ fn a_continued_session_starts_in_the_configured_mode_too() {
     )
     .unwrap();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_openclank"))
+        binary()
             .current_dir(worktree())
             .arg("exec")
             .args(args)
@@ -549,7 +549,7 @@ fn remote_forget_forgets_a_phone_by_name_or_every_one_and_says_so() {
     );
     std::fs::write(config.join("phones.toml"), phones).unwrap();
     let forget = |arguments: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_openclank"))
+        binary()
             .args(["remote", "forget"])
             .args(arguments)
             .env("OPENCLANK_CONFIG_DIR", &config)
@@ -579,7 +579,7 @@ fn remote_forget_forgets_a_phone_by_name_or_every_one_and_says_so() {
 /// after `wait`; standard error and standard output.
 fn exec_reading(label: &str, wait: std::time::Duration, task: &str) -> (String, String) {
     let data = data_dir(label);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let mut child = binary()
         .current_dir(worktree())
         .args(["exec", "--model", "echo/echo"])
         .env("OPENCLANK_DATA_DIR", &data)
@@ -628,7 +628,7 @@ fn exec_says_once_that_a_model_the_catalog_lacks_runs_on_what_is_assumed() {
         "model = \"local/vendor/brand-new\"\n\n[endpoints.local]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OPENCLANK_DATA_DIR", &data)

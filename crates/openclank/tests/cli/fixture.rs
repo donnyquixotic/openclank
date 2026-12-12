@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use openclank_core::record::SessionId;
 
@@ -44,6 +45,29 @@ thread_local! {
         fs::create_dir(&root).unwrap();
         root
     };
+}
+
+thread_local! {
+    static HOME: Scratch = {
+        let root = Scratch::named("home");
+        fs::create_dir(&root).unwrap();
+        root
+    };
+}
+
+/// The home folder the binary runs with, empty but for what a test puts
+/// there.
+pub(super) fn home() -> PathBuf {
+    HOME.with(|root| root.to_path_buf())
+}
+
+/// The `openclank` binary, run with [`home`] as its home folder, so it
+/// reads nothing in yours, such as `~/.agents/skills/`.
+pub(super) fn binary() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_openclank"));
+    let home = home();
+    command.env("HOME", &home).env("USERPROFILE", &home);
+    command
 }
 
 pub(super) fn worktree() -> PathBuf {
