@@ -21,7 +21,7 @@ use openclank_tui::{Asking, Offered, PhoneScreen, Remote, RemoteState};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
-use url::Url;
+use url::{Host, Url};
 
 use self::connection::{Desk, Joining, Pairing, ToPhone, lock};
 use self::identity::{Kept, Secrets};
@@ -440,6 +440,15 @@ impl Remote for Runner {
 impl Drop for Runner {
     fn drop(&mut self) {
         self.turn_off();
+    }
+}
+
+/// The host `address` names as a socket and a certificate take it: an IPv6
+/// address without the brackets a URL writes it in.
+fn host(address: &Url) -> Option<String> {
+    match address.host()? {
+        Host::Ipv6(ip) => Some(ip.to_string()),
+        host => Some(host.to_string()),
     }
 }
 

@@ -22,8 +22,9 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsConnector;
 use tokio_util::either::Either;
-use url::{Host, Position, Url};
+use url::{Position, Url};
 
+use super::host;
 use super::settings::Relay;
 
 /// How long opening the page may take.
@@ -123,15 +124,6 @@ async fn status(address: &Url) -> Result<StatusCode, String> {
     response
         .map(|response| response.status())
         .map_err(|error| error.to_string())
-}
-
-/// The host `address` names as a socket and a certificate take it: an IPv6
-/// address without the brackets a URL writes it in.
-fn host(address: &Url) -> Option<String> {
-    match address.host()? {
-        Host::Ipv6(ip) => Some(ip.to_string()),
-        host => Some(host.to_string()),
-    }
 }
 
 /// `error` as a sentence says it.

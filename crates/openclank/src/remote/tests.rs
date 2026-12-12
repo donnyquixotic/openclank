@@ -5,10 +5,12 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
 use openclank_tui::RemoteState as State;
 
 use super::connection::{self, Desk, Joining, Pairing};
+use super::host;
 use super::identity::{Kept, SecretError, Secrets};
 use super::owner::Owner;
 use super::settings::{Line, RawRemote, Relay, SettingsError};
@@ -468,6 +470,24 @@ async fn turning_on_reads_each_paired_phones_key_and_forgetting_one_lets_it_go()
     runner.forget("Pixel 9").unwrap();
 
     assert!(paired().is_empty());
+}
+
+#[test]
+fn an_ipv6_host_is_connected_to_and_its_certificate_named_without_its_brackets() {
+    use std::net::ToSocketAddrs as _;
+
+    let ipv6 = host(&Url::parse("wss://[::1]:8443/").unwrap()).unwrap();
+    assert_eq!(ipv6, "::1");
+    let socket: Vec<_> = (ipv6.as_str(), 8443).to_socket_addrs().unwrap().collect();
+    assert_eq!(socket, ["[::1]:8443".parse().unwrap()]);
+    assert!(matches!(
+        rustls::pki_types::ServerName::try_from(ipv6),
+        Ok(rustls::pki_types::ServerName::IpAddress(_))
+    ));
+    assert_eq!(
+        host(&Url::parse("https://tunnel.example.net/").unwrap()).as_deref(),
+        Some("tunnel.example.net")
+    );
 }
 
 mod pairing;
