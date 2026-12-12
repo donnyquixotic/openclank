@@ -27,7 +27,7 @@ fn a_refusing_hook_that_leaves_a_process_holding_its_output_refuses_at_once() {
     )
     .unwrap();
     let began = Instant::now();
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = binary()
         .current_dir(worktree())
         .args(["exec", "--mode", "full-auto", "--no-sandbox", "Touch it."])
         .env("OPENCLANK_DATA_DIR", &data)

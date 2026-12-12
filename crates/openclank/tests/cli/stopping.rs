@@ -16,7 +16,7 @@ fn sigterm_stops_the_running_command_records_the_stop_and_exits_143() {
     let group = data.join("group");
     let (port, _server) = serve(vec![shell_call(&long_command(&group))]);
     std::fs::write(config.join("config.toml"), fixture_config(port)).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let child = binary()
         .current_dir(worktree())
         .args(["exec", "--mode", "full-auto", "--no-sandbox", "Wait."])
         .env("OPENCLANK_DATA_DIR", &data)
