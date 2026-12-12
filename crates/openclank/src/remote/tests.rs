@@ -381,20 +381,21 @@ async fn a_code_whose_relay_cant_be_reached_comes_with_that_said() {
         .turn_on(Some(&format!("https://127.0.0.1:9 {SECRET}")))
         .unwrap();
     runner.offer().unwrap();
-    let offered = loop {
-        if let Some(offered) = runner.offered() {
-            break offered.unwrap();
-        }
+    let mut offered = Vec::new();
+    while offered.len() < 2 {
+        offered.extend(runner.offered());
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let [openclank_tui::Offered::Link(link), said] = &offered[..] else {
+        panic!("{offered:?}");
     };
-    assert!(
-        offered.link.starts_with("https://127.0.0.1:9/#"),
-        "{}",
-        offered.link
-    );
+    assert!(link.starts_with("https://127.0.0.1:9/#"), "{link}");
     assert_eq!(
-        offered.unreached.as_deref(),
-        Some("Remote can't reach the relay at wss://127.0.0.1:9/; check that it's running.")
+        *said,
+        openclank_tui::Offered::Said(
+            "Remote can't reach the relay at wss://127.0.0.1:9/; check that it's running."
+                .to_owned()
+        )
     );
 }
 

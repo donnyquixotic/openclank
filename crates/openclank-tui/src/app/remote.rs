@@ -72,25 +72,23 @@ impl App {
         }
     }
 
-    /// Shows the QR code remote has made, with how long it's good for, and
-    /// after it why the phone may not reach its page; says whether there
-    /// was one.
+    /// Shows what asking for a QR code has made since the last look: the
+    /// code, with how long it's good for, and why the phone may not reach
+    /// its page; says whether there was any.
     fn show_code(&mut self) -> bool {
-        let Some(offered) = self.remote.as_mut().and_then(|remote| remote.offered()) else {
-            return false;
-        };
-        match offered {
-            Ok(Offered { link, unreached }) => {
-                let mut rows = qr::rows(&link);
-                rows.push(Row::plain(GOOD_FOR));
-                self.transcript.show(rows);
-                if let Some(unreached) = unreached {
-                    self.transcript.notice(&[unreached]);
+        let mut shown = false;
+        while let Some(offered) = self.remote.as_mut().and_then(|remote| remote.offered()) {
+            match offered {
+                Offered::Link(link) => {
+                    let mut rows = qr::rows(&link);
+                    rows.push(Row::plain(GOOD_FOR));
+                    self.transcript.show(rows);
                 }
+                Offered::Said(said) => self.transcript.notice(&[said]),
             }
-            Err(why) => self.transcript.notice(&[why]),
+            shown = true;
         }
-        true
+        shown
     }
 
     /// Opens the panel: keeping remote on, chosen to start with, each

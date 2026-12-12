@@ -141,9 +141,9 @@ struct On {
     answers: mpsc::UnboundedSender<(Asking, bool)>,
     to_phone: mpsc::UnboundedSender<(u64, ToPhone)>,
     events: mpsc::UnboundedReceiver<(u64, Event)>,
-    /// Each code asked for, once it's made.
-    offers: mpsc::UnboundedSender<Result<Offered, String>>,
-    offered: mpsc::UnboundedReceiver<Result<Offered, String>>,
+    /// What each code asked for makes, as it's made.
+    offers: mpsc::UnboundedSender<Offered>,
+    offered: mpsc::UnboundedReceiver<Offered>,
     /// The page your phone opens, which the QR code links to.
     address: Url,
     relay: Relay,
@@ -364,30 +364,24 @@ impl Remote for Runner {
         let (desk, offers) = (Arc::clone(&on.desk), on.offers.clone());
         let (room, computer) = (on.room, on.computer);
         let making = async move {
-            let unreached = reach::unreached(state, &address, &relay).await;
-            let offered = Offer::new()
-                .map_err(|error| format!("remote: {error}"))
-                .map(|offer| {
-                    let link = Link {
-                        room,
-                        computer,
-                        secret: offer.secret.clone(),
-                    };
-                    lock(&desk).offer = Some(offer);
-                    Offered {
-                        link: format!("{address}#{}", link.fragment()),
-                        unreached,
-                    }
-                });
-            // Remote turned on again meanwhile has no use for it.
-            let _ = offers.send(offered);
+            let link = || {
+                let offer = Offer::new().map_err(|error| format!("remote: {error}"))?;
+                let link = Link {
+                    room,
+                    computer,
+                    secret: offer.secret.clone(),
+                };
+                lock(&desk).offer = Some(offer);
+                Ok(format!("{address}#{}", link.fragment()))
+            };
+            reach::offer(state, &address, &relay, link, &offers).await;
         };
         self.runtime
             .spawn(on.stop.clone().run_until_cancelled_owned(making));
         Ok(())
     }
 
-    fn offered(&mut self) -> Option<Result<Offered, String>> {
+    fn offered(&mut self) -> Option<Offered> {
         self.on.as_mut()?.offered.try_recv().ok()
     }
 

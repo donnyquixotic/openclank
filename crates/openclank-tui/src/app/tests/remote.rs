@@ -16,9 +16,9 @@ struct Fake {
     asked: Asked,
     state: Rc<RefCell<RemoteState>>,
     pairs: Rc<RefCell<Pairs>>,
-    /// The code asked for and not yet given.
-    offering: bool,
-    /// Why the code's page wasn't reached, which the next code says.
+    /// What the codes asked for have made and not yet given.
+    offered: Vec<Offered>,
+    /// Why the code's page wasn't reached, which each code says after it.
     unreached: Rc<RefCell<Option<String>>>,
 }
 
@@ -52,17 +52,16 @@ impl Remote for Fake {
     }
 
     fn offer(&mut self) -> Result<(), String> {
-        self.offering = true;
+        self.offered.push(Offered::Link(
+            "https://phone.example.com/#ab.cd.ef".to_owned(),
+        ));
+        self.offered
+            .extend(self.unreached.borrow().clone().map(Offered::Said));
         Ok(())
     }
 
-    fn offered(&mut self) -> Option<Result<Offered, String>> {
-        std::mem::take(&mut self.offering).then(|| {
-            Ok(Offered {
-                link: "https://phone.example.com/#ab.cd.ef".to_owned(),
-                unreached: self.unreached.borrow().clone(),
-            })
-        })
+    fn offered(&mut self) -> Option<Offered> {
+        (!self.offered.is_empty()).then(|| self.offered.remove(0))
     }
 
     fn problem(&self) -> Option<String> {

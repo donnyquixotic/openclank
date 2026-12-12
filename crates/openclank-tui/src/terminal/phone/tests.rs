@@ -54,7 +54,7 @@ impl Remote for Fake {
         Err("no offer".to_owned())
     }
 
-    fn offered(&mut self) -> Option<Result<Offered, String>> {
+    fn offered(&mut self) -> Option<Offered> {
         None
     }
 

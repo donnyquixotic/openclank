@@ -23,17 +23,16 @@ pub trait Remote {
     fn state(&self) -> RemoteState;
 
     /// Asks for a new link that pairs a phone, which [`Remote::offered`]
-    /// gives once the relay has answered the attempt to join it and the
-    /// page the link opens has been tried.
+    /// gives once the relay has answered the attempt to join it, followed by
+    /// anything this computer finds about reaching it.
     ///
     /// # Errors
     ///
     /// Returns why there'll be none: remote is off.
     fn offer(&mut self) -> Result<(), String>;
 
-    /// The link [`Remote::offer`] asked for, once it's ready, or why there's
-    /// none.
-    fn offered(&mut self) -> Option<Result<Offered, String>>;
+    /// What [`Remote::offer`] has made since the last call, in order.
+    fn offered(&mut self) -> Option<Offered>;
 
     /// The phone that has paired and waits for your answer at the desk.
     fn asking(&self) -> Option<Asking>;
@@ -76,15 +75,17 @@ pub trait Remote {
     fn confirm(&mut self, attachment: u64, number: u64);
 }
 
-/// A link that pairs a phone, which the QR code holds: good for five
-/// minutes and one phone, in place of the one before.
+/// What asking for a QR code makes, in the order the transcript says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Offered {
-    /// The page's address, with what pairs after its `#`.
-    pub link: String,
-    /// Why this computer couldn't reach the relay or open the link's page,
-    /// and what to do about it; the phone may still reach it.
-    pub unreached: Option<String>,
+pub enum Offered {
+    /// A link that pairs a phone, which the QR code holds: good for five
+    /// minutes and one phone, in place of the one before. It's the page's
+    /// address, with what pairs after its `#`.
+    Link(String),
+    /// Why no link could be made, or why this computer couldn't reach the
+    /// relay or open the link's page, and what to do about it; the phone
+    /// may still reach it.
+    Said(String),
 }
 
 /// The connected phone's screen, as its page reports it.
