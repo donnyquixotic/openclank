@@ -96,7 +96,7 @@ pub(crate) enum NotRun {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unavailable {
     #[cfg(target_os = "linux")]
-    #[error("bubblewrap isn't installed (sudo apt install bubblewrap)")]
+    #[error("bubblewrap isn't installed")]
     Missing,
     #[cfg(target_os = "linux")]
     #[error(
@@ -126,13 +126,36 @@ pub(crate) enum Unavailable {
     #[error("Windows refused to sandbox commands that can read the Dev Drive {0}")]
     DevDrive(String),
     #[cfg(windows)]
-    #[error(
-        "OpenClank runs from {}, where a command could replace it; run it from outside the workspace",
-        .0.display()
-    )]
+    #[error("OpenClank runs from {}, where a command could replace it", .0.display())]
     Replaceable(PathBuf),
     #[error(transparent)]
     NotRun(#[from] NotRun),
+}
+
+impl Unavailable {
+    /// What you can do so that switching to full-auto again finds the
+    /// sandbox; `None` when there's nothing.
+    const fn fix(&self) -> Option<&'static str> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Missing => Some(
+                "Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap)",
+            ),
+            #[cfg(target_os = "linux")]
+            Self::Namespaces => Some("See https://openclank.ai/docs/sandbox for the fix"),
+            #[cfg(target_os = "linux")]
+            Self::Failed { .. } | Self::Processor => None,
+            #[cfg(target_os = "macos")]
+            Self::Seatbelt(_) => None,
+            #[cfg(windows)]
+            Self::NoMxc(_) => Some("Update Windows"),
+            #[cfg(windows)]
+            Self::Replaceable(_) => Some("Run it from outside the workspace"),
+            #[cfg(windows)]
+            Self::Mxc(_) | Self::DevDrive(_) => None,
+            Self::NotRun(_) => None,
+        }
+    }
 }
 
 impl Sandbox {
@@ -312,7 +335,7 @@ fn status_line(network: bool, tried: impl FnOnce(&Path) -> Result<String, Unavai
         Ok(temp) => temp,
         Err(error) => {
             return format!(
-                "unavailable: no temp directory to try it in: {error}. Full-auto needs --no-sandbox"
+                "unavailable: no temp directory to try it in: {error}. {ONLY_UNSANDBOXED}"
             );
         }
     };
@@ -323,10 +346,19 @@ fn status_line(network: bool, tried: impl FnOnce(&Path) -> Result<String, Unavai
     }
 }
 
-/// How `doctor` and full-auto say that the sandbox can't run, and what
-/// full-auto needs then.
+/// What full-auto needs where nothing can be done for the sandbox.
+const ONLY_UNSANDBOXED: &str = "Full-auto needs --no-sandbox here, which runs commands as you";
+
+/// How `doctor` and full-auto say that the sandbox can't run, and what to
+/// do: fix it and switch to full-auto again, which looks for the sandbox
+/// anew, or start without it.
 pub(crate) fn unavailable(error: &Unavailable) -> String {
-    format!("unavailable: {error}. Full-auto needs --no-sandbox")
+    match error.fix() {
+        Some(fix) => format!(
+            "unavailable: {error}. {fix}, then switch to full-auto again; or start with --no-sandbox, which runs commands as you"
+        ),
+        None => format!("unavailable: {error}. {ONLY_UNSANDBOXED}"),
+    }
 }
 
 #[cfg(test)]
