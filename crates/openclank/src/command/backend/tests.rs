@@ -339,7 +339,7 @@ fn full_auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() 
     backend.environment = Environment::new([("PATH".into(), "/nonexistent".into())], &[]);
     assert_eq!(
         backend.full_auto(),
-        Err("sandbox unavailable: bubblewrap isn't installed (sudo apt install bubblewrap). Full-auto needs --no-sandbox".to_owned())
+        Err("sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to full-auto again; or start with --no-sandbox, which runs commands as you".to_owned())
     );
     assert!(matches!(
         placed(&backend, "true", Sandbox::Sandboxed),

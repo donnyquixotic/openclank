@@ -227,7 +227,7 @@ fn doctor_never_runs_a_bubblewrap_in_the_directory_it_starts_in() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn no_bubblewrap_on_the_path_is_said_so() {
+fn no_bubblewrap_on_the_path_is_said_so_with_what_to_do() {
     let temp = TempDir::create().unwrap();
     let found = Sandbox::find(
         Some(OsStr::new("/nonexistent")),
@@ -238,8 +238,21 @@ fn no_bubblewrap_on_the_path_is_said_so() {
     );
     assert!(matches!(found, Err(Unavailable::Missing)));
     assert_eq!(
-        Unavailable::Missing.to_string(),
-        "bubblewrap isn't installed (sudo apt install bubblewrap)"
+        unavailable(&Unavailable::Missing),
+        "unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to full-auto again; or start with --no-sandbox, which runs commands as you"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandbox_you_can_fix_says_where_and_one_you_cant_stays_short() {
+    assert_eq!(
+        unavailable(&Unavailable::Namespaces),
+        "unavailable: this system stops bubblewrap creating a user namespace (Ubuntu's AppArmor restriction, or a container). See https://openclank.ai/docs/sandbox for the fix, then switch to full-auto again; or start with --no-sandbox, which runs commands as you"
+    );
+    assert_eq!(
+        unavailable(&Unavailable::Processor),
+        "unavailable: the sandbox has no socket filter for this processor. Full-auto needs --no-sandbox here, which runs commands as you"
     );
 }
 
