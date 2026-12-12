@@ -22,7 +22,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsConnector;
 use tokio_util::either::Either;
-use url::{Position, Url};
+use url::{Host, Position, Url};
 
 use super::settings::Relay;
 
@@ -86,14 +86,14 @@ pub(crate) async fn offer(
 
 /// The status `address` answers a plain GET with, or why it gave none.
 async fn status(address: &Url) -> Result<StatusCode, String> {
-    let host = address.host_str().ok_or("it names no host")?;
+    let host = host(address).ok_or("it names no host")?;
     let port = address.port_or_known_default().ok_or("it names no port")?;
-    let tcp = TcpStream::connect((host, port))
+    let tcp = TcpStream::connect((host.as_str(), port))
         .await
         .map_err(|error| in_words(&error))?;
     let stream = if address.scheme() == "https" {
         let config = ClientConfig::with_platform_verifier().map_err(|error| error.to_string())?;
-        let name = ServerName::try_from(host.to_owned()).map_err(|error| error.to_string())?;
+        let name = ServerName::try_from(host).map_err(|error| error.to_string())?;
         let tls = TlsConnector::from(Arc::new(config))
             .connect(name, tcp)
             .await
@@ -123,6 +123,15 @@ async fn status(address: &Url) -> Result<StatusCode, String> {
     response
         .map(|response| response.status())
         .map_err(|error| error.to_string())
+}
+
+/// The host `address` names as a socket and a certificate take it: an IPv6
+/// address without the brackets a URL writes it in.
+fn host(address: &Url) -> Option<String> {
+    match address.host()? {
+        Host::Ipv6(ip) => Some(ip.to_string()),
+        host => Some(host.to_string()),
+    }
 }
 
 /// `error` as a sentence says it.
