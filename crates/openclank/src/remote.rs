@@ -7,6 +7,7 @@ mod identity;
 mod owner;
 mod page;
 mod phones;
+mod reach;
 mod settings;
 
 use std::io::{self, Write as _};
@@ -16,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use openclank_core::redact::Redactor;
 use openclank_noise::{Event, Link, PublicKey, ROOM_LENGTH, Update, hex};
-use openclank_tui::{Asking, PhoneScreen, Remote, RemoteState};
+use openclank_tui::{Asking, Offered, PhoneScreen, Remote, RemoteState};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -140,8 +141,12 @@ struct On {
     answers: mpsc::UnboundedSender<(Asking, bool)>,
     to_phone: mpsc::UnboundedSender<(u64, ToPhone)>,
     events: mpsc::UnboundedReceiver<(u64, Event)>,
+    /// What each code asked for makes, as it's made.
+    offers: mpsc::UnboundedSender<Offered>,
+    offered: mpsc::UnboundedReceiver<Offered>,
     /// The page your phone opens, which the QR code links to.
     address: Url,
+    relay: Relay,
     room: [u8; ROOM_LENGTH],
     computer: PublicKey,
     /// Where the remote's secrets are kept, as `[remote] secrets` records.
@@ -291,6 +296,7 @@ impl Runner {
         let (answers, answered) = mpsc::unbounded_channel();
         let (to_phone, for_phone) = mpsc::unbounded_channel();
         let (sent, events) = mpsc::unbounded_channel();
+        let (offers, offered) = mpsc::unbounded_channel();
         let computer = *identity.keys.public();
         let pairing = Pairing {
             keys: identity.keys,
@@ -316,7 +322,10 @@ impl Runner {
             answers,
             to_phone,
             events,
+            offers,
+            offered,
             address: settings.address,
+            relay: settings.relay,
             room: identity.room,
             computer,
             kept: settings.kept,
@@ -348,16 +357,32 @@ impl Remote for Runner {
             .map_or(RemoteState::Off, |on| *on.state.borrow())
     }
 
-    fn offer(&mut self) -> Result<String, String> {
+    fn offer(&mut self) -> Result<(), String> {
         let on = self.on.as_ref().ok_or("Remote is off.")?;
-        let offer = Offer::new().map_err(|error| format!("remote: {error}"))?;
-        let link = Link {
-            room: on.room,
-            computer: on.computer,
-            secret: offer.secret.clone(),
+        let state = on.state.clone();
+        let (address, relay) = (on.address.clone(), on.relay.clone());
+        let (desk, offers) = (Arc::clone(&on.desk), on.offers.clone());
+        let (room, computer) = (on.room, on.computer);
+        let making = async move {
+            let link = || {
+                let offer = Offer::new().map_err(|error| format!("remote: {error}"))?;
+                let link = Link {
+                    room,
+                    computer,
+                    secret: offer.secret.clone(),
+                };
+                lock(&desk).offer = Some(offer);
+                Ok(format!("{address}#{}", link.fragment()))
+            };
+            reach::offer(state, &address, &relay, link, &offers).await;
         };
-        lock(&on.desk).offer = Some(offer);
-        Ok(format!("{}#{}", on.address, link.fragment()))
+        self.runtime
+            .spawn(on.stop.clone().run_until_cancelled_owned(making));
+        Ok(())
+    }
+
+    fn offered(&mut self) -> Option<Offered> {
+        self.on.as_mut()?.offered.try_recv().ok()
     }
 
     fn asking(&self) -> Option<Asking> {

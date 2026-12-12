@@ -10,7 +10,7 @@ use ratatui::crossterm::event::KeyCode;
 use super::{App, Picking};
 use crate::picker::{Picked, Picker};
 use crate::qr;
-use crate::remote::{PhoneScreen, Remote, RemoteState};
+use crate::remote::{Offered, PhoneScreen, Remote, RemoteState};
 use crate::row::Row;
 
 /// What `/remote` says once the relay has refused this computer.
@@ -39,8 +39,9 @@ impl App {
     /// `/remote`, with `line`, the relay's, typed after it or empty. A line
     /// turns remote on with it. Alone, `/remote` turns remote on, or takes it
     /// back from the session it moved to; after a refusal it asks for the
-    /// relay's line again. Turning it on shows the QR code; `/remote` alone
-    /// while it's on shows the code and opens the panel.
+    /// relay's line again. Turning it on asks for the QR code, which shows
+    /// once remote has it; `/remote` alone while it's on asks for the code
+    /// and opens the panel.
     pub(super) fn remote_command(&mut self, line: &str) {
         let Some(remote) = self.remote.as_mut() else {
             self.transcript.notice(&[UNAVAILABLE]);
@@ -62,26 +63,32 @@ impl App {
             self.refresh_remote();
             return;
         }
+        if let Err(why) = remote.offer() {
+            self.transcript.notice(&[&why]);
+        }
         self.refresh_remote();
-        self.show_code();
         if on {
             self.open_remote();
         }
     }
 
-    /// Shows a new QR code, with the link written under it.
-    fn show_code(&mut self) {
-        let Some(remote) = self.remote.as_mut() else {
-            return;
-        };
-        match remote.offer() {
-            Ok(link) => {
-                let mut rows = qr::rows(&link);
-                rows.push(Row::plain(GOOD_FOR));
-                self.transcript.show(rows);
+    /// Shows what asking for a QR code has made since the last look: the
+    /// code, with how long it's good for, and why the phone may not reach
+    /// its page; says whether there was any.
+    fn show_code(&mut self) -> bool {
+        let mut shown = false;
+        while let Some(offered) = self.remote.as_mut().and_then(|remote| remote.offered()) {
+            match offered {
+                Offered::Link(link) => {
+                    let mut rows = qr::rows(&link);
+                    rows.push(Row::plain(GOOD_FOR));
+                    self.transcript.show(rows);
+                }
+                Offered::Said(said) => self.transcript.notice(&[said]),
             }
-            Err(why) => self.transcript.notice(&[&why]),
+            shown = true;
         }
+        shown
     }
 
     /// Opens the panel: keeping remote on, chosen to start with, each
@@ -151,17 +158,19 @@ impl App {
         }
     }
 
-    /// Takes in what remote is doing, and why a phone wasn't paired, asking
-    /// at once whether to pair a phone that has paired, above anything else
-    /// open, and says whether that changed.
+    /// Takes in what remote is doing, why a phone wasn't paired, and the QR
+    /// code it has made, asking at once whether to pair a phone that has
+    /// paired, above anything else open, and says whether that changed.
     pub(crate) fn refresh_remote(&mut self) -> bool {
+        let shown = self.show_code();
         let (state, asking, problem) = self
             .remote
             .as_ref()
             .map_or((RemoteState::Off, None, None), |remote| {
                 (remote.state(), remote.asking(), remote.problem())
             });
-        let mut changed = self.status.remote != state || self.status.remote_problem != problem;
+        let mut changed =
+            shown || self.status.remote != state || self.status.remote_problem != problem;
         self.status.remote = state;
         self.status.remote_problem = problem;
         if self

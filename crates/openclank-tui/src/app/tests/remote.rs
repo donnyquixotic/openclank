@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
-use crate::remote::{Asking, PhoneScreen, Remote, RemoteState};
+use crate::remote::{Asking, Offered, PhoneScreen, Remote, RemoteState};
 
 /// The lines each turn-on was given, `None` for none.
 type Asked = Rc<RefCell<Vec<Option<String>>>>;
@@ -16,6 +16,10 @@ struct Fake {
     asked: Asked,
     state: Rc<RefCell<RemoteState>>,
     pairs: Rc<RefCell<Pairs>>,
+    /// What the codes asked for have made and not yet given.
+    offered: Vec<Offered>,
+    /// Why the code's page wasn't reached, which each code says after it.
+    unreached: Rc<RefCell<Option<String>>>,
 }
 
 /// The fake's pairing: what it asks, what it was answered, and its phones.
@@ -47,8 +51,17 @@ impl Remote for Fake {
         *self.state.borrow()
     }
 
-    fn offer(&mut self) -> Result<String, String> {
-        Ok("https://phone.example.com/#ab.cd.ef".to_owned())
+    fn offer(&mut self) -> Result<(), String> {
+        self.offered.push(Offered::Link(
+            "https://phone.example.com/#ab.cd.ef".to_owned(),
+        ));
+        self.offered
+            .extend(self.unreached.borrow().clone().map(Offered::Said));
+        Ok(())
+    }
+
+    fn offered(&mut self) -> Option<Offered> {
+        (!self.offered.is_empty()).then(|| self.offered.remove(0))
     }
 
     fn problem(&self) -> Option<String> {
@@ -136,6 +149,18 @@ fn turning_remote_on_shows_a_qr_code_alone_and_its_panel_shows_another_and_forge
     assert_eq!(pairs.borrow().phones, ["Pixel 9"]);
     let said = said(&mut app);
     assert!(said.contains("Forgot iPad"), "{said}");
+}
+
+#[test]
+fn a_code_whose_page_this_computer_couldnt_reach_says_so_after_it() {
+    let fake = Fake::default();
+    *fake.unreached.borrow_mut() = Some("This computer couldn't open the page.".to_owned());
+    let mut app = app().with_remote(Box::new(fake));
+    submit(&mut app, "/remote good");
+    let said = said(&mut app);
+    let code = said.find("good for five minutes").unwrap();
+    let unreached = said.find("couldn't open the page").unwrap();
+    assert!(code < unreached, "{said}");
 }
 
 #[test]

@@ -14,6 +14,13 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use super::*;
 use crate::endpoint::{fixture_config, serve};
 
+/// The tunnel's address, where nothing listens, so the session's check of
+/// the page it opens stays on this computer, and fails.
+const PAGE: &str = "https://127.0.0.1:9";
+
+/// How a pairing link starts.
+const LINK: &str = "127.0.0.1:9/#";
+
 /// The computer's room, in hex, from the private file the session keeps it
 /// in with the keychain off: after the two keys, its last 16 bytes.
 fn room(dir: &Path) -> Option<String> {
@@ -50,7 +57,7 @@ fn remote_at_the_start_runs_a_relay_here_joins_it_and_its_panel_turns_both_off()
         .unwrap()
         .port();
     let config = format!(
-        "{}\n[remote]\naddress = \"https://tunnel.example.net\"\nrelay = \"local\"\nport = {relay}\n",
+        "{}\n[remote]\naddress = \"{PAGE}\"\nrelay = \"local\"\nport = {relay}\n",
         fixture_config(port)
     );
     fs::write(dir.join("config/config.toml"), config).unwrap();
@@ -73,8 +80,19 @@ fn remote_at_the_start_runs_a_relay_here_joins_it_and_its_panel_turns_both_off()
         held(relay, &room)
     });
     assert!(joined, "the session joined its room at the relay");
-    // Turned on, remote shows its QR code; `/remote` again opens its panel.
+    // Turned on, remote shows its QR code, says the page can't be opened
+    // from here, and `/remote` again opens its panel.
     terminal.wait_for("camera");
+    until(
+        || {
+            terminal
+                .shown()
+                .replace(' ', "")
+                .contains("startyourtunnel")
+        },
+        "the page to be said unreached",
+        || terminal.shown(),
+    );
     terminal.submit("/remote");
     terminal.wait_for("Turn off");
     terminal.send(b"\x1b[B\r");
@@ -85,7 +103,7 @@ fn remote_at_the_start_runs_a_relay_here_joins_it_and_its_panel_turns_both_off()
 /// The fragment of the last pairing link written to `shown`, scrollback's
 /// lines joined again: the room, the key and the secret, 110 characters.
 fn last_fragment(shown: &str) -> Option<String> {
-    let (_, after) = shown.rsplit_once("tunnel.example.net/#")?;
+    let (_, after) = shown.rsplit_once(LINK)?;
     let fragment: String = after
         .chars()
         .filter(|c| !matches!(c, '\r' | '\n'))
@@ -104,7 +122,7 @@ fn a_phone_pairing_while_the_panel_is_open_is_asked_about_and_pairs_once_chosen(
         .unwrap()
         .port();
     let config = format!(
-        "{SCROLLBACK}{}\n[remote]\naddress = \"https://tunnel.example.net\"\nrelay = \"local\"\nport = {relay}\n",
+        "{SCROLLBACK}{}\n[remote]\naddress = \"{PAGE}\"\nrelay = \"local\"\nport = {relay}\n",
         fixture_config(port)
     );
     fs::write(dir.join("config/config.toml"), config).unwrap();
@@ -129,8 +147,11 @@ fn a_phone_pairing_while_the_panel_is_open_is_asked_about_and_pairs_once_chosen(
             || terminal.shown(),
         );
     };
+    let codes = || terminal.shown().matches(LINK).count();
+    let before = codes();
     terminal.submit("/remote");
     shows("Turn off");
+    until(|| codes() > before, "a new code", || terminal.shown());
     let link = Link::from_fragment(&last_fragment(&terminal.shown()).unwrap()).unwrap();
 
     // The phone's page pairs with the panel's code.
@@ -188,7 +209,7 @@ fn remote_turned_on_in_a_second_session_takes_the_relay_and_the_room_over() {
         .unwrap()
         .port();
     let config = format!(
-        "{}\n[remote]\naddress = \"https://tunnel.example.net\"\nrelay = \"local\"\nport = {relay}\n",
+        "{}\n[remote]\naddress = \"{PAGE}\"\nrelay = \"local\"\nport = {relay}\n",
         fixture_config(port)
     );
     fs::write(dir.join("config/config.toml"), config).unwrap();
@@ -235,10 +256,14 @@ fn a_relays_secret_pasted_into_remote_is_never_recorded_and_is_masked_in_later_s
     terminal.wait_for("· Small ·");
     terminal.submit(&format!("/remote https://127.0.0.1:9 {secret}"));
     terminal.wait_for("minutes");
+    terminal.wait_for("check that it's running");
     terminal.submit("Hello.");
-    terminal.wait_for("First.");
+    // The reply's row is drawn over cells that already hold some of its
+    // letters, so the turn's end is what's waited for.
+    terminal.wait_for("● done");
     assert!(terminal.quit(), "the first session ends cleanly");
     let first = serde_json::to_string(&records(&dir)).unwrap();
+    assert!(first.contains("First."), "{first}");
     assert!(!first.contains(&secret), "the line isn't recorded: {first}");
 
     // The next session knows the kept secret and masks it, as a key.
@@ -264,7 +289,7 @@ fn a_hang_up_sent_to_the_session_alone_stops_the_relay_it_runs() {
         .unwrap()
         .port();
     let config = format!(
-        "{}\n[remote]\naddress = \"https://tunnel.example.net\"\nrelay = \"local\"\nport = {relay}\n",
+        "{}\n[remote]\naddress = \"{PAGE}\"\nrelay = \"local\"\nport = {relay}\n",
         fixture_config(port)
     );
     fs::write(dir.join("config/config.toml"), config).unwrap();

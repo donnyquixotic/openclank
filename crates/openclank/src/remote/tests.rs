@@ -366,6 +366,40 @@ async fn a_line_that_isnt_one_leaves_a_working_remote_on() {
 }
 
 #[tokio::test]
+async fn a_code_whose_relay_cant_be_reached_comes_with_that_said() {
+    use openclank_tui::Remote as _;
+
+    let dir = Scratch::created("remote-down");
+    let mut runner = super::Runner::new(
+        dir.join("config"),
+        dir.join("data"),
+        Box::new(FakeKeychain::default()),
+        tokio::runtime::Handle::current(),
+    );
+    // Nothing listens on port 9 here, so the relay is only unreachable.
+    runner
+        .turn_on(Some(&format!("https://127.0.0.1:9 {SECRET}")))
+        .unwrap();
+    runner.offer().unwrap();
+    let mut offered = Vec::new();
+    while offered.len() < 2 {
+        offered.extend(runner.offered());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let [openclank_tui::Offered::Link(link), said] = &offered[..] else {
+        panic!("{offered:?}");
+    };
+    assert!(link.starts_with("https://127.0.0.1:9/#"), "{link}");
+    assert_eq!(
+        *said,
+        openclank_tui::Offered::Said(
+            "Remote can't reach the relay at wss://127.0.0.1:9/; check that it's running."
+                .to_owned()
+        )
+    );
+}
+
+#[tokio::test]
 async fn a_keychain_that_refuses_a_paired_phones_key_keeps_remote_off_and_writes_no_file() {
     use openclank_tui::Remote as _;
 

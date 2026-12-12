@@ -22,13 +22,17 @@ pub trait Remote {
     /// What remote is doing now.
     fn state(&self) -> RemoteState;
 
-    /// A new link that pairs a phone, which the QR code holds: good for five
-    /// minutes and one phone, in place of the one before.
+    /// Asks for a new link that pairs a phone, which [`Remote::offered`]
+    /// gives once the relay has answered the attempt to join it, followed by
+    /// anything this computer finds about reaching it.
     ///
     /// # Errors
     ///
-    /// Returns why there's none: remote is off, or no secret could be made.
-    fn offer(&mut self) -> Result<String, String>;
+    /// Returns why there'll be none: remote is off.
+    fn offer(&mut self) -> Result<(), String>;
+
+    /// What [`Remote::offer`] has made since the last call, in order.
+    fn offered(&mut self) -> Option<Offered>;
 
     /// The phone that has paired and waits for your answer at the desk.
     fn asking(&self) -> Option<Asking>;
@@ -69,6 +73,19 @@ pub trait Remote {
     /// Tells the phone attached as `attachment` that its prompt `number`
     /// was taken, so its page clears the text box.
     fn confirm(&mut self, attachment: u64, number: u64);
+}
+
+/// What asking for a QR code makes, in the order the transcript says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offered {
+    /// A link that pairs a phone, which the QR code holds: good for five
+    /// minutes and one phone, in place of the one before. It's the page's
+    /// address, with what pairs after its `#`.
+    Link(String),
+    /// Why no link could be made, or why this computer couldn't reach the
+    /// relay or open the link's page, and what to do about it; the phone
+    /// may still reach it.
+    Said(String),
 }
 
 /// The connected phone's screen, as its page reports it.

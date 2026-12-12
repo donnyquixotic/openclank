@@ -70,9 +70,10 @@ base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 snow = { version = "=0.10.3", default-features = false, features = ["default-resolver-crypto"] }
 # The content hash of the session record.
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
-# The relay's HTTP: the page's requests and the WebSocket upgrades, already in
-# the tree under the HTTP client.
-hyper = { version = "1.11.1", default-features = false, features = ["http1", "server"] }
+# The relay's HTTP: the page's requests and the WebSocket upgrades, and the
+# one request that checks a remote's page can be opened; already in the tree
+# under the HTTP client.
+hyper = { version = "1.11.1", default-features = false, features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 http-body-util = "0.1.5"
 bytes = "1.12.1"
