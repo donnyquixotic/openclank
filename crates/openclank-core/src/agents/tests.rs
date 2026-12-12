@@ -60,7 +60,7 @@ fn the_built_in_readers_lack_the_edit_tools_the_worker_has_every_one_and_all_run
 }
 
 #[test]
-fn agents_come_from_both_directories_and_yours_wins_a_shared_name() {
+fn agents_come_from_both_directories_and_the_project_wins_a_shared_name() {
     let (scratch, agents, problems) = found(&[
         (
             "user/fixer.md",
@@ -79,13 +79,16 @@ fn agents_come_from_both_directories_and_yours_wins_a_shared_name() {
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(agents.names(), "docs, explorer, fixer, reviewer, worker");
     let fixer = agents.get("fixer").unwrap();
-    assert_eq!(fixer.description, "Yours.");
-    assert_eq!(fixer.prompt, "your prompt");
+    assert_eq!(fixer.description, "The project's.");
+    assert_eq!(fixer.prompt, "theirs");
     assert_eq!(fixer.tools, None, "without tools it gets every one");
-    assert_eq!(fixer.path.as_deref(), Some(&*scratch.join("user/fixer.md")));
+    assert_eq!(
+        fixer.path.as_deref(),
+        Some(&*scratch.join("project/.openclank/agents/fixer.md"))
+    );
     assert_eq!(
         agents.listing(),
-        "- docs: Writes docs.\n- explorer (background): Searches and reads the repository to answer a question about it, without changing files.\n- fixer: Yours.\n- reviewer (background): Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n- worker: Implements a task in its own checkout: changes the files, builds and tests, and reports what it changed.\n"
+        "- docs: Writes docs.\n- explorer (background): Searches and reads the repository to answer a question about it, without changing files.\n- fixer: The project's.\n- reviewer (background): Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n- worker: Implements a task in its own checkout: changes the files, builds and tests, and reports what it changed.\n"
     );
 }
 
