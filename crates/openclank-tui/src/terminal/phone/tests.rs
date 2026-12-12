@@ -19,7 +19,7 @@ use ratatui::layout::Size;
 
 use super::{Attached, Phone, draw};
 use crate::app::App;
-use crate::remote::{Asking, PhoneScreen, Remote, RemoteState};
+use crate::remote::{Asking, Offered, PhoneScreen, Remote, RemoteState};
 use crate::settings::Screen as Setting;
 use crate::terminal::tests::Scripted;
 use crate::terminal::{Screen, unblock};
@@ -50,8 +50,12 @@ impl Remote for Fake {
         RemoteState::Attached
     }
 
-    fn offer(&mut self) -> Result<String, String> {
+    fn offer(&mut self) -> Result<(), String> {
         Err("no offer".to_owned())
+    }
+
+    fn offered(&mut self) -> Option<Result<Offered, String>> {
+        None
     }
 
     fn asking(&self) -> Option<Asking> {

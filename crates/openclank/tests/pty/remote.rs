@@ -235,10 +235,14 @@ fn a_relays_secret_pasted_into_remote_is_never_recorded_and_is_masked_in_later_s
     terminal.wait_for("· Small ·");
     terminal.submit(&format!("/remote https://127.0.0.1:9 {secret}"));
     terminal.wait_for("minutes");
+    terminal.wait_for("check that it's running");
     terminal.submit("Hello.");
-    terminal.wait_for("First.");
+    // The reply's row is drawn over cells that already hold some of its
+    // letters, so the turn's end is what's waited for.
+    terminal.wait_for("● done");
     assert!(terminal.quit(), "the first session ends cleanly");
     let first = serde_json::to_string(&records(&dir)).unwrap();
+    assert!(first.contains("First."), "{first}");
     assert!(!first.contains(&secret), "the line isn't recorded: {first}");
 
     // The next session knows the kept secret and masks it, as a key.
