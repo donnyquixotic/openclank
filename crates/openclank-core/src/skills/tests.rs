@@ -7,8 +7,8 @@ fn skill(name: &str, description: &str, body: &str) -> String {
     format!("---\nname: {name}\ndescription: {description}\n---\n{body}")
 }
 
-/// A user skills directory and a project, with its `.openclank/skills/`,
-/// under one scratch directory; `.env` files are excluded and `sk-secret`
+/// A user skills directory, a home folder and a project under one scratch
+/// directory; `.env` files are excluded and `sk-secret`
 /// is a key.
 fn found(files: &[(&str, &str)]) -> (Scratch, Skills, Vec<String>) {
     let scratch = Scratch::new();
@@ -39,6 +39,7 @@ fn discover(scratch: &Scratch) -> (Skills, Vec<String>) {
     fs::create_dir_all(scratch.join("project")).unwrap();
     Skills::discover(&Sources {
         user: Some(&scratch.join("user")),
+        home: Some(&scratch.join("home")),
         project: &scratch.join("project"),
         reserved: &["model", "resume"],
         exclusions: &Exclusions::default(),
@@ -81,6 +82,45 @@ fn skills_come_from_both_directories_and_yours_wins_a_shared_name() {
             skills.get("lint").unwrap().path.display()
         )
     );
+}
+
+#[test]
+fn the_shared_directories_hold_skills_too_and_each_place_prefers_its_own_directory() {
+    let (scratch, skills, problems) = found(&[
+        ("user/ship/SKILL.md", &skill("ship", "Yours.", "")),
+        (
+            "home/.agents/skills/ship/SKILL.md",
+            &skill("ship", "Shared.", ""),
+        ),
+        (
+            "home/.agents/skills/tidy/SKILL.md",
+            &skill("tidy", "Shared, yours.", ""),
+        ),
+        (
+            "project/.openclank/skills/tidy/SKILL.md",
+            &skill("tidy", "The project's.", ""),
+        ),
+        (
+            "project/.openclank/skills/lint/SKILL.md",
+            &skill("lint", "The project's own.", ""),
+        ),
+        (
+            "project/.agents/skills/lint/SKILL.md",
+            &skill("lint", "Shared, the project's.", ""),
+        ),
+        (
+            "project/.agents/skills/docs/SKILL.md",
+            &skill("docs", "Shared, the project's.", ""),
+        ),
+    ]);
+    assert_eq!(problems, Vec::<String>::new());
+    let described = |name| skills.get(name).unwrap().description.as_str();
+    assert_eq!(described("ship"), "Yours.");
+    assert_eq!(described("tidy"), "Shared, yours.");
+    assert_eq!(described("lint"), "The project's own.");
+    assert_eq!(described("docs"), "Shared, the project's.");
+    let shared = fs::canonicalize(scratch.join("project/.agents/skills")).unwrap();
+    assert!(skills.holds(&shared.join("docs/notes.md")));
 }
 
 #[test]

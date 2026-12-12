@@ -443,8 +443,10 @@ pub(crate) fn start(
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
     let user_skills = config.as_ref().map(|dir| dir.join("skills"));
+    let home = env::home_dir();
     let (skills, skipped) = Skills::discover(&Sources {
         user: user_skills.as_deref(),
+        home: home.as_deref(),
         project: folder,
         reserved: &openclank_tui::COMMANDS,
         exclusions: rules.exclusions(),
