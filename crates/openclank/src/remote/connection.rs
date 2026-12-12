@@ -556,7 +556,7 @@ async fn open(
     joining: &Joining,
 ) -> Result<WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>, Failure> {
     let url = Url::parse(&joining.address).map_err(|_| Failure::Unreachable)?;
-    let host = url.host_str().ok_or(Failure::Unreachable)?.to_owned();
+    let host = super::host(&url).ok_or(Failure::Unreachable)?;
     let port = url.port_or_known_default().ok_or(Failure::Unreachable)?;
     let mut request = joining
         .address

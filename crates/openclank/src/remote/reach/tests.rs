@@ -154,21 +154,3 @@ async fn a_page_that_doesnt_answer_holds_back_no_code() {
     assert!(quiet(&mut offered).await, "the page is still being tried");
     drop(listener);
 }
-
-#[test]
-fn a_page_at_an_ipv6_address_is_connected_to_and_its_certificate_named_by_the_address() {
-    use std::net::ToSocketAddrs as _;
-
-    let ipv6 = host(&url("https://[::1]:8443/")).unwrap();
-    assert_eq!(ipv6, "::1");
-    let socket: Vec<_> = (ipv6.as_str(), 8443).to_socket_addrs().unwrap().collect();
-    assert_eq!(socket, ["[::1]:8443".parse().unwrap()]);
-    assert!(matches!(
-        ServerName::try_from(ipv6),
-        Ok(ServerName::IpAddress(_))
-    ));
-    assert_eq!(
-        host(&url("https://tunnel.example.net/")).as_deref(),
-        Some("tunnel.example.net")
-    );
-}

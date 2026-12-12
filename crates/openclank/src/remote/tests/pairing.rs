@@ -28,7 +28,7 @@ const PRE_SHARED: Secret = Secret::from_bytes([6; 32]);
 /// A page at the relay serving the room at `address`, the session's.
 async fn page(address: &str) -> WebSocketStream<TcpStream> {
     let address = address.replace("/session?", "/page?");
-    let port = url::Url::parse(&address).unwrap().port().unwrap();
+    let port = Url::parse(&address).unwrap().port().unwrap();
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     client_async(address.as_str(), tcp).await.unwrap().0
 }
