@@ -434,10 +434,7 @@ fn tab_switches_to_the_status_tab_of_the_version_model_sandbox_and_files() {
         format!("  Version  {}", env!("CARGO_PKG_VERSION"))
     );
     assert_eq!(status[2], "  Model    openrouter/vendor/model");
-    assert_eq!(
-        status[3],
-        "  Sandbox  not checked; openclank doctor checks it"
-    );
+    assert_eq!(status[3], "  Sandbox  checked when you switch to full-auto");
     assert_eq!(
         status[4],
         "  configuration: ~/.config/openclank/config.toml"
