@@ -49,7 +49,8 @@ mod guarded;
 mod phone;
 mod trust;
 
-use clipboard::Copied;
+pub use clipboard::status as clipboard_status;
+use clipboard::{Copied, NoProgram};
 use fullscreen::{Conversation, Used};
 use guarded::Guarded;
 pub use trust::ask_trust;
@@ -366,7 +367,7 @@ fn input<B: Surface>(
             Used::Paste => {
                 match surface.paste() {
                     Ok(text) => app.paste(&text),
-                    Err(error) => view.notify(format!("Couldn't paste: {error}")),
+                    Err(why) => view.notify(why.paste_notice()),
                 }
                 return None;
             }
@@ -433,7 +434,11 @@ trait Surface: Backend {
     fn copy(&mut self, text: &str) -> Result<Copied, Self::Error>;
 
     /// The system clipboard's text.
-    fn paste(&mut self) -> Result<String, Self::Error>;
+    ///
+    /// # Errors
+    ///
+    /// Returns why no clipboard program gave it.
+    fn paste(&mut self) -> Result<String, NoProgram>;
 }
 
 impl<W: Write> Surface for CrosstermBackend<W> {
@@ -476,7 +481,7 @@ impl<W: Write> Surface for CrosstermBackend<W> {
         Ok(copied)
     }
 
-    fn paste(&mut self) -> io::Result<String> {
+    fn paste(&mut self) -> Result<String, NoProgram> {
         clipboard::paste()
     }
 }

@@ -14,7 +14,7 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Size};
 
-use super::{Copied, Screen, Surface, rows_above};
+use super::{Copied, NoProgram, Screen, Surface, rows_above};
 use crate::app::App;
 use crate::testing::{delta, record, turn_started};
 
@@ -30,8 +30,9 @@ fn after(ms: u64) -> Instant {
 thread_local! {
     /// The main screen while a test terminal shows the alternate one.
     static MAIN: RefCell<Option<TestBackend>> = const { RefCell::new(None) };
-    /// The system clipboard as a test terminal reaches it.
-    static CLIPBOARD: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The system clipboard as a test terminal reaches it; `None` while
+    /// no clipboard program is installed to read it.
+    static CLIPBOARD: RefCell<Option<String>> = const { RefCell::new(Some(String::new())) };
 }
 
 /// An interface drawn in the inline viewport.
@@ -85,12 +86,14 @@ impl Surface for TestBackend {
     }
 
     fn copy(&mut self, text: &str) -> Result<Copied, Infallible> {
-        CLIPBOARD.with(|clipboard| clipboard.replace(text.to_owned()));
+        CLIPBOARD.with(|clipboard| clipboard.replace(Some(text.to_owned())));
         Ok(Copied::Program("test-copy"))
     }
 
-    fn paste(&mut self) -> Result<String, Infallible> {
-        Ok(CLIPBOARD.with(|clipboard| clipboard.borrow().clone()))
+    fn paste(&mut self) -> Result<String, NoProgram> {
+        CLIPBOARD
+            .with(|clipboard| clipboard.borrow().clone())
+            .ok_or(NoProgram::Missing(Some("wl-clipboard")))
     }
 }
 
@@ -312,8 +315,8 @@ impl Surface for Scripted {
         self.inner.copy(text).map_err(|never| match never {})
     }
 
-    fn paste(&mut self) -> io::Result<String> {
-        self.inner.paste().map_err(|never| match never {})
+    fn paste(&mut self) -> Result<String, NoProgram> {
+        self.inner.paste()
     }
 }
 

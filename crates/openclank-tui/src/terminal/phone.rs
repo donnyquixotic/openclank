@@ -23,7 +23,7 @@ use ratatui::layout::{Position, Size};
 use ratatui::style::{Color as BufferColor, Modifier};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use super::clipboard::Copied;
+use super::clipboard::{Copied, NoProgram};
 use super::guarded::Guarded;
 use super::{Screen, Surface};
 use crate::app::{App, Question};
@@ -380,8 +380,8 @@ impl Surface for Phone {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    fn paste(&mut self) -> io::Result<String> {
-        Err(io::ErrorKind::Unsupported.into())
+    fn paste(&mut self) -> Result<String, NoProgram> {
+        Err(NoProgram::Failed(io::ErrorKind::Unsupported.into()))
     }
 }
 

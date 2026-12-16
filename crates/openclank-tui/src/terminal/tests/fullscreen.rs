@@ -78,7 +78,9 @@ fn drag(app: &mut App, screen: &mut Screen<TestBackend>, from: (u16, u16), to: (
 }
 
 fn clipboard() -> String {
-    CLIPBOARD.with(|clipboard| clipboard.borrow().clone())
+    CLIPBOARD
+        .with(|clipboard| clipboard.borrow().clone())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -252,7 +254,7 @@ fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
     assert!(shown(&screen).contains(&"Copied with test-copy".to_owned()));
     let selected = &screen.terminal.backend().inner().buffer()[(4, first)];
     assert!(selected.modifier.contains(Modifier::REVERSED));
-    CLIPBOARD.with(|clipboard| clipboard.borrow_mut().clear());
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
     let ctrl_c = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert_eq!(
         input(&mut app, &mut screen, ctrl_c.clone(), false),
@@ -304,7 +306,7 @@ fn a_copy_joins_the_rows_a_line_was_wrapped_into_and_keeps_real_breaks() {
 #[test]
 fn a_click_selects_nothing_and_a_right_click_pastes_into_the_input() {
     let (mut screen, mut app) = fullscreen(40, 8, &paragraphs(3));
-    CLIPBOARD.with(|clipboard| clipboard.replace("from the clipboard".to_owned()));
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some("from the clipboard".to_owned())));
     mouse(
         &mut app,
         &mut screen,
@@ -331,6 +333,44 @@ fn a_click_selects_nothing_and_a_right_click_pastes_into_the_input() {
         "{:#?}",
         shown(&screen)
     );
+}
+
+#[test]
+fn a_right_click_with_no_clipboard_program_says_what_to_install_and_a_bracketed_paste_still_arrives()
+ {
+    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+    CLIPBOARD.with(|clipboard| clipboard.replace(None));
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Down(MouseButton::Right),
+        (2, 3),
+    );
+    assert!(
+        shown(&screen).contains(
+            &"Couldn't paste: install wl-clipboard, or paste with Ctrl+Shift+V".to_owned()
+        ),
+        "{:#?}",
+        shown(&screen)
+    );
+    let pasted = "first line\nsecond line";
+    input(
+        &mut app,
+        &mut screen,
+        TerminalEvent::Paste(pasted.to_owned()),
+        false,
+    );
+    screen.draw(&mut app, *START).unwrap();
+    let shown = shown(&screen);
+    assert!(
+        shown.iter().any(|row| row.ends_with("first line")),
+        "{shown:#?}"
+    );
+    assert!(
+        shown.iter().any(|row| row.ends_with("second line")),
+        "{shown:#?}"
+    );
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
 }
 
 #[test]
