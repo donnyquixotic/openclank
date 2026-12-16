@@ -3,8 +3,7 @@
 
 use std::iter;
 
-use openclank_core::frontend::{Permissions, Shown, View, delegation_line};
-use openclank_core::permissions::Decision;
+use openclank_core::frontend::{Shown, View, delegation_line};
 use openclank_core::record::{Op, RecordBody, ToolIntent};
 use openclank_core::tools::{TodoArgs, TodoStatus};
 use ratatui::style::{Modifier, Style};
@@ -184,54 +183,6 @@ impl Transcript {
             })
             .collect();
         self.show(rows);
-    }
-
-    /// Lists the mode and the rules `/permissions` asked for.
-    pub(super) fn permissions(&mut self, permissions: &Permissions) {
-        let mut lines = vec![format!(
-            "Mode: {}",
-            crate::status::mode_name(permissions.mode)
-        )];
-        lines.extend(permissions.rules.iter().map(|rule| {
-            let decision = match rule.decision {
-                Decision::Allow => "allow",
-                Decision::Ask => "ask",
-                Decision::Deny => "deny",
-            };
-            let source = rule.source.as_deref().unwrap_or("built in");
-            format!("  {decision:<5} {}  ({source})", rule.rule)
-        }));
-        lines.extend(
-            permissions
-                .problems
-                .iter()
-                .map(|problem| format!("  ! {problem}")),
-        );
-        if !permissions.switches.is_empty() {
-            // A rule doesn't record who wrote it, so turning a switch off
-            // takes out a rule of yours that reads the same.
-            lines.push(
-                "Autonomy, off by default, written to your own rules.toml; turning one off removes these rules, even ones you'd written yourself:"
-                    .to_owned(),
-            );
-        }
-        for &(switch, on) in &permissions.switches {
-            let state = if on { "on " } else { "off" };
-            let adds: Vec<String> = switch
-                .allow()
-                .iter()
-                .map(|rule| format!("allow `{rule}`"))
-                .chain(switch.fetch().iter().map(|host| format!("fetch `{host}`")))
-                .collect();
-            lines.push(format!(
-                "  {state}  {}: {}",
-                switch.label(),
-                adds.join(", ")
-            ));
-            lines.push(format!("       {}", switch.warning()));
-        }
-        lines.push(crate::command::PERMISSIONS_USAGE.to_owned());
-        self.notice(&lines);
     }
 }
 

@@ -1521,6 +1521,7 @@ mod permissions {
 
     use super::*;
     use crate::testing::event;
+    use crate::theme::{self, Role};
 
     #[test]
     fn permissions_asks_for_the_listing_or_switches_the_mode() {
@@ -1609,8 +1610,24 @@ mod permissions {
         assert!(app.picker.is_some());
     }
 
+    /// The viewport drawn tall enough for the whole panel, its rows
+    /// trimmed.
+    fn panel(app: &App) -> Vec<String> {
+        let (backend, _) = drawn(app, 100, 40);
+        let buffer = backend.buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
     #[test]
-    fn the_listing_shows_the_mode_and_each_rule_with_its_source() {
+    fn the_panel_shows_the_mode_and_each_rule_with_its_source_and_esc_leaves_nothing() {
         let mut app = app();
         app.apply(&event(EventKind::Permissions(Permissions {
             mode: PermissionMode::Ask,
@@ -1631,65 +1648,71 @@ mod permissions {
             ],
             switches: vec![],
         })));
-        let shown = finished(&mut app).join("\n");
-        assert!(shown.contains("Mode: ask"), "{shown}");
-        assert!(shown.contains("ask   git push  (built in)"), "{shown}");
+        let shown = panel(&app);
+        for line in [
+            "Permissions  in full at https://openclank.ai/docs/permissions",
+            "Mode  ask  switch with /permissions read-only, ask, auto-edit or full-auto",
+            "Rules",
+            "  ask    git push  built in",
+            "  allow  cargo test  /work/config/rules.toml",
+            "  ! /repo/.openclank/config.toml, line 2: unknown field `allow`",
+            "Esc to close",
+        ] {
+            assert!(shown.iter().any(|row| row == line), "{line}: {shown:#?}");
+        }
         assert!(
-            shown.contains("allow cargo test  (/work/config/rules.toml)"),
-            "{shown}"
-        );
-        assert!(
-            shown.contains("! /repo/.openclank/config.toml, line 2"),
-            "{shown}"
-        );
-        assert!(
-            !shown.contains("Autonomy"),
+            !shown.iter().any(|row| row.contains("Autonomy")),
             "none without a configuration directory"
         );
+        let mode = shown
+            .iter()
+            .position(|row| row.starts_with("Mode  ask"))
+            .unwrap();
+        let (backend, _) = drawn(&app, 100, 40);
+        let mode_cell = &backend.buffer()[(6, u16::try_from(mode).unwrap())];
+        assert_eq!(mode_cell.style().fg, theme::style(Role::Accent).fg);
+        assert_eq!(app.key(key(KeyCode::Esc)), None);
+        assert!(app.picker.is_none());
+        assert_eq!(finished(&mut app), Vec::<String>::new());
     }
 
     #[test]
-    fn the_listing_names_each_switch_opens_on_keeping_them_and_down_then_enter_turns_one_on() {
+    fn the_panel_names_each_switch_opens_on_keeping_them_and_turning_one_leaves_one_line() {
         use openclank_core::permissions::Autonomy;
 
-        let mut fresh = app();
+        let switches = |git| {
+            event(EventKind::Permissions(Permissions {
+                mode: PermissionMode::FullAuto,
+                rules: vec![],
+                problems: vec![],
+                switches: vec![
+                    (Autonomy::Git, git),
+                    (Autonomy::PushOrigin, true),
+                    (Autonomy::FetchAny, false),
+                ],
+            }))
+        };
         let mut app = app();
-        app.apply(&event(EventKind::Permissions(Permissions {
-            mode: PermissionMode::FullAuto,
-            rules: vec![],
-            problems: vec![],
-            switches: vec![
-                (Autonomy::Git, false),
-                (Autonomy::PushOrigin, true),
-                (Autonomy::FetchAny, false),
-            ],
-        })));
-        let shown = finished(&mut app).join("\n");
+        app.apply(&switches(false));
+        let shown = panel(&app);
+        for line in [
+            "Autonomy  off by default; turning one off removes its rules, yours too",
+            "  on   Push to origin without asking: allows `git push origin`",
+            "       Your commits reach origin unasked, force pushes included.",
+            "  off  Fetch any site without asking in full-auto: fetches `*`",
+            "❯ Keep as it is",
+            "  Turn on: Git without asking",
+            "  Turn off: Push to origin without asking",
+        ] {
+            assert!(shown.iter().any(|row| row == line), "{line}: {shown:#?}");
+        }
         assert!(
             shown
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .contains("turning one off removes these rules, even ones you'd written yourself:"),
-            "{shown}"
+                .iter()
+                .any(|row| row
+                    .starts_with("  off  Git without asking: allows `git add`, `git commit`")),
+            "{shown:#?}"
         );
-        assert!(
-            shown.contains("off  Git without asking: allow `git add`, allow `git commit`"),
-            "{shown}"
-        );
-        assert!(
-            shown.contains("on   Push to origin without asking: allow `git push origin`"),
-            "{shown}"
-        );
-        assert!(shown.contains("fetch `*`"), "{shown}");
-        assert!(shown.contains("A convenience, not a boundary"), "{shown}");
-        let screen = screen(&app);
-        assert!(screen.contains("Turn on: Git without asking"), "{screen}");
-        assert!(
-            screen.contains("Turn off: Push to origin without asking"),
-            "{screen}"
-        );
-        assert!(screen.contains("❯ Keep as it is"), "{screen}");
         assert_eq!(app.key(key(KeyCode::Down)), None);
         assert_eq!(
             app.key(key(KeyCode::Enter)),
@@ -1698,14 +1721,78 @@ mod permissions {
                 on: true
             })
         );
-        // Enter at once keeps every switch as it is.
-        fresh.apply(&event(EventKind::Permissions(Permissions {
-            mode: PermissionMode::FullAuto,
-            rules: vec![],
-            problems: vec![],
-            switches: vec![(Autonomy::Git, false)],
-        })));
-        assert_eq!(fresh.key(key(KeyCode::Enter)), None);
+        app.apply(&switches(true));
+        assert_eq!(finished(&mut app), ["Turned on: Git without asking"]);
+        // A switch that didn't turn leaves no line.
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Enter));
+        app.apply(&switches(true));
+        assert_eq!(finished(&mut app), Vec::<String>::new());
+        assert!(
+            panel(&app)
+                .iter()
+                .any(|row| row == "  Turn off: Git without asking")
+        );
+        // Enter at once keeps every switch as it is, and leaves nothing.
+        assert_eq!(app.key(key(KeyCode::Enter)), None);
+        app.apply(&switches(true));
+        assert_eq!(app.key(key(KeyCode::Esc)), None);
+        assert_eq!(finished(&mut app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_mode_change_leaves_one_line_and_a_refused_full_auto_none() {
+        use openclank_core::tools::command::FullAuto;
+
+        let mut app = app();
+        in_mode(&mut app, PermissionMode::Ask);
+        assert_eq!(finished(&mut app), Vec::<String>::new(), "the start's mode");
+        in_mode(&mut app, PermissionMode::AutoEdit);
+        assert_eq!(finished(&mut app), ["Mode: auto-edit"]);
+        in_mode(&mut app, PermissionMode::AutoEdit);
+        assert_eq!(finished(&mut app), Vec::<String>::new(), "no change");
+        assert_eq!(
+            submit(&mut app, "/permissions full-auto"),
+            Some(Command::SetMode(PermissionMode::FullAuto))
+        );
+        app.apply(&record(RecordBody::Error(
+            openclank_core::record::EngineError {
+                class: "mode".to_owned(),
+                message: "Full-auto needs --no-sandbox here, which runs commands as you".to_owned(),
+            },
+        )));
+        let shown = finished(&mut app).join("\n");
+        assert!(
+            shown.contains("Full-auto needs --no-sandbox here"),
+            "{shown}"
+        );
+        assert!(!shown.contains("Mode:"), "{shown}");
+        assert!(!shown.contains("sandbox ready"), "{shown}");
+        in_mode(&mut app, PermissionMode::FullAuto);
+        assert_eq!(
+            finished(&mut app).last().map(String::as_str),
+            Some("Mode: full-auto · sandbox ready")
+        );
+        app.open_status();
+        assert!(
+            screen(&app).contains("Sandbox  ready"),
+            "the switch checked it: {}",
+            screen(&app)
+        );
+        let mut off = app_in(FullAuto::Unsandboxed);
+        in_mode(&mut off, PermissionMode::Ask);
+        in_mode(&mut off, PermissionMode::FullAuto);
+        assert_eq!(
+            finished(&mut off),
+            [
+                "Mode: full-auto",
+                "The sandbox is off: commands run as you, without asking."
+            ]
+        );
+    }
+
+    fn app_in(full_auto: openclank_core::tools::command::FullAuto) -> App {
+        app().with_full_auto(full_auto)
     }
 }
 
