@@ -340,7 +340,10 @@ fn up_reaches_prompts_sent_earlier_and_what_is_sent_is_kept_redacted() {
         Some(Command::Submit(_))
     ));
     app.paste("/compact");
-    assert_eq!(app.key(key(KeyCode::Enter)), Some(Command::Compact));
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::Compact(String::new()))
+    );
     let kept = kept.borrow();
     assert_eq!(kept.len(), 2, "a command the menu sends is kept too");
     assert!(!kept[0].contains("abcdefgh-1234"), "{kept:?}");
@@ -621,7 +624,10 @@ fn esc_and_ctrl_c_cancel_a_running_summary() {
 #[test]
 fn compact_asks_the_engine_and_the_record_is_noted() {
     let mut app = app();
-    assert_eq!(submit(&mut app, "/compact"), Some(Command::Compact));
+    assert_eq!(
+        submit(&mut app, "/compact"),
+        Some(Command::Compact(String::new()))
+    );
     app.apply(&record(RecordBody::Compacted(
         openclank_core::record::Compacted {
             op: Seq(9),
@@ -1447,7 +1453,10 @@ mod menu {
         app.key(key(KeyCode::Down));
         assert_eq!(app.key(key(KeyCode::Enter)), None, "/cost shows a note");
         typing(&mut app, "/comp");
-        assert_eq!(app.key(key(KeyCode::Enter)), Some(Command::Compact));
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::Compact(String::new()))
+        );
         assert_eq!(draft(&app), "");
         app.key(key(KeyCode::Up));
         assert_eq!(draft(&app), "/compact");

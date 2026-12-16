@@ -74,8 +74,9 @@ pub enum Command {
     /// Gives the input still queued for the running turn back to the input
     /// box, so that no step delivers it.
     TakeBack,
-    /// Compacts the conversation once no turn runs.
-    Compact,
+    /// Compacts the conversation once no turn runs, the summary keeping
+    /// what the text names; empty for none.
+    Compact(String),
     /// Undoes the newest turn's file changes not yet undone, between turns.
     /// A file changed since the turn ended asks first, unless `confirmed`
     /// names that turn: the answer to the question about it.
