@@ -481,7 +481,8 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
             "ok data",
             "note commands",
             "note sandbox",
-            "ok file"
+            "ok file",
+            "note clipboard",
         ]
     );
 }

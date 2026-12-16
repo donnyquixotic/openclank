@@ -74,7 +74,12 @@ pub(crate) fn main() -> ExitCode {
         keychain.as_ref(),
         &variable,
     );
-    let report = with_file_tools(report);
+    let mut report = with_file_tools(report);
+    report.checks.push(Check::new(
+        Status::Note,
+        "clipboard",
+        openclank_tui::clipboard_status(),
+    ));
     let report = with_mcp_servers(report, paths::config_dir().as_deref());
     let report = with_hooks(report, paths::config_dir().as_deref());
     let failed = report

@@ -4,7 +4,8 @@
 //! Wayland, `xclip` or `xsel` on X11, whichever is installed, or
 //! PowerShell's `Set-Clipboard` on Windows. Over SSH, or when no program
 //! takes the text, the copy goes to the terminal as OSC 52, which the
-//! terminal applies if it allows it. Pasting reads the same programs.
+//! terminal applies if it allows it, and nothing confirms; the notice says
+//! so, and what to install where none is. Pasting reads the same programs.
 
 use std::env;
 use std::io::{self, Read, Write};
@@ -16,21 +17,77 @@ use base64::engine::general_purpose::STANDARD;
 /// A clipboard program and its arguments.
 type Program = (&'static str, &'static [&'static str]);
 
+/// What the view says of a copy sent as OSC 52, which the terminal may
+/// ignore without a word.
+const SENT: &str = "Sent to the terminal (OSC 52), not confirmed";
+
+/// Where this session reaches the clipboard.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// Over SSH, where a program here would set this machine's clipboard,
+    /// not yours.
+    Remote,
+    /// This machine, through the first of these programs installed;
+    /// `package` gives them, on a Linux desktop.
+    Local {
+        writers: &'static [Program],
+        readers: &'static [Program],
+        package: Option<&'static str>,
+    },
+}
+
 /// How a copy reached the clipboard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum Copied {
     /// The clipboard program of this name took it.
     Program(&'static str),
-    /// It was sent to the terminal as OSC 52.
-    Terminal,
+    /// It was sent to the terminal as OSC 52, since no program took it.
+    Terminal(NoProgram),
+}
+
+/// Why no clipboard program took the text or gave it.
+#[derive(Debug)]
+pub(super) enum NoProgram {
+    /// The session runs over SSH.
+    Remote,
+    /// None is installed; the package that gives one, where there is one.
+    Missing(Option<&'static str>),
+    /// The one installed failed.
+    Failed(io::Error),
 }
 
 impl Copied {
-    /// What the view says after the copy.
-    pub(super) fn notice(self) -> String {
+    /// What the view says after the copy, in one row at ordinary widths.
+    pub(super) fn notice(&self) -> String {
         match self {
             Self::Program(program) => format!("Copied with {program}"),
-            Self::Terminal => "Copied through the terminal (OSC 52)".to_owned(),
+            Self::Terminal(NoProgram::Missing(Some(package))) => {
+                format!(
+                    "Sent to the terminal, not confirmed; install {package}, or select with Shift"
+                )
+            }
+            Self::Terminal(NoProgram::Failed(error)) => format!("{SENT}: {error}"),
+            Self::Terminal(NoProgram::Remote | NoProgram::Missing(None)) => SENT.to_owned(),
+        }
+    }
+}
+
+impl NoProgram {
+    /// What the view says when a paste couldn't read the clipboard: the
+    /// terminal's own paste still works.
+    pub(super) fn paste_notice(&self) -> String {
+        match self {
+            Self::Remote => {
+                "Couldn't read the clipboard over SSH: use your terminal's own paste".to_owned()
+            }
+            Self::Missing(Some(package)) => {
+                format!("Couldn't paste: install {package}, or paste with Ctrl+Shift+V")
+            }
+            Self::Missing(None) => {
+                "Couldn't paste: no clipboard program here; use your terminal's own paste"
+                    .to_owned()
+            }
+            Self::Failed(error) => format!("Couldn't paste: {error}"),
         }
     }
 }
@@ -42,30 +99,99 @@ impl Copied {
 ///
 /// Returns the failure to write OSC 52 to `terminal`.
 pub(super) fn copy(text: &str, terminal: &mut impl Write) -> io::Result<Copied> {
-    for &program in writers() {
-        if write_to(program, text).is_ok() {
-            return Ok(Copied::Program(program.0));
-        }
-    }
+    copy_from(&Place::here(), text, terminal)
+}
+
+fn copy_from(place: &Place, text: &str, terminal: &mut impl Write) -> io::Result<Copied> {
+    let why = match place {
+        Place::Remote => NoProgram::Remote,
+        Place::Local {
+            writers, package, ..
+        } => match first(writers, *package, |program| write_to(program, text)) {
+            Ok(program) => return Ok(Copied::Program(program)),
+            Err(why) => why,
+        },
+    };
     write!(terminal, "{}", osc52(text))?;
-    Ok(Copied::Terminal)
+    Ok(Copied::Terminal(why))
 }
 
 /// The clipboard's text, from the first program that gives it.
 ///
 /// # Errors
 ///
-/// Returns the last program's failure, or [`io::ErrorKind::NotFound`] when
-/// there is none to run.
-pub(super) fn paste() -> io::Result<String> {
-    let mut failure = io::Error::new(io::ErrorKind::NotFound, "no clipboard program to read");
-    for &program in readers() {
-        match read_from(program) {
-            Ok(text) => return Ok(text),
-            Err(error) => failure = error,
+/// Returns why no program gave it.
+pub(super) fn paste() -> Result<String, NoProgram> {
+    paste_from(&Place::here())
+}
+
+fn paste_from(place: &Place) -> Result<String, NoProgram> {
+    match place {
+        Place::Remote => Err(NoProgram::Remote),
+        Place::Local {
+            readers, package, ..
+        } => first(readers, *package, read_from),
+    }
+}
+
+/// What `openclank doctor` says of the clipboard: the programs a copy and
+/// a paste would run, or what to install. It says what is installed, not
+/// what a copy would reach.
+#[must_use]
+pub fn status() -> String {
+    status_of(Place::here())
+}
+
+fn status_of(place: Place) -> String {
+    match place {
+        Place::Remote => "over SSH: copies are sent to your terminal as OSC 52".to_owned(),
+        Place::Local {
+            writers,
+            readers,
+            package,
+        } => match (installed(writers), installed(readers), package) {
+            (Some(copy), Some(paste), _) => format!("copies with {copy}, pastes with {paste}"),
+            (_, _, Some(package)) => format!(
+                "no clipboard program: install {package}; until then copies are sent to the terminal as OSC 52"
+            ),
+            (_, _, None) => {
+                "no clipboard program here; copies are sent to the terminal as OSC 52".to_owned()
+            }
+        },
+    }
+}
+
+/// The result of `run` with the first of `programs` that succeeds; else the
+/// failure of the last one installed, or that none is, which `package`
+/// gives.
+fn first<T>(
+    programs: &[Program],
+    package: Option<&'static str>,
+    mut run: impl FnMut(Program) -> io::Result<T>,
+) -> Result<T, NoProgram> {
+    let mut failed = None;
+    for &program in programs {
+        match run(program) {
+            Ok(done) => return Ok(done),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => failed = Some(error),
         }
     }
-    Err(failure)
+    Err(failed.map_or(NoProgram::Missing(package), NoProgram::Failed))
+}
+
+/// The first of `programs` found on the `PATH`.
+fn installed(programs: &[Program]) -> Option<&'static str> {
+    let path = env::var_os("PATH")?;
+    programs
+        .iter()
+        .map(|&(program, _)| program)
+        .find(|program| {
+            env::split_paths(&path).any(|dir| {
+                let file = dir.join(program);
+                file.is_file() || (cfg!(windows) && file.with_extension("exe").is_file())
+            })
+        })
 }
 
 /// OSC 52's sequence that sets the clipboard to `text`.
@@ -73,70 +199,69 @@ pub(super) fn osc52(text: &str) -> String {
     format!("\x1b]52;c;{}\x07", STANDARD.encode(text))
 }
 
-/// Whether the session runs over SSH, where a local program would set the
-/// remote machine's clipboard.
-fn remote() -> bool {
-    env::var_os("SSH_CONNECTION").is_some() || env::var_os("SSH_TTY").is_some()
-}
-
-fn writers() -> &'static [Program] {
-    if remote() {
-        &[]
-    } else if cfg!(windows) {
-        &[(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "[Console]::InputEncoding = [Text.Encoding]::UTF8; \
-                 Set-Clipboard -Value ([Console]::In.ReadToEnd())",
-            ],
-        )]
-    } else if cfg!(target_os = "macos") {
-        &[("pbcopy", &[])]
-    } else if env::var_os("WAYLAND_DISPLAY").is_some() {
-        &[("wl-copy", &[])]
-    } else if env::var_os("DISPLAY").is_some() {
-        &[
-            ("xclip", &["-selection", "clipboard"]),
-            ("xsel", &["--clipboard", "--input"]),
-        ]
-    } else {
-        &[]
-    }
-}
-
-fn readers() -> &'static [Program] {
-    if remote() {
-        &[]
-    } else if cfg!(windows) {
-        &[(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw",
-            ],
-        )]
-    } else if cfg!(target_os = "macos") {
-        &[("pbpaste", &[])]
-    } else if env::var_os("WAYLAND_DISPLAY").is_some() {
-        &[("wl-paste", &["--no-newline"])]
-    } else if env::var_os("DISPLAY").is_some() {
-        &[
-            ("xclip", &["-selection", "clipboard", "-o"]),
-            ("xsel", &["--clipboard", "--output"]),
-        ]
-    } else {
-        &[]
+impl Place {
+    /// Where the clipboard is reached from here, as the environment says.
+    fn here() -> Self {
+        if env::var_os("SSH_CONNECTION").is_some() || env::var_os("SSH_TTY").is_some() {
+            return Self::Remote;
+        }
+        let (writers, readers, package): (&[Program], &[Program], _) = if cfg!(windows) {
+            (
+                &[(
+                    "powershell",
+                    &[
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "[Console]::InputEncoding = [Text.Encoding]::UTF8; \
+                         Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+                    ],
+                )],
+                &[(
+                    "powershell",
+                    &[
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw",
+                    ],
+                )],
+                None,
+            )
+        } else if cfg!(target_os = "macos") {
+            (&[("pbcopy", &[])], &[("pbpaste", &[])], None)
+        } else if env::var_os("WAYLAND_DISPLAY").is_some() {
+            (
+                &[("wl-copy", &[])],
+                &[("wl-paste", &["--no-newline"])],
+                Some("wl-clipboard"),
+            )
+        } else if env::var_os("DISPLAY").is_some() {
+            (
+                &[
+                    ("xclip", &["-selection", "clipboard"]),
+                    ("xsel", &["--clipboard", "--input"]),
+                ],
+                &[
+                    ("xclip", &["-selection", "clipboard", "-o"]),
+                    ("xsel", &["--clipboard", "--output"]),
+                ],
+                Some("xclip or xsel"),
+            )
+        } else {
+            (&[], &[], None)
+        };
+        Self::Local {
+            writers,
+            readers,
+            package,
+        }
     }
 }
 
 /// Runs `program` with `text` as its input. `wl-copy`, `xclip` and `xsel`
 /// leave a copy of themselves holding the clipboard and return at once.
-fn write_to((program, args): Program, text: &str) -> io::Result<()> {
+fn write_to((program, args): Program, text: &str) -> io::Result<&'static str> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
@@ -146,7 +271,8 @@ fn write_to((program, args): Program, text: &str) -> io::Result<()> {
     if let Some(mut input) = child.stdin.take() {
         input.write_all(text.as_bytes())?;
     }
-    succeeded(program, child.wait()?)
+    succeeded(program, child.wait()?)?;
+    Ok(program)
 }
 
 fn read_from((program, args): Program) -> io::Result<String> {
@@ -174,10 +300,109 @@ fn succeeded(program: &str, status: std::process::ExitStatus) -> io::Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use super::osc52;
+    use super::*;
+
+    /// A program no machine has.
+    const MISSING: Program = ("openclank-no-such-clipboard", &[]);
+
+    fn local(programs: &'static [Program], package: Option<&'static str>) -> Place {
+        Place::Local {
+            writers: programs,
+            readers: programs,
+            package,
+        }
+    }
 
     #[test]
     fn osc52_carries_the_text_in_base64() {
         assert_eq!(osc52("héllo"), "\x1b]52;c;aMOpbGxv\x07");
+    }
+
+    #[test]
+    fn with_no_program_installed_the_copy_goes_to_the_terminal_and_says_what_to_install() {
+        for (package, notice) in [
+            (
+                "wl-clipboard",
+                "Sent to the terminal, not confirmed; install wl-clipboard, or select with Shift",
+            ),
+            (
+                "xclip or xsel",
+                "Sent to the terminal, not confirmed; install xclip or xsel, or select with Shift",
+            ),
+        ] {
+            let mut terminal = Vec::new();
+            let copied = copy_from(&local(&[MISSING], Some(package)), "hi", &mut terminal).unwrap();
+            assert_eq!(terminal, osc52("hi").into_bytes());
+            assert_eq!(copied.notice(), notice);
+            assert!(notice.len() <= 80, "one row at 80 columns");
+        }
+    }
+
+    #[test]
+    fn over_ssh_the_copy_goes_to_the_terminal_with_no_install_hint() {
+        let mut terminal = Vec::new();
+        let copied = copy_from(&Place::Remote, "hi", &mut terminal).unwrap();
+        assert_eq!(terminal, osc52("hi").into_bytes());
+        assert_eq!(
+            copied.notice(),
+            "Sent to the terminal (OSC 52), not confirmed"
+        );
+    }
+
+    #[test]
+    fn with_no_program_a_paste_says_what_to_install_and_over_ssh_the_terminals_paste() {
+        let why = paste_from(&local(&[MISSING], Some("wl-clipboard"))).unwrap_err();
+        assert_eq!(
+            why.paste_notice(),
+            "Couldn't paste: install wl-clipboard, or paste with Ctrl+Shift+V"
+        );
+        let why = paste_from(&Place::Remote).unwrap_err();
+        assert_eq!(
+            why.paste_notice(),
+            "Couldn't read the clipboard over SSH: use your terminal's own paste"
+        );
+    }
+
+    #[test]
+    fn doctor_names_the_package_to_install_or_says_copies_go_to_the_terminal() {
+        assert_eq!(
+            status_of(local(&[MISSING], Some("wl-clipboard"))),
+            "no clipboard program: install wl-clipboard; until then copies are sent to the terminal as OSC 52"
+        );
+        assert_eq!(
+            status_of(Place::Remote),
+            "over SSH: copies are sent to your terminal as OSC 52"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_installed_program_copies_and_pastes_and_its_failure_is_said_with_no_install_hint() {
+        let mut terminal = Vec::new();
+        let copied = copy_from(&local(&[MISSING, ("true", &[])], None), "hi", &mut terminal);
+        assert_eq!(copied.unwrap().notice(), "Copied with true");
+        assert_eq!(terminal, Vec::<u8>::new());
+        assert_eq!(
+            paste_from(&local(&[("printf", &["pasted"])], None)).unwrap(),
+            "pasted"
+        );
+        let failing = local(&[("false", &[]), MISSING], Some("wl-clipboard"));
+        let copied = copy_from(&failing, "hi", &mut terminal).unwrap();
+        assert_eq!(terminal, osc52("hi").into_bytes());
+        let notice = copied.notice();
+        assert!(
+            notice.starts_with("Sent to the terminal (OSC 52), not confirmed: false ended with"),
+            "{notice}"
+        );
+        assert!(!notice.contains("install"), "{notice}");
+        let pasted = paste_from(&failing).unwrap_err().paste_notice();
+        assert!(
+            pasted.starts_with("Couldn't paste: false ended with"),
+            "{pasted}"
+        );
+        assert_eq!(
+            status_of(local(&[("sh", &[])], None)),
+            "copies with sh, pastes with sh"
+        );
     }
 }
