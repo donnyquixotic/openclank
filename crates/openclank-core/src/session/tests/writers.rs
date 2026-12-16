@@ -131,6 +131,46 @@ fn two_writers_finish_separate_tasks_in_their_own_checkouts_without_touching_you
 }
 
 #[test]
+fn a_writer_searches_its_own_checkout_and_your_searches_stay_out_of_it() {
+    let searches = [
+        ("s1", "glob", r#"{"pattern":"**/AGENTS.md"}"#),
+        ("s2", "grep", r#"{"pattern":"Run the tests"}"#),
+        ("s3", "list", r#"{"path":"."}"#),
+    ];
+    let (mut d, _) = writing(
+        vec![
+            delegating("worker", "Look, then make a file."),
+            reply("Waiting."),
+            calls(&[("y1", "glob", r#"{"pattern":"**/*.{md,txt}"}"#)]),
+            reply("Found it."),
+        ],
+        vec![
+            calls(&searches),
+            writing_file("w1", "a.txt"),
+            reply("Made it."),
+        ],
+        PermissionMode::AutoEdit,
+    );
+    d.say("Go.");
+    d.finish_agents();
+    let found: Vec<String> = outcomes(&d.records().1)
+        .into_iter()
+        .take(3)
+        .map(|outcome| outcome.result)
+        .collect();
+    assert_eq!(found.len(), 3);
+    for result in &found {
+        assert!(result.contains("AGENTS.md"), "{result}");
+    }
+    let repo = d.root.join("repo");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    // The checkout, with its own AGENTS.md and a.txt, is still there.
+    d.say("Search.");
+    let yours = outcomes(&d.records().0).pop().unwrap().result;
+    assert_eq!(yours.trim(), "AGENTS.md");
+}
+
+#[test]
 fn a_writer_that_changed_nothing_leaves_no_checkout_or_branch() {
     let (mut d, _) = writing(
         vec![delegating("worker", "Look, then stop."), reply("Waiting.")],
