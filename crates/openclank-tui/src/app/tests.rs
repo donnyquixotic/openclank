@@ -1792,6 +1792,43 @@ mod permissions {
         );
     }
 
+    #[test]
+    fn shift_tab_leaves_no_mode_line_and_a_typed_switch_still_does() {
+        let mut app = app();
+        in_mode(&mut app, PermissionMode::Ask);
+        assert_eq!(
+            app.key(shift_tab()),
+            Some(Command::SetMode(PermissionMode::AutoEdit))
+        );
+        in_mode(&mut app, PermissionMode::AutoEdit);
+        assert_eq!(lines(&mut app), Vec::<String>::new());
+        assert!(
+            screen(&app).contains("auto-edit"),
+            "the status line shows it"
+        );
+        assert_eq!(
+            submit(&mut app, "/permissions ask"),
+            Some(Command::SetMode(PermissionMode::Ask))
+        );
+        in_mode(&mut app, PermissionMode::Ask);
+        assert_eq!(lines(&mut app), ["Mode: ask"]);
+        app.key(shift_tab());
+        in_mode(&mut app, PermissionMode::AutoEdit);
+        assert_eq!(lines(&mut app), Vec::<String>::new());
+        submit(&mut app, "/permissions read-only");
+        in_mode(&mut app, PermissionMode::ReadOnly);
+        assert_eq!(lines(&mut app), ["Mode: read-only"]);
+    }
+
+    /// The lines finished since the last call, without the blank rows
+    /// between them.
+    fn lines(app: &mut App) -> Vec<String> {
+        finished(app)
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
     fn app_in(full_auto: openclank_core::tools::command::FullAuto) -> App {
         app().with_full_auto(full_auto)
     }
