@@ -206,6 +206,43 @@ fn esc_closes_what_is_open_then_jumps_and_only_at_the_bottom_stops_the_turn() {
 }
 
 #[test]
+fn the_menu_and_a_list_draw_over_the_conversation_which_stays_where_it_was() {
+    let (mut screen, mut app) = fullscreen(60, 30, &paragraphs(20));
+    let before = shown(&screen);
+    let rule = before.iter().position(|row| row.starts_with('─')).unwrap();
+    let over = |rows: &[String], first: &str| {
+        let top = rows.iter().position(|row| row.contains(first)).unwrap();
+        assert_eq!(rows[top - 1], "", "a blank row above it: {rows:#?}");
+        assert_eq!(rows[..top - 1], before[..top - 1], "{rows:#?}");
+        assert!(rows[rule].starts_with('─'), "the input stays: {rows:#?}");
+    };
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('/'),
+        KeyModifiers::NONE,
+    );
+    over(&shown(&screen), "Session");
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Backspace,
+        KeyModifiers::NONE,
+    );
+    assert_eq!(
+        shown(&screen),
+        before,
+        "closing it left the conversation as it was"
+    );
+    app.paste("/theme");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    over(&shown(&screen), "Theme");
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(shown(&screen), before);
+}
+
+#[test]
 fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
     let (mut screen, mut app) = fullscreen(40, 8, &paragraphs(3));
     let rows = shown(&screen);

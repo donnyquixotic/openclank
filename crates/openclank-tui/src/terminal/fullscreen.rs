@@ -3,8 +3,10 @@
 //! in the rows above the viewport's contents. The view follows the newest
 //! row until it is scrolled up, and then keeps the row at its top there,
 //! through new output and resizes, with a "Jump to bottom" row at its foot,
-//! until it is jumped or scrolled to the bottom or a message is sent. A
-//! drag selects text, which is copied on release, and a right-click pastes.
+//! until it is jumped or scrolled to the bottom or a message is sent. The
+//! `/` menu and a list opened from the input are drawn over the foot of the
+//! conversation, which stays where it is. A drag selects text, which is
+//! copied on release, and a right-click pastes.
 
 use ratatui::backend::{Backend, ClearType};
 use ratatui::buffer::CellWidth;
@@ -14,7 +16,7 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Constraint, Layout, Position, Rect, Size};
 use ratatui::style::Modifier;
 use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Clear, Paragraph};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -477,6 +479,7 @@ impl<B: Surface> Screen<B> {
             conversation.rewrap(app.finished_units(0, size.width), size.width);
         }
         let reply = app.reply(size.width);
+        let listed = app.listed(size.width);
         let input = Constraint::Length(fitted(
             app.height(size.width, settings::Screen::Fullscreen),
             size.height,
@@ -485,8 +488,31 @@ impl<B: Surface> Screen<B> {
         self.terminal.draw(|frame| {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
             conversation.draw(frame, above, &reply);
+            draw_over(frame, above, listed);
             question_shown = app.draw(frame, below, settings::Screen::Fullscreen);
         })?;
         Ok(question_shown)
     }
+}
+
+/// Draws `lines` over the foot of `area` with a blank row above them, so
+/// the conversation keeps its place under them; when they don't all fit,
+/// their last rows, which hold the selection and the keys.
+fn draw_over(frame: &mut Frame<'_>, area: Rect, mut lines: Vec<Line<'static>>) {
+    if lines.is_empty() {
+        return;
+    }
+    let room = usize::from(area.height);
+    lines.drain(..lines.len().saturating_sub(room));
+    let foot = |rows: usize| {
+        let height = u16::try_from(rows).unwrap_or(area.height);
+        Rect {
+            y: area.bottom() - height,
+            height,
+            ..area
+        }
+    };
+    let shown = lines.len();
+    frame.render_widget(Clear, foot((shown + 1).min(room)));
+    frame.render_widget(Paragraph::new(lines), foot(shown));
 }

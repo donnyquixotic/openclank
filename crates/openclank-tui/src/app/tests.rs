@@ -1008,8 +1008,9 @@ fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
 fn a_listed_model_holding_a_key_is_drawn_redacted() {
     let mut redactor = openclank_core::redact::Redactor::new();
     redactor.add_key("abcdefgh-1234").unwrap();
-    let mut app =
-        App::new(Arc::new(redactor)).with_models(vec!["local/abcdefgh-1234".parse().unwrap()]);
+    let mut app = App::new(Arc::new(redactor))
+        .with_screen(crate::settings::Screen::Scrollback)
+        .with_models(vec!["local/abcdefgh-1234".parse().unwrap()]);
     assert_eq!(submit(&mut app, "/model"), None);
     let shown = screen(&app);
     assert!(shown.contains("local/[REDACTED:credential]"), "{shown}");

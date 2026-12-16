@@ -1218,7 +1218,8 @@ impl App {
     }
 
     /// How many rows the viewport wants at `width` on `screen`; in
-    /// fullscreen, the reply is drawn above it, so it isn't counted.
+    /// fullscreen, the reply and a list are drawn above it, so they
+    /// aren't counted.
     #[must_use]
     pub fn height(&self, width: u16, screen: Screen) -> usize {
         let view = self.view(width, Instant::now(), screen);
@@ -1226,20 +1227,21 @@ impl App {
     }
 
     /// The viewport at `width` and `now` on `screen`: from top to bottom
-    /// the reply or the thread open, the question or list open, and the
-    /// activity line, which `/tasks` and a thread stand in for.
+    /// the reply or the thread open, the question open, or in scrollback
+    /// the list open, and the activity line, which `/tasks` and a thread
+    /// stand in for.
     fn view(&self, width: u16, now: Instant, screen: Screen) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
-        let prompt = if self.answers_blocked && self.question().is_some() {
-            Some(vec![Row::plain("Review the display above.")])
-        } else {
-            self.pairing
-                .as_ref()
-                .map(|(picker, _)| picker.rows())
-                .or_else(|| self.prompt.as_ref().map(|prompt| prompt.rows(width)))
-                .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
-                .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
-                .or_else(|| self.tasks_rows(width, now))
+        let question = self.question_rows(width);
+        let list = self.list_rows(width);
+        // The fullscreen view draws a list over the conversation instead.
+        let prompt = match screen {
+            Screen::Scrollback => question.or(list).or_else(|| self.tasks_rows(width, now)),
+            Screen::Fullscreen => question.or_else(|| {
+                list.is_none()
+                    .then(|| self.tasks_rows(width, now))
+                    .flatten()
+            }),
         };
         let reply = match (self.thread_units(), screen) {
             (Some(thread), _) => thread,
@@ -1267,6 +1269,44 @@ impl App {
                 self.status.line(width, self.prompt.is_some(), now)
             },
         }
+    }
+
+    /// The question open: a pairing, an approval or a confirmation, or what
+    /// stands in for it while answers wait.
+    fn question_rows(&self, width: u16) -> Option<Vec<Row>> {
+        if self.answers_blocked && self.question().is_some() {
+            return Some(vec![Row::plain("Review the display above.")]);
+        }
+        self.pairing
+            .as_ref()
+            .map(|(picker, _)| picker.rows())
+            .or_else(|| self.prompt.as_ref().map(|prompt| prompt.rows(width)))
+            .or_else(|| {
+                self.picker
+                    .as_ref()
+                    .filter(|_| self.question().is_some())
+                    .map(|(picker, _)| picker.rows())
+            })
+    }
+
+    /// The list opened from the input, or the `/` menu, while no question
+    /// is open.
+    fn list_rows(&self, width: u16) -> Option<Vec<Row>> {
+        if self.question().is_some() {
+            return None;
+        }
+        self.picker
+            .as_ref()
+            .map(|(picker, _)| picker.rows())
+            .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
+    }
+
+    /// The list opened from the input, or the `/` menu, wrapped to `width`,
+    /// which the fullscreen view draws over the conversation's foot.
+    pub(crate) fn listed(&self, width: u16) -> Vec<Line<'static>> {
+        self.list_rows(width)
+            .map(|rows| screen::fit_unit(&rows, width))
+            .unwrap_or_default()
     }
 
     /// Draws the viewport into `area` of `frame` on `screen`: the rule and
