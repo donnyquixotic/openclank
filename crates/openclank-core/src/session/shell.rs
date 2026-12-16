@@ -75,14 +75,7 @@ impl Session {
                     Offer::Always(verdict.always)
                 };
                 if let Err(settled) = self
-                    .approve(
-                        op,
-                        display,
-                        &verdict.reason,
-                        offer,
-                        sandboxed && call.outside_sandbox(),
-                        cancel,
-                    )
+                    .approve(op, display, &verdict.reason, offer, sandboxed, cancel)
                     .await?
                 {
                     return Ok(settled.into());

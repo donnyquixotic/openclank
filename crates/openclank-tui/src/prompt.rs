@@ -419,5 +419,10 @@ mod tests {
         )
         .showing("$ git push");
         assert_eq!(labels(&prompt)[0], "Run outside the sandbox?");
+        let agent = prompt.asked_by(SessionId::generate(), "explorer".to_owned());
+        assert_eq!(
+            labels(&agent)[0],
+            "explorer wants to run this outside the sandbox"
+        );
     }
 }
