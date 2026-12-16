@@ -40,7 +40,7 @@ pub struct ApprovalRequested {
     /// host; empty when the prompt does not offer one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub always: Vec<String>,
-    /// Whether it asks to run a command outside the sandbox.
+    /// Whether approving runs the command outside an active sandbox.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside_sandbox: bool,
     /// A digest of the call's tool and arguments, equal for the same call
