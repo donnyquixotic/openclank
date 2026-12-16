@@ -33,6 +33,7 @@ use crate::models::{self, LoadError};
 use crate::servers;
 use crate::{paths, report};
 use openclank_core::tools::mcp::{CONTEXT7_KEY, CONTEXT7_OFFER};
+use probe::Answer;
 
 pub(crate) use console::{Console, Terminal};
 
@@ -73,8 +74,9 @@ pub(crate) struct Context<'a> {
     pub(crate) dir: &'a Path,
     pub(crate) keychain: &'a dyn Keychain,
     pub(crate) variable: &'a dyn Fn(&str) -> Option<OsString>,
-    /// Tries the model; the redacted failure when it does not answer.
-    pub(crate) probe: &'a dyn Fn(&ModelRef, &Connection) -> Result<(), String>,
+    /// Tries the model: how it answered, or the redacted failure when it
+    /// does not.
+    pub(crate) probe: &'a dyn Fn(&ModelRef, &Connection) -> Result<Answer, String>,
     /// Holds the key from the moment it is accepted, and redacts
     /// everything setup shows after.
     pub(crate) redactor: Redactor,
@@ -499,7 +501,11 @@ fn try_model(
     )?;
     cx.say(&format!("Trying {model} with a short request..."))?;
     match (cx.probe)(model, &connection) {
-        Ok(()) => Ok(cx.say("It answered.")?),
+        Ok(Answer::Called) => Ok(cx.say("It answered and called the tool.")?),
+        Ok(Answer::NoCall) => Ok(cx.say(
+            "It answered but didn't call the tool it was offered; OpenClank needs a model that supports tool calls.",
+        )?),
+        Ok(Answer::CutOff) => Ok(cx.say("It answered.")?),
         Err(failure) => {
             cx.say(&format!("It did not answer: {failure}"))?;
             let save = ask(cx, "Save anyway? [y/N]: ")?;
