@@ -51,12 +51,14 @@ impl Worktree {
             return Ok(None);
         };
         let worktrees = management(repository)?;
-        // The folder ignores itself, so `git status` stays clean.
+        // The folder ignores what it holds, so `git status` stays clean.
+        // Anchored, since the file tools' search inside a checkout reads it
+        // as a parent's ignore file: `*` would hide every file there.
         let ignore = worktrees.join(".gitignore");
         if fs::symlink_metadata(&ignore).is_ok_and(|meta| !meta.is_file()) {
             return Err(linked(&ignore));
         }
-        fs::write(&ignore, "*\n")?;
+        fs::write(&ignore, "/*\n")?;
         let tree = Self {
             repository: repository.to_owned(),
             path: worktrees.join(slug),
