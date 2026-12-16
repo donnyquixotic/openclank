@@ -884,10 +884,35 @@ fn full_auto_sandboxes_what_it_does_not_ask_about_and_runs_what_you_approve_as_y
         ran.intended(),
         [Some(Sandboxed), Some(Outside), Some(Outside), Some(Outside)]
     );
-    // `git push` asks as itself; `make deploy` asks to leave the sandbox,
-    // as in ask mode, while the allow rule takes `npm install` out unasked.
-    assert_eq!(ran.outside_prompts(), [false, true]);
+    // Approved, `git push` runs outside as `make deploy` does, so both
+    // prompts say so; the allow rule takes `npm install` out unasked.
+    assert_eq!(ran.outside_prompts(), [true, true]);
     assert_eq!(ran.outcomes()[4].status, ToolStatus::Denied);
+}
+
+#[test]
+fn a_prompt_without_an_active_sandbox_doesnt_say_it_leaves_one() {
+    let project = Project::new("ask = [\"make\"]\n");
+    for (mode, full_auto) in [
+        (PermissionMode::Ask, FullAuto::Sandboxed),
+        (PermissionMode::AutoEdit, FullAuto::Sandboxed),
+        (PermissionMode::FullAuto, FullAuto::Unsandboxed),
+    ] {
+        let ran = turn_with(
+            &project,
+            mode,
+            Ending::Interactive,
+            &["make check", &outside("make deploy")],
+            vec![YES, YES],
+            &[],
+            &|| {},
+            Backend {
+                full_auto: Ok(full_auto),
+                ..Backend::default()
+            },
+        );
+        assert_eq!(ran.outside_prompts(), [false, false], "{mode:?}");
+    }
 }
 
 #[test]
