@@ -8,7 +8,7 @@
 
 **Automated agentic coding in your terminal.**
 
-OpenClank is a model-agnostic coding harness, written in Rust. In full-auto mode it splits a task among agents that run in parallel, edits files and runs commands without stopping to ask, and keeps every command inside your operating system's sandbox.
+OpenClank is a model-agnostic coding harness, written in Rust. In full-auto mode it splits a task among agents that run in parallel, edits files, and runs commands in your operating system's sandbox without stopping to ask. The few that need to leave the sandbox ask first, unless your own rules allow them.
 
 [Documentation](https://openclank.ai/docs/) · [Quickstart](https://openclank.ai/docs/quickstart/) · [Install](https://openclank.ai/docs/install/) · [Changelog](https://openclank.ai/changelog/)
 
@@ -68,11 +68,11 @@ The [quickstart](https://openclank.ai/docs/quickstart/) takes about five minutes
 
 ## What it does
 
-- **Full-auto, inside a sandbox.** Commands run in the operating system's own sandbox, so the system, not a prompt, keeps them in bounds. Writes stay in the project, and there is no network unless you turn it on. [Full-auto](https://openclank.ai/docs/full-auto/)
-- **Agents in parallel.** The model hands parts of a task to as many as six agents at once. Each works in a checkout of its own, and nothing reaches your folder until you apply it. [Agents](https://openclank.ai/docs/agents/)
-- **Any model.** Any endpoint that speaks the OpenAI chat-completions protocol, such as OpenRouter, OpenAI, Google Gemini, DeepSeek, Ollama, LM Studio or a server of your own, or Anthropic's Messages protocol. [Models](https://openclank.ai/docs/models/)
+- **Full-auto, inside a sandbox.** Commands run in the operating system's own sandbox, so the system, not a prompt, keeps them in bounds. Writes stay in the project, and there is no network unless you turn it on. A command that needs more asks first, and what you approve runs as you. [Full-auto](https://openclank.ai/docs/full-auto/)
+- **Agents in parallel.** The model hands parts of a task to as many as six agents at once. In a Git repository with a commit, each one that changes files works in a checkout of its own, and nothing it changes reaches your folder until you apply it. [Agents](https://openclank.ai/docs/agents/)
+- **Any model.** Any endpoint that speaks the OpenAI chat-completions protocol, such as OpenRouter, OpenAI, Google Gemini, DeepSeek, Ollama, LM Studio or a server of your own, or Anthropic's Messages protocol. The model needs to support tool calls. [Models](https://openclank.ai/docs/models/)
 - **Your rules, not the repository's.** Four permission modes and your own rules decide what the model may do, and nothing in a repository can widen them. [Permissions](https://openclank.ai/docs/permissions/)
-- **No telemetry.** OpenClank reports nothing to its authors: no analytics, no crash reports, no update check. It talks to the model endpoint you chose and to what you add yourself, and a local model keeps everything on your machine. [Privacy and data](https://openclank.ai/docs/privacy/)
+- **No telemetry.** OpenClank reports nothing to its authors: no analytics, no crash reports, no update check. It talks to the model endpoint you chose and to what you add yourself, and with a local model, the model's requests stay on your machine. [Privacy and data](https://openclank.ai/docs/privacy/)
 - **Your own tools.** MCP servers, local or remote, add tools. Skills and an `AGENTS.md` teach it your project, and hooks from your own configuration run around tool calls. [MCP servers](https://openclank.ai/docs/mcp/) · [Instructions and skills](https://openclank.ai/docs/instructions-and-skills/)
 - **Scripts and schedules.** `openclank exec` runs one task without the interface, for CI, cron or a timer. [Headless mode](https://openclank.ai/docs/headless/) · [Scheduled runs](https://openclank.ai/docs/scheduled-runs/)
 - **From your phone.** `/remote` shows a running session in your phone's browser, paired once with a QR code and encrypted end to end through a relay you run on your own server or behind a tunnel; a pre-shared key made at pairing protects recorded sessions if X25519 is later broken. It's off until you turn it on. [Remote](https://openclank.ai/docs/remote/)
