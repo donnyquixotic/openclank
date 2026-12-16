@@ -268,11 +268,14 @@ fn write_to((program, args): Program, text: &str) -> io::Result<&'static str> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    if let Some(mut input) = child.stdin.take() {
-        input.write_all(text.as_bytes())?;
-    }
+    // The input closes before the wait, and a program that ended without
+    // reading it is reported by how it ended, not by the broken pipe.
+    let written = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut input| input.write_all(text.as_bytes()));
     succeeded(program, child.wait()?)?;
-    Ok(program)
+    written.map(|()| program)
 }
 
 fn read_from((program, args): Program) -> io::Result<String> {
@@ -379,8 +382,9 @@ mod tests {
     #[test]
     fn an_installed_program_copies_and_pastes_and_its_failure_is_said_with_no_install_hint() {
         let mut terminal = Vec::new();
-        let copied = copy_from(local(&[MISSING, ("true", &[])], None), "hi", &mut terminal);
-        assert_eq!(copied.unwrap().notice(), "Copied with true");
+        // A fake that reads what it's given, as a clipboard program does.
+        let copied = copy_from(local(&[MISSING, ("cat", &[])], None), "hi", &mut terminal);
+        assert_eq!(copied.unwrap().notice(), "Copied with cat");
         assert_eq!(terminal, Vec::<u8>::new());
         assert_eq!(
             paste_from(local(&[("printf", &["pasted"])], None)).unwrap(),
