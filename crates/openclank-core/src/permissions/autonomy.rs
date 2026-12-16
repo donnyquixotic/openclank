@@ -35,19 +35,14 @@ impl Autonomy {
         }
     }
 
-    /// What turning it on risks, in one line.
+    /// What turning it on risks, in one short line; the permissions page
+    /// of the docs says it in full.
     #[must_use]
     pub const fn warning(self) -> &'static str {
         match self {
-            Self::Git => {
-                "A convenience, not a boundary: these run as you, outside the sandbox, with the repository's hooks. A command in the sandbox can plant a hook, or a nested repository a later fetch or pull runs, and fetch and pull reach any address. A Git option that names a program still asks."
-            }
-            Self::PushOrigin => {
-                "Your commits leave this computer for origin unasked, and a push can delete a branch or tag there. Includes force pushes, which can rewrite a branch's history. Protect branches you never want rewritten in your Git host's settings. Another address still asks, and so does `--mirror`."
-            }
-            Self::FetchAny => {
-                "A page can steer the model, and a fetch's address can carry data out."
-            }
+            Self::Git => "Runs as you, outside the sandbox, with the repository's hooks.",
+            Self::PushOrigin => "Your commits reach origin unasked, force pushes included.",
+            Self::FetchAny => "A page can steer the model, and an address can carry data out.",
         }
     }
 

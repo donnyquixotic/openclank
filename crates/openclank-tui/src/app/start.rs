@@ -16,6 +16,9 @@ use crate::theme::{self, Role};
 /// The cells a check's name and the space after it take.
 const NAME: usize = 9;
 
+/// What the start and the Status tab say of a sandbox not checked yet.
+pub(super) const SANDBOX_UNCHECKED: &str = "checked when you switch to full-auto";
+
 /// What launch knows as a session starts, which its first lines and the
 /// `/` menu show.
 #[derive(Clone, Debug)]
@@ -106,8 +109,7 @@ fn start_rows(start: &Start) -> Vec<Row> {
     let sandbox = match start.sandbox {
         SandboxCheck::NotChecked => {
             let dim = theme::style(Role::Dim);
-            let text = format!("not checked{sep}openclank doctor checks it");
-            check(Mark::Waiting, "sandbox", &text, dim)
+            check(Mark::Waiting, "sandbox", SANDBOX_UNCHECKED, dim)
         }
         SandboxCheck::Ready => check(Mark::Finished, "sandbox", "ready", found),
         SandboxCheck::Off => check(
@@ -195,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn an_ordinary_start_says_the_sandbox_is_not_checked_as_a1_draws_it() {
+    fn an_ordinary_start_says_when_the_sandbox_is_checked_as_a1_draws_it() {
         let rows = start_rows(&a1());
         assert_eq!(
             texts(&rows, 80),
@@ -203,7 +205,7 @@ mod tests {
                 &version(" · "),
                 "● model    openrouter/anthropic/claude-haiku-5.5",
                 "● project  AGENTS.md · 4 skills · 2 MCP servers",
-                "○ sandbox  not checked · openclank doctor checks it",
+                "○ sandbox  checked when you switch to full-auto",
             ]
         );
         let buffer = draw(&rows, 80);
@@ -331,7 +333,7 @@ mod tests {
                 &version(" | "),
                 "* model    openrouter/anthropic/claude-haiku-5.5",
                 "* project  AGENTS.md | 4 skills | 2 MCP servers",
-                "o sandbox  not checked | openclank doctor checks it",
+                "o sandbox  checked when you switch to full-auto",
             ]
         );
         let buffer = draw(&start_rows(&a1()), 80);

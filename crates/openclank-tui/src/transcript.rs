@@ -160,14 +160,15 @@ impl Transcript {
                 _ => self.record(&appended.record),
             },
             EventKind::Change { op, display } => self.change(*op, display),
-            EventKind::Permissions(permissions) => self.permissions(permissions),
             EventKind::UndoAsks { text, .. } => self.notice(&text.lines().collect::<Vec<_>>()),
             EventKind::Diff(text) => self.diff(text),
             EventKind::ReasoningDelta { op, attempt, text } => {
                 self.reason(*op, *attempt, text);
             }
-            // A background command's output shows in its own view.
+            // A background command's output shows in its own view, and
+            // `/permissions`' panel in its list.
             EventKind::Meter(_)
+            | EventKind::Permissions(_)
             | EventKind::Context(_)
             | EventKind::CommandOutput { .. }
             | EventKind::Retrying { .. } => {}

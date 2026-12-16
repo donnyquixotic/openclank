@@ -1,7 +1,7 @@
 //! A list to pick one item from: the arrows move the selection, Enter
 //! picks it, and Esc closes the list. A long list shows the part around
-//! the selection. A list may head one of several tabs, and a read-only one
-//! only shows its lines.
+//! the selection. A list may head one of several tabs, may show rows to
+//! read above its items, and a read-only one only shows its lines.
 
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
@@ -20,7 +20,9 @@ pub(crate) struct Picker {
     picking: bool,
     /// Whether the heading is a row of tabs, which Tab switches.
     tabbed: bool,
-    /// Never empty.
+    /// Rows to read between the heading and the items.
+    details: Vec<Row>,
+    /// Never empty while picking.
     items: Vec<String>,
     selected: usize,
     /// The item in force, such as the current model, marked ●.
@@ -46,10 +48,34 @@ impl Picker {
             heading: Row::plain(heading),
             picking: true,
             tabbed: false,
+            details: Vec::new(),
             selected: selected.min(items.len() - 1),
             items,
             current: None,
         })
+    }
+
+    /// `rows` to read under `heading`, with nothing to pick.
+    pub(crate) const fn text(heading: Row, rows: Vec<Row>) -> Self {
+        Self {
+            heading,
+            picking: false,
+            tabbed: false,
+            details: rows,
+            items: Vec::new(),
+            selected: 0,
+            current: None,
+        }
+    }
+
+    /// The list under `heading` in place of its own, with `rows` to read
+    /// above its items.
+    pub(crate) fn with_details(self, heading: Row, rows: Vec<Row>) -> Self {
+        Self {
+            heading,
+            details: rows,
+            ..self
+        }
     }
 
     /// The list, with the item at `current` marked as the one in force and
@@ -121,6 +147,7 @@ impl Picker {
             .saturating_sub(SHOWN / 2)
             .min(self.items.len().saturating_sub(SHOWN));
         let mut rows = vec![self.heading.clone()];
+        rows.extend(self.details.iter().cloned());
         if !self.picking {
             rows.extend(
                 self.items
