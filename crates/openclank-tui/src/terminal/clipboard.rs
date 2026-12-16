@@ -99,15 +99,15 @@ impl NoProgram {
 ///
 /// Returns the failure to write OSC 52 to `terminal`.
 pub(super) fn copy(text: &str, terminal: &mut impl Write) -> io::Result<Copied> {
-    copy_from(&Place::here(), text, terminal)
+    copy_from(Place::here(), text, terminal)
 }
 
-fn copy_from(place: &Place, text: &str, terminal: &mut impl Write) -> io::Result<Copied> {
+fn copy_from(place: Place, text: &str, terminal: &mut impl Write) -> io::Result<Copied> {
     let why = match place {
         Place::Remote => NoProgram::Remote,
         Place::Local {
             writers, package, ..
-        } => match first(writers, *package, |program| write_to(program, text)) {
+        } => match first(writers, package, |program| write_to(program, text)) {
             Ok(program) => return Ok(Copied::Program(program)),
             Err(why) => why,
         },
@@ -122,15 +122,15 @@ fn copy_from(place: &Place, text: &str, terminal: &mut impl Write) -> io::Result
 ///
 /// Returns why no program gave it.
 pub(super) fn paste() -> Result<String, NoProgram> {
-    paste_from(&Place::here())
+    paste_from(Place::here())
 }
 
-fn paste_from(place: &Place) -> Result<String, NoProgram> {
+fn paste_from(place: Place) -> Result<String, NoProgram> {
     match place {
         Place::Remote => Err(NoProgram::Remote),
         Place::Local {
             readers, package, ..
-        } => first(readers, *package, read_from),
+        } => first(readers, package, read_from),
     }
 }
 
@@ -331,7 +331,7 @@ mod tests {
             ),
         ] {
             let mut terminal = Vec::new();
-            let copied = copy_from(&local(&[MISSING], Some(package)), "hi", &mut terminal).unwrap();
+            let copied = copy_from(local(&[MISSING], Some(package)), "hi", &mut terminal).unwrap();
             assert_eq!(terminal, osc52("hi").into_bytes());
             assert_eq!(copied.notice(), notice);
             assert!(notice.len() <= 80, "one row at 80 columns");
@@ -341,7 +341,7 @@ mod tests {
     #[test]
     fn over_ssh_the_copy_goes_to_the_terminal_with_no_install_hint() {
         let mut terminal = Vec::new();
-        let copied = copy_from(&Place::Remote, "hi", &mut terminal).unwrap();
+        let copied = copy_from(Place::Remote, "hi", &mut terminal).unwrap();
         assert_eq!(terminal, osc52("hi").into_bytes());
         assert_eq!(
             copied.notice(),
@@ -351,12 +351,12 @@ mod tests {
 
     #[test]
     fn with_no_program_a_paste_says_what_to_install_and_over_ssh_the_terminals_paste() {
-        let why = paste_from(&local(&[MISSING], Some("wl-clipboard"))).unwrap_err();
+        let why = paste_from(local(&[MISSING], Some("wl-clipboard"))).unwrap_err();
         assert_eq!(
             why.paste_notice(),
             "Couldn't paste: install wl-clipboard, or paste with Ctrl+Shift+V"
         );
-        let why = paste_from(&Place::Remote).unwrap_err();
+        let why = paste_from(Place::Remote).unwrap_err();
         assert_eq!(
             why.paste_notice(),
             "Couldn't read the clipboard over SSH: use your terminal's own paste"
@@ -379,15 +379,15 @@ mod tests {
     #[test]
     fn an_installed_program_copies_and_pastes_and_its_failure_is_said_with_no_install_hint() {
         let mut terminal = Vec::new();
-        let copied = copy_from(&local(&[MISSING, ("true", &[])], None), "hi", &mut terminal);
+        let copied = copy_from(local(&[MISSING, ("true", &[])], None), "hi", &mut terminal);
         assert_eq!(copied.unwrap().notice(), "Copied with true");
         assert_eq!(terminal, Vec::<u8>::new());
         assert_eq!(
-            paste_from(&local(&[("printf", &["pasted"])], None)).unwrap(),
+            paste_from(local(&[("printf", &["pasted"])], None)).unwrap(),
             "pasted"
         );
         let failing = local(&[("false", &[]), MISSING], Some("wl-clipboard"));
-        let copied = copy_from(&failing, "hi", &mut terminal).unwrap();
+        let copied = copy_from(failing, "hi", &mut terminal).unwrap();
         assert_eq!(terminal, osc52("hi").into_bytes());
         let notice = copied.notice();
         assert!(
@@ -395,7 +395,7 @@ mod tests {
             "{notice}"
         );
         assert!(!notice.contains("install"), "{notice}");
-        let pasted = paste_from(&failing).unwrap_err().paste_notice();
+        let pasted = paste_from(failing).unwrap_err().paste_notice();
         assert!(
             pasted.starts_with("Couldn't paste: false ended with"),
             "{pasted}"
