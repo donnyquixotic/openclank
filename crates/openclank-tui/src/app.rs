@@ -44,6 +44,7 @@ mod agents;
 mod attention;
 mod background_commands;
 mod config;
+mod permissions;
 mod remote;
 mod start;
 mod tasks;
@@ -73,7 +74,8 @@ pub struct App {
     /// What `/config`'s Status tab shows of the files and endpoints, one
     /// line each.
     details: Vec<String>,
-    /// What the start found of the sandbox, which the Status tab shows.
+    /// What the start, or a switch to full-auto since, found of the
+    /// sandbox, which the Status tab shows.
     sandbox: SandboxCheck,
     /// The MCP servers in your configuration, as the start found them,
     /// which `/mcp` lists.
@@ -120,6 +122,9 @@ pub struct App {
     /// How many confirmations a list has asked, `/undo`'s or the offer to
     /// accept a plan, so each is a new question.
     confirmations: u32,
+    /// The autonomy switch just asked to turn and how, until
+    /// `/permissions`' panel opens again.
+    turned: Option<(Autonomy, bool)>,
     /// Whether `/plan` asked for a plan that is not yet accepted, so each
     /// turn that completes offers to accept it.
     planning: bool,
@@ -203,6 +208,8 @@ enum Picking {
     Remote,
     /// `/permissions`' autonomy switches, each with whether it's on.
     Autonomy([(Autonomy, bool); 3]),
+    /// `/permissions`' panel where no switch can be kept.
+    Permissions,
     /// The confirmation before discarding this writer's checkout.
     Discard(SessionId),
     /// The choices for one of the panel's settings.
@@ -464,9 +471,10 @@ impl App {
         }
         self.transcript.set_price(self.status.session_price());
         self.transcript.apply(event);
+        let previous_mode = self.status.mode();
         self.status.apply(event);
         if let EventKind::Permissions(permissions) = &event.kind {
-            self.offer_switches(&permissions.switches);
+            self.open_permissions(permissions);
         }
         if let EventKind::UndoAsks { turn, .. } = &event.kind {
             let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
@@ -514,19 +522,38 @@ impl App {
                             .map(|picker| (picker, Picking::Plan));
                     }
                 }
-                RecordBody::Mode(set) => {
-                    // Switching the mode leaves planning.
-                    if set.mode != PermissionMode::ReadOnly {
-                        self.planning = false;
-                    }
-                    if set.mode == PermissionMode::FullAuto
-                        && self.status.full_auto == FullAuto::Unsandboxed
-                    {
-                        self.transcript.notice(&[SANDBOX_OFF]);
-                    }
-                }
+                RecordBody::Mode(set) => self.mode_set(set.mode, previous_mode),
                 _ => {}
             }
+        }
+    }
+
+    /// Takes in `mode`, recorded live after `before`: a change leaves one
+    /// line naming it, which for a sandboxed full-auto also says the
+    /// sandbox is ready, since the switch checked it. Full-auto without
+    /// the sandbox warns each time it's recorded.
+    fn mode_set(&mut self, mode: PermissionMode, before: Option<PermissionMode>) {
+        // Switching the mode leaves planning.
+        if mode != PermissionMode::ReadOnly {
+            self.planning = false;
+        }
+        let unsandboxed =
+            mode == PermissionMode::FullAuto && self.status.full_auto == FullAuto::Unsandboxed;
+        let mut lines = Vec::new();
+        if before.is_some_and(|before| before != mode) {
+            let mut line = format!("Mode: {}", status::mode_name(mode));
+            if mode == PermissionMode::FullAuto && !unsandboxed {
+                self.sandbox = SandboxCheck::Ready;
+                line.push_str(crate::mark::separator());
+                line.push_str("sandbox ready");
+            }
+            lines.push(line);
+        }
+        if unsandboxed {
+            lines.push(SANDBOX_OFF.to_owned());
+        }
+        if !lines.is_empty() {
+            self.transcript.notice(&lines);
         }
     }
 
@@ -824,7 +851,7 @@ impl App {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
-            Picking::Plan | Picking::Status | Picking::Mcp => None,
+            Picking::Plan | Picking::Status | Picking::Mcp | Picking::Permissions => None,
             Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
             Picking::Effort => Some(Command::SetEffort(
                 index
@@ -836,11 +863,7 @@ impl App {
                 self.choose_remote(index);
                 None
             }
-            // The first choice keeps every switch as it is.
-            Picking::Autonomy(switches) => index
-                .checked_sub(1)
-                .and_then(|index| switches.get(index))
-                .map(|&(switch, on)| Command::SetAutonomy { switch, on: !on }),
+            Picking::Autonomy(switches) => self.turn(switches, index),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None
