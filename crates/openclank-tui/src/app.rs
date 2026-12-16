@@ -125,6 +125,8 @@ pub struct App {
     /// The autonomy switch just asked to turn and how, until
     /// `/permissions`' panel opens again.
     turned: Option<(Autonomy, bool)>,
+    /// The mode Shift+Tab just asked for, until the next mode is recorded.
+    cycled_to: Option<PermissionMode>,
     /// Whether `/plan` asked for a plan that is not yet accepted, so each
     /// turn that completes offers to accept it.
     planning: bool,
@@ -528,8 +530,8 @@ impl App {
         }
     }
 
-    /// Takes in `mode`, recorded live after `before`: a change leaves one
-    /// line naming it, which for a sandboxed full-auto also says the
+    /// Takes in `mode`, recorded live after `before`: a change other than
+    /// Shift+Tab's leaves one line naming it, which for a sandboxed full-auto also says the
     /// sandbox is ready, since the switch checked it. Full-auto without
     /// the sandbox warns each time it's recorded.
     fn mode_set(&mut self, mode: PermissionMode, before: Option<PermissionMode>) {
@@ -539,8 +541,10 @@ impl App {
         }
         let unsandboxed =
             mode == PermissionMode::FullAuto && self.status.full_auto == FullAuto::Unsandboxed;
+        // The status line shows a mode Shift+Tab switched to.
+        let cycled = self.cycled_to.take() == Some(mode);
         let mut lines = Vec::new();
-        if before.is_some_and(|before| before != mode) {
+        if !cycled && before.is_some_and(|before| before != mode) {
             let mut line = format!("Mode: {}", status::mode_name(mode));
             if mode == PermissionMode::FullAuto && !unsandboxed {
                 self.sandbox = SandboxCheck::Ready;
@@ -774,10 +778,11 @@ impl App {
                 self.transcript.toggle_expanded();
                 None
             }
-            KeyCode::BackTab => self
-                .status
-                .mode()
-                .map(|mode| Command::SetMode(cycled(mode))),
+            KeyCode::BackTab => {
+                let mode = cycled(self.status.mode()?);
+                self.cycled_to = Some(mode);
+                Some(Command::SetMode(mode))
+            }
             // As the idle status line's hint says.
             KeyCode::Char('?') if !ctrl && self.input.is_empty() => {
                 self.transcript.notice(&command::help());
