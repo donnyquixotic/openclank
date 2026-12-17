@@ -6,9 +6,11 @@ use std::collections::BTreeMap;
 use std::mem;
 
 use openclank_core::provider::{
-    InvalidReason, MAX_ARGS_BYTES, PendingUsage, StopReason, StreamEvent, UsageSeen,
+    ContentBlock, InvalidReason, MAX_ARGS_BYTES, PendingUsage, Protocol, StopReason, StreamEvent,
+    UsageSeen,
 };
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use super::ReasoningField;
 use crate::exchange::Decode;
@@ -25,7 +27,7 @@ struct Chunk {
     usage: Option<WireUsage>,
     /// An error inside a successful response, which breaks the stream.
     #[serde(default)]
-    error: Option<serde_json::Value>,
+    error: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +62,9 @@ struct CallDelta {
     id: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     function: FunctionDelta,
+    /// Provider state for the call, such as Gemini's thought signature.
+    #[serde(default)]
+    extra_content: Option<Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -145,12 +150,13 @@ impl WireUsage {
     }
 }
 
-/// A call's identity, and whether it has started.
+/// A call's identity, whether it has started, and its provider state.
 #[derive(Default)]
 struct Call {
     id: Option<String>,
     name: Option<String>,
     args: Args,
+    extra_content: Option<Value>,
 }
 
 /// Where a call's argument text goes.
@@ -178,6 +184,9 @@ pub struct Decoder {
     refusal: bool,
     done: bool,
     calls: BTreeMap<u32, Call>,
+    /// The reasoning text an endpoint that streams it as
+    /// `reasoning_content` wants back.
+    reasoning_content: String,
     usage: Option<WireUsage>,
 }
 
@@ -193,6 +202,7 @@ impl Decoder {
             refusal: false,
             done: false,
             calls: BTreeMap::new(),
+            reasoning_content: String::new(),
             usage: None,
         }
     }
@@ -246,6 +256,9 @@ impl Decoder {
             return Err(InvalidReason::Protocol);
         }
         if let Some(text) = reasoning.filter(|text| !text.is_empty()) {
+            if self.reasoning_field == ReasoningField::ReasoningContent {
+                self.reasoning_content.push_str(&text);
+            }
             events.push(StreamEvent::ReasoningDelta(text));
         }
         if let Some(text) = delta.content.filter(|text| !text.is_empty()) {
@@ -287,6 +300,9 @@ impl Decoder {
         }
         if let Some(name) = delta.function.name {
             call.name = Some(name);
+        }
+        if delta.extra_content.is_some() {
+            call.extra_content = delta.extra_content;
         }
         let arguments = delta.function.arguments.unwrap_or_default();
         if let (Some(id), Some(name)) = (&call.id, &call.name)
@@ -349,14 +365,35 @@ impl Decoder {
         }
     }
 
+    /// Ends the reply's content: every call, in index order, then the
+    /// provider state the reply carries, its calls' included.
     fn close_calls(&mut self, events: &mut Vec<StreamEvent>) -> Result<(), InvalidReason> {
-        for (&index, call) in &self.calls {
-            if let Args::Waiting(_) = call.args {
+        let mut extra_content = Map::new();
+        for (&index, call) in &mut self.calls {
+            let (Args::Started, Some(id)) = (&call.args, &call.id) else {
                 return Err(InvalidReason::Protocol);
+            };
+            if let Some(extra) = call.extra_content.take() {
+                extra_content.insert(id.clone(), extra);
             }
             events.push(StreamEvent::ToolCallEnd { index });
         }
         self.calls.clear();
+        let mut payload = Map::new();
+        if !self.reasoning_content.is_empty() {
+            let text = mem::take(&mut self.reasoning_content);
+            payload.insert("reasoning_content".to_owned(), text.into());
+        }
+        if !extra_content.is_empty() {
+            payload.insert("extra_content".to_owned(), extra_content.into());
+        }
+        if !payload.is_empty() {
+            events.push(StreamEvent::Opaque(ContentBlock::Opaque {
+                protocol: Protocol::OpenAiCompatible,
+                payload: payload.into(),
+                endpoint: None,
+            }));
+        }
         Ok(())
     }
 

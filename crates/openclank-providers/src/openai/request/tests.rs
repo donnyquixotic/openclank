@@ -161,7 +161,7 @@ fn the_dialect_decides_the_limit_usage_and_reasoning_fields() {
             reasoning_param: ReasoningParam::ReasoningEffort,
             usage_include: true,
             max_completion_tokens: true,
-            reasoning_delta_field: super::super::ReasoningField::None,
+            reasoning_delta_field: ReasoningField::None,
         },
     );
     assert_eq!(body["reasoning_effort"], "high");
@@ -244,4 +244,62 @@ fn a_users_image_goes_as_a_data_url_beside_the_text() {
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/4AAQ"}}
         ])
     );
+}
+
+#[test]
+fn state_goes_back_with_its_reply_and_reasoning_content_is_never_missing_where_it_is_read() {
+    let call = |id: &str| ContentBlock::ToolUse {
+        id: id.to_owned(),
+        name: "read".to_owned(),
+        disposition: Disposition::Executable,
+        args: JsonObject::new(),
+        display: None,
+    };
+    let signature = json!({"google": {"thought_signature": "c2ln"}});
+    let conversation = vec![
+        message(MessageRole::User, vec![text("Read it.")]),
+        message(
+            MessageRole::Assistant,
+            vec![
+                call("c1"),
+                call("c2"),
+                ContentBlock::Opaque {
+                    protocol: Protocol::OpenAiCompatible,
+                    payload: json!({"reasoning_content": "Look first.", "extra_content": {"c1": signature}}),
+                    endpoint: None,
+                },
+            ],
+        ),
+        message(
+            MessageRole::Assistant,
+            vec![
+                text("Made elsewhere."),
+                ContentBlock::Opaque {
+                    protocol: Protocol::AnthropicMessages,
+                    payload: json!({"type": "thinking"}),
+                    endpoint: None,
+                },
+            ],
+        ),
+    ];
+    let reads_content = Dialect {
+        reasoning_delta_field: ReasoningField::ReasoningContent,
+        ..Dialect::default()
+    };
+    let body = json_body(&request(conversation.clone()), reads_content);
+    assert_eq!(
+        body["messages"][2],
+        json!({"role": "assistant", "content": null, "reasoning_content": "Look first.", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}, "extra_content": signature},
+            {"id": "c2", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]})
+    );
+    assert_eq!(
+        body["messages"][3],
+        json!({"role": "assistant", "content": "Made elsewhere.", "reasoning_content": ""})
+    );
+    assert_eq!(body["messages"][1].get("reasoning_content"), None);
+    let body = json_body(&request(conversation), Dialect::default());
+    assert_eq!(body["messages"][2]["reasoning_content"], "Look first.");
+    assert_eq!(body["messages"][3].get("reasoning_content"), None);
 }
