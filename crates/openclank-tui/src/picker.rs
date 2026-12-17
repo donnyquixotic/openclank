@@ -139,13 +139,25 @@ impl Picker {
         Picked::Open
     }
 
+    /// Where among [`Self::rows`] the selection is, in a list that can be
+    /// picked from.
+    pub(crate) fn selected_row(&self) -> Option<usize> {
+        self.picking
+            .then(|| 1 + self.details.len() + self.selected - self.first())
+    }
+
+    /// The first item shown: the selection stays near the middle of what
+    /// shows.
+    fn first(&self) -> usize {
+        self.selected
+            .saturating_sub(SHOWN / 2)
+            .min(self.items.len().saturating_sub(SHOWN))
+    }
+
     /// The heading, the items around the selection with it marked, and how
     /// the keys work.
     pub(crate) fn rows(&self) -> Vec<Row> {
-        let first = self
-            .selected
-            .saturating_sub(SHOWN / 2)
-            .min(self.items.len().saturating_sub(SHOWN));
+        let first = self.first();
         let mut rows = vec![self.heading.clone()];
         rows.extend(self.details.iter().cloned());
         if !self.picking {
@@ -181,7 +193,11 @@ impl Picker {
         } else {
             String::new()
         };
-        let keys = format!("{} to move, Enter to pick, Esc to close", mark::arrows());
+        let tab = if self.tabbed { "Tab switches, " } else { "" };
+        let keys = format!(
+            "{} to move, Enter to pick, {tab}Esc to close",
+            mark::arrows()
+        );
         rows.push(Row::plain(&format!("{keys}{more}")));
         rows
     }

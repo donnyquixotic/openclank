@@ -19,6 +19,11 @@ pub(crate) fn fit_unit(unit: &[Row], width: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
+/// Where row `at` of `unit` begins once its rows are wrapped to `width`.
+pub(crate) fn fitted_at(unit: &[Row], width: u16, at: usize) -> usize {
+    fit_unit_joined(&unit[..at], width).len()
+}
+
 /// As [`fit_unit`], each line with how it joins the one before.
 pub(crate) fn fit_unit_joined(unit: &[Row], width: u16) -> Vec<Fitted> {
     if width == 0 {

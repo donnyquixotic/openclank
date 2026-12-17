@@ -317,7 +317,7 @@ fn exec_continue_says_it_sets_queued_input_aside() {
 }
 
 #[test]
-fn exec_continue_goes_on_with_the_newest_session_of_this_directory() {
+fn exec_continue_goes_on_with_the_session_of_this_directory_used_last() {
     let data = data_dir("exec-continue");
     let none = exec(&data, &["--continue", "Anything?"], "");
     assert_eq!(none.status.code(), Some(1));
