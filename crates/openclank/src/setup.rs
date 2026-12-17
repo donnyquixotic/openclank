@@ -381,54 +381,94 @@ fn key(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<KeyAnsw
     }
 }
 
-/// A model from the endpoint's shortlist, or, where it has none, one the
-/// user names, with a catalog entry for it.
+/// A model from the endpoint's shortlist or one the user names, with a new
+/// catalog entry for a name the catalog does not know.
 fn choose_model(
     cx: &mut Context<'_>,
     preset: &Preset,
     id: &EndpointId,
 ) -> Result<(ModelRef, Option<NewEntry>), SetupError> {
     let shortlist: Vec<&CatalogEntry> = cx.catalog.shortlist(&preset.id).collect();
-    if shortlist.is_empty() {
-        let (name, model_id) = loop {
-            let answer = ask(cx, "Model, as the endpoint names it: ")?;
-            if let Ok(model_id) = answer.parse::<ModelId>() {
-                break (answer, model_id);
+    let listed = if shortlist.is_empty() {
+        None
+    } else {
+        cx.say(&format!("Models on {}, per million tokens:", preset.name))?;
+        for (number, entry) in shortlist.iter().enumerate() {
+            cx.say(&format!("  {}. {}", number + 1, describe(entry)))?;
+        }
+        let default = shortlist
+            .iter()
+            .position(|entry| entry.recommended)
+            .unwrap_or(0);
+        Some((shortlist.len(), default))
+    };
+    let prompt = listed.map_or_else(
+        || "Model, as the endpoint names it: ".to_owned(),
+        |(count, default)| format!("Model [1-{count}, default {}, or its name]: ", default + 1),
+    );
+    let (name, model_id) = match pick_model(cx, &prompt, listed)? {
+        Picked::Listed(index) => return Ok((shortlist[index].model.clone(), None)),
+        Picked::Named(name, model_id) => (name, model_id),
+    };
+    let model = ModelRef {
+        endpoint: id.clone(),
+        model: model_id,
+    };
+    if cx.catalog.entry(&model).is_some() {
+        return Ok((model, None));
+    }
+    cx.say(&format!(
+        "OpenClank does not know its price or limits: its cost shows as price unknown, with {} tokens of context and {} of output, which you can change in the configuration.",
+        CatalogEntry::ASSUMED_CONTEXT,
+        CatalogEntry::ASSUMED_MAX_OUTPUT
+    ))?;
+    let entry = NewEntry {
+        name,
+        context: CatalogEntry::ASSUMED_CONTEXT,
+        max_output: CatalogEntry::ASSUMED_MAX_OUTPUT,
+    };
+    Ok((model, Some(entry)))
+}
+
+/// A model the user chose: one listed, by its index, or one they named.
+enum Picked {
+    Listed(usize),
+    Named(String, ModelId),
+}
+
+/// The model the user answers `prompt` with: by its name, or, when
+/// `listed` gives how many are listed and the default's index, by its
+/// number or the default for no answer.
+fn pick_model(
+    cx: &mut Context<'_>,
+    prompt: &str,
+    listed: Option<(usize, usize)>,
+) -> Result<Picked, SetupError> {
+    loop {
+        let answer = ask(cx, prompt)?;
+        if let Some((count, default)) = listed {
+            if answer.is_empty() {
+                return Ok(Picked::Listed(default));
             }
-            if !answer.is_empty() {
+            if let Ok(number) = answer.parse::<usize>() {
+                if (1..=count).contains(&number) {
+                    return Ok(Picked::Listed(number - 1));
+                }
                 cx.say(&format!(
-                    "That name is {} bytes; a model name is at most {MAX_MODEL_ID_BYTES}.",
-                    answer.len()
+                    "Answer with a number from 1 to {count}, or the model's name."
                 ))?;
+                continue;
             }
-        };
-        cx.say(&format!(
-            "OpenClank does not know its price or limits: its cost shows as price unknown, with {} tokens of context and {} of output, which you can change in the configuration.",
-            CatalogEntry::ASSUMED_CONTEXT,
-            CatalogEntry::ASSUMED_MAX_OUTPUT
-        ))?;
-        let model = ModelRef {
-            endpoint: id.clone(),
-            model: model_id,
-        };
-        let entry = NewEntry {
-            name,
-            context: CatalogEntry::ASSUMED_CONTEXT,
-            max_output: CatalogEntry::ASSUMED_MAX_OUTPUT,
-        };
-        return Ok((model, Some(entry)));
+        }
+        match answer.parse::<ModelId>() {
+            Ok(model_id) => return Ok(Picked::Named(answer, model_id)),
+            Err(_) if answer.is_empty() => {}
+            Err(_) => cx.say(&format!(
+                "That name is {} bytes; a model name is at most {MAX_MODEL_ID_BYTES}.",
+                answer.len()
+            ))?,
+        }
     }
-    cx.say(&format!("Models on {}, per million tokens:", preset.name))?;
-    for (number, entry) in shortlist.iter().enumerate() {
-        cx.say(&format!("  {}. {}", number + 1, describe(entry)))?;
-    }
-    let default = shortlist
-        .iter()
-        .position(|entry| entry.recommended)
-        .unwrap_or(0);
-    let prompt = format!("Model [1-{}, default {}]: ", shortlist.len(), default + 1);
-    let index = pick(cx, &prompt, shortlist.len(), default)?;
-    Ok((shortlist[index].model.clone(), None))
 }
 
 /// One line of the shortlist: the model's name, its price per million
