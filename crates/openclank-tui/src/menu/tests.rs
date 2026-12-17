@@ -12,7 +12,7 @@ fn yours() -> Menu {
 }
 
 fn shown(menu: &Menu, typed: &str) -> Vec<String> {
-    menu.rows(typed, 80).iter().map(Row::text).collect()
+    menu.rows(typed, 80).0.iter().map(Row::text).collect()
 }
 
 #[test]

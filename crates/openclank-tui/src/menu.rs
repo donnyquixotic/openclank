@@ -326,8 +326,8 @@ impl Menu {
 
     /// The menu over `typed` in `width` cells: up to [`SHOWN`] entries
     /// around the selected one under their groups' headings, then its
-    /// keys.
-    pub(crate) fn rows(&self, typed: &str, width: u16) -> Vec<Row> {
+    /// keys; with where among them the selected entry is.
+    pub(crate) fn rows(&self, typed: &str, width: u16) -> (Vec<Row>, Option<usize>) {
         let matches = self.matches(typed);
         let first = self
             .selected
@@ -337,13 +337,14 @@ impl Menu {
         let labels: Vec<String> = shown.iter().map(Entry::label).collect();
         let label_width = labels.iter().map(String::len).max().unwrap_or(0);
         let mut rows = Vec::new();
-        let mut group = None;
+        let (mut group, mut selected) = (None, None);
         for ((index, entry), label) in (first..).zip(shown).zip(&labels) {
             if group != Some(entry.group) {
                 group = Some(entry.group);
                 rows.push(Row::plain(entry.group.heading()));
             }
             let (selector, style) = if index == self.selected {
+                selected = Some(rows.len());
                 (mark::selector(), Style::new().add_modifier(Modifier::BOLD))
             } else {
                 ("  ", Style::new())
@@ -358,7 +359,7 @@ impl Menu {
             "{} move{sep}Tab complete{sep}Enter run{sep}Esc close",
             mark::arrows()
         )));
-        rows
+        (rows, selected)
     }
 }
 
