@@ -1,27 +1,21 @@
-//! `/diff`: the working tree's changes, shown to you and never sent to the
-//! model. It runs Git between turns through the session's command backend,
-//! as a `!command` would, in the backend's shell's own script, and Ctrl-C
-//! stops it.
+//! `/diff`: your folder's changes since its last commit, shown to you and
+//! never sent to the model. OpenClank reads them with its own Git calls
+//! between turns, and Ctrl-C stops them.
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::io;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
 use super::{Session, SessionError};
 use crate::frontend::EventKind;
-use crate::record::Sandbox;
-use crate::tools::command::Shell;
-use crate::tools::{DEFAULT_TIMEOUT_S, OutputCollector, ShellCall, Stop};
+use crate::tools::{DEFAULT_TIMEOUT_S, Stop};
+use crate::workspace::changes::{Compared, MAX_SHOWN, Shown, Status};
 
-/// From the repository's top: the changes against `HEAD`, or against the
-/// empty tree before the first commit, then each untracked file that is not
-/// ignored as an addition.
-pub(super) const DIFF_SCRIPT: &str = r#"top=$(git rev-parse --show-toplevel) && cd "$top" && base=$(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null) && git -c core.quotePath=false --no-pager diff --no-color "$base" -- && git -c core.quotePath=false ls-files --others --exclude-standard | while IFS= read -r file; do git -c core.quotePath=false --no-pager diff --no-color --no-index -- /dev/null "$file"; done"#;
-
-/// [`DIFF_SCRIPT`] for PowerShell, 7 or Windows PowerShell 5.1, which has
-/// no `&&`. Git reads `/dev/null` as the empty file on Windows too.
-pub(super) const DIFF_SCRIPT_POWERSHELL: &str = r"$top = git rev-parse --show-toplevel; if ($LASTEXITCODE) { exit $LASTEXITCODE }; Set-Location -LiteralPath $top; $base = git rev-parse -q --verify HEAD; if ($LASTEXITCODE) { $base = git hash-object -t tree /dev/null }; git -c core.quotePath=false --no-pager diff --no-color $base --; if ($LASTEXITCODE) { exit $LASTEXITCODE }; git -c core.quotePath=false ls-files --others --exclude-standard | ForEach-Object { git -c core.quotePath=false --no-pager diff --no-color --no-index -- /dev/null $_ }";
+/// What `/diff` says outside a Git repository.
+const NO_REPOSITORY: &str =
+    "This folder isn't in a Git repository, so /diff has nothing to compare with.";
 
 impl Session {
     /// Shows the working tree's changes when `/diff` asked for them.
@@ -32,36 +26,67 @@ impl Session {
         if !std::mem::take(&mut self.diff_asked) || self.quitting {
             return Ok(());
         }
-        let Some(backend) = self.shell.as_ref().map(Arc::clone) else {
-            self.emit(EventKind::Diff("Commands cannot run here.".to_owned()));
+        let Some(folder) = self
+            .files
+            .as_ref()
+            .map(|files| files.workspace().root().to_owned())
+        else {
+            self.emit(EventKind::Diff(NO_REPOSITORY.to_owned()));
             return Ok(());
         };
-        let script = match backend.shell() {
-            Shell::Bash | Shell::Sh => DIFF_SCRIPT,
-            Shell::PowerShell | Shell::WindowsPowerShell => DIFF_SCRIPT_POWERSHELL,
-        };
-        let call = ShellCall::new(script.to_owned(), DEFAULT_TIMEOUT_S);
         let cancel = quit.child_token();
-        let stop = Stop::new(cancel.clone(), Instant::now() + call.timeout());
-        let redactor = Arc::clone(&self.redactor);
-        let (ended, output) = self
-            .on_worker(&cancel, move || {
-                let mut output = OutputCollector::new(redactor);
-                let ended = backend.run(&call, Sandbox::Outside, &stop, &mut |bytes| {
-                    output.push(bytes);
-                });
-                (ended, output.finish())
-            })
+        let stop = Stop::new(
+            cancel.clone(),
+            Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT_S),
+        );
+        let read = self
+            .on_worker(&cancel, move || changes(&folder, &stop))
             .await?;
-        let text = match ended {
-            Err(error) => error.to_string(),
-            Ok(_) if output.shown.is_empty() => "No changes.".to_owned(),
-            Ok(_) => output.shown,
+        let text = match read {
+            Ok(None) => NO_REPOSITORY.to_owned(),
+            Ok(Some(text)) if text.is_empty() => "No changes since the last commit.".to_owned(),
+            Ok(Some(text)) => self.redactor.redact(&text).into_owned(),
+            Err(error) => self.redactor.redact(&error.to_string()).into_owned(),
         };
         self.emit(EventKind::Diff(text));
         Ok(())
     }
 }
 
-#[cfg(test)]
-mod tests;
+/// Every change in the working tree `folder` lies in, as a diff; `None`
+/// outside one.
+fn changes(folder: &Path, stop: &Stop) -> io::Result<Option<String>> {
+    let Some(compared) = Compared::last_commit(folder)? else {
+        return Ok(None);
+    };
+    let mut text = String::new();
+    for change in compared.changes(stop)? {
+        let shown = compared.shown(&change, stop)?;
+        // Git's own diff names its file; anything else gets a line that does.
+        if !matches!(&shown, Shown::Diff { text, .. } if text.starts_with("diff ")) {
+            let status = match change.status {
+                Status::Changed => "",
+                Status::New => " (new)",
+                Status::Deleted => " (deleted)",
+            };
+            text.extend(["diff ", &change.path, status, "\n"]);
+        }
+        text.push_str(&described(shown));
+    }
+    Ok(Some(text))
+}
+
+/// What `shown` says of a change.
+fn described(shown: Shown) -> String {
+    match shown {
+        Shown::Diff { text, cut: false } => text,
+        Shown::Diff { text, cut: true } => {
+            format!("{text}(cut at {} MB)\n", MAX_SHOWN >> 20)
+        }
+        Shown::Binary(Some(size)) => format!("Binary file, not shown, {size} bytes\n"),
+        Shown::Binary(None) => "Binary file, not shown\n".to_owned(),
+        Shown::Link(target) => format!("A link to {target}\n"),
+        Shown::Gone => "Gone since it was listed\n".to_owned(),
+        Shown::Listed => "A repository inside yours\n".to_owned(),
+    }
+}
