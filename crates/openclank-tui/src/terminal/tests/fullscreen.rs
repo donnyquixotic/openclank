@@ -708,3 +708,69 @@ fn an_agents_thread_scrolls_in_the_conversations_place_under_its_name_and_esc_go
     press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
     assert_eq!(shown(&screen), place, "the conversation is where it was");
 }
+
+#[test]
+fn ctrl_o_expands_and_collapses_a_long_result_in_a_thread() {
+    use openclank_core::record::{Delegated, SessionId, ToolOutcome, ToolStatus};
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
+    let child: SessionId = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    let in_child = |body| {
+        let mut event = record(body);
+        event.session = child;
+        if let openclank_core::frontend::EventKind::Record(appended) = &mut event.kind {
+            appended.record.session = child;
+        }
+        event
+    };
+    app.apply(&record(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child,
+        agent: "explorer".to_owned(),
+        label: Some("explorer-1".to_owned()),
+        checkout: None,
+    })));
+    app.apply(&in_child(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&in_child(RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(5),
+        status: ToolStatus::Ok,
+        reason: None,
+        error: None,
+        exit: None,
+        duration_ms: 1,
+        result: "one\ntwo\nthree\nfour\nfive".into(),
+        edit: None,
+    })));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let collapsed = "… +2 lines (ctrl+o to expand)".to_owned();
+    assert!(shown(&screen).contains(&collapsed), "{:#?}", shown(&screen));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(
+        !shown(&screen).contains(&collapsed),
+        "{:#?}",
+        shown(&screen)
+    );
+    assert!(shown(&screen).iter().any(|row| row.contains("five")));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(shown(&screen).contains(&collapsed));
+}
