@@ -175,6 +175,13 @@ fn a_large_new_file_is_read_up_to_its_limit_and_a_long_one_is_read_whole() {
         Status::New,
         Content::Large(size)
     )));
+    let mut binary = vec![0_u8; 16];
+    binary.resize(MAX_SHOWN + 16, b'a');
+    fs::write(repo.join("huge.bin"), binary).unwrap();
+    assert_eq!(
+        shown(&compared, "huge.bin"),
+        Shown::Binary(Some(MAX_SHOWN as u64 + 16))
+    );
     let Shown::Diff { text, cut: true } = shown(&compared, "huge.txt") else {
         panic!("not cut");
     };
@@ -324,22 +331,29 @@ fn a_cut_keeps_whole_lines_so_no_key_crossing_the_limit_is_split() {
 
 #[test]
 fn a_stop_ends_the_reading_while_a_filter_still_runs() {
-    let (_scratch, repo) = repository();
-    run(&repo, &["config", "filter.slow.clean", "sleep 20; cat"]);
+    let (scratch, repo) = repository();
+    let started = scratch.join("started");
+    let filter = format!("touch '{}'; sleep 20; cat", started.display());
+    run(&repo, &["config", "filter.slow.clean", &filter]);
     fs::write(repo.join(".gitattributes"), "README.md filter=slow\n").unwrap();
     fs::write(repo.join("README.md"), "two\n").unwrap();
     let compared = Compared::last_commit(&repo).unwrap().unwrap();
     let cancel = CancellationToken::new();
     let stopping = cancel.clone();
+    // Stopped once the filter runs, holding Git's output open.
     let stopper = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(500));
+        let waited = Instant::now();
+        while !started.exists() && waited.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(10));
+        }
         stopping.cancel();
+        started.exists()
     });
-    let started = Instant::now();
     let stop = Stop::new(cancel, Instant::now() + Duration::from_secs(60));
+    let reading = Instant::now();
     assert!(compared.changes(&stop).is_err());
-    assert!(started.elapsed() < Duration::from_secs(10));
-    stopper.join().unwrap();
+    assert!(stopper.join().unwrap(), "the filter ran");
+    assert!(reading.elapsed() < Duration::from_secs(15));
 }
 
 #[cfg(unix)]

@@ -71,15 +71,15 @@ fn changes(folder: &Path, stop: &Stop) -> io::Result<Option<String>> {
             };
             text.extend(["diff ", &change.path, status, "\n"]);
         }
-        text.push_str(&described(&shown));
+        text.push_str(&described(shown));
     }
     Ok(Some(text))
 }
 
 /// What `shown` says of a change.
-fn described(shown: &Shown) -> String {
+fn described(shown: Shown) -> String {
     match shown {
-        Shown::Diff { text, cut: false } => text.clone(),
+        Shown::Diff { text, cut: false } => text,
         Shown::Diff { text, cut: true } => {
             format!("{text}(cut at {} MB)\n", MAX_SHOWN >> 20)
         }

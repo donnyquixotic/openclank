@@ -180,12 +180,17 @@ impl Compared {
         if meta.is_symlink() {
             return Ok(Content::Link);
         }
-        if meta.len() > MAX_SHOWN as u64 {
-            return Ok(Content::Large(meta.len()));
-        }
-        let bytes = fs::read(&full)?;
+        // Only its start, for a file too large to count.
+        let bytes = if meta.len() > MAX_SHOWN as u64 {
+            drained(File::open(&full)?.take(BINARY_WITHIN as u64))?
+        } else {
+            fs::read(&full)?
+        };
         if bytes.iter().take(BINARY_WITHIN).any(|&byte| byte == 0) {
             return Ok(Content::Binary);
+        }
+        if meta.len() > MAX_SHOWN as u64 {
+            return Ok(Content::Large(meta.len()));
         }
         Ok(Content::Text {
             added: line_count(&bytes),
