@@ -56,8 +56,9 @@ struct Delta {
 
 #[derive(Deserialize)]
 struct CallDelta {
-    #[serde(default, deserialize_with = "null_as_default")]
-    index: u32,
+    /// Left out by Google's address, which sends each call whole.
+    #[serde(default)]
+    index: Option<u32>,
     #[serde(default)]
     id: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
@@ -92,6 +93,10 @@ struct WireUsage {
     prompt_tokens: Option<u64>,
     #[serde(default)]
     completion_tokens: Option<u64>,
+    /// Over the other two by the thinking tokens Google bills as output
+    /// and leaves out of `completion_tokens`.
+    #[serde(default)]
+    total_tokens: Option<u64>,
     #[serde(default)]
     prompt_tokens_details: Option<PromptDetails>,
 }
@@ -124,6 +129,7 @@ impl WireUsage {
         Self {
             prompt_tokens: later.prompt_tokens.or(self.prompt_tokens),
             completion_tokens: later.completion_tokens.or(self.completion_tokens),
+            total_tokens: later.total_tokens.or(self.total_tokens),
             prompt_tokens_details: Some(PromptDetails {
                 cached_tokens: later.cached_tokens().or_else(|| self.cached_tokens()),
                 cache_write_tokens: later
@@ -143,7 +149,13 @@ impl WireUsage {
             input: self
                 .prompt_tokens
                 .map(|prompt| prompt.saturating_sub(cached).saturating_sub(written)),
-            output: self.completion_tokens,
+            output: self.completion_tokens.map(|completion| {
+                let counted = self.prompt_tokens.unwrap_or(0).saturating_add(completion);
+                completion.saturating_add(
+                    self.total_tokens
+                        .map_or(0, |total| total.saturating_sub(counted)),
+                )
+            }),
             cache_read: Some(cached),
             cache_write: Some(written),
         }
@@ -291,7 +303,14 @@ impl Decoder {
         delta: CallDelta,
         events: &mut Vec<StreamEvent>,
     ) -> Result<(), InvalidReason> {
-        let index = delta.index;
+        // Without an index, a new id starts the next call and anything else
+        // continues the last.
+        let index = match (delta.index, self.calls.last_key_value()) {
+            (Some(index), _) => index,
+            (None, Some((&last, call))) if delta.id.is_none() || delta.id == call.id => last,
+            (None, Some((&last, _))) => last + 1,
+            (None, None) => 0,
+        };
         let call = self.calls.entry(index).or_default();
         let changed = (delta.id.is_some() && delta.id != call.id)
             || (delta.function.name.is_some() && delta.function.name != call.name);
