@@ -347,6 +347,11 @@ pub fn plain(path: &Path) -> PathBuf {
     }
 }
 
+#[expect(
+    missing_docs,
+    reason = "plain data: the names of the changes and their kinds carry the meaning"
+)]
+pub mod changes;
 pub mod worktree;
 
 #[cfg(test)]

@@ -1,0 +1,293 @@
+use std::process::Command;
+use std::time::Instant;
+
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+use crate::scratch::Scratch;
+
+/// Runs `git` in `dir` as a test sets a repository up, with an identity.
+fn run(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        // Nothing of yours, such as signing or hooks, runs for a fixture.
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A repository with one commit holding `README.md`, `old.txt` and
+/// `same.txt`.
+fn repository() -> (Scratch, PathBuf) {
+    let scratch = Scratch::new();
+    let repo = scratch.join("repo");
+    scratch.file("repo/README.md", "one\n");
+    scratch.file("repo/old.txt", "gone\n");
+    scratch.file("repo/same.txt", "same\n");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    run(&repo, &["config", "core.autocrlf", "false"]);
+    run(&repo, &["add", "-A"]);
+    run(&repo, &["commit", "-q", "-m", "first"]);
+    (scratch, fs::canonicalize(repo).unwrap())
+}
+
+fn stop() -> Stop {
+    Stop::new(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_secs(60),
+    )
+}
+
+fn change(path: &str, status: Status, content: Content) -> Change {
+    Change {
+        path: path.to_owned(),
+        status,
+        content,
+    }
+}
+
+fn shown(compared: &Compared, path: &str) -> Shown {
+    let changes = compared.changes(&stop()).unwrap();
+    let change = changes.iter().find(|change| change.path == path).unwrap();
+    compared.shown(change, &stop()).unwrap()
+}
+
+#[test]
+fn each_file_is_listed_with_its_counts_and_nothing_is_written_not_even_the_index() {
+    let (_scratch, repo) = repository();
+    fs::write(repo.join("README.md"), "one\ntwo\nthree\n").unwrap();
+    fs::remove_file(repo.join("old.txt")).unwrap();
+    fs::write(repo.join("staged.txt"), "a\n").unwrap();
+    run(&repo, &["add", "staged.txt"]);
+    fs::write(repo.join("new.txt"), "x\ny\nno newline").unwrap();
+    fs::write(repo.join("image.bin"), b"\x89PNG\0\0data").unwrap();
+    // Unchanged but newer, so Git would refresh the index if it could.
+    File::options()
+        .write(true)
+        .open(repo.join("same.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_hours(1))
+        .unwrap();
+    let index = fs::read(repo.join(".git/index")).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap();
+    assert_eq!(
+        compared.changes(&stop()).unwrap(),
+        [
+            change(
+                "README.md",
+                Status::Changed,
+                Content::Text {
+                    added: 2,
+                    removed: 0
+                }
+            ),
+            change("image.bin", Status::New, Content::Binary),
+            change(
+                "new.txt",
+                Status::New,
+                Content::Text {
+                    added: 3,
+                    removed: 0
+                }
+            ),
+            change(
+                "old.txt",
+                Status::Deleted,
+                Content::Text {
+                    added: 0,
+                    removed: 1
+                }
+            ),
+            change(
+                "staged.txt",
+                Status::New,
+                Content::Text {
+                    added: 1,
+                    removed: 0
+                }
+            ),
+        ]
+    );
+    let Shown::Diff { text, cut: false } = shown(&compared, "README.md") else {
+        panic!("not a diff");
+    };
+    assert!(text.ends_with(" one\n+two\n+three\n"), "{text}");
+    assert_eq!(
+        shown(&compared, "new.txt"),
+        Shown::Diff {
+            text: "+x\n+y\n+no newline\n".to_owned(),
+            cut: false
+        }
+    );
+    assert_eq!(shown(&compared, "image.bin"), Shown::Binary(Some(10)));
+    assert!(
+        matches!(shown(&compared, "staged.txt"), Shown::Diff { text, .. } if text.ends_with("+a\n"))
+    );
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index);
+    let listed = compared.changes(&stop()).unwrap();
+    fs::remove_file(repo.join("new.txt")).unwrap();
+    let new = listed
+        .iter()
+        .find(|change| change.path == "new.txt")
+        .unwrap();
+    assert_eq!(compared.shown(new, &stop()).unwrap(), Shown::Gone);
+}
+
+#[test]
+fn before_the_first_commit_every_file_is_new() {
+    let scratch = Scratch::new();
+    let repo = scratch.join("repo");
+    scratch.file("repo/a.txt", "a\n");
+    run(&repo, &["init", "-q"]);
+    let compared = Compared::last_commit(&repo).unwrap();
+    assert_eq!(
+        compared.changes(&stop()).unwrap(),
+        [change(
+            "a.txt",
+            Status::New,
+            Content::Text {
+                added: 1,
+                removed: 0
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_large_new_file_is_read_up_to_its_limit_and_a_long_one_is_read_whole() {
+    let (_scratch, repo) = repository();
+    let lines = (1..=3000).fold(String::new(), |lines, n| lines + &format!("line {n}\n"));
+    fs::write(repo.join("long.txt"), lines).unwrap();
+    fs::write(repo.join("huge.txt"), "a\n".repeat(MAX_SHOWN / 2 + 1)).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap();
+    let Shown::Diff { text, cut: false } = shown(&compared, "long.txt") else {
+        panic!("not whole");
+    };
+    assert!(text.contains("\n+line 1500\n"));
+    let size = MAX_SHOWN as u64 + 2;
+    assert!(compared.changes(&stop()).unwrap().contains(&change(
+        "huge.txt",
+        Status::New,
+        Content::Large(size)
+    )));
+    let Shown::Diff { text, cut: true } = shown(&compared, "huge.txt") else {
+        panic!("not cut");
+    };
+    // Its first 8 MB, each of whose lines is marked added.
+    assert_eq!(text.lines().count(), MAX_SHOWN / 2);
+}
+
+#[test]
+fn a_tracked_diff_over_the_limit_keeps_its_counts_and_is_cut() {
+    let (_scratch, repo) = repository();
+    fs::write(repo.join("README.md"), "b\n".repeat(MAX_SHOWN / 2 + 1)).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap();
+    assert_eq!(
+        compared.changes(&stop()).unwrap()[0].content,
+        Content::Text {
+            added: MAX_SHOWN as u64 / 2 + 1,
+            removed: 1
+        }
+    );
+    let Shown::Diff { text, cut: true } = shown(&compared, "README.md") else {
+        panic!("not cut");
+    };
+    assert_eq!(text.len(), MAX_SHOWN);
+}
+
+#[test]
+fn a_submodule_shows_its_commits_and_no_filter_it_sets_runs() {
+    let (scratch, repo) = repository();
+    let sub = repo.join("sub");
+    fs::create_dir(&sub).unwrap();
+    run(&sub, &["init", "-q", "-b", "main"]);
+    fs::write(sub.join(".gitattributes"), "* filter=x\n").unwrap();
+    fs::write(sub.join("file"), "a\n").unwrap();
+    run(&sub, &["add", "-A"]);
+    run(&sub, &["commit", "-q", "-m", "one"]);
+    let head = |dir: &Path| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        text(&out.stdout).trim().to_owned()
+    };
+    let old = head(&sub);
+    let gitlink = format!("160000,{old},sub");
+    run(&repo, &["update-index", "--add", "--cacheinfo", &gitlink]);
+    run(&repo, &["commit", "-q", "-m", "submodule"]);
+    run(&sub, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let new = head(&sub);
+    // What a sandboxed command can set in the submodule's own `.git`.
+    let ran = scratch.join("filtered");
+    let command = format!("touch {}; cat", ran.display());
+    run(&sub, &["config", "filter.x.clean", &command]);
+    fs::write(sub.join("file"), "b\n").unwrap();
+    let nested = repo.join("inner");
+    fs::create_dir(&nested).unwrap();
+    run(&nested, &["init", "-q"]);
+    fs::write(nested.join("file"), "c\n").unwrap();
+    let compared = Compared::last_commit(&repo).unwrap();
+    assert_eq!(
+        compared.changes(&stop()).unwrap(),
+        [
+            change("inner", Status::New, Content::Repository),
+            change("sub", Status::Changed, Content::Submodule),
+        ]
+    );
+    let Shown::Diff { text, .. } = shown(&compared, "sub") else {
+        panic!("no commits");
+    };
+    assert!(
+        text.ends_with(&format!(
+            "-Subproject commit {old}\n+Subproject commit {new}\n"
+        )),
+        "{text}"
+    );
+    assert!(!ran.exists());
+}
+
+#[test]
+fn no_file_monitor_external_diff_or_text_conversion_runs() {
+    let (scratch, repo) = repository();
+    let ran = scratch.join("ran");
+    let script = scratch.join("program.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\ncat\n", ran.display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let program = script.display().to_string();
+    run(&repo, &["config", "core.fsmonitor", &program]);
+    run(&repo, &["config", "diff.external", &program]);
+    run(&repo, &["config", "diff.x.textconv", &program]);
+    fs::write(repo.join(".gitattributes"), "* diff=x\n").unwrap();
+    fs::write(repo.join("README.md"), "two\n").unwrap();
+    let compared = Compared::last_commit(&repo).unwrap();
+    assert!(
+        matches!(shown(&compared, "README.md"), Shown::Diff { text, .. } if text.contains("+two\n"))
+    );
+    assert!(!ran.exists());
+}
+
+#[test]
+fn a_fired_stop_ends_the_reading() {
+    let (_scratch, repo) = repository();
+    let compared = Compared::last_commit(&repo).unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let stopped = Stop::new(cancel, Instant::now() + Duration::from_secs(60));
+    assert!(compared.changes(&stopped).is_err());
+}
