@@ -585,3 +585,38 @@ fn a_panic_leaves_the_fullscreen_view_as_quitting_does() {
         "the view is left once"
     );
 }
+
+#[test]
+fn a_list_too_tall_to_draw_whole_keeps_its_selection_in_view() {
+    /// A configuration file holding nothing.
+    struct Empty;
+
+    impl crate::settings::Personal for Empty {
+        fn read(&self) -> Result<crate::settings::Values, String> {
+            Ok(crate::settings::Values::default())
+        }
+
+        fn save(&self, _: &crate::settings::Change) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let (mut screen, app) = fullscreen(44, 14, &paragraphs(3));
+    let mut app = app.with_personal(Box::new(Empty));
+    app.paste("/config");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    for (key, selected) in [
+        (None, "❯ Default model"),
+        (Some(KeyCode::Down), "❯ Default mode"),
+        (Some(KeyCode::End), "❯ Agents at once"),
+    ] {
+        if let Some(key) = key {
+            press(&mut app, &mut screen, key, KeyModifiers::NONE);
+        }
+        let rows = shown(&screen);
+        assert!(
+            rows.iter().any(|row| row.starts_with(selected)),
+            "{selected}: {rows:#?}"
+        );
+    }
+}

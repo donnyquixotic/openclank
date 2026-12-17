@@ -303,7 +303,7 @@ impl Switchable {
             .map_err(ConnectError::Endpoint)?;
         Ok(Opened {
             provider,
-            prices: entry.prices,
+            prices: entry.prices.clone(),
         })
     }
 

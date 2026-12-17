@@ -129,6 +129,13 @@ fn run_scripted(
         tried.borrow_mut().push((model.to_string(), withheld));
         during(&dir)
     };
+    // A server on port 9999 lists two models and one on 9998 none; any
+    // other can't be asked.
+    let served = |base_url: &str, _: Option<&Key>| match base_url {
+        "http://127.0.0.1:9999/v1" => Some(vec!["qwen3-coder".to_owned(), "gemma-4".to_owned()]),
+        "http://127.0.0.1:9998/v1" => Some(Vec::new()),
+        _ => None,
+    };
     let mut context = Context {
         console: &mut script,
         catalog: &catalog,
@@ -136,6 +143,7 @@ fn run_scripted(
         keychain,
         variable: &variable,
         probe: &probe_fn,
+        served: &served,
         redactor: Redactor::new(),
     };
     let result = run(&mut context);
@@ -274,6 +282,50 @@ fn a_local_server_takes_a_model_by_name_without_a_price_or_a_key() {
 }
 
 #[test]
+fn a_local_servers_models_are_offered_by_number_and_a_name_still_works() {
+    let run = run_with(
+        &["4", "http://127.0.0.1:9999/v1", "", "2"],
+        &FakeKeychain::default(),
+    );
+    run.result.as_ref().unwrap();
+    assert!(run.script.said.iter().any(|line| line == "  2. gemma-4"));
+    assert!(
+        run.script
+            .asked
+            .iter()
+            .any(|asked| asked == "Model [1-2, default 1, or its name]: ")
+    );
+    let config = run.config();
+    assert_eq!(config.model.unwrap().to_string(), "local/gemma-4");
+    assert_eq!(config.models[0].context, 32_768);
+    let typed = run_with(
+        &["4", "http://127.0.0.1:9999/v1", "", "llama-4"],
+        &FakeKeychain::default(),
+    );
+    assert_eq!(typed.config().model.unwrap().to_string(), "local/llama-4");
+    // A server that lists nothing, or can't be asked, leaves the plain
+    // question.
+    for address in ["http://127.0.0.1:9998/v1", ""] {
+        let plain = run_with(
+            &["4", "", address, "", "qwen3-coder"],
+            &FakeKeychain::default(),
+        );
+        assert!(
+            plain
+                .script
+                .asked
+                .iter()
+                .any(|asked| asked == "Model, as the endpoint names it: "),
+            "{address}"
+        );
+        assert_eq!(
+            plain.config().model.unwrap().to_string(),
+            "local/qwen3-coder"
+        );
+    }
+}
+
+#[test]
 fn ollama_is_offered_at_its_default_address_with_its_reasoning_field() {
     let keychain = FakeKeychain::default();
     let run = run_with(&["5", "", "", "", "qwen3-coder"], &keychain);
@@ -298,7 +350,7 @@ fn gemini_and_deepseek_are_offered_with_their_models_and_reasoning() {
             "7",
             "google",
             "https://generativelanguage.googleapis.com/v1beta/openai",
-            "google/gemini-4-argon",
+            "google/gemini-4-carbon",
             ReasoningField::default(),
         ),
         (
@@ -469,6 +521,35 @@ fn another_endpoint_is_named_and_its_url_checked() {
 }
 
 #[test]
+fn a_model_is_taken_by_its_name_with_the_catalogs_entry_or_assumed_limits() {
+    let known = run_with(&["2", KEY, "gpt-5.5"], &FakeKeychain::default());
+    known.result.as_ref().unwrap();
+    assert!(
+        known
+            .script
+            .asked
+            .iter()
+            .any(|asked| asked == "Model [1-3, default 1, or its name]: ")
+    );
+    assert_eq!(known.config().model.unwrap().to_string(), "openai/gpt-5.5");
+    assert_eq!(known.config().models, []);
+    let unknown = run_with(&["2", KEY, "gpt-next"], &FakeKeychain::default());
+    unknown.result.as_ref().unwrap();
+    let config = unknown.config();
+    assert_eq!(config.model.unwrap().to_string(), "openai/gpt-next");
+    let entry = &config.models[0];
+    assert_eq!(entry.prices, None);
+    assert_eq!((entry.context, entry.max_output), (32_768, 8_192));
+    assert!(
+        unknown
+            .script
+            .said
+            .iter()
+            .any(|line| line.starts_with("OpenClank does not know its price or limits"))
+    );
+}
+
+#[test]
 fn numbers_out_of_range_are_asked_again() {
     let run = run_with(
         &["15", "x", "0", "2", KEY, "7", "3"],
@@ -480,7 +561,11 @@ fn numbers_out_of_range_are_asked_again() {
         said.matches("Answer with a number from 1 to 14.").count(),
         3
     );
-    assert_eq!(said.matches("Answer with a number from 1 to 3.").count(), 1);
+    assert_eq!(
+        said.matches("Answer with a number from 1 to 3, or the model's name.")
+            .count(),
+        1
+    );
     assert_eq!(run.config().model.unwrap().to_string(), "openai/gpt-6-luna");
 }
 
@@ -623,6 +708,7 @@ fn offered(dir: &Scratch, answers: &[&str], keyed: bool) -> (Result<(), SetupErr
         keychain: &keychain,
         variable: &variable,
         probe: &|_: &ModelRef, _: &Connection| Ok(Answer::Called),
+        served: &|_: &str, _: Option<&Key>| None,
         redactor: Redactor::new(),
     };
     let result = offer_context7(&mut context);

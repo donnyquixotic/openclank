@@ -251,7 +251,9 @@ fn setup_offers_a_local_server_a_tool_says_whether_it_was_called_and_saves() {
         ),
         ("cut-off", cut_off, "It answered.\n"),
     ] {
-        let (port, server) = serve(vec![reply]);
+        // The server first lists its one model, which setup offers as 1.
+        let listing = r#"{"object":"list","data":[{"id":"small-coder"}]}"#;
+        let (port, server) = serve(vec![listing, reply]);
         let data = data_dir(&format!("setup-local-{case}"));
         let config = data.join("config");
         let mut child = binary()
@@ -265,7 +267,7 @@ fn setup_offers_a_local_server_a_tool_says_whether_it_was_called_and_saves() {
             .spawn()
             .unwrap();
         // The last answer declines Context7.
-        let answers = format!("4\nhttp://127.0.0.1:{port}/v1\n\nsmall-coder\nn\n");
+        let answers = format!("4\nhttp://127.0.0.1:{port}/v1\n\n1\nn\n");
         child
             .stdin
             .take()
@@ -279,7 +281,14 @@ fn setup_offers_a_local_server_a_tool_says_whether_it_was_called_and_saves() {
             stdout.contains(&format!("short request...\n{said}")),
             "{stdout}"
         );
-        let request = server.join().unwrap().remove(0);
+        assert!(stdout.contains("  1. small-coder\n"), "{stdout}");
+        let mut requests = server.join().unwrap();
+        assert!(
+            requests[0].starts_with("GET /v1/models "),
+            "{}",
+            requests[0]
+        );
+        let request = requests.remove(1);
         assert!(request.contains("\"model\":\"small-coder\""), "{request}");
         assert!(request.contains("\"name\":\"check\""), "{request}");
         assert!(request.contains("\"tool_choice\":\"auto\""), "{request}");

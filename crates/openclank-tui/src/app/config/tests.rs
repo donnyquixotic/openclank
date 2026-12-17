@@ -146,7 +146,7 @@ fn config_opens_its_config_tab_of_the_twelve_settings_ten_at_a_time_printing_not
             "  Sandbox network  off",
             "  Screen           fullscreen",
             "  Theme            auto",
-            "↑↓ to move, Enter to pick, Esc to close (1 of 12)",
+            "↑↓ to move, Enter to pick, Tab switches, Esc to close (1 of 12)",
         ]
     );
     assert_eq!(press(&mut app, KeyCode::End), None);
@@ -154,7 +154,7 @@ fn config_opens_its_config_tab_of_the_twelve_settings_ten_at_a_time_printing_not
     assert_eq!(shown[10], "❯ Agents at once   6");
     assert_eq!(
         shown[11],
-        "↑↓ to move, Enter to pick, Esc to close (12 of 12)"
+        "↑↓ to move, Enter to pick, Tab switches, Esc to close (12 of 12)"
     );
     assert_eq!(press(&mut app, KeyCode::Enter), None);
     assert_eq!(press(&mut app, KeyCode::Home), None);
@@ -445,4 +445,42 @@ fn tab_switches_to_the_status_tab_of_the_version_model_sandbox_and_files() {
     assert_eq!(press(&mut app, KeyCode::Right), None);
     assert_eq!(press(&mut app, KeyCode::Esc), None);
     assert!(app.picker.is_none());
+}
+
+#[test]
+fn the_selection_stays_in_view_at_44_by_14() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    let shown = |app: &App| {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(44, 14)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw(frame, frame.area(), Screen::Scrollback);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<String>>()
+    };
+    for (key, selected) in [
+        (None, "❯ Default model"),
+        (Some(KeyCode::Down), "❯ Default mode"),
+        (Some(KeyCode::End), "❯ Agents at once"),
+    ] {
+        if let Some(key) = key {
+            assert_eq!(press(&mut app, key), None);
+        }
+        let rows = shown(&app);
+        assert!(
+            rows.iter().any(|row| row.starts_with(selected)),
+            "{selected}: {rows:#?}"
+        );
+    }
 }

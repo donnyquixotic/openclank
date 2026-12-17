@@ -368,7 +368,7 @@ fn model(config: Config, data_dir: Option<&Path>) -> Check {
             format!("{name} {}", connect::assumed_limits()),
         );
     };
-    let detail = entry.prices.map_or_else(
+    let detail = entry.prices.as_ref().map_or_else(
         || format!("{name}, price unknown: its cost is not counted"),
         |prices| {
             format!(
