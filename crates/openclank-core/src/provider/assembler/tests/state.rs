@@ -37,6 +37,7 @@ fn provider_state_is_kept_as_it_arrived() {
     let state = ContentBlock::Opaque {
         protocol: Protocol::OpenAiCompatible,
         payload: json!({"signature": "abc\\u0064ef"}),
+        endpoint: None,
     };
     let mut events = vec![started(), StreamEvent::Opaque(state.clone())];
     events.extend(tail(StopReason::End));

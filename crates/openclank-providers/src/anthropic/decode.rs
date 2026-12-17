@@ -302,6 +302,7 @@ impl Decoder {
         events.push(StreamEvent::Opaque(ContentBlock::Opaque {
             protocol: Protocol::AnthropicMessages,
             payload,
+            endpoint: None,
         }));
         Ok(())
     }
