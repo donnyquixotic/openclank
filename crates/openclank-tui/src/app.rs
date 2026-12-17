@@ -227,6 +227,8 @@ struct View {
     /// Where among `live` the open question's rows begin, unless answers
     /// wait and a placeholder stands in for them.
     question: Option<usize>,
+    /// Where among `live` the selection of the list open begins.
+    selected: Option<usize>,
     input: Vec<Line<'static>>,
     /// Where the cursor sits among the input's lines, if anywhere.
     cursor: Option<Position>,
@@ -1274,13 +1276,11 @@ impl App {
         let question = self.question_rows(width);
         let list = self.list_rows(width);
         // The fullscreen view draws a list over the conversation instead.
-        let prompt = match screen {
-            Screen::Scrollback => question.or(list).or_else(|| self.tasks_rows(width, now)),
-            Screen::Fullscreen => question.or_else(|| {
-                list.is_none()
-                    .then(|| self.tasks_rows(width, now))
-                    .flatten()
-            }),
+        let (prompt, selected) = match (screen, question, list) {
+            (_, Some(question), _) => (Some(question), None),
+            (Screen::Scrollback, None, Some((rows, selected))) => (Some(rows), selected),
+            (_, None, None) => (self.tasks_rows(width, now), None),
+            (Screen::Fullscreen, None, Some(_)) => (None, None),
         };
         let reply = match (self.thread_units(), screen) {
             (Some(thread), _) => thread,
@@ -1294,10 +1294,15 @@ impl App {
         let fit = |unit: &Vec<Row>| screen::fit_unit(unit, width);
         let mut live: Vec<_> = reply.iter().flat_map(fit).collect();
         let question = (self.question().is_some() && !self.answers_blocked).then_some(live.len());
+        let selected = prompt
+            .as_ref()
+            .zip(selected)
+            .map(|(rows, row)| live.len() + screen::fitted_at(rows, width, row));
         live.extend(prompt.iter().chain(activity.as_ref()).flat_map(fit));
         View {
             live,
             question,
+            selected,
             input,
             cursor,
             status: if self.again == Some(Again::Exit) {
@@ -1329,28 +1334,32 @@ impl App {
     }
 
     /// The list opened from the input, or the `/` menu, while no question
-    /// is open.
-    fn list_rows(&self, width: u16) -> Option<Vec<Row>> {
+    /// is open, with where among its rows the selection is.
+    fn list_rows(&self, width: u16) -> Option<(Vec<Row>, Option<usize>)> {
         if self.question().is_some() {
             return None;
         }
         self.picker
             .as_ref()
-            .map(|(picker, _)| picker.rows())
+            .map(|(picker, _)| (picker.rows(), picker.selected_row()))
             .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
     }
 
     /// The list opened from the input, or the `/` menu, wrapped to `width`,
-    /// which the fullscreen view draws over the conversation's foot.
-    pub(crate) fn listed(&self, width: u16) -> Vec<Line<'static>> {
+    /// which the fullscreen view draws over the conversation's foot, with
+    /// the line where its selection begins.
+    pub(crate) fn listed(&self, width: u16) -> (Vec<Line<'static>>, Option<usize>) {
         self.list_rows(width)
-            .map(|rows| screen::fit_unit(&rows, width))
-            .unwrap_or_default()
+            .map_or_else(Default::default, |(rows, selected)| {
+                let at = selected.map(|row| screen::fitted_at(&rows, width, row));
+                (screen::fit_unit(&rows, width), at)
+            })
     }
 
     /// Draws the viewport into `area` of `frame` on `screen`: the rule and
     /// the status line always, then as much of the input as fits around
-    /// the cursor, and the newest live rows in what is left; returns
+    /// the cursor, and the newest live rows in what is left, down to no
+    /// further than a list's selection; returns
     /// whether the question open, if any, was drawn whole.
     pub fn draw(&self, frame: &mut Frame<'_>, area: Rect, screen: Screen) -> bool {
         let view = self.view(area.width, Instant::now(), screen);
@@ -1360,7 +1369,12 @@ impl App {
         let skip = cursor_row.saturating_sub(input_room - 1);
         let input: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
         let live_room = height.saturating_sub(FIXED_ROWS + input.len());
-        let older = view.live.len().saturating_sub(live_room);
+        // Rows above the room go, but never the list's selection.
+        let older = view
+            .live
+            .len()
+            .saturating_sub(live_room)
+            .min(view.selected.unwrap_or(usize::MAX));
         let question_shown = view.question.is_some_and(|first| older <= first);
         let live: Vec<_> = view.live.into_iter().skip(older).collect();
         let rows = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));

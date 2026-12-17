@@ -495,15 +495,25 @@ impl<B: Surface> Screen<B> {
     }
 }
 
-/// Draws `lines` over the foot of `area` with a blank row above them, so
-/// the conversation keeps its place under them; when they don't all fit,
-/// their last rows, which hold the selection and the keys.
-fn draw_over(frame: &mut Frame<'_>, area: Rect, mut lines: Vec<Line<'static>>) {
+/// Draws the list's `lines` over the foot of `area` with a blank row above
+/// them, so the conversation keeps its place under them; when they don't
+/// all fit, their last rows, but none past the line where the selection
+/// begins.
+fn draw_over(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    (mut lines, selected): (Vec<Line<'static>>, Option<usize>),
+) {
     if lines.is_empty() {
         return;
     }
     let room = usize::from(area.height);
-    lines.drain(..lines.len().saturating_sub(room));
+    let older = lines
+        .len()
+        .saturating_sub(room)
+        .min(selected.unwrap_or(usize::MAX));
+    lines.drain(..older);
+    lines.truncate(room);
     let foot = |rows: usize| {
         let height = u16::try_from(rows).unwrap_or(area.height);
         Rect {
