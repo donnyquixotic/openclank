@@ -667,3 +667,85 @@ fn exec_says_once_that_a_model_the_catalog_lacks_runs_on_what_is_assumed() {
     let line = "openclank: `local/vendor/brand-new` isn't in the catalog, so it runs with 32768 tokens of context and 8192 of output, no images or reasoning, and price unknown; a [[models]] entry in config.toml describes it\n";
     assert_eq!(stderr.matches(line).count(), 1, "{stderr}");
 }
+
+#[test]
+fn a_limited_run_says_once_that_a_remote_model_without_a_price_isnt_counted() {
+    // A mapped IPv4 address is no loopback address to OpenClank, so the
+    // endpoint counts as remote, while the request goes nowhere but here.
+    let endpoint = |base_url: &str| {
+        format!(
+            "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"{base_url}\"\n"
+        )
+    };
+    let line = "openclank: fixture/small has no price, so the $1 limit can't count it; add one under [[models]]";
+    for (base_url, json, said) in [
+        ("https://[::ffff:127.0.0.1]:9/v1", false, 1),
+        ("https://[::ffff:127.0.0.1]:9/v1", true, 1),
+        ("http://127.0.0.1:9/v1", false, 0),
+    ] {
+        let data = data_dir("exec-unpriced");
+        std::fs::create_dir_all(data.join("config")).unwrap();
+        std::fs::write(data.join("config/config.toml"), endpoint(base_url)).unwrap();
+        let mut args = vec!["--max-budget-usd", "1"];
+        if json {
+            args.push("--json");
+        }
+        args.push("Go.");
+        let output = exec_keyed(&data, &args, None);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(stderr.matches(line).count(), said, "{base_url}: {stderr}");
+    }
+}
+
+#[test]
+fn a_goal_stopped_at_the_limit_says_how_to_go_on_in_one_line() {
+    let (port, server) = serve(vec![concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Started.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n",
+        "data: [DONE]\n\n",
+    )]);
+    let data = data_dir("exec-goal-limit");
+    std::fs::create_dir_all(data.join("config")).unwrap();
+    std::fs::write(data.join("config/config.toml"), fixture_config(port)).unwrap();
+    let output = exec_keyed(
+        &data,
+        &["--max-budget-usd", "0.000001", "/goal ship it"],
+        Some(KEY),
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(server.join().unwrap().len(), 1, "no judge past the limit");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        stderr,
+        "openclank: stopped at the $0.000001 limit; to go on: openclank exec --continue --max-budget-usd 0.000001 \"<what to do next>\"\n"
+    );
+}
+
+#[test]
+fn a_limited_run_says_once_that_an_agents_model_without_a_price_isnt_counted() {
+    let delegate = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"d1\",\"type\":\"function\",\"function\":{\"name\":\"delegate\",\"arguments\":\"{\\\"agent\\\":\\\"explorer\\\",\\\"task\\\":\\\"Look around.\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let text = |said: &str| {
+        format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{said}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+        )
+    };
+    // The agent's requests fail, here, after its line; the session's model
+    // is priced. The server isn't joined: its last answer may go unasked.
+    let (port, _server) = serve(vec![delegate.to_owned(), text("Waiting."), text("Done.")]);
+    let data = data_dir("exec-unpriced-agent");
+    std::fs::create_dir_all(data.join("config")).unwrap();
+    let config = format!(
+        "{}\n[endpoints.remote]\nprotocol = \"openai_compatible\"\nbase_url = \"https://[::ffff:127.0.0.1]:9/v1\"\n\n[roles]\nagents = \"remote/small\"\n",
+        fixture_config(port)
+    );
+    std::fs::write(data.join("config/config.toml"), config).unwrap();
+    let output = exec_keyed(&data, &["--max-budget-usd", "1", "Look around."], Some(KEY));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let line = "openclank: remote/small has no price, so the $1 limit can't count it; add one under [[models]]";
+    assert_eq!(stderr.matches(line).count(), 1, "{stderr}");
+    assert!(!stderr.contains("fixture/small has no price"), "{stderr}");
+}

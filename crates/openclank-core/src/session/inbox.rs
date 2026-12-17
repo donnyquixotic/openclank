@@ -43,14 +43,20 @@ impl Session {
     }
 
     /// Waits between turns until `cancelled` completes, a command arrives,
-    /// or a background agent ends, taking them in that order.
+    /// a background agent ends or spends the run's limit, taking them in
+    /// that order.
     pub(super) async fn idle(
         &mut self,
         mut cancelled: Pin<&mut WaitForCancellationFuture<'_>>,
     ) -> Woke<()> {
+        let limit = self.limit.clone();
         self.woken_by(
             |cx| cancelled.as_mut().poll(cx).is_ready(),
-            |_| Poll::Pending,
+            // The agents spend only while polled, just before this.
+            |_| match &limit {
+                Some(limit) if limit.reached() => Poll::Ready(()),
+                _ => Poll::Pending,
+            },
             || Some(()),
         )
         .await

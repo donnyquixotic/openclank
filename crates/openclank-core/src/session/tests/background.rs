@@ -13,9 +13,12 @@ use tokio::sync::mpsc;
 use super::delegate::{Delegation, delegating};
 use super::web_fetch::FakeFetcher;
 use super::*;
-use crate::frontend::{Command, PromptAnswer, Submission};
+use crate::frontend::{Command, Event, EventKind, PromptAnswer, Submission};
 use crate::permissions::{Decision, Rule};
-use crate::record::{AgentEnding, AgentReport, SessionId, ShutdownReason, ToolOutcome, ToolStatus};
+use crate::provider::{ProviderError, UsageSeen};
+use crate::record::{
+    AgentEnding, AgentReport, Record, SessionId, ShutdownReason, ToolOutcome, ToolStatus, TurnEnd,
+};
 use crate::session::background::Lasting;
 use crate::session::inbox::Inbound;
 
@@ -707,4 +710,171 @@ fn a_paused_goal_holds_a_report_for_your_next_message_without_spinning() {
         2,
         "the run quit before another turn"
     );
+}
+
+/// A session over a repository whose explorer runs on `agents`, at
+/// $0.0033 a reply and $0.00345 a reply that calls a tool, with `shell`
+/// running commands.
+fn priced_agents(
+    responses: Vec<Vec<Scripted>>,
+    agents: &Arc<FakeProvider>,
+    shell: Option<shell::Backend>,
+) -> Delegation {
+    let models = FakeModels {
+        models: vec![("agents".to_owned(), Arc::clone(agents))],
+        prices: Some(prices()),
+        ..FakeModels::default()
+    };
+    let roles = Roles {
+        agents: Some("fake/agents".parse().unwrap()),
+        ..Roles::default()
+    };
+    Delegation::with(&[], responses, PermissionMode::Ask, shell, models, roles)
+}
+
+/// Runs `d`'s session on `command` as `exec` does, its spending limited to
+/// `usd`: how its last turn ended, what it recorded and what it sent.
+fn exec_within(
+    d: Delegation,
+    command: Command,
+    usd: &str,
+    after: impl FnMut(Event) + Send + 'static,
+) -> (Option<TurnEnd>, Vec<Record>, usize) {
+    let Delegation {
+        store,
+        provider,
+        session,
+        ..
+    } = d;
+    *session.events.lock().unwrap() = Box::new(after);
+    let session = session.with_spend_limit(usd.parse().ok());
+    let (sender, commands) = mpsc::channel(8);
+    sender.try_send(command).unwrap();
+    drop(sender);
+    let id = session.writer.session();
+    let last = block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+    let records = crate::record::read(&store.0, id).unwrap();
+    (last, records, provider.requests().len())
+}
+
+fn submitted(text: &str) -> Command {
+    Command::Submit(Submission {
+        text: text.to_owned(),
+        source: InputSource::ExecArg,
+    })
+}
+
+/// Whether `records` say the run stopped at `usd`, then ended.
+fn stopped_at(records: &[Record], usd: &str) -> bool {
+    let line = format!(
+        "stopped at the ${usd} limit; to go on: openclank exec --continue --max-budget-usd {usd} \"<what to do next>\""
+    );
+    records.iter().any(|record| {
+        matches!(&record.body, RecordBody::Error(error) if error.class == "budget" && error.message == line)
+    }) && matches!(
+        records.last().map(|record| &record.body),
+        Some(RecordBody::Shutdown(_))
+    )
+}
+
+#[test]
+fn a_plain_run_ends_at_its_limit_with_an_agent_that_never_finishes() {
+    // Each reply costs $0.0033: the delegating one stays under $0.005, the
+    // one that ends the turn reaches it, and nothing more is sent.
+    let d = background(
+        vec![
+            delegating("explorer", "Find where retries are configured."),
+            reply("Waiting for the explorer."),
+            reply("Past the limit."),
+        ],
+        vec![vec![Scripted::Silent]],
+    );
+    let (last, records, sent) = exec_within(d, submitted("Find it."), "0.005", |_| {});
+    assert_eq!((last, sent), (Some(TurnEnd::Error), 2));
+    assert!(stopped_at(&records, "0.005"));
+}
+
+#[test]
+fn an_agents_spending_counts_while_it_runs_and_ends_the_run_at_the_limit() {
+    for runs_on in [true, false] {
+        // Opened once the session's turn has ended, so the agent spends the
+        // last of the limit while the session waits.
+        let gate = Arc::new(AtomicBool::new(false));
+        let mut first = vec![Scripted::Gate(Arc::clone(&gate))];
+        first.extend(calls(&[("s1", "shell", r#"{"command":"ls"}"#)]));
+        let agents = Arc::new(FakeProvider::new(vec![first, reply("Past the limit.")]));
+        let mut shell = shell::Backend::default();
+        shell.runs_on = runs_on.then(Arc::default);
+        let d = priced_agents(
+            vec![
+                delegating("explorer", "List the files."),
+                reply("Waiting."),
+                reply("Past the limit."),
+            ],
+            &agents,
+            Some(shell),
+        );
+        let after = move |event: Event| {
+            if let EventKind::Record(appended) = &event.kind
+                && matches!(appended.record.body, RecordBody::TurnFinished(_))
+            {
+                gate.store(true, Ordering::SeqCst);
+            }
+        };
+        // $0.00675 before the agent's $0.00345 takes it past $0.009.
+        let (last, records, sent) = exec_within(d, submitted("List them."), "0.009", after);
+        assert_eq!(last, Some(TurnEnd::Error), "runs on: {runs_on}");
+        assert_eq!(sent, 2, "no report's turn");
+        assert_eq!(agents.requests().len(), 1, "no agent's next step");
+        assert!(stopped_at(&records, "0.009"), "runs on: {runs_on}");
+    }
+}
+
+#[test]
+fn a_retry_is_not_sent_once_an_agent_spent_the_last_of_the_limit_meanwhile() {
+    let unavailable = ProviderError::Status {
+        code: 503,
+        retry_after: None,
+        body_excerpt: String::new(),
+        usage: UsageSeen::default(),
+    };
+    let agents = Arc::new(FakeProvider::new(vec![reply("Found it.")]));
+    let d = priced_agents(
+        vec![
+            delegating("explorer", "Find it."),
+            fake::failing(unavailable),
+            reply("Past the limit."),
+        ],
+        &agents,
+        None,
+    );
+    // $0.00345, then the agent's $0.0033 passes $0.006 before the retry.
+    let (last, records, sent) = exec_within(d, submitted("Find it."), "0.006", |_| {});
+    assert_eq!((last, sent), (Some(TurnEnd::Error), 2));
+    assert!(stopped_at(&records, "0.006"));
+}
+
+#[test]
+fn a_goal_run_stops_at_its_limit_with_an_agent_still_running() {
+    let d = background(
+        vec![
+            delegating("explorer", "Find where retries are configured."),
+            reply("Waiting for the explorer."),
+            reply("met: unreachable"),
+        ],
+        vec![vec![Scripted::Silent]],
+    );
+    let goal = Command::SetGoal(Submission {
+        text: "Find where retries are configured.".to_owned(),
+        source: InputSource::ExecArg,
+    });
+    let (last, records, sent) = exec_within(d, goal, "0.005", |_| {});
+    assert_eq!((last, sent), (Some(TurnEnd::Error), 2));
+    assert!(stopped_at(&records, "0.005"));
+    assert!(records.iter().any(|record| matches!(
+        &record.body,
+        RecordBody::Goal(crate::record::Goal::Stopped {
+            why: crate::record::GoalStop::Limit { usd }
+        }) if usd.to_string() == "0.005"
+    )));
 }

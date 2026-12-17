@@ -27,6 +27,7 @@ mod full;
 mod goal;
 mod hooks;
 mod in_turn;
+mod limit;
 mod mcp;
 mod plan;
 mod resume;

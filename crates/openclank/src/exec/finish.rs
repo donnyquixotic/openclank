@@ -25,6 +25,8 @@ pub(super) fn run(
     let why = match output.goal_run() {
         GoalRun::NotSet => None,
         GoalRun::Stopped(GoalStop::Met) => return Ok(0),
+        // Its line, with the command to go on, is said already.
+        GoalRun::Stopped(GoalStop::Limit { .. }) => return Ok(ERROR),
         GoalRun::Stopped(why) => Some(why.to_string()),
         GoalRun::Running => Some("it never ended".to_owned()),
     };

@@ -16,7 +16,8 @@ use std::thread;
 use std::time::Duration;
 
 use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission, View};
-use openclank_core::record::{Goal, GoalStop, InputSource, PermissionMode, RecordBody};
+use openclank_core::provider::ModelRef;
+use openclank_core::record::{Goal, GoalStop, InputSource, Money, PermissionMode, RecordBody};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, SessionError};
 use tokio::sync::mpsc;
@@ -24,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::launch::{self, LaunchError, Mode, Opening, Sandboxing};
 use crate::report;
+use openclank_tui::Price;
 use text::{Terminals, Text};
 
 mod finish;
@@ -79,6 +81,19 @@ pub(crate) struct Args {
     /// Runs full-auto's commands as you, without the sandbox.
     #[arg(long)]
     no_sandbox: bool,
+    /// Sends no further request once the run's spending, its agents'
+    /// included, reaches this many dollars; replies already on their way
+    /// can take it past.
+    #[arg(long, value_name = "USD", value_parser = above_zero)]
+    max_budget_usd: Option<Money>,
+}
+
+/// A dollar amount above zero.
+fn above_zero(text: &str) -> Result<Money, String> {
+    text.parse()
+        .ok()
+        .filter(|usd| *usd > Money::ZERO)
+        .ok_or_else(|| "give a dollar amount above zero, such as 5.00".to_owned())
 }
 
 /// Why `exec` could not run its session.
@@ -157,6 +172,9 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let lines = Arc::clone(&connection.redactor);
     let view = connection.view;
     let sandboxing = Sandboxing::from_flag(args.no_sandbox);
+    let unpriced = args
+        .max_budget_usd
+        .map(|usd| (usd, connection.models.prices()));
     if mode == PermissionMode::FullAuto && sandboxing == Sandboxing::Off {
         writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
     }
@@ -165,7 +183,7 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         connection,
         mode,
         sandboxing,
-        printer(args, view, output.clone(), lines),
+        printer(args, view, output.clone(), lines, unpriced),
     )?;
     if let Some(note) = &started.start.model_note {
         writeln!(
@@ -201,7 +219,8 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         let _ = code.set(stop.await);
         signal.cancel();
     });
-    let completion = runtime.block_on(started.session.run(commands, Ending::Exec, quit));
+    let session = started.session.with_spend_limit(args.max_budget_usd);
+    let completion = runtime.block_on(session.run(commands, Ending::Exec, quit));
     finish::run(completion, stopped.get().copied(), &output)
 }
 
@@ -310,9 +329,17 @@ impl Output {
 /// line redacted by `redactor`, the session's, and what `view` shows, but
 /// nothing of a delegated agent's, whose answer the session's model gets.
 /// Either way, input a resumed session sets aside is said on standard
-/// error, since there is no input box to give it back to.
-fn printer(args: &Args, view: View, output: Output, redactor: Arc<Redactor>) -> EventSink {
+/// error, since there is no input box to give it back to, and so is each
+/// model with no price that a run with a spending limit, `unpriced`, uses.
+fn printer(
+    args: &Args,
+    view: View,
+    output: Output,
+    redactor: Arc<Redactor>,
+    unpriced: Option<(Money, impl Fn(&ModelRef) -> Price + Send + 'static)>,
+) -> EventSink {
     let (json, stream) = (args.json, args.stream);
+    let mut said_unpriced = HashSet::new();
     // The delegated agents' sessions, whose text isn't the answer.
     let mut agents = HashSet::new();
     let mut text = Text::new(
@@ -327,6 +354,20 @@ fn printer(args: &Args, view: View, output: Output, redactor: Arc<Redactor>) -> 
             && let RecordBody::Delegated(delegated) = &appended.record.body
         {
             agents.insert(delegated.child);
+        }
+        if let (Some((usd, price)), EventKind::Record(appended)) = (&unpriced, &event.kind)
+            && let RecordBody::RequestStarted(started) = &appended.record.body
+            && let Ok(model) = format!("{}/{}", started.endpoint, started.model).parse()
+            && price(&model) == Price::Unknown
+            && said_unpriced.insert(model.to_string())
+        {
+            let line = format!("{model} has no price, so the ${usd} limit can't count it");
+            if let Err(error) = writeln!(
+                io::stderr().lock(),
+                "openclank: {line}; add one under [[models]]"
+            ) {
+                output.fail(error);
+            }
         }
         if agents.contains(&event.session) {
             if !json {

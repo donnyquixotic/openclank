@@ -251,17 +251,13 @@ impl Session {
         // this loop.
         let mut attempt = 1;
         loop {
-            self.append(RecordBody::RequestStarted(RequestStarted {
-                op,
-                attempt,
-                endpoint: self.active.model.endpoint.to_string(),
-                model: self.active.model.model.to_string(),
-            }))?;
+            request.tags.attempt = attempt;
+            let Some(outcome) = self.stream(request.clone(), true, cancel).await? else {
+                return Ok(Next::End(TurnEnd::Error));
+            };
             if attempt == 1 {
                 totals.steps += 1;
             }
-            request.tags.attempt = attempt;
-            let outcome = self.stream(request.clone(), true, cancel).await?;
             let ended = Ended::of(
                 outcome,
                 &self.redactor,
@@ -311,17 +307,30 @@ impl Session {
         }
     }
 
-    /// Streams `request` through the assembler, showing redacted text as it
-    /// arrives and acting on commands, until the stream settles, ends or
-    /// `cancel` fires. A command whose record cannot be written stops the
-    /// session with the request open, for resume to close.
+    /// Records that `request` starts and streams it through the assembler,
+    /// showing redacted text as it arrives and acting on commands, until the
+    /// stream settles, ends or `cancel` fires; `None`, with nothing sent or
+    /// recorded, once the run's spending limit is reached. A command whose
+    /// record cannot be written stops the session with the request open,
+    /// for resume to close.
     pub(super) async fn stream(
         &mut self,
         request: ModelRequest,
         shown: bool,
         cancel: &CancellationToken,
-    ) -> Result<Outcome, SessionError> {
+    ) -> Result<Option<Outcome>, SessionError> {
         let Tags { op, attempt, .. } = request.tags;
+        // A request that passes may still go out after an agent's reply
+        // spends the last of the limit: one of the replies it may go over by.
+        if self.limit_reached() {
+            return Ok(None);
+        }
+        self.append(RecordBody::RequestStarted(RequestStarted {
+            op,
+            attempt,
+            endpoint: self.active.model.endpoint.to_string(),
+            model: self.active.model.model.to_string(),
+        }))?;
         let redactor = Arc::clone(&self.redactor);
         let provider = Arc::clone(&self.active.provider);
         let mut assembler = Assembler::new(&redactor);
@@ -349,7 +358,7 @@ impl Session {
             // An adapter may keep a settled stream open; nothing it yields
             // could change the outcome, so the turn does not wait for it.
             if ended || assembler.is_settled() {
-                return Ok(assembler.finish());
+                return Ok(Some(assembler.finish()));
             }
         }
     }
@@ -364,6 +373,7 @@ impl Session {
         totals: &mut Totals,
     ) -> Result<(Next, Option<Vec<ToolUse>>), SessionError> {
         let cost = self.cost(&ended.usage)?;
+        self.count_spend(cost);
         let empty = ended
             .completion
             .as_ref()

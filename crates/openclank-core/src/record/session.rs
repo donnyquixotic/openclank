@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::tool::Exit;
-use super::types::{Op, Seq, SessionId, Spending, Usage};
+use super::types::{Money, Op, Seq, SessionId, Spending, Usage};
 use crate::provider::ImageKind;
 
 /// The first record of a session.
@@ -536,7 +536,7 @@ impl fmt::Display for Verdict {
     }
 }
 
-/// Why a goal stopped: the first seven pause it, kept for your next
+/// Why a goal stopped: the first eight pause it, kept for your next
 /// message; the rest end it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "why", rename_all = "snake_case")]
@@ -555,6 +555,10 @@ pub enum GoalStop {
     JudgeWindow,
     /// A `Stop` hook ended the turn.
     Hook,
+    /// `exec` reached its spending limit.
+    Limit {
+        usd: Money,
+    },
     Met,
     Impossible,
     /// `/goal clear`, or another goal set in its place.
@@ -576,6 +580,7 @@ impl fmt::Display for GoalStop {
             Self::Resumed => f.write_str("the session was opened again; reply to go on"),
             Self::Unclear => f.write_str("the judge's answer was unclear; reply to go on"),
             Self::Hook => f.write_str("a Stop hook ended the turn; reply to go on"),
+            Self::Limit { usd } => write!(f, "the ${usd} limit was reached"),
             Self::JudgeWindow => f.write_str(
                 "the conversation is too big for roles.judge's model; /compact, reply, or unset roles.judge",
             ),
@@ -600,6 +605,7 @@ impl GoalStop {
                 | Self::Unclear
                 | Self::JudgeWindow
                 | Self::Hook
+                | Self::Limit { .. }
         )
     }
 }

@@ -32,6 +32,7 @@ mod error;
 mod goal;
 mod hooks;
 mod inbox;
+mod limit;
 mod mcp;
 mod model;
 mod permissions;
@@ -260,6 +261,8 @@ pub struct Session {
     inbox: Option<Receiver<Command>>,
     /// Set by a quit: no further turn starts.
     quitting: bool,
+    /// `exec`'s spending limit, shared with the agents; `None` without one.
+    limit: Option<Arc<limit::Limit>>,
     /// Set by `/compact`, with its focus: the conversation is compacted once
     /// no turn runs.
     compact_asked: Option<String>,
@@ -429,6 +432,7 @@ impl Session {
             inbox: None,
             quitting: false,
             compact_asked: None,
+            limit: None,
             planned_from: None,
             plan_accepted: None,
             goal: None,

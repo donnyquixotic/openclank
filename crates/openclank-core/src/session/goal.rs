@@ -83,7 +83,14 @@ impl Session {
         } else {
             InputState::Immediate
         };
-        self.record_input(condition, source, state).map(drop)
+        let text = match self.limit.as_deref() {
+            Some(limit) => format!(
+                "{condition}\n\nThis run stops at about ${} of spending.",
+                limit.usd
+            ),
+            None => condition,
+        };
+        self.record_input(text, source, state).map(drop)
     }
 
     /// Clears the goal, or says there is none.
@@ -110,7 +117,8 @@ impl Session {
         end: TurnEnd,
         cancel: &CancellationToken,
     ) -> Result<(), SessionError> {
-        if self.goal.as_ref().is_none_or(|goal| goal.paused) {
+        // At the limit, the run's end stops the goal.
+        if self.goal.as_ref().is_none_or(|goal| goal.paused) || self.limit_reached() {
             return Ok(());
         }
         match end {
@@ -175,6 +183,7 @@ impl Session {
         }
         let text = match answer {
             Aside::Text(text) => text,
+            Aside::Failed { .. } if self.limit_reached() => return Ok(()),
             Aside::Failed {
                 why,
                 mendable: true,
@@ -197,9 +206,18 @@ impl Session {
             Verdict::NotMet if refused_unasked => self.stop_goal(GoalStop::Unusable {
                 message: NEEDS_APPROVAL.to_owned(),
             }),
-            Verdict::NotMet => self
-                .record_input(reason, InputSource::Goal, InputState::Immediate)
-                .map(drop),
+            Verdict::NotMet => {
+                let reason = match self.limit.as_deref() {
+                    Some(limit) => format!(
+                        "{reason}\n\nSpent so far: {} of ${}.",
+                        limit.spent().shown(),
+                        limit.usd
+                    ),
+                    None => reason,
+                };
+                self.record_input(reason, InputSource::Goal, InputState::Immediate)
+                    .map(drop)
+            }
         }
     }
 
@@ -275,7 +293,7 @@ impl Session {
 
     /// Records why the goal stopped; a pause keeps it for your next
     /// message, anything else ends it.
-    fn stop_goal(&mut self, why: GoalStop) -> Result<(), SessionError> {
+    pub(super) fn stop_goal(&mut self, why: GoalStop) -> Result<(), SessionError> {
         let pauses = why.pauses();
         self.append(RecordBody::Goal(Goal::Stopped { why }))?;
         if pauses {

@@ -68,6 +68,8 @@ pub(super) enum Refusal {
     Hook,
     /// A reply with neither text nor a call.
     Reply,
+    /// A request not sent past `exec`'s spending limit.
+    Budget,
 }
 
 impl Refusal {
@@ -88,6 +90,7 @@ impl Refusal {
             Self::Goal => "goal",
             Self::Hook => "hook",
             Self::Reply => "reply",
+            Self::Budget => "budget",
         }
     }
 }
@@ -147,10 +150,11 @@ impl Session {
                 self.show_diff_if_asked(&quit).await?;
                 self.run_user_commands(&quit).await?;
             }
-            // With no input to come, a paused goal ends the run: its agents
-            // are stopped, as at any end.
+            // With no input to come, a paused goal or the spending limit ends
+            // the run: its agents are stopped, as at any end.
             if self.quitting
-                || (self.inbox.is_none() && (self.background.is_empty() || self.goal_paused()))
+                || (self.inbox.is_none()
+                    && (self.background.is_empty() || self.goal_paused() || self.limit_reached()))
             {
                 break;
             }
@@ -166,6 +170,7 @@ impl Session {
             }
             self.drain_inbox(None)?;
         }
+        self.stop_at_limit(&mut last)?;
         self.stop_background().await?;
         self.name_checkouts_left()?;
         let reason = if self.quitting {
