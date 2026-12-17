@@ -826,7 +826,10 @@ fn a_long_task_keeps_its_threads_heading_to_one_row() {
     );
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
     let rows = shown(&screen);
-    assert!(rows[0].starts_with("explorer-1 · "), "{rows:#?}");
+    assert!(
+        rows[0].starts_with("explorer-1 · Esc returns, Ctrl-C stops it"),
+        "{rows:#?}"
+    );
     assert!(
         !rows[1..].iter().any(|row| row.contains("retry")),
         "{rows:#?}"

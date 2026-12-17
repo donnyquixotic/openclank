@@ -254,20 +254,22 @@ impl App {
             .count()
     }
 
-    /// The command `key`'s view: a line naming it and the keys, then the
+    /// The command `key`'s view: its name, state and command line, then the
     /// output it keeps.
-    pub(super) fn command_units(&self, key: (SessionId, Op)) -> Option<Vec<Vec<Row>>> {
-        let sep = mark::separator();
+    pub(super) fn command_view(
+        &self,
+        key: (SessionId, Op),
+    ) -> Option<(String, String, String, Vec<Vec<Row>>)> {
         let command = self.commands.get(&key)?;
         let state = command
             .ending
             .map_or_else(|| "running".to_owned(), Ended::how);
-        // The command last, where a line too narrow cuts it.
-        let head = Row::plain(&format!(
-            "{}{sep}{state}{sep}Esc returns, Ctrl-C stops it{sep}{}",
-            command.name, command.command
-        ));
         let shown = command.output.lines().map(Row::plain).collect();
-        Some(vec![vec![head], shown])
+        Some((
+            command.name.clone(),
+            state,
+            command.command.clone(),
+            vec![shown],
+        ))
     }
 }

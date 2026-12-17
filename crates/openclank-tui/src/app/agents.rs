@@ -493,32 +493,38 @@ impl App {
         }
     }
 
-    /// The thread or the command's output open, as the live area shows it;
-    /// `None` when none is open.
+    /// The thread or the command's output open, as the live area shows it:
+    /// its heading, then the rest; `None` when none is open.
     pub(super) fn thread_units(&self) -> Option<Vec<Vec<Row>>> {
-        match self.viewing? {
-            Task::Agent(child) => self.agent_units(child),
-            Task::Command(session, op) => self.command_units((session, op)),
-        }
+        let (head, body) = self.thread_parts()?;
+        let mut units = vec![vec![Row::plain(&head)]];
+        units.extend(body);
+        Some(units)
     }
 
-    /// The thread of the agent `child`: a line naming it and the keys, then
-    /// its text and calls.
-    fn agent_units(&self, child: SessionId) -> Option<Vec<Vec<Row>>> {
+    /// The heading of the thread or the command's output open, and the rest.
+    pub(super) fn thread_parts(&self) -> Option<(String, Vec<Vec<Row>>)> {
+        let (name, state, about, body) = match self.viewing? {
+            Task::Agent(child) => self.agent_thread(child)?,
+            Task::Command(session, op) => self.command_view((session, op))?,
+        };
+        let sep = mark::separator();
+        // The keys before what can run long, where a narrow line cuts it.
+        let head = format!("{name}{sep}Esc returns, Ctrl-C stops it{sep}{state}{sep}{about}");
+        Some((head, body))
+    }
+
+    /// The thread of the agent `child`: its name, state and task, then its
+    /// text and calls.
+    fn agent_thread(&self, child: SessionId) -> Option<(String, String, String, Vec<Vec<Row>>)> {
         let sep = mark::separator();
         let agent = self.agents.get(&child)?;
         let state = match agent.ending {
             None => agent.progress(),
             Some(ending) => format!("{}{sep}{}", ended(ending), agent.progress()),
         };
-        // The task last, where a line too narrow cuts it.
-        let head = Row::plain(&format!(
-            "{}{sep}{state}{sep}Esc returns, Ctrl-C stops it{sep}{}",
-            agent.name, agent.task
-        ));
-        let mut units = vec![vec![head]];
-        units.extend(agent.thread.as_ref()?.units());
-        Some(units)
+        let units = agent.thread.as_ref()?.units();
+        Some((agent.name.clone(), state, agent.task.clone(), units))
     }
 
     /// Shows the open agent's thread's collapsed output whole, or collapsed

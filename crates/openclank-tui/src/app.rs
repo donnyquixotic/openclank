@@ -1261,15 +1261,13 @@ impl App {
         fit_units(self.transcript.finished_after(from), width)
     }
 
-    /// The thread or command output open: which it is, the first line of
-    /// its heading at `width`, and the rest wrapped to it; `None` when none
-    /// is open.
+    /// The thread or command output open: which it is, its heading cut to
+    /// `width`, and the rest wrapped to it; `None` when none is open.
     pub(crate) fn thread(&self, width: u16) -> Option<(Task, Line<'static>, Vec<Vec<Fitted>>)> {
         let task = self.viewing()?;
-        let mut units = self.thread_units()?.into_iter();
-        let head = screen::fit_unit(&units.next()?, width).into_iter().next()?;
-        let rest = fit_units(units.as_slice().iter().map(Vec::as_slice), width);
-        Some((task, head, rest))
+        let (head, body) = self.thread_parts()?;
+        let rest = fit_units(body.iter().map(Vec::as_slice), width);
+        Some((task, Line::from(screen::cut(&head, width)), rest))
     }
 
     /// The reply still arriving and the input queued behind it, wrapped to
