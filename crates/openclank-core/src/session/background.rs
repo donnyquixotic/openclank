@@ -17,7 +17,7 @@ use std::task::{Context, Poll};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::commands::{DRAIN_LIMIT, Refusal};
+use super::commands::{DRAIN_LIMIT, Ending, Refusal};
 use super::{Session, SessionError};
 use crate::frontend::Command;
 use crate::permissions::Rule;
@@ -141,11 +141,14 @@ impl Session {
                     format!("The agent failed: {error}. Any changes it made remain."),
                 ),
             };
-            let (files, left) = ended
+            let (files, mut left) = ended
                 .checkout
                 .as_ref()
                 .map(|checkout| changes(checkout, true))
                 .unwrap_or_default();
+            if !files.is_empty() && self.ending == Ending::Exec {
+                left = format!("{left} {}", super::delegate::COPY_IN);
+            }
             let text = self.bounded(&format!("{text}{left}"));
             self.append(RecordBody::AgentReport(AgentReport {
                 child: ended.child.writer.session(),

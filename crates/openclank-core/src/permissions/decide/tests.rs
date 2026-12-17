@@ -540,6 +540,14 @@ fn a_broad_rule_still_asks_for_a_secret_in_an_attached_value() {
 }
 
 #[test]
+fn auto_edit_runs_a_copy_from_a_writers_checkout_with_every_path_written_out() {
+    let fixture = fixture("", None);
+    let root = fixture.workspace.root().display().to_string();
+    let command = format!("cp {root}/.openclank/worktrees/worker-1/src/new.rs {root}/src/new.rs");
+    fixture.check(&[(AutoEdit, &command, Allow)]);
+}
+
+#[test]
 fn auto_edit_runs_file_commands_only_where_an_edit_could_change_files() {
     fixture("", None).check(&[
         (AutoEdit, "touch src/new.rs", Allow),

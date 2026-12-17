@@ -131,6 +131,51 @@ fn two_writers_finish_separate_tasks_in_their_own_checkouts_without_touching_you
 }
 
 #[test]
+fn in_exec_the_model_is_told_to_copy_a_writers_changes_in_and_the_last_line_names_continue() {
+    let args = json!({ "agent": "worker", "task": "Make a file." }).to_string();
+    let run = |ending: Ending| {
+        let (mut d, _) = writing(
+            vec![calls(&[("d1", "delegate", &args)]), reply("Waiting.")],
+            vec![writing_file("w1", "a.txt"), reply("Made a.txt.")],
+            PermissionMode::AutoEdit,
+        );
+        d.session.ending = ending;
+        d.say("Make a file.");
+        d.finish_agents();
+        let started = outcomes(&d.records().0)[0].result.clone();
+        let report = reports(&d.records().0)[0].text.clone();
+        (started, report, d.session.checkouts_left())
+    };
+    let copy = "Nobody can apply them in this run, so copy them into the user's folder yourself with `cp`, writing out every path; where `cp` isn't allowed, as on Windows, use `write`.";
+    let (started, report, left) = run(Ending::Exec);
+    assert!(
+        started.contains(&format!("Its changes stay there. {copy}")),
+        "{started}"
+    );
+    assert!(!started.contains("until the user"), "{started}");
+    assert!(
+        report.ends_with(&format!(
+            "a.txt. {copy} A copy refused only for how it is written may be redone."
+        )),
+        "{report}"
+    );
+    assert!(
+        left[0].ends_with(": openclank --continue, then /tasks, applies or discards them."),
+        "{left:?}"
+    );
+    let (started, report, left) = run(Ending::Interactive);
+    assert!(
+        started.contains("Its changes stay there until the user applies them."),
+        "{started}"
+    );
+    assert!(!report.contains(copy), "{report}");
+    assert!(
+        left[0].ends_with(": /tasks applies or discards them."),
+        "{left:?}"
+    );
+}
+
+#[test]
 fn a_writer_searches_its_own_checkout_and_your_searches_stay_out_of_it() {
     let searches = [
         ("s1", "glob", r#"{"pattern":"**/AGENTS.md"}"#),

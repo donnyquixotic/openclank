@@ -22,7 +22,7 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::commands::{DRAIN_LIMIT, Refusal};
+use super::commands::{DRAIN_LIMIT, Ending, Refusal};
 use super::compact::text_of;
 use super::inbox::{Inbound, Woke};
 use super::model::{Active, Roles};
@@ -42,6 +42,10 @@ use crate::workspace::worktree::Worktree;
 
 /// What the call returns when the agent's last reply holds no text.
 const NO_MESSAGE: &str = "The agent finished without a final message.";
+
+/// What `exec`'s model is told of a writer's changes, which nobody can
+/// apply in that run.
+pub(super) const COPY_IN: &str = "Nobody can apply them in this run, so copy them into the user's folder yourself with `cp`, writing out every path; where `cp` isn't allowed, as on Windows, use `write`. A copy refused only for how it is written may be redone.";
 
 /// What the call returns when the turn was stopped while the agent ran.
 const STOPPED: &str = "The agent was stopped with the turn. Any changes it made remain.";
@@ -138,7 +142,7 @@ impl Session {
         child.submit(call.task, InputSource::Delegate)?;
         if let Some(label) = label {
             let text = match &checkout {
-                Some(place) => place.started(&label),
+                Some(place) => place.started(&label, self.ending == Ending::Exec),
                 None => format!(
                     "Started {label} in the background. Its report comes as a message when it finishes; go on meanwhile, without waiting or checking for it."
                 ),
@@ -502,15 +506,21 @@ impl Place {
         }
     }
 
-    /// What the model is told of the writer `label` it started here.
-    fn started(&self, label: &str) -> String {
+    /// What the model is told of the writer `label` it started here, in
+    /// `exec` when `exec` says so.
+    fn started(&self, label: &str, exec: bool) -> String {
         let missing = match self.uncommitted {
             0 => String::new(),
             1 => " The 1 uncommitted change in the user's folder isn't there.".to_owned(),
             count => format!(" The {count} uncommitted changes in the user's folder aren't there."),
         };
+        let stay = if exec {
+            format!("Its changes stay there. {COPY_IN}")
+        } else {
+            "Its changes stay there until the user applies them.".to_owned()
+        };
         format!(
-            "Started {label} in the background, in its own checkout at {} on branch {}, from the last commit.{missing} Its changes stay there until the user applies them. Its report comes as a message when it finishes; go on meanwhile, without waiting or checking for it.",
+            "Started {label} in the background, in its own checkout at {} on branch {}, from the last commit.{missing} {stay} Its report comes as a message when it finishes; go on meanwhile, without waiting or checking for it.",
             self.tree.path.display(),
             self.tree.branch
         )
