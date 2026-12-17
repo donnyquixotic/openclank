@@ -1,8 +1,9 @@
 //! The model catalog: the endpoints setup offers, and the models on each
 //! with their prices, limits and capabilities, keyed by endpoint and model.
 //! Four sources make it, each winning over the ones before: a snapshot of
-//! models.dev, the seed's curated shortlist, OpenRouter's own list when it
-//! has been refreshed, and the user's entries. Setup and the model picker
+//! models.dev, the seed's curated shortlist, which takes its prices from the
+//! snapshot, OpenRouter's own list when it has been refreshed, and the
+//! user's entries. Setup and the model picker
 //! list the shortlist and the user's entries. The snapshot and the seed are
 //! data embedded at build time.
 
@@ -119,7 +120,8 @@ pub enum CatalogError {
 }
 
 impl Catalog {
-    /// The catalog as it ships: the seed over the snapshot.
+    /// The catalog as it ships: the seed over the snapshot, each model the
+    /// seed lists taking the snapshot's prices.
     ///
     /// # Errors
     ///
@@ -133,8 +135,13 @@ impl Catalog {
                     line: index + 1,
                     message: error.to_string(),
                 })?;
-            if !catalog.listed.contains(&entry.model) {
-                catalog.models.push(entry);
+            match catalog
+                .models
+                .iter_mut()
+                .find(|held| held.model == entry.model)
+            {
+                Some(held) => held.prices = entry.prices,
+                None => catalog.models.push(entry),
             }
         }
         Ok(catalog)
@@ -233,7 +240,7 @@ impl Catalog {
                 .iter_mut()
                 .find(|held| held.model == fresh.model)
             {
-                Some(held) => held.refresh(&fresh),
+                Some(held) => held.refresh(fresh),
                 None => self.models.push(fresh),
             }
         }
@@ -266,6 +273,7 @@ fn negative(prices: &Prices) -> bool {
         .chain(prices.cache_read)
         .chain(prices.cache_write)
         .any(|price| price < Money::ZERO)
+        || prices.tiers.iter().any(|tier| negative(&tier.prices))
 }
 
 impl CatalogEntry {
@@ -303,7 +311,7 @@ impl CatalogEntry {
     ///
     /// Returns [`CatalogError::NegativePrice`] for a price below zero.
     pub fn check(&self) -> Result<(), CatalogError> {
-        if self.prices.is_some_and(|prices| negative(&prices)) {
+        if self.prices.as_ref().is_some_and(negative) {
             return Err(CatalogError::NegativePrice(self.model.clone()));
         }
         Ok(())
@@ -311,7 +319,7 @@ impl CatalogEntry {
 
     /// This entry with what `fresh` says of the model's prices, limits and
     /// capabilities.
-    const fn refresh(&mut self, fresh: &Self) {
+    fn refresh(&mut self, fresh: Self) {
         self.context = fresh.context;
         self.max_output = fresh.max_output;
         self.prices = fresh.prices;
@@ -328,6 +336,7 @@ impl CatalogEntry {
         // the entry says the request must ask.
         let cached = self
             .prices
+            .as_ref()
             .is_some_and(|prices| prices.cache_read.is_some());
         Capabilities {
             tools: self.tools,
@@ -354,7 +363,7 @@ struct RawEntry {
     name: Option<String>,
     context: Option<u32>,
     max_output: Option<u32>,
-    prices: Option<RawPrices>,
+    prices: Option<Prices>,
     images: Option<bool>,
     tools: Option<bool>,
     reasoning: Option<Reasoning>,
@@ -364,16 +373,6 @@ struct RawEntry {
     recommended: bool,
     #[serde(default)]
     cache_requested: bool,
-}
-
-/// Prices as the data spells them, in dollars per million tokens.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawPrices {
-    input: Money,
-    output: Money,
-    cache_read: Option<Money>,
-    cache_write: Option<Money>,
 }
 
 impl From<RawEntry> for CatalogEntry {
@@ -386,12 +385,7 @@ impl From<RawEntry> for CatalogEntry {
             name: raw.name.unwrap_or(assumed.name),
             context: raw.context.unwrap_or(assumed.context),
             max_output: raw.max_output.unwrap_or(assumed.max_output),
-            prices: raw.prices.map(|prices| Prices {
-                input: prices.input,
-                output: prices.output,
-                cache_read: prices.cache_read,
-                cache_write: prices.cache_write,
-            }),
+            prices: raw.prices,
             images: raw.images.unwrap_or(assumed.images),
             tools: raw.tools.unwrap_or(assumed.tools),
             reasoning: raw.reasoning.unwrap_or(assumed.reasoning),

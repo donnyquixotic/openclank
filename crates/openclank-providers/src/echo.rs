@@ -51,6 +51,7 @@ impl Echo {
             output: Money::ZERO,
             cache_read: None,
             cache_write: None,
+            tiers: Vec::new(),
         }
     }
 }

@@ -2,11 +2,21 @@
 //! where it stopped, in the folder it belongs to.
 
 use super::*;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+
+/// What quitting a session you sent something in leaves on the screen.
+const CONTINUE_LINE: &str = "Continue this conversation with openclank --continue.";
 
 /// Runs `openclank exec prompt` on the built-in echo model in `dir`'s `folder`.
 fn exec(dir: &Path, folder: &str, prompt: &str) {
-    let output = Command::new(env!("CARGO_BIN_EXE_openclank"))
+    let output = exec_with(dir, folder, &[prompt]);
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// Runs `openclank exec` with `args` on the built-in echo model in `dir`'s
+/// `folder`.
+fn exec_with(dir: &Path, folder: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_openclank"))
         .env_clear()
         .env("HOME", dir)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -15,15 +25,15 @@ fn exec(dir: &Path, folder: &str, prompt: &str) {
         .env("OPENCLANK_MODEL", "echo/echo")
         .env("OPENCLANK_NO_KEYCHAIN", "1")
         .current_dir(dir.join(folder))
-        .args(["exec", prompt])
+        .arg("exec")
+        .args(args)
         .stdin(Stdio::null())
         .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
+        .unwrap()
 }
 
 #[test]
-fn continue_shows_the_newest_conversation_and_goes_on_with_it() {
+fn continue_shows_the_conversation_used_last_and_goes_on_with_it() {
     let dir = scratch("resume-continue");
     fs::write(dir.join("config/config.toml"), SCROLLBACK).unwrap();
     exec(&dir, "work", "the first question");
@@ -156,14 +166,102 @@ fn clear_opens_a_new_session_and_leaves_the_old_one_to_resume() {
         "a second session to start",
         || terminal.shown(),
     );
+    until(
+        || {
+            let shown = terminal.shown();
+            shown
+                .rsplit("/clear")
+                .next()
+                .is_some_and(|after| after.contains("○ ask · echo · $0"))
+        },
+        "the new session to draw",
+        || terminal.shown(),
+    );
+    terminal.submit("after-the-clear");
+    until(
+        || {
+            records(&dir)
+                .iter()
+                .filter(|record| record["type"] == "turn_finished")
+                .count()
+                == 2
+        },
+        "the new session's turn to end",
+        || terminal.shown(),
+    );
     assert!(terminal.quit(), "the new session ends cleanly");
-    let continue_line = "Continue this conversation with openclank --continue.";
     assert_eq!(
-        terminal.shown().matches(continue_line).count(),
+        terminal.shown().matches(CONTINUE_LINE).count(),
         1,
         "only the last session says how to continue it: {}",
         terminal.shown()
     );
+}
+
+#[test]
+fn continue_opens_the_session_used_last_and_passes_over_one_you_sent_nothing_in() {
+    let dir = scratch("continue-used");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let quit_empty = |first: bool| {
+        let mut empty = Terminal::bare(&dir);
+        if first {
+            empty.trust();
+        }
+        empty.wait_for("○ ask · echo · $0");
+        assert!(empty.quit(), "the session ends cleanly");
+        assert!(!empty.shown().contains(CONTINUE_LINE), "{}", empty.shown());
+    };
+    // With only a session you sent nothing in, there is none to continue.
+    quit_empty(true);
+    let none = exec_with(&dir, "work", &["--continue", "anything"]);
+    assert_eq!(none.status.code(), Some(1), "{none:?}");
+    assert!(String::from_utf8_lossy(&none.stderr).contains("no earlier session in"));
+    exec(&dir, "work", "alpha");
+    let older = records(&dir)
+        .iter()
+        .find(|record| record["text"] == "alpha")
+        .unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    exec(&dir, "work", "bravo");
+    let turns = |count: usize| {
+        records(&dir)
+            .iter()
+            .filter(|record| record["type"] == "turn_finished")
+            .count()
+            == count
+    };
+    let mut resumed = Terminal::arguments(&dir, &["--resume", &older]);
+    resumed.wait_for("nothing that was interrupted runs again");
+    resumed.submit("charlie");
+    until(|| turns(3), "the resumed turn", || resumed.shown());
+    assert!(resumed.quit(), "{}", resumed.shown());
+    assert!(
+        resumed.shown().contains(CONTINUE_LINE),
+        "{}",
+        resumed.shown()
+    );
+    quit_empty(false);
+    let output = exec_with(&dir, "work", &["--continue", "delta"]);
+    assert!(output.status.success(), "{output:?}");
+    let inputs: Vec<(String, String)> = records(&dir)
+        .iter()
+        .filter(|record| record["type"] == "user_input")
+        .map(|record| (record["text"].to_string(), record["session"].to_string()))
+        .collect();
+    let delta = inputs.iter().find(|(text, _)| text == "\"delta\"").unwrap();
+    assert_eq!(
+        delta.1,
+        format!("\"{older}\""),
+        "exec went on in the session used last"
+    );
+    let mut terminal = Terminal::arguments(&dir, &["--continue"]);
+    terminal.wait_for("delta");
+    assert!(terminal.shown().contains("charlie"), "{}", terminal.shown());
+    assert!(!terminal.shown().contains("bravo"), "{}", terminal.shown());
+    assert!(terminal.quit(), "{}", terminal.shown());
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

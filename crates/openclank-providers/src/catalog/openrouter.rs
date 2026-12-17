@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use openclank_core::provider::{EndpointId, ModelId, ModelRef, Prices, Reasoning};
+use openclank_core::provider::{EndpointId, ModelId, ModelRef, Prices, Reasoning, Tier};
 use openclank_core::record::Money;
 use reqwest::header::ACCEPT;
 use serde::Deserialize;
@@ -110,12 +110,26 @@ struct Listed {
 /// price depends on where it is routed.
 #[derive(Deserialize)]
 struct Pricing {
-    prompt: String,
-    completion: String,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    completion: Option<String>,
     #[serde(default)]
     input_cache_read: Option<String>,
     #[serde(default)]
     input_cache_write: Option<String>,
+    #[serde(default)]
+    overrides: Vec<Override>,
+}
+
+/// Prices that replace the model's under a condition; only a prompt size
+/// is read, and an override for times of day is passed over.
+#[derive(Deserialize)]
+struct Override {
+    #[serde(default)]
+    min_prompt_tokens: Option<u64>,
+    #[serde(flatten)]
+    pricing: Pricing,
 }
 
 #[derive(Deserialize)]
@@ -191,14 +205,22 @@ impl Listed {
 }
 
 impl Pricing {
-    /// The prices per million tokens, or `None` when the input or output
-    /// price is missing, negative or not a decimal.
+    /// The prices per million tokens, with a tier for each prompt size
+    /// that changes them, or `None` when the input or output price is
+    /// missing, negative or not a decimal.
     fn prices(&self) -> Option<Prices> {
+        let tiers = self.overrides.iter().filter_map(|tier| {
+            Some(Tier {
+                above: tier.min_prompt_tokens?.checked_sub(1)?,
+                prices: tier.pricing.prices()?,
+            })
+        });
         Some(Prices {
-            input: per_million(&self.prompt)?,
-            output: per_million(&self.completion)?,
+            input: per_million(self.prompt.as_deref()?)?,
+            output: per_million(self.completion.as_deref()?)?,
             cache_read: self.input_cache_read.as_deref().and_then(per_million),
             cache_write: self.input_cache_write.as_deref().and_then(per_million),
+            tiers: tiers.collect(),
         })
     }
 }
