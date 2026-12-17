@@ -11,8 +11,8 @@ use std::ops::Range;
 
 use super::{
     AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, CompactedInTurn, Goal,
-    HookRan, HookResult, InputSource, Op, PermissionMode, Record, RecordBody, RequestOutcome,
-    RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
+    HookRan, HookResult, InputSource, ModelOutput, Op, PermissionMode, Record, RecordBody,
+    RequestOutcome, RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -124,8 +124,8 @@ impl Conversation {
         // Where each delivered input's message is, for the files attached
         // to it once its turn started.
         let mut delivered = BTreeMap::new();
-        let mut ran = BTreeMap::new();
-        let mut started = Vec::new();
+        let (mut ran, mut started) = (BTreeMap::new(), Vec::new());
+        let endpoints = request_endpoints(records);
         // What each `/undo` since the last turn started tells the next one.
         let mut undone = Vec::new();
         // The background agents' reports and commands' ends that arrived
@@ -190,7 +190,7 @@ impl Conversation {
                     delivered.clear();
                     state.compact_in_turn(compacted);
                 }
-                RecordBody::ModelOutput(output) => state.model_output(output.op, &output.content),
+                RecordBody::ModelOutput(output) => state.model_output(output, &endpoints),
                 RecordBody::ToolCall(call) => state.called(call.op, &call.call_id),
                 RecordBody::HookRan(ran) => state.add_to_result(ran),
                 RecordBody::ToolIntent(intent) => {
@@ -213,9 +213,9 @@ impl Conversation {
                 | RecordBody::ApplyFailed(_)
                 | RecordBody::ApplyStarted(_)
                 | RecordBody::ChildOf(_)
+                | RecordBody::RequestStarted(_)
                 | RecordBody::Resumed
                 | RecordBody::Shutdown(_)
-                | RecordBody::RequestStarted(_)
                 | RecordBody::Error(_)
                 | RecordBody::ApprovalRequested(_)
                 | RecordBody::ApprovalAnswered(_)
@@ -290,21 +290,28 @@ impl Conversation {
         }
     }
 
-    fn model_output(&mut self, op: Op, content: &[ContentBlock]) {
-        for block in content {
-            if let ContentBlock::ToolUse { id, name, .. } = block {
-                self.open_calls.push(OpenCall {
+    /// The model's reply, its provider state marked as that of the
+    /// endpoint `endpoints` says its request went to.
+    fn model_output(&mut self, output: &ModelOutput, endpoints: &BTreeMap<Op, &str>) {
+        let mut content = output.content.clone();
+        for block in &mut content {
+            match block {
+                ContentBlock::ToolUse { id, name, .. } => self.open_calls.push(OpenCall {
                     call_id: id.clone(),
                     tool: name.clone(),
                     op: None,
                     started: false,
-                });
+                }),
+                ContentBlock::Opaque { endpoint, .. } => {
+                    *endpoint = endpoints.get(&output.op).map(|&from| from.to_owned());
+                }
+                _ => {}
             }
         }
         if !content.is_empty() {
-            self.last_reply = Some((op, self.messages.len()));
+            self.last_reply = Some((output.op, self.messages.len()));
         }
-        self.push(MessageRole::Assistant, content.to_vec());
+        self.push(MessageRole::Assistant, content);
     }
 
     /// The messages before `turn`, which a compaction keeping `turn` and
@@ -561,6 +568,18 @@ fn goal_conditions(records: &[Record]) -> BTreeSet<Seq> {
         .windows(2)
         .filter_map(|pair| match (&pair[0].body, &pair[1].body) {
             (RecordBody::Goal(Goal::Set { .. }), RecordBody::UserInput(_)) => Some(pair[1].seq),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The endpoint each request went to, by its operation, for the provider
+/// state in its reply.
+fn request_endpoints(records: &[Record]) -> BTreeMap<Op, &str> {
+    records
+        .iter()
+        .filter_map(|record| match &record.body {
+            RecordBody::RequestStarted(started) => Some((started.op, started.endpoint.as_str())),
             _ => None,
         })
         .collect()

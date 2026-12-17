@@ -99,10 +99,16 @@ pub enum ContentBlock {
     ReasoningSummary {
         text: String,
     },
-    /// Provider state echoed back verbatim to the same protocol.
+    /// Provider state echoed back verbatim to the endpoint and protocol it
+    /// came from, whichever model runs there, and left out elsewhere.
     Opaque {
         protocol: Protocol,
         payload: Value,
+        /// The endpoint whose reply held it: set when the records are
+        /// folded, from the request that brought the reply, and never
+        /// recorded itself.
+        #[serde(skip)]
+        endpoint: Option<String>,
     },
 }
 

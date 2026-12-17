@@ -3,7 +3,7 @@
 
 use super::fake::MAX_OUTPUT;
 use super::*;
-use crate::provider::ModelId;
+use crate::provider::{ModelId, ModelRequest};
 use crate::record::{Money, RequestStarted};
 
 /// A dollar a million input tokens and five a million output, so a reply
@@ -132,6 +132,47 @@ fn a_switch_between_turns_is_recorded_and_the_next_turn_runs_on_the_new_model() 
         ]
     );
     assert!(ran.ends_with_shutdown());
+}
+
+#[test]
+fn provider_state_goes_to_any_model_on_its_endpoint_and_nowhere_else() {
+    let provider = Arc::new(FakeProvider::new(vec![
+        fake::with_state(reply("First.")),
+        reply("Fourth."),
+    ]));
+    let same = Arc::new(FakeProvider::new(vec![reply("Second.")]));
+    let elsewhere = Arc::new(FakeProvider::new(vec![reply("Third.")]).on("elsewhere"));
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.models = Arc::new(FakeModels {
+        models: vec![
+            ("vendor/model".to_owned(), Arc::clone(&provider)),
+            ("vendor/other".to_owned(), Arc::clone(&same)),
+            ("vendor/third".to_owned(), Arc::clone(&elsewhere)),
+        ],
+        prices: None,
+        refusal: None,
+    });
+    let mut next = vec![
+        vec![switch_to("fake", "vendor/model"), say("Four.")],
+        vec![switch_to("elsewhere", "vendor/third"), say("Three.")],
+        vec![switch_to("fake", "vendor/other"), say("Two.")],
+    ];
+    let react: Reaction = Box::new(move |event| {
+        if !is(event, "turn_finished") {
+            return Vec::new();
+        }
+        next.pop().unwrap_or_else(|| vec![Command::Quit])
+    });
+    drive_on(setup, Arc::clone(&provider), vec![say("One.")], Some(react));
+    let state = |sent: &[ModelRequest]| {
+        sent[0].messages[1]
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Opaque { .. }))
+    };
+    assert!(state(&same.requests()), "another model on the endpoint");
+    assert!(!state(&elsewhere.requests()), "another endpoint");
+    assert!(state(&provider.requests()[1..]), "back on the endpoint");
 }
 
 #[test]

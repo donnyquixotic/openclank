@@ -13,8 +13,8 @@ use futures_core::Stream;
 use tokio_util::sync::CancellationToken;
 
 use crate::provider::{
-    BoxStream, Cache, Capabilities, EndpointId, ModelId, ModelRef, ModelRequest, PendingUsage,
-    Prices, Protocol, Provider, ProviderError, Reasoning, StopReason, StreamEvent,
+    BoxStream, Cache, Capabilities, ContentBlock, EndpointId, ModelId, ModelRef, ModelRequest,
+    PendingUsage, Prices, Protocol, Provider, ProviderError, Reasoning, StopReason, StreamEvent,
 };
 use crate::session::{ModelUnavailable, Models, Opened};
 
@@ -75,6 +75,14 @@ impl FakeProvider {
         Self {
             max_context,
             max_output,
+            ..self
+        }
+    }
+
+    /// This provider, serving `endpoint`.
+    pub(super) fn on(self, endpoint: &str) -> Self {
+        Self {
+            endpoint: endpoint.parse().unwrap(),
             ..self
         }
     }
@@ -188,6 +196,21 @@ pub(super) fn final_usage(output: u64) -> Scripted {
         },
         is_final: true,
     })
+}
+
+/// The provider state [`with_state`] gives a response.
+pub(super) fn state() -> ContentBlock {
+    ContentBlock::Opaque {
+        protocol: Protocol::OpenAiCompatible,
+        payload: "c2ln".into(),
+        endpoint: None,
+    }
+}
+
+/// `script` with [`state`] right after the response starts.
+pub(super) fn with_state(mut script: Vec<Scripted>) -> Vec<Scripted> {
+    script.insert(1, event(StreamEvent::Opaque(state())));
+    script
 }
 
 /// A response that says `text` and stops.

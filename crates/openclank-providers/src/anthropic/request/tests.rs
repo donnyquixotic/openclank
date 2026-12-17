@@ -138,10 +138,12 @@ fn this_protocols_blocks_go_back_verbatim_and_others_are_left_out() {
                 ContentBlock::Opaque {
                     protocol: Protocol::AnthropicMessages,
                     payload: thinking.clone(),
+                    endpoint: None,
                 },
                 ContentBlock::Opaque {
                     protocol: Protocol::OpenAiCompatible,
                     payload: json!({"other": true}),
+                    endpoint: None,
                 },
                 ContentBlock::ReasoningSummary {
                     text: "Hm.".to_owned(),
