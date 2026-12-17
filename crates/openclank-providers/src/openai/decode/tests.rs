@@ -654,3 +654,95 @@ fn reasoning_content_and_each_calls_extra_content_come_back_as_the_state_of_the_
     ]);
     assert_eq!(state(&plain.unwrap()), None);
 }
+
+/// Google's address sends each call whole, in a chunk of its own, with an
+/// id but no index, and the thought signature on the first only.
+fn whole_calls() -> Vec<Frame> {
+    vec![
+        chunk(
+            &json!({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [
+            {"extra_content": {"google": {"thought_signature": "c2ln"}},
+             "function": {"arguments": "{\"path\":\"notes.txt\"}", "name": "read"},
+             "id": "call_1", "type": "function"}]}}]}),
+        ),
+        chunk(
+            &json!({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [
+            {"function": {"arguments": "{\"path\":\"one.txt\"}", "name": "read"},
+             "id": "call_2", "type": "function"}]}}]}),
+        ),
+        chunk(
+            &json!({"choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": "stop"}]}),
+        ),
+        Frame::Done,
+    ]
+}
+
+#[test]
+fn calls_without_an_index_each_start_by_their_id_and_keep_the_first_ones_signature() {
+    let Outcome::Done { completion, .. } = assembled(whole_calls()) else {
+        panic!("the stream failed");
+    };
+    let calls: Vec<(&str, &Disposition)> = completion
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse {
+                id, disposition, ..
+            } => Some((id.as_str(), disposition)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("call_1", &Disposition::Executable),
+            ("call_2", &Disposition::Executable)
+        ]
+    );
+    assert!(completion.content.contains(&ContentBlock::Opaque {
+        protocol: Protocol::OpenAiCompatible,
+        payload: json!({"extra_content": {"call_1": {"google": {"thought_signature": "c2ln"}}}}),
+        endpoint: None,
+    }));
+}
+
+#[test]
+fn a_call_without_an_index_continues_over_chunks_without_an_id_or_with_its_own() {
+    let events = decode(vec![
+        calls(&json!([{"id": "c1", "function": {"name": "read", "arguments": "{\"pa"}}])),
+        calls(&json!([{"function": {"arguments": "th\":"}}])),
+        calls(&json!([{"id": "c1", "function": {"arguments": "1}"}}])),
+        finish("tool_calls"),
+        Frame::Done,
+    ])
+    .unwrap();
+    assert_eq!(
+        events[1..5],
+        [
+            start(0, "c1", "read"),
+            args(0, "{\"pa"),
+            args(0, "th\":"),
+            args(0, "1}")
+        ]
+    );
+    assert!(events.contains(&StreamEvent::ToolCallEnd { index: 0 }));
+    assert!(!events.contains(&StreamEvent::ToolCallEnd { index: 1 }));
+}
+
+#[test]
+fn thinking_left_out_of_the_completion_count_is_counted_as_output() {
+    let events = decode(vec![
+        delta(&json!({"content": "Hi."})),
+        finish("stop"),
+        usage(&json!({"completion_tokens": 37, "prompt_tokens": 3082, "total_tokens": 3166})),
+        Frame::Done,
+    ])
+    .unwrap();
+    assert_eq!(
+        events.last_chunk::<2>().unwrap()[0],
+        StreamEvent::Usage {
+            usage: reported(3082, 84, 0),
+            is_final: true,
+        }
+    );
+}
