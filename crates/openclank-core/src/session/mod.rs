@@ -455,6 +455,12 @@ impl Session {
         })
     }
 
+    /// The session's id.
+    #[must_use]
+    pub const fn id(&self) -> crate::record::SessionId {
+        self.writer.session()
+    }
+
     /// Records input from the user, which the next turn delivers.
     ///
     /// # Errors

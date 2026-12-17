@@ -15,8 +15,8 @@ use openclank_core::hooks::HookRunner;
 use openclank_core::permissions::{RuleFiles, Rules};
 use openclank_core::provider::{Limits, ModelRefError};
 use openclank_core::record::{
-    Conversation, Listed, OpenError, PermissionMode, Record, RecordBody, SessionId, StoreError,
-    Writer,
+    Conversation, InputSource, OpenError, PermissionMode, Record, RecordBody, SessionId,
+    StoreError, Writer,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
@@ -25,7 +25,7 @@ use openclank_core::tools::FileTools;
 use openclank_core::tools::command::FullAuto;
 use openclank_core::tools::mcp::McpServers;
 use openclank_core::workspace::{Names, Workspace};
-use openclank_tui::SandboxCheck;
+use openclank_tui::{Resumable, SandboxCheck};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::panel::PersonalFile;
@@ -181,8 +181,6 @@ pub(crate) struct Place {
     workspace: Workspace,
     /// The session to resume; `None` for a new one.
     resume: Option<SessionId>,
-    /// The workspace's other sessions, oldest first, for `/resume`.
-    pub(crate) others: Vec<Listed>,
 }
 
 impl Place {
@@ -255,6 +253,8 @@ pub(crate) struct Started {
     pub(crate) history: Vec<Record>,
     /// What the session's first lines say.
     pub(crate) start: openclank_tui::Start,
+    /// The workspace's other sessions, for `/resume`.
+    pub(crate) others: FolderSessions,
 }
 
 /// The runtime a session's engine runs on: one worker thread, with timers
@@ -278,11 +278,12 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
     let own: Vec<_> = config.iter().cloned().chain([data.clone()]).collect();
     let workspace = names_as_here(Workspace::open(&cwd, &own).map_err(LaunchError::WorkingDir)?);
     let listed =
-        openclank_core::record::list(&data.join("sessions")).map_err(LaunchError::DataDirectory)?;
+        || openclank_core::record::list(&data.join("sessions")).map_err(LaunchError::DataDirectory);
     let root = recorded(&workspace);
     let resume = match opening {
         Opening::New => None,
         Opening::Continue => {
+            let listed = listed()?;
             let last = listed
                 .iter()
                 .filter(|session| {
@@ -298,6 +299,7 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
         // A session the list cannot read is opened all the same, which
         // says why it cannot be.
         Opening::Resume(id) => {
+            let listed = listed()?;
             let named = listed.iter().find(|session| session.id == id);
             if let Some(parent) = named.and_then(|session| session.parent) {
                 return Err(LaunchError::Delegated(parent));
@@ -311,19 +313,57 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
             Some(id)
         }
     };
-    let others = listed
-        .into_iter()
-        .filter(|session| {
-            session.workspace == root && session.parent.is_none() && Some(session.id) != resume
-        })
-        .collect();
     Ok(Place {
         data,
         config,
         workspace,
         resume,
-        others,
     })
+}
+
+/// A workspace's sessions other than the one open, read each time `/resume`
+/// lists them.
+pub(crate) struct FolderSessions {
+    sessions: PathBuf,
+    workspace: String,
+    current: SessionId,
+}
+
+impl openclank_tui::Sessions for FolderSessions {
+    /// Those you sent something in, without agents' sessions, each with
+    /// the last thing you typed: what a goal, a hook or accepting a plan
+    /// sends doesn't count.
+    fn list(&self) -> Result<Vec<Resumable>, String> {
+        let listed =
+            openclank_core::record::list(&self.sessions).map_err(|error| error.to_string())?;
+        let mut here: Vec<_> = listed
+            .into_iter()
+            .filter(|session| {
+                session.workspace == self.workspace
+                    && session.parent.is_none()
+                    && session.id != self.current
+            })
+            .filter_map(|session| {
+                Some(Resumable {
+                    first: session.first_input?,
+                    last: openclank_core::record::last_input(&self.sessions, session.id, |input| {
+                        matches!(
+                            input.source,
+                            InputSource::Tui | InputSource::Stdin | InputSource::ExecArg
+                        ) && input.text != openclank_core::session::IMPLEMENT
+                    }),
+                    id: session.id,
+                    used: session.used,
+                })
+            })
+            .collect();
+        here.sort_by_key(|session| std::cmp::Reverse((session.used, session.id)));
+        Ok(here)
+    }
+
+    fn open_elsewhere(&self, id: SessionId) -> bool {
+        openclank_core::record::in_use(&self.sessions, id)
+    }
 }
 
 /// The workspace as session headers name it.
@@ -506,7 +546,7 @@ pub(crate) fn start(
     let redactor = Arc::clone(&connection.redactor);
     let fetcher = openclank_providers::WebFetcher::new(&connection.proxy)?;
     let hooks = hook_runner(&connection, files.workspace().root())?;
-    let mut setup = setup(connection, root, mode, rules);
+    let mut setup = setup(connection, root.clone(), mode, rules);
     setup.hook_runner = hooks;
     setup.rule_files = Some(rule_files);
     setup.files = Some(files);
@@ -515,23 +555,37 @@ pub(crate) fn start(
     setup.mcp = mcp.map(|servers| Arc::new(servers) as Arc<dyn McpServers>);
     setup.skills = skills;
     setup.agents = agents;
-    let (session, history) = match resume {
-        None => {
-            let writer = Writer::create(&sessions, redactor)?;
-            (Session::start(writer, setup, events)?, Vec::new())
-        }
-        Some(id) => {
-            let opened = openclank_core::record::open(&sessions, id, Arc::clone(&redactor))?;
-            let (history, problems) = with_agents(&sessions, &opened.records);
-            interaction::left_out(&problems, &redactor).map_err(LaunchError::Output)?;
-            (Session::resume(opened, setup, events)?, history)
-        }
+    let (session, history) = open_session(&sessions, resume, setup, events, &redactor)?;
+    let others = FolderSessions {
+        sessions,
+        workspace: root,
+        current: session.id(),
     };
     Ok(Started {
         session,
         history,
         start,
+        others,
     })
+}
+
+/// The session `resume` names under `sessions`, with the records it holds,
+/// or a new one under `setup`.
+fn open_session(
+    sessions: &Path,
+    resume: Option<SessionId>,
+    setup: Setup,
+    events: EventSink,
+    redactor: &Arc<Redactor>,
+) -> Result<(Session, Vec<Record>), LaunchError> {
+    let Some(id) = resume else {
+        let writer = Writer::create(sessions, Arc::clone(redactor))?;
+        return Ok((Session::start(writer, setup, events)?, Vec::new()));
+    };
+    let opened = openclank_core::record::open(sessions, id, Arc::clone(redactor))?;
+    let (history, problems) = with_agents(sessions, &opened.records);
+    interaction::left_out(&problems, redactor).map_err(LaunchError::Output)?;
+    Ok((Session::resume(opened, setup, events)?, history))
 }
 
 /// Each of `skills` as the `/` menu lists it: its name, and the first line
@@ -694,7 +748,70 @@ impl Pause for Clock {
 
 #[cfg(test)]
 mod tests {
+    use openclank_core::record::{Binding, Header, InputState, SCHEMA, UserInput};
+    use openclank_tui::Sessions;
+
     use super::*;
+
+    #[test]
+    fn resume_lists_this_folders_sessions_you_typed_in_last_used_first_with_your_last_message() {
+        let sessions = crate::fixture::Scratch::created("sessions");
+        let session = |workspace: &str, inputs: &[(&str, InputSource)]| {
+            let mut writer = Writer::create(&sessions, Arc::default()).unwrap();
+            writer
+                .append(RecordBody::Header(Header {
+                    schema: SCHEMA,
+                    workspace: workspace.to_owned(),
+                    model: Binding {
+                        endpoint: "local".to_owned(),
+                        model: "qwen".to_owned(),
+                        effort: None,
+                    },
+                    openclank: "0.0.0".to_owned(),
+                }))
+                .unwrap();
+            for &(text, source) in inputs {
+                let input = UserInput {
+                    text: text.to_owned(),
+                    source,
+                    state: InputState::Immediate,
+                };
+                writer.append(RecordBody::UserInput(input)).unwrap();
+            }
+            writer.session()
+        };
+        let older = session(
+            "/work",
+            &[
+                ("plan the cache", InputSource::Tui),
+                ("make it smaller", InputSource::Tui),
+                (openclank_core::session::IMPLEMENT, InputSource::Tui),
+                ("keep going", InputSource::Goal),
+            ],
+        );
+        session("/work", &[]);
+        session("/elsewhere", &[("not here", InputSource::Tui)]);
+        let newer = session("/work", &[("fix the parser", InputSource::Tui)]);
+        let current = session("/work", &[("this one", InputSource::Tui)]);
+        let listed = FolderSessions {
+            sessions: sessions.to_path_buf(),
+            workspace: "/work".to_owned(),
+            current,
+        }
+        .list()
+        .unwrap();
+        let shown: Vec<_> = listed
+            .iter()
+            .map(|session| (session.id, session.first.as_str(), session.last.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (newer, "fix the parser", Some("fix the parser")),
+                (older, "plan the cache", Some("make it smaller")),
+            ]
+        );
+    }
 
     #[test]
     fn protected_names_are_compared_in_any_case_where_the_file_system_does() {

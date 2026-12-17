@@ -5,7 +5,7 @@
 use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use openclank_core::provider::{EndpointId, ModelRef};
@@ -13,8 +13,8 @@ use std::collections::{HashMap, VecDeque};
 
 use openclank_core::permissions::Autonomy;
 use openclank_core::record::{
-    ApprovalRequested, Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record,
-    RecordBody, SessionId, TurnEnd,
+    ApprovalRequested, Binding, ForSession, InputSource, Op, PermissionMode, Record, RecordBody,
+    SessionId, TurnEnd,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::FullAuto;
@@ -33,6 +33,7 @@ use crate::menu::{Chose, Menu};
 use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::remote::{Asking, Remote};
+use crate::resume::{Resumable, ResumeList, Sessions};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
 use crate::settings::{Personal, Prompts, Screen, Setting, UsageShown, Values};
@@ -68,9 +69,13 @@ pub struct App {
     models: Vec<ModelRef>,
     /// What `/models` shows, one line each.
     listing: Vec<String>,
-    /// The other sessions in this folder, oldest first, which `/resume`
-    /// lists newest first.
-    sessions: Vec<Listed>,
+    /// This folder's other sessions, which `/resume` lists.
+    sessions: Option<Box<dyn Sessions>>,
+    /// `/resume`'s list, while it's open.
+    resuming: Option<ResumeList>,
+    /// The sessions of the list `/resume` opened last, by their numbers,
+    /// less one, which `/resume` and a number picks from.
+    listed: Vec<SessionId>,
     /// What `/config`'s Status tab shows of the files and endpoints, one
     /// line each.
     details: Vec<String>,
@@ -194,7 +199,6 @@ pub(crate) enum Question {
 #[derive(Clone, Copy)]
 enum Picking {
     Model,
-    Resume,
     /// The confirmation about this turn.
     Undo(u32),
     Plan,
@@ -396,11 +400,10 @@ impl App {
         self
     }
 
-    /// The interface with `sessions`, oldest first, as what `/resume` can
-    /// switch to.
+    /// The interface with `sessions` as what `/resume` can switch to.
     #[must_use]
-    pub fn with_sessions(mut self, sessions: Vec<Listed>) -> Self {
-        self.sessions = sessions;
+    pub fn with_sessions(mut self, sessions: Box<dyn Sessions>) -> Self {
+        self.sessions = Some(sessions);
         self
     }
 
@@ -587,6 +590,7 @@ impl App {
         self.pairing.is_some()
             || self.prompt.is_some()
             || self.picker.is_some()
+            || self.resuming.is_some()
             || self.tasks.is_some()
             || self.viewing.is_some()
             || self.input.searching()
@@ -715,23 +719,11 @@ impl App {
             }
             return None;
         }
-        if let Some((picker, picking)) = &mut self.picker
-            && !ctrl
-        {
-            return match picker.key(key.code) {
-                Picked::Open => None,
-                Picked::Closed => {
-                    let picking = *picking;
-                    self.picker = None;
-                    self.closed(picking);
-                    None
-                }
-                Picked::Chosen(index) => {
-                    let picking = *picking;
-                    self.picker = None;
-                    self.picked(picking, index)
-                }
-            };
+        if self.resuming.is_some() && !ctrl {
+            return self.resume_key(key.code);
+        }
+        if self.picker.is_some() && !ctrl {
+            return self.picker_key(key.code);
         }
         if Menu::takes(key.code) && key.modifiers.is_empty() && self.menu_typed().is_some() {
             let chose = self.menu.key(key.code, self.input.text().0);
@@ -851,15 +843,6 @@ impl App {
                     effort: None,
                 })
             }),
-            Picking::Resume => {
-                self.next = self
-                    .sessions
-                    .iter()
-                    .rev()
-                    .nth(index)
-                    .map(|session| Next::Resume(session.id));
-                self.next.map(|_| Command::Quit)
-            }
             Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
                 confirmed: Some(turn),
             }),
@@ -1030,31 +1013,102 @@ impl App {
     fn resume_command(&mut self, resume: &ResumeCommand) -> Option<Command> {
         match resume {
             ResumeCommand::List => {
-                let listed = command::session_items(&self.sessions);
-                self.picker = Picker::new("Resume a session:", listed, 0)
-                    .map(|picker| (picker, Picking::Resume));
-                if self.picker.is_none() {
-                    self.transcript.notice(&["no other session in this folder"]);
-                }
+                let listed = self.list_sessions()?;
+                self.listed = listed.iter().map(|session| session.id).collect();
+                self.resuming = ResumeList::new(listed);
                 None
             }
             ResumeCommand::Pick(number) => {
-                let newest_first = self.sessions.iter().rev();
-                if let Some(picked) = newest_first.map(|session| session.id).nth(*number - 1) {
-                    self.next = Some(Next::Resume(picked));
-                    Some(Command::Quit)
-                } else {
-                    self.transcript.notice(&[format!(
-                        "there's no session {number}; /resume alone lists this folder's others"
-                    )]);
-                    None
+                if self.listed.is_empty() {
+                    self.listed = self
+                        .list_sessions()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|session| session.id)
+                        .collect();
                 }
+                if let Some(&picked) = self.listed.get(*number - 1) {
+                    return self.resume(picked);
+                }
+                self.transcript.notice(&[format!(
+                    "there's no session {number}; /resume alone lists this folder's others"
+                )]);
+                None
             }
             ResumeCommand::Usage => {
                 self.transcript.notice(&[RESUME_USAGE]);
                 None
             }
         }
+    }
+
+    /// This folder's other sessions, last used first; `None`, said, when
+    /// there are none or they can't be read.
+    fn list_sessions(&mut self) -> Option<Vec<Resumable>> {
+        match self.sessions.as_ref().map(|sessions| sessions.list()) {
+            Some(Ok(listed)) if !listed.is_empty() => Some(listed),
+            Some(Err(error)) => {
+                self.transcript
+                    .notice(&[format!("the sessions can't be read: {error}")]);
+                None
+            }
+            _ => {
+                self.transcript.notice(&["no other session in this folder"]);
+                None
+            }
+        }
+    }
+
+    /// What `code` does to the list open.
+    fn picker_key(&mut self, code: KeyCode) -> Option<Command> {
+        let (picker, picking) = self.picker.as_mut()?;
+        match picker.key(code) {
+            Picked::Open => None,
+            Picked::Closed => {
+                let picking = *picking;
+                self.picker = None;
+                self.closed(picking);
+                None
+            }
+            Picked::Chosen(index) => {
+                let picking = *picking;
+                self.picker = None;
+                self.picked(picking, index)
+            }
+        }
+    }
+
+    /// What `code` does to `/resume`'s open list.
+    fn resume_key(&mut self, code: KeyCode) -> Option<Command> {
+        let list = self.resuming.as_mut()?;
+        match list.key(code) {
+            Picked::Open => None,
+            Picked::Closed => {
+                self.resuming = None;
+                None
+            }
+            Picked::Chosen(index) => {
+                let picked = list.session(index)?;
+                self.resuming = None;
+                self.resume(picked)
+            }
+        }
+    }
+
+    /// Ends this session to open `id` next, unless another terminal has it
+    /// open, which leaves you here.
+    fn resume(&mut self, id: SessionId) -> Option<Command> {
+        if self
+            .sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.open_elsewhere(id))
+        {
+            self.transcript
+                .notice(&["That session is open in another terminal."]);
+            return None;
+        }
+        self.next = Some(Next::Resume(id));
+        Some(Command::Quit)
     }
 
     /// `text` sent as Enter sends it typed into an empty input, as the
@@ -1342,6 +1396,10 @@ impl App {
         self.picker
             .as_ref()
             .map(|(picker, _)| (picker.rows(), picker.selected_row()))
+            .or_else(|| {
+                let list = self.resuming.as_ref()?;
+                Some(list.rows(width, SystemTime::now()))
+            })
             .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
     }
 

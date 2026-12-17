@@ -620,3 +620,49 @@ fn a_list_too_tall_to_draw_whole_keeps_its_selection_in_view() {
         );
     }
 }
+
+#[test]
+fn resumes_list_fits_80_by_24_and_44_by_14() {
+    /// Three sessions, last used an hour, a day and three days ago.
+    struct Folder;
+
+    impl crate::resume::Sessions for Folder {
+        fn list(&self) -> Result<Vec<crate::resume::Resumable>, String> {
+            let now = std::time::SystemTime::now();
+            Ok([
+                (1, "fix the retry test that fails on Windows"),
+                (25, "continue"),
+                (73, "add jitter to the retry backoff"),
+            ]
+            .into_iter()
+            .zip(1u64..)
+            .map(|((hours, first), number)| crate::resume::Resumable {
+                id: format!("019a6d0e-7c00-7000-8000-{number:012}")
+                    .parse()
+                    .unwrap(),
+                used: Some(now - Duration::from_secs(3600 * hours)),
+                first: first.to_owned(),
+                last: Some("now run clippy and open the pull request".to_owned()),
+            })
+            .collect())
+        }
+
+        fn open_elsewhere(&self, _: openclank_core::record::SessionId) -> bool {
+            false
+        }
+    }
+
+    for (width, height) in [(80, 24), (44, 14)] {
+        let (mut screen, app) = fullscreen(width, height, &paragraphs(3));
+        let mut app = app.with_sessions(Box::new(Folder));
+        app.paste("/resume");
+        press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+        for c in "retry".chars() {
+            press(&mut app, &mut screen, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        insta::assert_snapshot!(
+            format!("resume_{width}x{height}"),
+            shown(&screen).join("\n")
+        );
+    }
+}
