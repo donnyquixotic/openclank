@@ -12,6 +12,9 @@ use crate::permissions::{
 };
 use crate::record::{ModeSet, PermissionMode, RecordBody};
 
+/// The docs' page that lists the hosts `web_fetch` reaches without asking.
+const DOCUMENTATION_HOSTS_PAGE: &str = "https://openclank.ai/docs/tools";
+
 impl Session {
     /// Switches to `mode`, recording the change. Full-auto is refused, with
     /// why, where it can't start.
@@ -52,7 +55,10 @@ impl Session {
         });
         let documentation = ListedRule {
             decision: Decision::Allow,
-            rule: format!("web_fetch from {}", DOCUMENTATION_HOSTS.join(", ")),
+            rule: format!(
+                "web_fetch from {} documentation hosts, listed at {DOCUMENTATION_HOSTS_PAGE}",
+                DOCUMENTATION_HOSTS.len()
+            ),
             source: None,
         };
         let configured = self.rules.rules().iter().map(|rule| ListedRule {

@@ -298,7 +298,7 @@ fn gemini_and_deepseek_are_offered_with_their_models_and_reasoning() {
             "7",
             "google",
             "https://generativelanguage.googleapis.com/v1beta/openai",
-            "google/gemini-4-argon",
+            "google/gemini-4-carbon",
             ReasoningField::default(),
         ),
         (
@@ -418,6 +418,35 @@ fn another_endpoint_is_named_and_its_url_checked() {
 }
 
 #[test]
+fn a_model_is_taken_by_its_name_with_the_catalogs_entry_or_assumed_limits() {
+    let known = run_with(&["2", KEY, "gpt-5.5"], &FakeKeychain::default());
+    known.result.as_ref().unwrap();
+    assert!(
+        known
+            .script
+            .asked
+            .iter()
+            .any(|asked| asked == "Model [1-3, default 1, or its name]: ")
+    );
+    assert_eq!(known.config().model.unwrap().to_string(), "openai/gpt-5.5");
+    assert_eq!(known.config().models, []);
+    let unknown = run_with(&["2", KEY, "gpt-next"], &FakeKeychain::default());
+    unknown.result.as_ref().unwrap();
+    let config = unknown.config();
+    assert_eq!(config.model.unwrap().to_string(), "openai/gpt-next");
+    let entry = &config.models[0];
+    assert_eq!(entry.prices, None);
+    assert_eq!((entry.context, entry.max_output), (32_768, 8_192));
+    assert!(
+        unknown
+            .script
+            .said
+            .iter()
+            .any(|line| line.starts_with("OpenClank does not know its price or limits"))
+    );
+}
+
+#[test]
 fn numbers_out_of_range_are_asked_again() {
     let run = run_with(
         &["11", "x", "0", "2", KEY, "7", "3"],
@@ -429,7 +458,11 @@ fn numbers_out_of_range_are_asked_again() {
         said.matches("Answer with a number from 1 to 10.").count(),
         3
     );
-    assert_eq!(said.matches("Answer with a number from 1 to 3.").count(), 1);
+    assert_eq!(
+        said.matches("Answer with a number from 1 to 3, or the model's name.")
+            .count(),
+        1
+    );
     assert_eq!(run.config().model.unwrap().to_string(), "openai/gpt-6-luna");
 }
 

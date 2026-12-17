@@ -130,6 +130,8 @@ pub struct App {
     /// Whether `/plan` asked for a plan that is not yet accepted, so each
     /// turn that completes offers to accept it.
     planning: bool,
+    /// Whether the session holds anything the user sent, resumed or live.
+    sent: bool,
     /// The agents the session delegated to, by their sessions.
     agents: HashMap<SessionId, agents::Agent>,
     /// The background agents and commands, in the order they started.
@@ -408,6 +410,13 @@ impl App {
         self.next
     }
 
+    /// Whether the user sent anything in the session, which `--continue`
+    /// passes over otherwise.
+    #[must_use]
+    pub const fn sent(&self) -> bool {
+        self.sent
+    }
+
     /// The session's mode, once its records name it.
     #[must_use]
     pub const fn mode(&self) -> Option<PermissionMode> {
@@ -423,6 +432,7 @@ impl App {
                 self.agent_record(record.session, &record.body);
                 continue;
             }
+            self.sent |= matches!(record.body, RecordBody::UserInput(_));
             match &record.body {
                 RecordBody::Delegated(delegated) => {
                     self.delegated(delegated, record.millis(), None);
@@ -491,6 +501,7 @@ impl App {
                 // Live only: a session resumed again does not give it back
                 // twice.
                 RecordBody::InputReturned(returned) => self.input.prepend(&returned.text),
+                RecordBody::UserInput(_) => self.sent = true,
                 RecordBody::Delegated(delegated) => {
                     self.delegated(delegated, appended.record.millis(), now);
                 }
