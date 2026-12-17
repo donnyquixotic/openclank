@@ -14,6 +14,7 @@ fn other_prices() -> Prices {
         output: "5".parse().unwrap(),
         cache_read: None,
         cache_write: None,
+        tiers: Vec::new(),
     }
 }
 
