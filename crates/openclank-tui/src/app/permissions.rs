@@ -10,7 +10,7 @@ use openclank_core::permissions::{Autonomy, Decision};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
-use super::{App, Picking};
+use super::{App, Open, Picking};
 use crate::command::PERMISSIONS_USAGE;
 use crate::picker::Picker;
 use crate::row::Row;
@@ -48,13 +48,16 @@ impl App {
                     }))
                     .collect();
                 Picker::new("", choices, 0).map(|picker| {
-                    (
+                    Open::Picker(
                         picker.with_details(heading, panel),
                         Picking::Autonomy(switches),
                     )
                 })
             }
-            Err(_) => Some((Picker::text(heading, panel), Picking::Permissions)),
+            Err(_) => Some(Open::Picker(
+                Picker::text(heading, panel),
+                Picking::Permissions,
+            )),
         };
     }
 

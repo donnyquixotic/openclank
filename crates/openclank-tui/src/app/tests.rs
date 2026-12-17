@@ -915,45 +915,6 @@ fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
     );
 }
 
-fn listed(id: &str, input: &str) -> openclank_core::record::Listed {
-    openclank_core::record::Listed {
-        id: id.parse().unwrap(),
-        workspace: "/work".to_owned(),
-        started_at: "2026-11-16T10:00:00.000Z".to_owned(),
-        first_input: Some(input.to_owned()),
-        parent: None,
-        used: None,
-    }
-}
-
-#[test]
-fn resume_opens_a_list_of_the_folders_sessions_or_picks_by_number() {
-    let older = "019a6d0e-7c00-7000-8000-000000000001";
-    let newer = "019a6d0e-7c00-7000-8000-000000000002";
-    let sessions = || vec![listed(older, "the parser"), listed(newer, "the docs")];
-    let mut listing = app().with_sessions(sessions());
-    assert_eq!(submit(&mut listing, "/resume"), None);
-    let menu = screen(&listing);
-    assert!(menu.contains("❯ 1  2026-11-16 10:00  the docs"), "{menu}");
-    assert_eq!(listing.key(key(KeyCode::Down)), None);
-    assert_eq!(listing.key(key(KeyCode::Enter)), Some(Command::Quit));
-    assert_eq!(
-        listing.next(),
-        Some(super::Next::Resume(older.parse().unwrap()))
-    );
-    let mut numbered = app().with_sessions(sessions());
-    assert_eq!(submit(&mut numbered, "/resume 3"), None);
-    assert_eq!(numbered.next(), None);
-    assert_eq!(submit(&mut numbered, "/resume 2"), Some(Command::Quit));
-    assert_eq!(
-        numbered.next(),
-        Some(super::Next::Resume(older.parse().unwrap()))
-    );
-    let mut alone = app();
-    assert_eq!(submit(&mut alone, "/resume"), None);
-    assert_eq!(finished(&mut alone), ["no other session in this folder"]);
-}
-
 #[test]
 fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
     use openclank_core::provider::ContentBlock;
@@ -3010,6 +2971,7 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
 }
 
 mod remote;
+mod resume;
 mod tasks;
 
 #[test]

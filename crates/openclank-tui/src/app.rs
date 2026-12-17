@@ -5,7 +5,7 @@
 use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use openclank_core::provider::{EndpointId, ModelRef};
@@ -13,8 +13,8 @@ use std::collections::{HashMap, VecDeque};
 
 use openclank_core::permissions::Autonomy;
 use openclank_core::record::{
-    ApprovalRequested, Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record,
-    RecordBody, SessionId, TurnEnd,
+    ApprovalRequested, Binding, ForSession, InputSource, Op, PermissionMode, Record, RecordBody,
+    SessionId, TurnEnd,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::FullAuto;
@@ -33,6 +33,7 @@ use crate::menu::{Chose, Menu};
 use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::remote::{Asking, Remote};
+use crate::resume::{Resumable, ResumeList, Sessions};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
 use crate::settings::{Personal, Prompts, Screen, Setting, UsageShown, Values};
@@ -68,9 +69,11 @@ pub struct App {
     models: Vec<ModelRef>,
     /// What `/models` shows, one line each.
     listing: Vec<String>,
-    /// The other sessions in this folder, oldest first, which `/resume`
-    /// lists newest first.
-    sessions: Vec<Listed>,
+    /// This folder's other sessions, which `/resume` lists.
+    sessions: Option<Box<dyn Sessions>>,
+    /// The sessions of the list `/resume` opened last, by their numbers,
+    /// less one, which `/resume` and a number picks from.
+    listed: Vec<SessionId>,
     /// What `/config`'s Status tab shows of the files and endpoints, one
     /// line each.
     details: Vec<String>,
@@ -117,8 +120,8 @@ pub struct App {
     /// after its own.
     settled: Vec<Command>,
     /// The list `/model`, `/resume`, `/config` or a proposed plan opened,
-    /// while no approval is open.
-    picker: Option<(Picker, Picking)>,
+    /// while no approval is open; one opened in its place replaces it.
+    picker: Option<Open>,
     /// How many confirmations a list has asked, `/undo`'s or the offer to
     /// accept a plan, so each is a new question.
     confirmations: u32,
@@ -190,11 +193,16 @@ pub(crate) enum Question {
     Pairing(u32),
 }
 
+/// The list open, which takes the keys.
+enum Open {
+    Picker(Picker, Picking),
+    Resume(ResumeList),
+}
+
 /// Which command's list is open.
 #[derive(Clone, Copy)]
 enum Picking {
     Model,
-    Resume,
     /// The confirmation about this turn.
     Undo(u32),
     Plan,
@@ -396,11 +404,10 @@ impl App {
         self
     }
 
-    /// The interface with `sessions`, oldest first, as what `/resume` can
-    /// switch to.
+    /// The interface with `sessions` as what `/resume` can switch to.
     #[must_use]
-    pub fn with_sessions(mut self, sessions: Vec<Listed>) -> Self {
-        self.sessions = sessions;
+    pub fn with_sessions(mut self, sessions: Box<dyn Sessions>) -> Self {
+        self.sessions = Some(sessions);
         self
     }
 
@@ -493,8 +500,8 @@ impl App {
         if let EventKind::UndoAsks { turn, .. } = &event.kind {
             let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
             self.confirmations += 1;
-            self.picker =
-                Picker::new("Undo it?", choices, 0).map(|picker| (picker, Picking::Undo(*turn)));
+            self.picker = Picker::new("Undo it?", choices, 0)
+                .map(|picker| Open::Picker(picker, Picking::Undo(*turn)));
         }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
@@ -534,7 +541,7 @@ impl App {
                         let choices = command::PLAN_CHOICES.map(str::to_owned).to_vec();
                         self.confirmations += 1;
                         self.picker = Picker::new("Accept the plan?", choices, 0)
-                            .map(|picker| (picker, Picking::Plan));
+                            .map(|picker| Open::Picker(picker, Picking::Plan));
                     }
                 }
                 RecordBody::Mode(set) => self.mode_set(set.mode, previous_mode),
@@ -605,7 +612,7 @@ impl App {
         }
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),
-            (None, Some((_, Picking::Undo(_) | Picking::Plan))) => {
+            (None, Some(Open::Picker(_, Picking::Undo(_) | Picking::Plan))) => {
                 Some(Question::Confirmation(self.confirmations))
             }
             (None, _) => None,
@@ -701,7 +708,7 @@ impl App {
                 _ => None,
             };
         }
-        if let Some((_, tab @ (Picking::Settings | Picking::Status))) = &self.picker
+        if let Some(Open::Picker(_, tab @ (Picking::Settings | Picking::Status))) = &self.picker
             && !ctrl
             && matches!(
                 key.code,
@@ -715,23 +722,8 @@ impl App {
             }
             return None;
         }
-        if let Some((picker, picking)) = &mut self.picker
-            && !ctrl
-        {
-            return match picker.key(key.code) {
-                Picked::Open => None,
-                Picked::Closed => {
-                    let picking = *picking;
-                    self.picker = None;
-                    self.closed(picking);
-                    None
-                }
-                Picked::Chosen(index) => {
-                    let picking = *picking;
-                    self.picker = None;
-                    self.picked(picking, index)
-                }
-            };
+        if self.picker.is_some() && !ctrl {
+            return self.picker_key(key.code);
         }
         if Menu::takes(key.code) && key.modifiers.is_empty() && self.menu_typed().is_some() {
             let chose = self.menu.key(key.code, self.input.text().0);
@@ -851,15 +843,6 @@ impl App {
                     effort: None,
                 })
             }),
-            Picking::Resume => {
-                self.next = self
-                    .sessions
-                    .iter()
-                    .rev()
-                    .nth(index)
-                    .map(|session| Next::Resume(session.id));
-                self.next.map(|_| Command::Quit)
-            }
             Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
                 confirmed: Some(turn),
             }),
@@ -1019,7 +1002,7 @@ impl App {
             Some(current) => picker.map(|picker| picker.with_current(current)),
             None => picker,
         }
-        .map(|picker| (picker, Picking::Model));
+        .map(|picker| Open::Picker(picker, Picking::Model));
         if self.picker.is_none() {
             self.transcript
                 .notice(&["no model to switch to is configured"]);
@@ -1030,31 +1013,93 @@ impl App {
     fn resume_command(&mut self, resume: &ResumeCommand) -> Option<Command> {
         match resume {
             ResumeCommand::List => {
-                let listed = command::session_items(&self.sessions);
-                self.picker = Picker::new("Resume a session:", listed, 0)
-                    .map(|picker| (picker, Picking::Resume));
-                if self.picker.is_none() {
-                    self.transcript.notice(&["no other session in this folder"]);
-                }
+                let listed = self.list_sessions()?;
+                self.listed = listed.iter().map(|session| session.id).collect();
+                self.picker = ResumeList::new(listed).map(Open::Resume);
                 None
             }
             ResumeCommand::Pick(number) => {
-                let newest_first = self.sessions.iter().rev();
-                if let Some(picked) = newest_first.map(|session| session.id).nth(*number - 1) {
-                    self.next = Some(Next::Resume(picked));
-                    Some(Command::Quit)
-                } else {
-                    self.transcript.notice(&[format!(
-                        "there's no session {number}; /resume alone lists this folder's others"
-                    )]);
-                    None
+                if self.listed.is_empty() {
+                    self.listed = self
+                        .list_sessions()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|session| session.id)
+                        .collect();
                 }
+                if let Some(&picked) = self.listed.get(*number - 1) {
+                    return self.resume(picked);
+                }
+                self.transcript.notice(&[format!(
+                    "there's no session {number}; /resume alone lists this folder's others"
+                )]);
+                None
             }
             ResumeCommand::Usage => {
                 self.transcript.notice(&[RESUME_USAGE]);
                 None
             }
         }
+    }
+
+    /// This folder's other sessions, last used first; `None`, said, when
+    /// there are none or they can't be read.
+    fn list_sessions(&mut self) -> Option<Vec<Resumable>> {
+        match self.sessions.as_ref().map(|sessions| sessions.list()) {
+            Some(Ok(listed)) if !listed.is_empty() => Some(listed),
+            Some(Err(error)) => {
+                self.transcript
+                    .notice(&[format!("the sessions can't be read: {error}")]);
+                None
+            }
+            _ => {
+                self.transcript.notice(&["no other session in this folder"]);
+                None
+            }
+        }
+    }
+
+    /// What `code` does to the list open.
+    fn picker_key(&mut self, code: KeyCode) -> Option<Command> {
+        let picked = match self.picker.as_mut()? {
+            Open::Picker(picker, picking) => (picker.key(code), Some(*picking)),
+            Open::Resume(list) => (list.key(code), None),
+        };
+        match picked {
+            (Picked::Open, _) => None,
+            (Picked::Closed, picking) => {
+                self.picker = None;
+                if let Some(picking) = picking {
+                    self.closed(picking);
+                }
+                None
+            }
+            (Picked::Chosen(index), Some(picking)) => {
+                self.picker = None;
+                self.picked(picking, index)
+            }
+            (Picked::Chosen(index), None) => {
+                let picked = self.listed.get(index).copied();
+                self.picker = None;
+                self.resume(picked?)
+            }
+        }
+    }
+
+    /// Ends this session to open `id` next, unless another terminal has it
+    /// open, which leaves you here.
+    fn resume(&mut self, id: SessionId) -> Option<Command> {
+        if self
+            .sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.open_elsewhere(id))
+        {
+            self.transcript
+                .notice(&["That session is open in another terminal."]);
+            return None;
+        }
+        self.next = Some(Next::Resume(id));
+        Some(Command::Quit)
     }
 
     /// `text` sent as Enter sends it typed into an empty input, as the
@@ -1186,6 +1231,10 @@ impl App {
 
     /// Inserts pasted text into the input.
     pub fn paste(&mut self, text: &str) {
+        if let Some(Open::Resume(list)) = &mut self.picker {
+            list.filter_more(text);
+            return;
+        }
         self.input.paste(text);
         self.menu.edited(self.input.text().0);
     }
@@ -1329,7 +1378,10 @@ impl App {
                 self.picker
                     .as_ref()
                     .filter(|_| self.question().is_some())
-                    .map(|(picker, _)| picker.rows())
+                    .and_then(|open| match open {
+                        Open::Picker(picker, _) => Some(picker.rows()),
+                        Open::Resume(_) => None,
+                    })
             })
     }
 
@@ -1339,10 +1391,11 @@ impl App {
         if self.question().is_some() {
             return None;
         }
-        self.picker
-            .as_ref()
-            .map(|(picker, _)| (picker.rows(), picker.selected_row()))
-            .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
+        match &self.picker {
+            Some(Open::Picker(picker, _)) => Some((picker.rows(), picker.selected_row())),
+            Some(Open::Resume(list)) => Some(list.rows(width, SystemTime::now(), &self.redactor)),
+            None => self.menu_typed().map(|typed| self.menu.rows(typed, width)),
+        }
     }
 
     /// The list opened from the input, or the `/` menu, wrapped to `width`,

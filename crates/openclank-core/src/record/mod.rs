@@ -22,7 +22,9 @@ mod types;
 pub use conversation::{Conversation, Cut, CutAt, OpenCall, SpendingOverflow};
 pub use request::*;
 pub use session::*;
-pub use store::{Appended, Listed, OpenError, Opened, StoreError, Writer, list, open, read};
+pub use store::{
+    Appended, Listed, OpenError, Opened, StoreError, Writer, in_use, last_input, list, open, read,
+};
 pub use time::timestamp;
 pub use tool::*;
 pub use types::*;

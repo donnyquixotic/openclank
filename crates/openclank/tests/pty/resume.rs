@@ -306,7 +306,7 @@ fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() 
     terminal.submit("after-the-clear");
     turns(2);
     terminal.submit("/resume");
-    terminal.wait_for("Enter to pick");
+    terminal.wait_for("Last message:");
     terminal.send(b"\r");
     terminal.wait_for("resumed;");
     terminal.submit("after-the-resume");

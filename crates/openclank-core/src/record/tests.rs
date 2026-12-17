@@ -222,7 +222,9 @@ fn a_session_open_in_another_writer_cannot_be_opened() {
         open(&sessions, id, redactor()),
         Err(OpenError::InUse(busy)) if busy == id
     ));
+    assert!(in_use(&sessions, id));
     drop(held);
+    assert!(!in_use(&sessions, id));
     assert!(open(&sessions, id, redactor()).is_ok());
     let missing = SessionId::generate();
     assert!(matches!(
@@ -248,6 +250,37 @@ fn the_list_names_each_sessions_workspace_and_first_input() {
     assert_eq!(listed[0].first_input.as_deref(), Some("fix the parser"));
     assert_eq!(listed[1].first_input, None);
     assert_eq!(list(&sessions.join("missing")).unwrap(), []);
+}
+
+#[test]
+fn the_last_input_wanted_is_found_behind_megabytes_and_a_torn_final_line() {
+    let sessions = Scratch::new();
+    let goal = RecordBody::UserInput(UserInput {
+        text: "x".repeat(3 << 20),
+        source: InputSource::Goal,
+        state: InputState::Immediate,
+    });
+    let id = session(
+        &sessions,
+        vec![input("fix the parser"), input("now its tests"), goal],
+    );
+    OpenOptions::new()
+        .append(true)
+        .open(file(&sessions, id))
+        .unwrap()
+        .write_all(br#"{"seq":5,"session":"x","at":"y","type":"user_input","text":"torn"#)
+        .unwrap();
+    let typed = |input: &UserInput| input.source == InputSource::Tui;
+    assert_eq!(
+        last_input(&sessions, id, typed).as_deref(),
+        Some("now its tests")
+    );
+    assert_eq!(
+        last_input(&sessions, id, |input| input.text.starts_with("fix")).as_deref(),
+        Some("fix the parser")
+    );
+    assert_eq!(last_input(&sessions, id, |_| false), None);
+    assert_eq!(last_input(&sessions, SessionId::generate(), typed), None);
 }
 
 #[test]
