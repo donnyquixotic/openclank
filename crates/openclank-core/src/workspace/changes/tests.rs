@@ -74,7 +74,7 @@ fn each_file_is_listed_with_its_counts_and_nothing_is_written_not_even_the_index
         .set_modified(std::time::SystemTime::now() + Duration::from_hours(1))
         .unwrap();
     let index = fs::read(repo.join(".git/index")).unwrap();
-    let compared = Compared::last_commit(&repo).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap().unwrap();
     assert_eq!(
         compared.changes(&stop()).unwrap(),
         [
@@ -144,7 +144,7 @@ fn before_the_first_commit_every_file_is_new() {
     let repo = scratch.join("repo");
     scratch.file("repo/a.txt", "a\n");
     run(&repo, &["init", "-q"]);
-    let compared = Compared::last_commit(&repo).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap().unwrap();
     assert_eq!(
         compared.changes(&stop()).unwrap(),
         [change(
@@ -164,7 +164,7 @@ fn a_large_new_file_is_read_up_to_its_limit_and_a_long_one_is_read_whole() {
     let lines = (1..=3000).fold(String::new(), |lines, n| lines + &format!("line {n}\n"));
     fs::write(repo.join("long.txt"), lines).unwrap();
     fs::write(repo.join("huge.txt"), "a\n".repeat(MAX_SHOWN / 2 + 1)).unwrap();
-    let compared = Compared::last_commit(&repo).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap().unwrap();
     let Shown::Diff { text, cut: false } = shown(&compared, "long.txt") else {
         panic!("not whole");
     };
@@ -186,7 +186,7 @@ fn a_large_new_file_is_read_up_to_its_limit_and_a_long_one_is_read_whole() {
 fn a_tracked_diff_over_the_limit_keeps_its_counts_and_is_cut() {
     let (_scratch, repo) = repository();
     fs::write(repo.join("README.md"), "b\n".repeat(MAX_SHOWN / 2 + 1)).unwrap();
-    let compared = Compared::last_commit(&repo).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap().unwrap();
     assert_eq!(
         compared.changes(&stop()).unwrap()[0].content,
         Content::Text {
@@ -234,7 +234,7 @@ fn a_submodule_shows_its_commits_and_no_filter_it_sets_runs() {
     fs::create_dir(&nested).unwrap();
     run(&nested, &["init", "-q"]);
     fs::write(nested.join("file"), "c\n").unwrap();
-    let compared = Compared::last_commit(&repo).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap().unwrap();
     assert_eq!(
         compared.changes(&stop()).unwrap(),
         [
@@ -275,7 +275,7 @@ fn no_file_monitor_external_diff_or_text_conversion_runs() {
     run(&repo, &["config", "diff.x.textconv", &program]);
     fs::write(repo.join(".gitattributes"), "* diff=x\n").unwrap();
     fs::write(repo.join("README.md"), "two\n").unwrap();
-    let compared = Compared::last_commit(&repo).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap().unwrap();
     assert!(
         matches!(shown(&compared, "README.md"), Shown::Diff { text, .. } if text.contains("+two\n"))
     );
@@ -285,9 +285,86 @@ fn no_file_monitor_external_diff_or_text_conversion_runs() {
 #[test]
 fn a_fired_stop_ends_the_reading() {
     let (_scratch, repo) = repository();
-    let compared = Compared::last_commit(&repo).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap().unwrap();
     let cancel = CancellationToken::new();
     cancel.cancel();
     let stopped = Stop::new(cancel, Instant::now() + Duration::from_secs(60));
     assert!(compared.changes(&stopped).is_err());
+}
+
+#[test]
+fn outside_a_repository_there_is_nothing_to_compare() {
+    let scratch = Scratch::new();
+    assert_eq!(Compared::last_commit(&scratch).unwrap(), None);
+}
+
+#[test]
+fn a_cut_keeps_whole_lines_so_no_key_crossing_the_limit_is_split() {
+    let (_scratch, repo) = repository();
+    let key = "canary-9f8e7d6c5b4a";
+    let compared = Compared::last_commit(&repo).unwrap().unwrap();
+    // What comes before the first added line of a three-line diff.
+    fs::write(repo.join("README.md"), "x\nk\nm\n").unwrap();
+    let Shown::Diff { text: probe, .. } = shown(&compared, "README.md") else {
+        panic!("not a diff");
+    };
+    let before = probe.len() - "+x\n+k\n+m\n".len();
+    // Each key starts 5 bytes before the limit: in the diff after its
+    // header and line marks, and in the new file as it is.
+    for (path, offset) in [("README.md", before + 2), ("new.txt", 1)] {
+        let filler = "x".repeat(MAX_SHOWN - 5 - offset);
+        fs::write(repo.join(path), format!("{filler}\n{key}\nmore\n")).unwrap();
+        let Shown::Diff { text, cut: true } = shown(&compared, path) else {
+            panic!("{path} not cut");
+        };
+        assert!(!text.contains("canary"), "{path}");
+        assert!(text.ends_with(&format!("{filler}\n")), "{path}");
+    }
+}
+
+#[test]
+fn a_stop_ends_the_reading_while_a_filter_still_runs() {
+    let (_scratch, repo) = repository();
+    run(&repo, &["config", "filter.slow.clean", "sleep 20; cat"]);
+    fs::write(repo.join(".gitattributes"), "README.md filter=slow\n").unwrap();
+    fs::write(repo.join("README.md"), "two\n").unwrap();
+    let compared = Compared::last_commit(&repo).unwrap().unwrap();
+    let cancel = CancellationToken::new();
+    let stopping = cancel.clone();
+    let stopper = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        stopping.cancel();
+    });
+    let started = Instant::now();
+    let stop = Stop::new(cancel, Instant::now() + Duration::from_secs(60));
+    assert!(compared.changes(&stop).is_err());
+    assert!(started.elapsed() < Duration::from_secs(10));
+    stopper.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tracked_link_replaced_or_deleted_shows_as_git_compares_it() {
+    use std::os::unix::fs::symlink;
+    let (_scratch, repo) = repository();
+    symlink("README.md", repo.join("kept")).unwrap();
+    symlink("README.md", repo.join("gone")).unwrap();
+    run(&repo, &["add", "-A"]);
+    run(&repo, &["commit", "-q", "-m", "links"]);
+    fs::remove_file(repo.join("kept")).unwrap();
+    fs::write(repo.join("kept"), "a file now\n").unwrap();
+    fs::remove_file(repo.join("gone")).unwrap();
+    symlink("/etc/hostname", repo.join("fresh")).unwrap();
+    let compared = Compared::last_commit(&repo).unwrap().unwrap();
+    let changes = compared.changes(&stop()).unwrap();
+    for change in &changes {
+        assert!(compared.shown(change, &stop()).is_ok(), "{change:?}");
+    }
+    assert!(
+        matches!(shown(&compared, "gone"), Shown::Diff { text, .. } if text.ends_with("-README.md\n\\ No newline at end of file\n"))
+    );
+    assert_eq!(
+        shown(&compared, "fresh"),
+        Shown::Link("/etc/hostname".to_owned())
+    );
 }

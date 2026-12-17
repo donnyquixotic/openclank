@@ -30,11 +30,18 @@ fn git(dir: &Path, args: &[&str]) {
 /// Asks for the diff of the folder `dir` and returns what `/diff` showed,
 /// the records and the provider.
 fn diff_shown(dir: &Path) -> (Vec<String>, Vec<RecordBody>, Arc<FakeProvider>) {
+    diff_shown_in(crate::workspace::Workspace::open(dir, &[]).unwrap())
+}
+
+/// As [`diff_shown`], in `workspace`, opened before.
+fn diff_shown_in(
+    workspace: crate::workspace::Workspace,
+) -> (Vec<String>, Vec<RecordBody>, Arc<FakeProvider>) {
     let provider = Arc::new(FakeProvider::new(Vec::new()));
     let store = Store::new();
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
     setup.files = Some(Arc::new(FileTools::new(
-        crate::workspace::Workspace::open(dir, &[]).unwrap(),
+        workspace,
         None,
         &crate::permissions::Exclusions::default(),
         Arc::default(),
@@ -90,11 +97,16 @@ fn the_diff_is_shown_redacted_without_a_model_call_or_a_record() {
 }
 
 #[test]
-fn outside_a_repository_it_says_there_is_nothing_to_compare_with() {
+fn outside_a_repository_it_says_so_and_a_repository_made_since_counts() {
     let scratch = Scratch::new();
     let (shown, ..) = diff_shown(&scratch);
     assert_eq!(
         shown,
         ["This folder isn't in a Git repository, so /diff has nothing to compare with."]
     );
+    let opened = crate::workspace::Workspace::open(&scratch, &[]).unwrap();
+    git(&scratch, &["init", "-q"]);
+    scratch.file("a.txt", "a\n");
+    let (shown, ..) = diff_shown_in(opened);
+    assert_eq!(shown, ["diff a.txt (new)\n+a\n"]);
 }

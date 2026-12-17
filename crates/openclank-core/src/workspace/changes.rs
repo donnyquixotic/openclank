@@ -8,11 +8,11 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::thread;
+use std::process::{Child, Stdio};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::worktree::{git, names, restricted, text};
+use super::worktree::{git, names, restricted, run, text};
 use crate::tools::Stop;
 
 /// The most of one file's change that is read.
@@ -79,22 +79,28 @@ pub enum Shown {
 }
 
 impl Compared {
-    /// The working tree whose top is `top` against its last commit, or
-    /// against nothing before the first one.
+    /// The working tree that `dir` lies in against its last commit, or
+    /// against nothing before the first one; `None` when `dir` isn't in
+    /// one. The tree is looked for each time, so one made since counts.
     ///
     /// # Errors
     ///
     /// Returns why `git` couldn't say.
-    pub fn last_commit(top: &Path) -> io::Result<Self> {
-        let head = git(top, ["rev-parse", "-q", "--verify", "HEAD^{commit}"]);
+    pub fn last_commit(dir: &Path) -> io::Result<Option<Self>> {
+        let top = run(dir, ["rev-parse", "--show-toplevel"])?;
+        if !top.status.success() {
+            return Ok(None);
+        }
+        let top = PathBuf::from(text(&top.stdout).trim());
+        let head = git(&top, ["rev-parse", "-q", "--verify", "HEAD^{commit}"]);
         let base = match head {
             Ok(head) => head,
-            Err(_) => git(top, ["hash-object", "-t", "tree", "--stdin"])?,
+            Err(_) => git(&top, ["hash-object", "-t", "tree", "--stdin"])?,
         };
-        Ok(Self {
-            top: top.to_owned(),
+        Ok(Some(Self {
             base: text(&base).trim().to_owned(),
-        })
+            top,
+        }))
     }
 
     /// The files changed since the commit, new ones Git doesn't ignore
@@ -105,11 +111,12 @@ impl Compared {
     ///
     /// Returns why `git` couldn't list them, or that `stop` fired.
     pub fn changes(&self, stop: &Stop) -> io::Result<Vec<Change>> {
-        let raw = self.diff(&["--raw", "-z"], None, stop)?;
-        let counts = self.diff(&["--numstat", "-z"], None, stop)?;
-        let untracked = self.read(&["ls-files", "-z", "--others", "--exclude-standard"], stop)?;
-        let mut changes = tracked(&raw.0, &counts.0);
-        for name in names(&untracked.0) {
+        let raw = self.diff(&["--raw", "-z"], stop)?;
+        let counts = self.diff(&["--numstat", "-z"], stop)?;
+        let others = ["ls-files", "-z", "--others", "--exclude-standard"];
+        let untracked = self.read(&others, None, stop)?;
+        let mut changes = tracked(&raw, &counts);
+        for name in names(&untracked) {
             stop.check().map_err(io::Error::other)?;
             let path = text(&name);
             let content = if path.ends_with('/') {
@@ -144,20 +151,24 @@ impl Compared {
             Content::Binary => Ok(Shown::Binary(
                 fs::metadata(path).ok().map(|meta| meta.len()),
             )),
-            Content::Link => fs::read_link(path)
-                .map(|target| Shown::Link(target.display().to_string()))
-                .or_else(missing),
-            Content::Text { .. } | Content::Large(_) | Content::Submodule => {
-                let (diff, cut) = self.diff(&["-p"], Some(&change.path), stop)?;
-                // Git compares only what it tracks; a new file it doesn't is
-                // read whole.
-                if diff.is_empty() && change.status == Status::New {
-                    return added_lines(&path).or_else(missing);
+            Content::Text { .. } | Content::Large(_) | Content::Link | Content::Submodule => {
+                let pathspec = format!(":(literal){}", change.path);
+                let (diff, cut) = self.diff_cut(&["-p", "--", &pathspec], stop)?;
+                if !diff.is_empty() || change.status != Status::New {
+                    return Ok(Shown::Diff {
+                        text: text(&diff),
+                        cut,
+                    });
                 }
-                Ok(Shown::Diff {
-                    text: text(&diff),
-                    cut,
-                })
+                // Git compares only what it tracks; a new file it doesn't is
+                // read here, and a link is never followed.
+                if change.content == Content::Link {
+                    fs::read_link(path)
+                        .map(|target| Shown::Link(target.display().to_string()))
+                        .or_else(missing)
+                } else {
+                    added_lines(&path).or_else(missing)
+                }
             }
         }
     }
@@ -182,33 +193,38 @@ impl Compared {
         })
     }
 
-    /// `git diff-index` of the working tree against the commit, of `path`
-    /// or of every file, with `options`: it reads Git's index without
-    /// refreshing it, which `git diff` would write.
-    fn diff(
-        &self,
-        options: &[&str],
-        path: Option<&str>,
-        stop: &Stop,
-    ) -> io::Result<(Vec<u8>, bool)> {
-        let pathspec = path.map(|path| format!(":(literal){path}"));
-        let mut args = vec![
+    /// The whole of `git diff-index` of the working tree against the
+    /// commit, with `args`: it reads Git's index without refreshing it,
+    /// which `git diff` would write.
+    fn diff(&self, args: &[&str], stop: &Stop) -> io::Result<Vec<u8>> {
+        self.read(&self.diff_args(args), None, stop)
+    }
+
+    /// As [`Self::diff`], up to [`MAX_SHOWN`] in whole lines, and whether
+    /// there was more.
+    fn diff_cut(&self, args: &[&str], stop: &Stop) -> io::Result<(Vec<u8>, bool)> {
+        let mut diff = self.read(&self.diff_args(args), Some(MAX_SHOWN), stop)?;
+        let cut = whole_lines(&mut diff);
+        Ok((diff, cut))
+    }
+
+    fn diff_args<'a>(&'a self, args: &[&'a str]) -> Vec<&'a str> {
+        let mut all = vec![
             "diff-index",
             "--no-color",
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
             "--ignore-submodules=dirty",
+            &self.base,
         ];
-        args.extend(options);
-        args.extend([self.base.as_str(), "--"]);
-        args.extend(pathspec.as_deref());
-        self.read(&args, stop)
+        all.extend(args);
+        all
     }
 
-    /// Runs `git` with `args`, reading at most [`MAX_SHOWN`] of what it
-    /// prints, and whether it printed more; `stop` ends it.
-    fn read(&self, args: &[&str], stop: &Stop) -> io::Result<(Vec<u8>, bool)> {
+    /// What `git` with `args` prints, up to one byte past `limit` when
+    /// there is one; `stop` ends it.
+    fn read(&self, args: &[&str], limit: Option<usize>, stop: &Stop) -> io::Result<Vec<u8>> {
         let (mut command, _hooks) = restricted(&self.top)?;
         command
             .args(args)
@@ -216,22 +232,16 @@ impl Compared {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn()?;
-        let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
             return Err(io::Error::other("git has no output"));
         };
-        thread::scope(|scope| {
-            let out = scope.spawn(move || {
-                let mut out = Vec::new();
-                stdout
-                    .take(MAX_SHOWN as u64 + 1)
-                    .read_to_end(&mut out)
-                    .map(|_| out)
-            });
-            let err = scope.spawn(move || {
-                let mut err = Vec::new();
-                stderr.read_to_end(&mut err).map(|_| err)
-            });
-            while !out.is_finished() {
+        let bound = limit.map_or(u64::MAX, |limit| limit as u64 + 1);
+        let out = thread::spawn(move || drained(stdout.take(bound)));
+        let err = thread::spawn(move || drained(stderr));
+        // A helper Git starts can hold its output open after Git is gone, so
+        // a stop doesn't wait on the readers.
+        let finished = |reader: &JoinHandle<_>, child: &mut Child| {
+            while !reader.is_finished() {
                 if let Err(stopped) = stop.check() {
                     child.kill().ok();
                     child.wait().ok();
@@ -239,25 +249,47 @@ impl Compared {
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            let mut out = out
-                .join()
-                .map_err(|_| io::Error::other("git's output stopped"))??;
-            let cut = out.len() > MAX_SHOWN;
-            if cut {
-                out.truncate(MAX_SHOWN);
-                child.kill().ok();
-            }
-            let status = child.wait()?;
-            let err = err
-                .join()
-                .map_err(|_| io::Error::other("git's errors stopped"))??;
-            if status.success() || cut {
-                Ok((out, cut))
-            } else {
-                Err(io::Error::other(format!("git: {}", text(&err).trim())))
-            }
-        })
+            Ok(())
+        };
+        finished(&out, &mut child)?;
+        let out = joined(out)?;
+        let cut = limit.is_some_and(|limit| out.len() > limit);
+        if cut {
+            child.kill().ok();
+        }
+        finished(&err, &mut child)?;
+        let err = joined(err)?;
+        if child.wait()?.success() || cut {
+            Ok(out)
+        } else {
+            Err(io::Error::other(format!("git: {}", text(&err).trim())))
+        }
     }
+}
+
+/// Everything `reader` gives.
+fn drained(mut reader: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).map(|_| bytes)
+}
+
+/// What a finished reader's thread read.
+fn joined(reader: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
+    reader
+        .join()
+        .map_err(|_| io::Error::other("git's output stopped"))?
+}
+
+/// Cuts `bytes` to the whole lines within [`MAX_SHOWN`] when they run past
+/// it, so no configured key is cut and missed by redaction; whether they
+/// were cut.
+fn whole_lines(bytes: &mut Vec<u8>) -> bool {
+    if bytes.len() <= MAX_SHOWN {
+        return false;
+    }
+    let end = memchr::memrchr(b'\n', &bytes[..MAX_SHOWN]).map_or(0, |at| at + 1);
+    bytes.truncate(end);
+    true
 }
 
 /// The changes of `git diff --raw -z` output, counted by the
@@ -317,12 +349,8 @@ fn tracked(raw: &[u8], counts: &[u8]) -> Vec<Change> {
 /// The lines of the new file at `path`, up to [`MAX_SHOWN`], each marked
 /// added.
 fn added_lines(path: &Path) -> io::Result<Shown> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_SHOWN as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    let cut = bytes.len() > MAX_SHOWN;
-    bytes.truncate(MAX_SHOWN);
+    let mut bytes = drained(File::open(path)?.take(MAX_SHOWN as u64 + 1))?;
+    let cut = whole_lines(&mut bytes);
     let text = text(&bytes)
         .lines()
         .flat_map(|line| ["+", line, "\n"])

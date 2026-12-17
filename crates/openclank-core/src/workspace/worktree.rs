@@ -436,7 +436,7 @@ where
 /// Runs `git -C dir` with `args`, however it ends, with no hook, no
 /// filesystem monitor and no submodule recursion: `core.hooksPath` names
 /// an empty folder of its own outside the repository, removed after.
-fn run<I, S>(dir: &Path, args: I) -> io::Result<Output>
+pub(super) fn run<I, S>(dir: &Path, args: I) -> io::Result<Output>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
