@@ -452,22 +452,35 @@ fn the_selection_stays_in_view_at_44_by_14() {
     let file = File::holding(Values::default());
     let mut app = app(&file);
     open(&mut app);
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(44, 14)).unwrap();
-    terminal
-        .draw(|frame| {
-            app.draw(frame, frame.area(), Screen::Scrollback);
-        })
-        .unwrap();
-    let buffer = terminal.backend().buffer();
-    let rows: Vec<String> = (0..buffer.area.height)
-        .map(|y| {
-            (0..buffer.area.width)
-                .map(|x| buffer[(x, y)].symbol())
-                .collect::<String>()
-        })
-        .collect();
-    assert!(
-        rows.iter().any(|row| row.starts_with("❯ Default model")),
-        "{rows:#?}"
-    );
+    let shown = |app: &App| {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(44, 14)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw(frame, frame.area(), Screen::Scrollback);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<String>>()
+    };
+    for (key, selected) in [
+        (None, "❯ Default model"),
+        (Some(KeyCode::Down), "❯ Default mode"),
+        (Some(KeyCode::End), "❯ Agents at once"),
+    ] {
+        if let Some(key) = key {
+            assert_eq!(press(&mut app, key), None);
+        }
+        let rows = shown(&app);
+        assert!(
+            rows.iter().any(|row| row.starts_with(selected)),
+            "{selected}: {rows:#?}"
+        );
+    }
 }
