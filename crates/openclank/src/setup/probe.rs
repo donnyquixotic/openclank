@@ -1,6 +1,7 @@
-//! The short request setup makes to confirm that the endpoint answers with
-//! the chosen model and key, and that the model calls a tool it is offered,
-//! before anything is saved.
+//! The requests setup makes before anything is saved: the list of models a
+//! local server serves, and the short request that confirms that the
+//! endpoint answers with the chosen model and key, and that the model calls
+//! a tool it is offered.
 
 use std::future::poll_fn;
 use std::time::Duration;
@@ -12,7 +13,8 @@ use openclank_core::provider::{
 use openclank_core::record::{JsonObject, Seq, SessionId};
 use tokio_util::sync::CancellationToken;
 
-use crate::connect::Connection;
+use crate::connect::{self, Connection};
+use crate::keys::Key;
 
 /// The output the request may take: room for a thinking model to think
 /// before it calls the tool, and at most a few cents at any listed price.
@@ -31,6 +33,22 @@ pub(crate) enum Answer {
     /// It reached the output limit before calling one, as a model still
     /// thinking does.
     CutOff,
+}
+
+/// The models the server at `base_url` lists, asked with `key`; `None`
+/// when it can't say.
+pub(crate) fn served(base_url: &str, key: Option<&Key>) -> Option<Vec<String>> {
+    let proxy = connect::proxy().ok()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    let credential = key.cloned().map(Key::into_credential);
+    runtime.block_on(openclank_providers::openai::served(
+        base_url,
+        credential.as_ref(),
+        &proxy,
+    ))
 }
 
 /// Sends one short request to `model` through `connection`, offering it a

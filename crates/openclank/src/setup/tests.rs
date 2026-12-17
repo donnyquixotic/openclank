@@ -129,6 +129,13 @@ fn run_scripted(
         tried.borrow_mut().push((model.to_string(), withheld));
         during(&dir)
     };
+    // A server on port 9999 lists two models and one on 9998 none; any
+    // other can't be asked.
+    let served = |base_url: &str, _: Option<&Key>| match base_url {
+        "http://127.0.0.1:9999/v1" => Some(vec!["qwen3-coder".to_owned(), "gemma-4".to_owned()]),
+        "http://127.0.0.1:9998/v1" => Some(Vec::new()),
+        _ => None,
+    };
     let mut context = Context {
         console: &mut script,
         catalog: &catalog,
@@ -136,6 +143,7 @@ fn run_scripted(
         keychain,
         variable: &variable,
         probe: &probe_fn,
+        served: &served,
         redactor: Redactor::new(),
     };
     let result = run(&mut context);
@@ -271,6 +279,50 @@ fn a_local_server_takes_a_model_by_name_without_a_price_or_a_key() {
     assert_eq!(entry.prices, None);
     assert_eq!((entry.context, entry.max_output), (32_768, 8_192));
     assert_eq!(run.tried, [("local/qwen3-coder".to_owned(), false)]);
+}
+
+#[test]
+fn a_local_servers_models_are_offered_by_number_and_a_name_still_works() {
+    let run = run_with(
+        &["4", "http://127.0.0.1:9999/v1", "", "2"],
+        &FakeKeychain::default(),
+    );
+    run.result.as_ref().unwrap();
+    assert!(run.script.said.iter().any(|line| line == "  2. gemma-4"));
+    assert!(
+        run.script
+            .asked
+            .iter()
+            .any(|asked| asked == "Model [1-2, default 1, or its name]: ")
+    );
+    let config = run.config();
+    assert_eq!(config.model.unwrap().to_string(), "local/gemma-4");
+    assert_eq!(config.models[0].context, 32_768);
+    let typed = run_with(
+        &["4", "http://127.0.0.1:9999/v1", "", "llama-4"],
+        &FakeKeychain::default(),
+    );
+    assert_eq!(typed.config().model.unwrap().to_string(), "local/llama-4");
+    // A server that lists nothing, or can't be asked, leaves the plain
+    // question.
+    for address in ["http://127.0.0.1:9998/v1", ""] {
+        let plain = run_with(
+            &["4", "", address, "", "qwen3-coder"],
+            &FakeKeychain::default(),
+        );
+        assert!(
+            plain
+                .script
+                .asked
+                .iter()
+                .any(|asked| asked == "Model, as the endpoint names it: "),
+            "{address}"
+        );
+        assert_eq!(
+            plain.config().model.unwrap().to_string(),
+            "local/qwen3-coder"
+        );
+    }
 }
 
 #[test]
@@ -605,6 +657,7 @@ fn offered(dir: &Scratch, answers: &[&str], keyed: bool) -> (Result<(), SetupErr
         keychain: &keychain,
         variable: &variable,
         probe: &|_: &ModelRef, _: &Connection| Ok(Answer::Called),
+        served: &|_: &str, _: Option<&Key>| None,
         redactor: Redactor::new(),
     };
     let result = offer_context7(&mut context);
