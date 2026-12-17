@@ -81,12 +81,16 @@ impl FileTools {
             });
         }
         entries.sort();
-        let shown = bounded(
-            &entries,
-            MAX_ENTRIES,
-            "entries",
-            "use glob with a pattern here to find the others",
-        );
+        let shown = if entries.is_empty() {
+            "No entries; ignored files are skipped.\n".to_owned()
+        } else {
+            bounded(
+                &entries,
+                MAX_ENTRIES,
+                "entries",
+                "use glob with a pattern here to find the others",
+            )
+        };
         Ok(with_unreadable(shown, unreadable))
     }
 
@@ -121,7 +125,7 @@ impl FileTools {
         found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let paths: Vec<_> = found.into_iter().map(|(_, path)| path).collect();
         let shown = if paths.is_empty() {
-            "No files match.\n".to_owned()
+            "No files match; ignored files are skipped.\n".to_owned()
         } else {
             bounded(
                 &paths,
@@ -200,7 +204,7 @@ impl FileTools {
             .map(|(path, line, text)| format!("{path}:{line}: {text}"))
             .collect();
         let shown = if lines.is_empty() {
-            "No matches.\n".to_owned()
+            "No matches; ignored files are skipped.\n".to_owned()
         } else {
             bounded(
                 &lines,
