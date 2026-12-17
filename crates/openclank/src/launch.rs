@@ -43,11 +43,9 @@ use prompts::PromptFile;
 /// window holds less than four times as much, lowers it.
 const MAX_OUTPUT_TOKENS: u32 = 128_000;
 
-/// The longest a response may go silent before its request fails.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The longest one request may take from start to end.
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
+/// The longest a response may go silent before its request fails; a reply
+/// that keeps streaming has no limit on its length in time.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// What commands can do on this platform, as doctor says it.
 #[cfg(unix)]
@@ -638,7 +636,6 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         limits: Limits {
             max_output_tokens: MAX_OUTPUT_TOKENS,
             idle_timeout: IDLE_TIMEOUT,
-            total_timeout: TOTAL_TIMEOUT,
         },
         files: None,
         shell: None,

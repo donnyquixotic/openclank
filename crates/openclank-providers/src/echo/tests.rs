@@ -25,7 +25,6 @@ fn limited(messages: Vec<Message>, max_output_tokens: u32) -> ModelRequest {
         limits: Limits {
             max_output_tokens,
             idle_timeout: Duration::from_secs(1),
-            total_timeout: Duration::from_secs(1),
         },
         tags: Tags {
             session: SessionId::generate(),

@@ -7,6 +7,7 @@
 //! are passed over.
 
 use std::collections::BTreeSet;
+use std::mem;
 
 use openclank_core::provider::{
     ContentBlock, InvalidReason, PendingUsage, Protocol, StopReason, StreamEvent, UsageSeen,
@@ -189,7 +190,14 @@ impl Decoder {
                     });
                 }
             }
-            Event::Completed { response } | Event::Incomplete { response } => {
+            Event::Completed { response } => self.terminate(response, events)?,
+            // A reply cut off inside a call ends it, as the stop says.
+            Event::Incomplete { response } => {
+                let open = mem::take(&mut self.calls);
+                events.extend(
+                    open.into_iter()
+                        .map(|index| StreamEvent::ToolCallEnd { index }),
+                );
                 self.terminate(response, events)?;
             }
             Event::Failed { response } => {
