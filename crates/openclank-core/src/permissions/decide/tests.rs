@@ -539,6 +539,8 @@ fn a_broad_rule_still_asks_for_a_secret_in_an_attached_value() {
     }
 }
 
+// Windows runs commands in PowerShell, where auto-edit allows no `cp`.
+#[cfg(unix)]
 #[test]
 fn auto_edit_runs_a_copy_from_a_writers_checkout_with_every_path_written_out() {
     let fixture = fixture("", None);
