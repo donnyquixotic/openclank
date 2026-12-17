@@ -1751,6 +1751,36 @@ mod permissions {
     }
 
     #[test]
+    fn the_panel_fits_80_by_24_with_the_built_in_hosts_as_a_count() {
+        use openclank_core::permissions::Autonomy;
+
+        let mut app = app();
+        app.apply(&event(EventKind::Permissions(Permissions {
+            mode: PermissionMode::Ask,
+            rules: vec![
+                ListedRule {
+                    decision: Decision::Ask,
+                    rule: "git push".to_owned(),
+                    source: None,
+                },
+                ListedRule {
+                    decision: Decision::Allow,
+                    rule: "web_fetch from 41 documentation hosts, listed at https://openclank.ai/docs/tools".to_owned(),
+                    source: None,
+                },
+            ],
+            problems: vec![],
+            switches: vec![
+                (Autonomy::Git, false),
+                (Autonomy::PushOrigin, false),
+                (Autonomy::FetchAny, false),
+            ],
+        })));
+        let (backend, _) = drawn(&app, 80, 24);
+        assert_snapshot!(format!("{backend:?}"));
+    }
+
+    #[test]
     fn a_mode_change_leaves_one_line_and_a_refused_full_auto_none() {
         use openclank_core::tools::command::FullAuto;
 

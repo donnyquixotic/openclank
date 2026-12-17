@@ -613,10 +613,12 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
         "{}",
         listed[4].1
     );
-    assert!(
-        listed[5].1.starts_with("web_fetch from docs.rs, "),
-        "{}",
-        listed[5].1
+    assert_eq!(
+        listed[5].1,
+        format!(
+            "web_fetch from {} documentation hosts, listed at https://openclank.ai/docs/tools",
+            crate::permissions::DOCUMENTATION_HOSTS.len()
+        )
     );
     assert_eq!(listed[6], (Decision::Allow, "cargo test", true));
     assert_eq!(

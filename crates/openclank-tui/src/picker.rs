@@ -181,7 +181,11 @@ impl Picker {
         } else {
             String::new()
         };
-        let keys = format!("{} to move, Enter to pick, Esc to close", mark::arrows());
+        let tab = if self.tabbed { "Tab switches, " } else { "" };
+        let keys = format!(
+            "{} to move, Enter to pick, {tab}Esc to close",
+            mark::arrows()
+        );
         rows.push(Row::plain(&format!("{keys}{more}")));
         rows
     }
