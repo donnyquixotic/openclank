@@ -191,6 +191,7 @@ fn refused_provider_state_is_never_retried_even_with_nothing_else_accepted() {
     let opaque = ContentBlock::Opaque {
         protocol: crate::provider::Protocol::OpenAiCompatible,
         payload: json!({ "state": KNOWN }),
+        endpoint: None,
     };
     let script = vec![
         Scripted::Yield(Ok(crate::provider::StreamEvent::Started {

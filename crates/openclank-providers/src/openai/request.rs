@@ -4,13 +4,14 @@
 use std::borrow::Cow;
 
 use openclank_core::provider::{
-    Cache, ContentBlock, Message, MessageRole, ModelRequest, ToolChoice,
+    Cache, ContentBlock, Message, MessageRole, ModelRequest, Protocol, ToolChoice,
 };
 use openclank_core::record::{Effort, JsonObject};
 use openclank_core::redact::Redactor;
 use serde::Serialize;
+use serde_json::Value;
 
-use super::{Dialect, ReasoningParam};
+use super::{Dialect, ReasoningField, ReasoningParam};
 use crate::body::{RequestError, json, written};
 
 #[derive(Serialize)]
@@ -63,6 +64,8 @@ struct WireMessage<'a> {
     tool_calls: Vec<WireCall<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -91,6 +94,8 @@ struct WireCall<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     function: WireFunctionCall<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extra_content: Option<&'a Value>,
 }
 
 #[derive(Serialize)]
@@ -138,10 +143,12 @@ pub fn body(
             content: Some(Content::Text(Cow::Borrowed(&system))),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            reasoning_content: None,
         });
     }
+    let reasoning_back = dialect.reasoning_delta_field == ReasoningField::ReasoningContent;
     for message in &request.messages {
-        wire_messages(message, &mut messages)?;
+        wire_messages(message, reasoning_back, &mut messages)?;
     }
     let effort = request.effort.map(effort_name);
     let tools = request.tools.iter().map(|tool| WireTool {
@@ -193,14 +200,24 @@ const fn choice(choice: ToolChoice) -> &'static str {
 }
 
 /// The wire messages one conversation message becomes: tool results each a
-/// `tool` message of their own, and a user's images as data URLs beside
-/// the text. Reasoning summaries are never sent back, and this adapter
-/// produces no provider state of its own, so opaque blocks are left out
-/// too.
+/// `tool` message of their own, a user's images as data URLs beside the
+/// text, and a reply's provider state back where it came from. Reasoning
+/// summaries are never sent back. With `reasoning_back`, every reply
+/// carries `reasoning_content`, empty for one that brought none, as
+/// the `deepseek` endpoint requires once tools are offered.
 fn wire_messages<'a>(
     message: &'a Message,
+    reasoning_back: bool,
     out: &mut Vec<WireMessage<'a>>,
 ) -> Result<(), RequestError> {
+    let state = message.content.iter().find_map(|block| match block {
+        ContentBlock::Opaque {
+            protocol: Protocol::OpenAiCompatible,
+            payload,
+            ..
+        } => Some(payload),
+        _ => None,
+    });
     let mut parts = Vec::new();
     let mut calls = Vec::new();
     for block in &message.content {
@@ -219,6 +236,7 @@ fn wire_messages<'a>(
                     name,
                     arguments: json(args)?,
                 },
+                extra_content: state.and_then(|state| state.get("extra_content")?.get(id)),
             }),
             ContentBlock::ToolResult {
                 tool_use_id, text, ..
@@ -227,6 +245,7 @@ fn wire_messages<'a>(
                 content: Some(Content::Text(Cow::Borrowed(text))),
                 tool_calls: Vec::new(),
                 tool_call_id: Some(tool_use_id),
+                reasoning_content: None,
             }),
             ContentBlock::ReasoningSummary { .. } | ContentBlock::Opaque { .. } => {}
         }
@@ -239,7 +258,11 @@ fn wire_messages<'a>(
     if parts.is_empty() && calls.is_empty() {
         return Ok(());
     }
+    let mut reasoning_content = None;
     let content = if message.role == MessageRole::Assistant {
+        reasoning_content = state
+            .and_then(|state| state.get("reasoning_content")?.as_str())
+            .or_else(|| reasoning_back.then_some(""));
         assistant_text(&parts)
     } else if let [Part::Text { text }] = parts[..] {
         Some(Content::Text(Cow::Borrowed(text)))
@@ -251,6 +274,7 @@ fn wire_messages<'a>(
         content,
         tool_calls: calls,
         tool_call_id: None,
+        reasoning_content,
     });
     Ok(())
 }
