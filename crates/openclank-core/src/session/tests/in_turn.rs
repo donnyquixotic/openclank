@@ -545,26 +545,33 @@ fn a_goal_turn_whose_step_is_too_large_alone_pauses_the_goal_saying_so() {
 
 #[test]
 fn an_automatic_summary_after_a_compact_with_text_sends_the_prompt_alone() {
-    let before_the_last_turns = vec![
-        reply("One."),
-        reply("Two."),
+    let first = || {
+        vec![
+            reply("One."),
+            reply("Two."),
+            reply("Three."),
+            reply("Kept."),
+        ]
+    };
+    let mut before_the_last_turns = first();
+    before_the_last_turns.extend([
         reads(&["r1"], 25_000),
         reply("The summary."),
         reply("Done."),
-    ];
-    let mut inside_a_turn = vec![reply("One."), reply("Two.")];
+    ]);
+    let mut inside_a_turn = first();
     inside_a_turn.extend(filling(reply("The summary."), reply("Done.")));
     for (replies, cut) in [(before_the_last_turns, false), (inside_a_turn, true)] {
         let (mut h, _root) = project(replies);
-        h.say("a");
-        h.say("b");
-        // Too early to compact, so nothing is sent; the text goes with it.
+        for input in ["a", "b", "c"] {
+            h.say(input);
+        }
         let compact = Command::Compact("keep the API unchanged".to_owned());
         h.session.handle(Inbound::Command(compact), None).unwrap();
         block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
         assert_eq!(h.say("read it all").reason, TurnEnd::Completed);
         assert_eq!(cuts(h.bodies()).len(), usize::from(cut));
-        assert_eq!(compacted(&h).len(), usize::from(!cut));
+        assert_eq!(compacted(&h).len(), 2 - usize::from(cut));
         let prompts: Vec<String> = h
             .provider
             .requests()
@@ -574,6 +581,15 @@ fn an_automatic_summary_after_a_compact_with_text_sends_the_prompt_alone() {
                 _ => None,
             })
             .collect();
-        assert_eq!(prompts, [SUMMARY_PROMPT], "cut: {cut}");
+        assert_eq!(
+            prompts,
+            [
+                format!(
+                    "{SUMMARY_PROMPT}\n\nThe user's instructions on what to keep: keep the API unchanged"
+                ),
+                SUMMARY_PROMPT.to_owned(),
+            ],
+            "cut: {cut}"
+        );
     }
 }
