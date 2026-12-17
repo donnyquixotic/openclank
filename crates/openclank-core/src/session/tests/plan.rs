@@ -313,7 +313,7 @@ fn a_compaction_after_leaving_planning_runs_on_the_session_model() {
     send(&mut h, Command::Plan("Plan: add x".to_owned()));
     run(&mut h);
     send(&mut h, Command::SetMode(PermissionMode::Ask));
-    send(&mut h, Command::Compact);
+    send(&mut h, Command::Compact(String::new()));
     block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
     assert_eq!(planner.requests().len(), 1, "the planner only planned");
     let summary = h.provider.requests().pop().unwrap();

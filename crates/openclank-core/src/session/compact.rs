@@ -36,7 +36,7 @@ pub(super) const TOO_LARGE_ALONE: &str = "Nothing was compacted: the latest step
 const MAX_COMPACTIONS_IN_A_ROW: u32 = 2;
 
 /// What the model is asked for, after the turns it summarizes.
-const SUMMARY_PROMPT: &str = "Summarize the conversation so far, so that you can continue the work from the summary alone. Keep the user's goals and instructions, the decisions made and why, the files read or changed and how, the commands run and what they showed, and what remains to be done. Be specific and brief. Reply with the summary only.";
+pub(super) const SUMMARY_PROMPT: &str = "Summarize the conversation so far, so that you can continue the work from the summary alone. Keep the user's goals and instructions, the decisions made and why, the files read or changed and how, the commands run and what they showed, and what remains to be done. Be specific and brief. Reply with the summary only.";
 
 impl Session {
     /// Compacts the conversation when `/compact` asked for it.
@@ -44,20 +44,25 @@ impl Session {
         &mut self,
         quit: &CancellationToken,
     ) -> Result<(), SessionError> {
-        if !std::mem::take(&mut self.compact_asked) || self.quitting {
+        let Some(focus) = self.compact_asked.take() else {
+            return Ok(());
+        };
+        if self.quitting {
             return Ok(());
         }
         // Between turns, on the model the next turn would run on: a planner
         // only while planning.
         self.take_next_model();
-        self.compact(&quit.child_token()).await.map(drop)
+        self.compact(&focus, &quit.child_token()).await.map(drop)
     }
 
-    /// Summarizes every turn before the last [`KEPT_TURNS`] and records the
-    /// summary in their place; says why when there is nothing to summarize
-    /// or the request fails. Returns whether it compacted.
+    /// Summarizes every turn before the last [`KEPT_TURNS`], keeping what
+    /// `focus` names, and records the summary in their place; says why when
+    /// there is nothing to summarize or the request fails. Returns whether
+    /// it compacted.
     pub(super) async fn compact(
         &mut self,
+        focus: &str,
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
         let folded = self.fold()?;
@@ -69,7 +74,7 @@ impl Session {
             )?;
             return Ok(false);
         };
-        let Some((op, summary)) = self.summarize(earlier, cancel).await? else {
+        let Some((op, summary)) = self.summarize(earlier, focus, cancel).await? else {
             return Ok(false);
         };
         self.append(RecordBody::Compacted(Compacted {
@@ -87,7 +92,7 @@ impl Session {
         cut: Cut<'_>,
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
-        let Some((op, summary)) = self.summarize(cut.before, cancel).await? else {
+        let Some((op, summary)) = self.summarize(cut.before, "", cancel).await? else {
             return Ok(false);
         };
         self.append(match cut.at {
@@ -105,19 +110,24 @@ impl Session {
         Ok(true)
     }
 
-    /// Asks the model for a summary of `messages`, their tool results cut
-    /// further where the request wouldn't fit otherwise, and says why when
-    /// there is none. Returns the request's operation and the summary.
+    /// Asks the model for a summary of `messages`, keeping what `focus`
+    /// names, their tool results cut further where the request wouldn't fit
+    /// otherwise, and says why when there is none. Returns the request's
+    /// operation and the summary.
     async fn summarize(
         &mut self,
         messages: &[Message],
+        focus: &str,
         cancel: &CancellationToken,
     ) -> Result<Option<(Op, String)>, SessionError> {
+        let text = if focus.is_empty() {
+            SUMMARY_PROMPT.to_owned()
+        } else {
+            format!("{SUMMARY_PROMPT}\n\nThe user's instructions on what to keep: {focus}")
+        };
         let prompt = Message {
             role: MessageRole::User,
-            content: vec![ContentBlock::Text {
-                text: SUMMARY_PROMPT.to_owned(),
-            }],
+            content: vec![ContentBlock::Text { text }],
         };
         let mut messages: Vec<Message> = messages.iter().cloned().chain([prompt]).collect();
         let caps = self.capabilities();
@@ -272,7 +282,7 @@ impl Session {
         };
         self.compactions_in_a_row += 1;
         let compacted = match cut {
-            None => self.compact(cancel).await?,
+            None => self.compact("", cancel).await?,
             Some(cut) => self.compact_at(cut, cancel).await?,
         };
         // The second refusal in a row stops the turn at once; a cancel ends

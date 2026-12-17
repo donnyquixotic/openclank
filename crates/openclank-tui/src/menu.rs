@@ -94,8 +94,8 @@ pub(crate) const ENTRIES: [Entry<'static>; 25] = [
     entry(
         Group::Session,
         "compact",
-        "",
-        "summarize the earlier turns to free context",
+        "[focus]",
+        "summarize the earlier turns, keeping what you name",
     ),
     entry(
         Group::Session,

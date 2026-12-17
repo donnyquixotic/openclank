@@ -260,8 +260,9 @@ pub struct Session {
     inbox: Option<Receiver<Command>>,
     /// Set by a quit: no further turn starts.
     quitting: bool,
-    /// Set by `/compact`: the conversation is compacted once no turn runs.
-    compact_asked: bool,
+    /// Set by `/compact`, with its focus: the conversation is compacted once
+    /// no turn runs.
+    compact_asked: Option<String>,
     /// The mode before `/plan`, while planning.
     planned_from: Option<PermissionMode>,
     /// The goal `/goal` set, while one is.
@@ -427,7 +428,7 @@ impl Session {
             prompt: None,
             inbox: None,
             quitting: false,
-            compact_asked: false,
+            compact_asked: None,
             planned_from: None,
             plan_accepted: None,
             goal: None,

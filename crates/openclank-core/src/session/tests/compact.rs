@@ -5,6 +5,8 @@ use super::fake::failing;
 use super::*;
 use crate::provider::{ContentBlock, ProviderError, ToolChoice};
 use crate::record::{Compacted, Op};
+use crate::session::compact::SUMMARY_PROMPT;
+use crate::session::inbox::Inbound;
 
 pub(super) fn compacted(h: &Harness) -> Vec<Compacted> {
     h.bodies()
@@ -45,7 +47,7 @@ fn the_turns_before_the_last_two_become_the_summary() {
     for input in ["a", "b", "c"] {
         h.say(input);
     }
-    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    block_on(h.session.compact("", &CancellationToken::new())).unwrap();
     let [record] = compacted(&h).try_into().unwrap();
     assert_eq!(record.kept_from, 2);
     assert_eq!(record.summary, "The summary.");
@@ -90,7 +92,7 @@ fn a_session_too_short_to_compact_says_so_and_sends_nothing() {
     let mut h = harness(vec![reply("One."), reply("Two.")]);
     h.say("a");
     h.say("b");
-    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    block_on(h.session.compact("", &CancellationToken::new())).unwrap();
     assert_eq!(compacted(&h), []);
     assert!(
         errors(&h)[0].starts_with("Nothing to compact yet"),
@@ -114,7 +116,7 @@ fn a_failed_summary_compacts_nothing_and_says_why() {
     for input in ["a", "b", "c"] {
         h.say(input);
     }
-    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    block_on(h.session.compact("", &CancellationToken::new())).unwrap();
     assert_eq!(compacted(&h), []);
     assert!(
         errors(&h)[0].starts_with("Nothing was compacted: "),
@@ -142,9 +144,9 @@ fn a_second_compaction_summarizes_the_first_summary_and_what_followed() {
     for input in ["a", "b", "c"] {
         h.say(input);
     }
-    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    block_on(h.session.compact("", &CancellationToken::new())).unwrap();
     h.say("d");
-    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    block_on(h.session.compact("", &CancellationToken::new())).unwrap();
     let records = compacted(&h);
     assert_eq!(
         records
@@ -180,7 +182,7 @@ fn the_compact_command_compacts_once_no_turn_runs() {
         h.say(input);
     }
     let (sender, commands) = tokio::sync::mpsc::channel(4);
-    sender.try_send(Command::Compact).unwrap();
+    sender.try_send(Command::Compact(String::new())).unwrap();
     drop(sender);
     let Harness { session, store, .. } = h;
     block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
@@ -210,7 +212,7 @@ fn a_retryable_failure_is_retried_under_the_same_operation() {
     for input in ["a", "b", "c"] {
         h.say(input);
     }
-    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    block_on(h.session.compact("", &CancellationToken::new())).unwrap();
     let [record] = compacted(&h).try_into().unwrap();
     let attempts: Vec<(Op, u32)> = h
         .bodies()
@@ -237,7 +239,7 @@ fn a_cancelled_summary_leaves_the_turns_as_they_were() {
         h.say(input);
     }
     let before = h.conversation().messages;
-    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    block_on(h.session.compact("", &CancellationToken::new())).unwrap();
     assert_eq!(compacted(&h), []);
     assert_eq!(errors(&h), ["Nothing was compacted: it was cancelled."]);
     assert_eq!(h.conversation().messages, before);
@@ -261,7 +263,7 @@ fn a_cancel_during_the_wait_for_another_attempt_is_reported_as_a_cancel() {
         ..Waits::default()
     });
     let (sender, commands) = tokio::sync::mpsc::channel(8);
-    sender.try_send(Command::Compact).unwrap();
+    sender.try_send(Command::Compact(String::new())).unwrap();
     let outcomes = Mutex::new(0);
     let sink: EventSink = Box::new(move |event| {
         let line = event.json_line().unwrap();
@@ -314,7 +316,7 @@ fn typed_during_a_summary(
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
     setup.shell = Some(Arc::new(backend));
     let (sender, commands) = tokio::sync::mpsc::channel(8);
-    sender.try_send(Command::Compact).unwrap();
+    sender.try_send(Command::Compact(String::new())).unwrap();
     let requests = Mutex::new(0);
     let sink: EventSink = Box::new(move |event| {
         let EventKind::Record(appended) = &event.kind else {
@@ -395,4 +397,35 @@ fn a_command_and_a_message_typed_during_a_summary_reach_the_next_turn_as_a_resul
         !texts.contains(&"!git status"),
         "not delivered as literal text"
     );
+}
+
+/// The last message of the summary request `/compact` sends with `text`
+/// after three turns.
+fn compact_prompt(text: &str) -> String {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        reply("The summary."),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    let compact = Command::Compact(text.to_owned());
+    h.session.handle(Inbound::Command(compact), None).unwrap();
+    block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
+    assert_eq!(compacted(&h).len(), 1);
+    let summary = h.provider.requests().pop().unwrap();
+    first_text(summary.messages.last().unwrap()).to_owned()
+}
+
+#[test]
+fn compact_with_text_asks_the_summary_to_keep_it_and_alone_asks_as_before() {
+    assert_eq!(
+        compact_prompt("keep the API unchanged"),
+        format!(
+            "{SUMMARY_PROMPT}\n\nThe user's instructions on what to keep: keep the API unchanged"
+        )
+    );
+    assert_eq!(compact_prompt(""), SUMMARY_PROMPT);
 }
