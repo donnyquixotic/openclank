@@ -166,7 +166,8 @@ impl Sandboxing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
     New,
-    /// The newest session in this workspace.
+    /// The session of this workspace used last that the user sent
+    /// something in.
     Continue,
     /// A session of this workspace, by its id.
     Resume(SessionId),
@@ -282,13 +283,17 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
     let resume = match opening {
         Opening::New => None,
         Opening::Continue => {
-            let newest = listed
+            let last = listed
                 .iter()
-                .rev()
-                .find(|session| session.workspace == root && session.parent.is_none());
-            let newest =
-                newest.ok_or_else(|| LaunchError::NoSessionHere(workspace.root().to_owned()))?;
-            Some(newest.id)
+                .filter(|session| {
+                    session.workspace == root
+                        && session.parent.is_none()
+                        && session.first_input.is_some()
+                })
+                .max_by_key(|session| (session.used, session.id));
+            let last =
+                last.ok_or_else(|| LaunchError::NoSessionHere(workspace.root().to_owned()))?;
+            Some(last.id)
         }
         // A session the list cannot read is opened all the same, which
         // says why it cannot be.

@@ -13,6 +13,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde_json::Value;
 use serde_json::error::Category;
@@ -108,6 +109,8 @@ pub struct Listed {
     /// The session whose `delegate` call started it, for a delegated
     /// agent's session.
     pub parent: Option<SessionId>,
+    /// When its file was last written, where the system says.
+    pub used: Option<SystemTime>,
 }
 
 /// The one writer of a session's file, holding its lock.
@@ -488,7 +491,12 @@ pub fn list(sessions: &Path) -> io::Result<Vec<Listed>> {
 /// What a list shows of the session in `path`, read up to its first input,
 /// or `None` when its header cannot be read in this build's schema.
 fn summary(id: SessionId, path: &Path) -> Option<Listed> {
-    let mut lines = BufReader::new(File::open(path).ok()?).lines();
+    let file = File::open(path).ok()?;
+    let used = file
+        .metadata()
+        .and_then(|metadata| metadata.modified())
+        .ok();
+    let mut lines = BufReader::new(file).lines();
     let first = lines.next()?.ok()?;
     check_schema(id, first.as_bytes()).ok()?;
     let header: Record = serde_json::from_str(&first).ok()?;
@@ -514,5 +522,6 @@ fn summary(id: SessionId, path: &Path) -> Option<Listed> {
         started_at: header.at,
         first_input,
         parent,
+        used,
     })
 }
