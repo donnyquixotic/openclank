@@ -97,8 +97,9 @@ pub fn run(
     let (_restore, mut screen) = started?;
     let result = drive(app, &mut screen, events, send);
     // A session that opens another, as /clear and /resume do, leaves the
-    // line to the last one.
-    let line = app.next().is_none().then_some(CONTINUE);
+    // line to the last one; one you sent nothing in, which `--continue`
+    // passes over, has none.
+    let line = (app.next().is_none() && app.sent()).then_some(CONTINUE);
     let leave = activity::run(|| screen.leave(line)).unwrap_or(Ok(()));
     result.and(leave)
 }

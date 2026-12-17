@@ -922,6 +922,7 @@ fn listed(id: &str, input: &str) -> openclank_core::record::Listed {
         started_at: "2026-11-16T10:00:00.000Z".to_owned(),
         first_input: Some(input.to_owned()),
         parent: None,
+        used: None,
     }
 }
 
@@ -1748,6 +1749,36 @@ mod permissions {
         app.apply(&switches(true));
         assert_eq!(app.key(key(KeyCode::Esc)), None);
         assert_eq!(finished(&mut app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_panel_fits_80_by_24_with_the_built_in_hosts_as_a_count() {
+        use openclank_core::permissions::Autonomy;
+
+        let mut app = app();
+        app.apply(&event(EventKind::Permissions(Permissions {
+            mode: PermissionMode::Ask,
+            rules: vec![
+                ListedRule {
+                    decision: Decision::Ask,
+                    rule: "git push".to_owned(),
+                    source: None,
+                },
+                ListedRule {
+                    decision: Decision::Allow,
+                    rule: "web_fetch from 41 documentation hosts, listed at https://openclank.ai/docs/tools".to_owned(),
+                    source: None,
+                },
+            ],
+            problems: vec![],
+            switches: vec![
+                (Autonomy::Git, false),
+                (Autonomy::PushOrigin, false),
+                (Autonomy::FetchAny, false),
+            ],
+        })));
+        let (backend, _) = drawn(&app, 80, 24);
+        assert_snapshot!(format!("{backend:?}"));
     }
 
     #[test]

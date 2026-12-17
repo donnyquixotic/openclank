@@ -34,6 +34,7 @@ fn prices() -> Prices {
         output: money("15"),
         cache_read: Some(money("0.3")),
         cache_write: None,
+        tiers: Vec::new(),
     }
 }
 
@@ -78,6 +79,7 @@ fn a_cost_beyond_the_range_of_money_is_none() {
         output: money("999999999999999"),
         cache_read: None,
         cache_write: None,
+        tiers: Vec::new(),
     };
     assert_eq!(dear.cost(&usage), None);
 }
@@ -94,6 +96,7 @@ fn rounding_happens_once_on_the_sum_never_per_term() {
         output: money("0.0004"),
         cache_read: None,
         cache_write: None,
+        tiers: Vec::new(),
     };
     // Each term is 4e-10 and would round to zero alone; their sum rounds up.
     assert_eq!(tiny.cost(&usage), Some(money("0.000000001")));
@@ -111,6 +114,7 @@ fn a_large_price_beside_a_tiny_term_keeps_every_digit_until_the_final_rounding()
         output: money("0.0004999"),
         cache_read: None,
         cache_write: None,
+        tiers: Vec::new(),
     };
     // Exactly 100000000000000000.0000000004999, which rounds down.
     assert_eq!(prices.cost(&usage), Some(money("100000000000000000")));
@@ -138,10 +142,48 @@ fn a_sum_too_large_for_money_is_none() {
         output: Money::ZERO,
         cache_read: None,
         cache_write: None,
+        tiers: Vec::new(),
     };
     let usage = Usage {
         input: 1_000_000_000,
         ..Usage::default()
     };
     assert_eq!(prices.cost(&usage), None);
+}
+
+#[test]
+fn a_request_over_a_tiers_size_is_priced_at_that_tier_throughout() {
+    let tier = |above: u64, input: &str| Tier {
+        above,
+        prices: Prices {
+            input: money(input),
+            output: money(input),
+            cache_read: None,
+            cache_write: None,
+            tiers: Vec::new(),
+        },
+    };
+    // Listed out of order, as nothing promises they arrive sorted.
+    let prices = Prices {
+        tiers: vec![tier(256_000, "3"), tier(32_000, "2")],
+        input: money("1"),
+        output: money("1"),
+        cache_read: None,
+        cache_write: None,
+    };
+    let cost = |input: u64, cache_read: u64| {
+        let usage = Usage {
+            input,
+            output: 1_000_000 - input - cache_read,
+            cache_read,
+            cache_write: 0,
+        };
+        prices.cost(&usage).unwrap()
+    };
+    // A million tokens in all, at one price per million.
+    assert_eq!(cost(32_000, 0), money("1"), "at the size, not over it");
+    assert_eq!(cost(32_001, 0), money("2"));
+    assert_eq!(cost(1, 32_000), money("2"), "cached tokens count");
+    assert_eq!(cost(256_000, 0), money("2"));
+    assert_eq!(cost(256_001, 0), money("3"));
 }

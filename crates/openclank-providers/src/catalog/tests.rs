@@ -117,6 +117,7 @@ fn prices_are_exact_and_cache_prices_optional() {
         .entry(&model("gateway", "a"))
         .unwrap()
         .prices
+        .clone()
         .unwrap();
     assert_eq!(prices.input, "0.045".parse().unwrap());
     assert_eq!(prices.cache_read, Some("0.012".parse().unwrap()));
@@ -376,6 +377,27 @@ fn the_snapshot_fills_in_what_the_shortlist_leaves_out() {
 }
 
 #[test]
+fn the_seeds_models_take_their_prices_from_the_snapshot() {
+    let catalog = Catalog::seed().unwrap();
+    let snapshot: Vec<CatalogEntry> = SNAPSHOT
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for listed in &catalog.listed {
+        let held = catalog.entry(listed).unwrap();
+        let shipped = snapshot.iter().find(|entry| &entry.model == listed);
+        assert_eq!(
+            Some(&held.prices),
+            shipped.map(|entry| &entry.prices),
+            "{listed}"
+        );
+        assert!(held.prices.is_some(), "{listed} has a price");
+    }
+    let carbon = catalog.entry(&model("google", "gemini-4-carbon")).unwrap();
+    assert_eq!(carbon.max_output, 32768, "the seed's limit");
+}
+
+#[test]
 fn a_refresh_updates_what_the_listing_knows_and_keeps_what_only_the_seed_does() {
     let listing = r#"{"data": [
         {"id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5",
@@ -390,7 +412,7 @@ fn a_refresh_updates_what_the_listing_knows_and_keeps_what_only_the_seed_does() 
         .entry(&model("openrouter", "anthropic/claude-sonnet-5.5"))
         .unwrap();
     assert_eq!(sonnet.context, 2_000_000);
-    assert_eq!(sonnet.prices.unwrap().input, "3".parse().unwrap());
+    assert_eq!(sonnet.prices.as_ref().unwrap().input, "3".parse().unwrap());
     assert_eq!(sonnet.reasoning, Reasoning::None);
     assert_eq!(sonnet.name, "Claude Sonnet 5.5");
     assert!(sonnet.recommended && sonnet.cache_requested);
