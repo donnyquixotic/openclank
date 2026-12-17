@@ -336,7 +336,7 @@ impl Models for FakeModels {
             })?;
         Ok(Opened {
             provider: Arc::clone(provider) as Arc<dyn Provider>,
-            prices: self.prices,
+            prices: self.prices.clone(),
         })
     }
 }

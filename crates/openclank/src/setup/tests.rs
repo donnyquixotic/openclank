@@ -298,7 +298,7 @@ fn gemini_and_deepseek_are_offered_with_their_models_and_reasoning() {
             "7",
             "google",
             "https://generativelanguage.googleapis.com/v1beta/openai",
-            "google/gemini-4-argon",
+            "google/gemini-4-carbon",
             ReasoningField::default(),
         ),
         (
