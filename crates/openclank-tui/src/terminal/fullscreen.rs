@@ -438,6 +438,7 @@ impl<B: Surface> Screen<B> {
             .inner_mut()
             .leave_fullscreen(None)?;
         self.conversation = None;
+        self.thread = None;
         self.resized = None;
         self.purge(size)?;
         let all = app.take_all_finished(size.width);
@@ -478,6 +479,22 @@ impl<B: Surface> Screen<B> {
         } else {
             conversation.rewrap(app.finished_units(0, size.width), size.width);
         }
+        // A thread opens following its newest row, and keeps its place while
+        // it stays open.
+        let opened = app.thread(size.width);
+        if opened.is_none() {
+            self.thread = None;
+        }
+        let thread = opened.map(|(head, units)| {
+            let view = self
+                .thread
+                .get_or_insert_with(|| Conversation::new(Vec::new(), size.width));
+            // Rows that didn't change keep a selection.
+            if view.units != units || view.width != size.width {
+                view.rewrap(units, size.width);
+            }
+            (head, view)
+        });
         let reply = app.reply(size.width);
         let listed = app.listed(size.width);
         let input = Constraint::Length(fitted(
@@ -487,7 +504,17 @@ impl<B: Surface> Screen<B> {
         let mut question_shown = false;
         self.terminal.draw(|frame| {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
-            conversation.draw(frame, above, &reply);
+            match thread {
+                Some((head, view)) => {
+                    let rows = u16::try_from(head.len()).unwrap_or(above.height);
+                    let [head_area, rest] =
+                        Layout::vertical([Constraint::Length(rows), Constraint::Fill(1)])
+                            .areas(above);
+                    frame.render_widget(Paragraph::new(head), head_area);
+                    view.draw(frame, rest, &[]);
+                }
+                None => conversation.draw(frame, above, &reply),
+            }
             draw_over(frame, above, listed);
             question_shown = app.draw(frame, below, settings::Screen::Fullscreen);
         })?;

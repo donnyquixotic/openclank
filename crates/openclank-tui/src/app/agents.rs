@@ -520,6 +520,19 @@ impl App {
         Some(units)
     }
 
+    /// Shows the open agent's thread's collapsed output whole, or collapsed
+    /// again, as Ctrl+O does in the conversation.
+    pub(super) fn toggle_thread_expanded(&mut self) {
+        if let Some(Task::Agent(child)) = self.viewing
+            && let Some(thread) = self
+                .agents
+                .get_mut(&child)
+                .and_then(|agent| agent.thread.as_mut())
+        {
+            thread.toggle_expanded();
+        }
+    }
+
     /// The background agent's thread or command's output open, if any.
     pub(super) const fn viewing(&self) -> Option<Task> {
         self.viewing

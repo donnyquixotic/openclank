@@ -666,3 +666,45 @@ fn resumes_list_fits_80_by_24_and_44_by_14() {
         );
     }
 }
+
+#[test]
+fn an_agents_thread_scrolls_in_the_conversations_place_under_its_name_and_esc_goes_back() {
+    use openclank_core::record::{Delegated, SessionId};
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(20));
+    let child: SessionId = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    app.apply(&record(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child,
+        agent: "explorer".to_owned(),
+        label: Some("explorer-1".to_owned()),
+        checkout: None,
+    })));
+    let lines: Vec<String> = (1..=40).map(|n| format!("thread line {n}")).collect();
+    let mut said = delta(1, &lines.join("\n\n"));
+    said.session = child;
+    app.apply(&said);
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    let place = shown(&screen);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let thread = shown(&screen);
+    assert!(thread[0].starts_with("explorer-1 · "), "{thread:#?}");
+    assert!(
+        thread.iter().any(|row| row.starts_with("thread line 40")),
+        "it opens at its newest row: {thread:#?}"
+    );
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    let top = shown(&screen);
+    assert!(top[0].starts_with("explorer-1 · "), "{top:#?}");
+    assert!(
+        top.iter().any(|row| row.starts_with("thread line 1")),
+        "{top:#?}"
+    );
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(shown(&screen), place, "the conversation is where it was");
+}

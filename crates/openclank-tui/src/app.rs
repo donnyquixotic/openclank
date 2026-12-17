@@ -705,6 +705,10 @@ impl App {
                     None
                 }
                 KeyCode::Char('c') if ctrl => Some(task.stop()),
+                KeyCode::Char('o') if ctrl => {
+                    self.toggle_thread_expanded();
+                    None
+                }
                 _ => None,
             };
         }
@@ -1256,6 +1260,17 @@ impl App {
         fit_units(self.transcript.finished_after(from), width)
     }
 
+    /// The thread or command output open, wrapped to `width`: its line
+    /// naming it and the keys, and the rest; `None` when none is open.
+    pub(crate) fn thread(&self, width: u16) -> Option<(Vec<Line<'static>>, Vec<Vec<Fitted>>)> {
+        let mut units = self.thread_units()?.into_iter();
+        let head = screen::fit_unit(&units.next()?, width);
+        Some((
+            head,
+            fit_units(units.as_slice().iter().map(Vec::as_slice), width),
+        ))
+    }
+
     /// The reply still arriving and the input queued behind it, wrapped to
     /// `width`, which the fullscreen view shows below the finished units.
     pub(crate) fn reply(&self, width: u16) -> Vec<Fitted> {
@@ -1331,10 +1346,11 @@ impl App {
             (_, None, None) => (self.tasks_rows(width, now), None),
             (Screen::Fullscreen, None, Some(_)) => (None, None),
         };
+        // The fullscreen view draws a thread in the conversation's place.
         let reply = match (self.thread_units(), screen) {
-            (Some(thread), _) => thread,
+            (Some(thread), Screen::Scrollback) => thread,
             (None, Screen::Scrollback) => self.transcript.live(),
-            (None, Screen::Fullscreen) => Vec::new(),
+            (_, Screen::Fullscreen) => Vec::new(),
         };
         let activity = (self.viewing().is_none() && self.tasks.is_none())
             .then(|| self.activity_line(width, now))
