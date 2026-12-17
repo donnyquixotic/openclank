@@ -92,27 +92,31 @@ fn a_run_whose_last_reply_reached_the_limit_finished_its_work() {
 
 #[test]
 fn a_continued_run_counts_its_spending_from_zero() {
-    let mut h = limited(vec![reply("One."), reply("Two."), reply("Three.")], "1");
+    let mut h = harness(vec![reply("One."), reply("Two.")]);
     h.say("a");
     h.say("b");
     // $0.0066 spent before this run, more than its limit.
-    let Harness {
-        store,
-        provider,
-        events,
-        waits,
-        session,
-    } = h;
-    let session = session.with_spend_limit("0.005".parse().ok());
+    let Harness { store, session, .. } = h;
+    let id = session.writer.session();
+    drop(session);
+    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![reply("Three.")]));
+    let session = Session::resume(
+        opened,
+        setup(Arc::clone(&provider), &PLAIN),
+        Box::new(|_| {}),
+    )
+    .unwrap()
+    .with_spend_limit("0.005".parse().ok());
     let h = Harness {
         store,
         provider,
-        events,
-        waits,
+        events: Arc::default(),
+        waits: Arc::default(),
         session,
     };
     let (last, _, sent) = exec(h, "c");
-    assert_eq!((last, sent), (Some(TurnEnd::Completed), 3));
+    assert_eq!((last, sent), (Some(TurnEnd::Completed), 1));
 }
 
 #[test]

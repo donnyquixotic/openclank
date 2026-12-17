@@ -720,3 +720,32 @@ fn a_goal_stopped_at_the_limit_says_how_to_go_on_in_one_line() {
         "openclank: stopped at the $0.000001 limit; to go on: openclank exec --continue --max-budget-usd 0.000001 \"<what to do next>\"\n"
     );
 }
+
+#[test]
+fn a_limited_run_says_once_that_an_agents_model_without_a_price_isnt_counted() {
+    let delegate = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"d1\",\"type\":\"function\",\"function\":{\"name\":\"delegate\",\"arguments\":\"{\\\"agent\\\":\\\"explorer\\\",\\\"task\\\":\\\"Look around.\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let text = |said: &str| {
+        format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{said}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+        )
+    };
+    // The agent's requests fail, here, after its line; the session's model
+    // is priced. The server isn't joined: its last answer may go unasked.
+    let (port, _server) = serve(vec![delegate.to_owned(), text("Waiting."), text("Done.")]);
+    let data = data_dir("exec-unpriced-agent");
+    std::fs::create_dir_all(data.join("config")).unwrap();
+    let config = format!(
+        "{}\n[endpoints.remote]\nprotocol = \"openai_compatible\"\nbase_url = \"https://[::ffff:127.0.0.1]:9/v1\"\n\n[roles]\nagents = \"remote/small\"\n",
+        fixture_config(port)
+    );
+    std::fs::write(data.join("config/config.toml"), config).unwrap();
+    let output = exec_keyed(&data, &["--max-budget-usd", "1", "Look around."], Some(KEY));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let line = "openclank: remote/small has no price, so the $1 limit can't count it; add one under [[models]]";
+    assert_eq!(stderr.matches(line).count(), 1, "{stderr}");
+    assert!(!stderr.contains("fixture/small has no price"), "{stderr}");
+}
