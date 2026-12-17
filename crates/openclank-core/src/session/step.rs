@@ -17,8 +17,8 @@ use super::inbox::Woke;
 use super::{Session, SessionError, Totals, error_message};
 use crate::frontend::{ContextUse, EventKind};
 use crate::provider::{
-    Assembler, Capabilities, Completion, Limits, Message, ModelRequest, Outcome, ProviderError,
-    Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
+    Assembler, Capabilities, Completion, ContentBlock, Limits, Message, ModelRequest, Outcome,
+    ProviderError, Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
 };
 use crate::record::{
     ErrorClass, ErrorInfo, ModelOutput, Money, Op, RecordBody, RequestOutcome, RequestStarted,
@@ -181,14 +181,21 @@ impl Session {
     }
 
     /// The request for the first attempt of `op`, carrying `messages`,
-    /// each tool result within a quarter of the model's window, and each
-    /// image replaced by a note for a model that takes none.
+    /// each tool result within a quarter of the model's window, each image
+    /// replaced by a note for a model that takes none, and only the
+    /// provider state the active endpoint gave.
     pub(super) fn request(
         &self,
         mut messages: Vec<Message>,
         caps: &Capabilities,
         op: Op,
     ) -> ModelRequest {
+        let endpoint = self.active.model.endpoint.as_str();
+        for message in &mut messages {
+            message.content.retain(|block| {
+                !matches!(block, ContentBlock::Opaque { endpoint: from, .. } if from.as_deref() != Some(endpoint))
+            });
+        }
         super::bound::bound_results(&mut messages, caps.max_context);
         if !caps.images {
             super::bound::leave_out_images(&mut messages);

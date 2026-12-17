@@ -249,6 +249,7 @@ mod tests {
                 ContentBlock::Opaque {
                     protocol: crate::provider::Protocol::AnthropicMessages,
                     payload: "y".repeat(58).into(),
+                    endpoint: None,
                 },
                 ContentBlock::ReasoningSummary {
                     text: "z".repeat(3_000),

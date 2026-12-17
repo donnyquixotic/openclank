@@ -433,6 +433,47 @@ fn a_run_that_completes_after_a_refusal_exits_0_and_says_what_was_refused() {
 }
 
 #[test]
+fn reasoning_and_a_calls_signature_go_back_with_every_later_request() {
+    let (port, server) = serve(vec![
+        concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"Read first.\"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"notes.txt\\\"}\"},\"extra_content\":{\"google\":{\"thought_signature\":\"c2ln\"}}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ),
+        concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"Answer now.\"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Nothing there.\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ),
+        concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Still nothing.\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ),
+    ]);
+    let data = data_dir("exec-provider-state");
+    std::fs::create_dir_all(data.join("config")).unwrap();
+    let config = fixture_config(port).replace(
+        "dialect = { usage_include = true }",
+        "dialect = { usage_include = true, reasoning_delta_field = \"reasoning_content\" }",
+    );
+    std::fs::write(data.join("config/config.toml"), config).unwrap();
+    let first = exec_keyed(&data, &["What do the notes say?"], Some(KEY));
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let again = exec_keyed(&data, &["--continue", "And now?"], Some(KEY));
+    assert_eq!(again.status.code(), Some(0), "{again:?}");
+    let requests = server.join().unwrap();
+    let signed = r#""function":{"name":"read","arguments":"{\"path\":\"notes.txt\"}"},"extra_content":{"google":{"thought_signature":"c2ln"}}}],"reasoning_content":"Read first.""#;
+    for request in &requests[1..] {
+        assert!(request.contains(signed), "{request}");
+    }
+    assert!(
+        requests[2].contains(r#""content":"Nothing there.","reasoning_content":"Answer now.""#),
+        "{}",
+        requests[2]
+    );
+}
+
+#[test]
 fn exec_starts_in_the_configured_mode_unless_the_flag_names_one() {
     let mode_record = |output: &Output| {
         String::from_utf8(output.stdout.clone())

@@ -100,6 +100,7 @@ fn a_reply_with_thinking_text_and_a_call_decodes_in_wire_order() {
             StreamEvent::Opaque(ContentBlock::Opaque {
                 protocol: Protocol::AnthropicMessages,
                 payload: json!({"type": "thinking", "thinking": "Look first.", "signature": "c2ln"}),
+                endpoint: None,
             }),
             StreamEvent::TextDelta("Reading.".to_owned()),
             StreamEvent::ToolCallStart {
@@ -147,6 +148,7 @@ fn redacted_thinking_goes_back_whole_and_unknown_blocks_are_passed_over() {
     assert!(out.contains(&StreamEvent::Opaque(ContentBlock::Opaque {
         protocol: Protocol::AnthropicMessages,
         payload: json!({"type": "redacted_thinking", "data": "b3BhcXVl"}),
+        endpoint: None,
     })));
     assert!(out.contains(&StreamEvent::Stop(StopReason::End)));
     assert_eq!(

@@ -601,3 +601,56 @@ fn tokens_written_to_a_cache_are_counted_apart_from_fresh_input() {
         }
     );
 }
+
+#[test]
+fn reasoning_content_and_each_calls_extra_content_come_back_as_the_state_of_the_reply() {
+    let signature = json!({"google": {"thought_signature": "c2ln"}});
+    let frames = || {
+        vec![
+            delta(&json!({"reasoning_content": "Look "})),
+            delta(&json!({"reasoning_content": "first."})),
+            calls(
+                &json!([{"index": 0, "id": "c1", "function": {"name": "read", "arguments": "{}"}, "extra_content": signature}]),
+            ),
+            calls(
+                &json!([{"index": 1, "id": "c2", "function": {"name": "read", "arguments": "{}"}}]),
+            ),
+            finish("tool_calls"),
+            Frame::Done,
+        ]
+    };
+    let state = |events: &[StreamEvent]| {
+        events
+            .iter()
+            .position(|event| matches!(event, StreamEvent::Opaque(_)))
+            .map(|at| (at, events[at].clone()))
+    };
+    let events = decode_with(ReasoningField::ReasoningContent, frames()).unwrap();
+    let (at, opaque) = state(&events).unwrap();
+    assert_eq!(
+        opaque,
+        StreamEvent::Opaque(ContentBlock::Opaque {
+            protocol: Protocol::OpenAiCompatible,
+            payload: json!({"reasoning_content": "Look first.", "extra_content": {"c1": signature}}),
+            endpoint: None,
+        })
+    );
+    assert_eq!(events[at - 1], StreamEvent::ToolCallEnd { index: 1 });
+    assert_eq!(events[at + 1], StreamEvent::Stop(StopReason::ToolUse));
+    // Reasoning read from `reasoning` is not wanted back.
+    let events = decode_with(ReasoningField::Reasoning, frames()).unwrap();
+    assert_eq!(
+        state(&events).unwrap().1,
+        StreamEvent::Opaque(ContentBlock::Opaque {
+            protocol: Protocol::OpenAiCompatible,
+            payload: json!({"extra_content": {"c1": signature}}),
+            endpoint: None,
+        })
+    );
+    let plain = decode(vec![
+        delta(&json!({"content": "Hi."})),
+        finish("stop"),
+        Frame::Done,
+    ]);
+    assert_eq!(state(&plain.unwrap()), None);
+}

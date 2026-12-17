@@ -318,6 +318,7 @@ fn part(block: &ContentBlock) -> Option<Part<'_>> {
         ContentBlock::Opaque {
             protocol: Protocol::AnthropicMessages,
             payload,
+            ..
         } => Some(Part::Verbatim(payload)),
         ContentBlock::ReasoningSummary { .. } | ContentBlock::Opaque { .. } => None,
     }

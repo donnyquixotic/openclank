@@ -31,12 +31,12 @@ fn reads(ids: &[&str], input: u64) -> Vec<Scripted> {
 }
 
 /// A turn's steps whose second leaves no room for a third: two reads, then
-/// two more from a request holding 25,000 tokens; then the summary request
-/// answers `summary`, and the third step `last`.
+/// two more, with provider state, from a request holding 25,000 tokens;
+/// then the summary request answers `summary`, and the third step `last`.
 fn filling(summary: Vec<Scripted>, last: Vec<Scripted>) -> Vec<Vec<Scripted>> {
     vec![
         reads(&["r1", "r2"], 5_000),
-        reads(&["r3", "r4"], 25_000),
+        fake::with_state(reads(&["r3", "r4"], 25_000)),
         summary,
         last,
     ]
@@ -165,6 +165,10 @@ fn a_turn_whose_steps_fill_the_window_is_cut_before_its_last_reply_and_finishes(
         (vec!["r3", "r4"], vec!["r3", "r4"]),
         "the last reply's calls and results, and none summarized"
     );
+    let ContentBlock::Opaque { endpoint, .. } = &after[2].content[0] else {
+        panic!("the kept reply's state: {:?}", after[2]);
+    };
+    assert_eq!(endpoint.as_deref(), Some("fake"));
     assert_eq!(after.len(), 5);
 }
 
