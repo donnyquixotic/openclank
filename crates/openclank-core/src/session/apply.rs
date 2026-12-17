@@ -12,7 +12,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use super::commands::Refusal;
+use super::commands::{Ending, Refusal};
 use super::{Session, SessionError};
 use crate::hash::ContentHash;
 use crate::record::{
@@ -186,8 +186,13 @@ impl Session {
         found.filter(|(_, checkout)| reported && Path::new(&checkout.path).exists())
     }
 
-    /// The writers whose work is still in their checkouts, each in a line.
+    /// The writers whose work is still in their checkouts, each in a line
+    /// that says how to apply or discard it.
     pub(super) fn checkouts_left(&self) -> Vec<String> {
+        let how = match self.ending {
+            Ending::Interactive => "/tasks applies or discards them",
+            Ending::Exec => "openclank --continue, then /tasks, applies or discards them",
+        };
         let mut left = Vec::new();
         for record in &self.records {
             if let RecordBody::AgentReport(report) = &record.body
@@ -195,7 +200,7 @@ impl Session {
                 && let Some((label, checkout)) = self.ended_checkout(report.child)
             {
                 left.push(format!(
-                    "{label}'s changes are still in its checkout at {} on branch {}: /tasks applies or discards them.",
+                    "{label}'s changes are still in its checkout at {} on branch {}: {how}.",
                     checkout.path, checkout.branch
                 ));
             }
