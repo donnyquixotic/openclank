@@ -14,6 +14,15 @@ use crate::workspace::Workspace;
 /// Runs a session on `replies` that is given `/goal ship it` and nothing
 /// else, as `exec` runs one, and returns what it recorded and asked.
 fn pursued(replies: Vec<Vec<Scripted>>, options: &Options) -> (Vec<RecordBody>, Arc<FakeProvider>) {
+    pursued_within(replies, options, None)
+}
+
+/// As [`pursued`], the run's spending limited to `usd` when given.
+fn pursued_within(
+    replies: Vec<Vec<Scripted>>,
+    options: &Options,
+    usd: Option<&str>,
+) -> (Vec<RecordBody>, Arc<FakeProvider>) {
     let store = Store::new();
     let provider = Arc::new(FakeProvider::new(replies));
     let (sender, commands) = mpsc::channel(8);
@@ -25,7 +34,9 @@ fn pursued(replies: Vec<Vec<Scripted>>, options: &Options) -> (Vec<RecordBody>, 
         .unwrap();
     drop(sender);
     let setup = setup(Arc::clone(&provider), options);
-    let session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
+    let session = Session::start(writer(&store), setup, Box::new(|_| {}))
+        .unwrap()
+        .with_spend_limit(usd.and_then(|usd| usd.parse().ok()));
     block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
     (files::bodies_of(&store), provider)
 }
@@ -244,4 +255,71 @@ fn a_turn_refused_an_approval_nobody_can_give_ends_the_goal_once_it_is_judged() 
         goals.last(),
         Some(Goal::Stopped { why: GoalStop::Met })
     ));
+}
+
+/// The texts of the messages `bodies` record, yours and the goal's.
+fn inputs(bodies: &[RecordBody]) -> Vec<String> {
+    bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::UserInput(input) => Some(input.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_goal_run_stops_at_its_limit_unless_the_judge_has_met_it() {
+    let stopped_at = |usd: &str| Goal::Stopped {
+        why: GoalStop::Limit {
+            usd: usd.parse().unwrap(),
+        },
+    };
+    // Each reply costs $0.0033. The turn's reply reaches $0.003: no judge.
+    let (bodies, provider) = pursued_within(
+        vec![reply("Started."), reply("met: done")],
+        &PLAIN,
+        Some("0.003"),
+    );
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(goals(&bodies).last(), Some(&stopped_at("0.003")));
+    assert_eq!(
+        inputs(&bodies),
+        ["ship it\n\nThis run stops at about $0.003 of spending."]
+    );
+    // The judge's "not met" reaches $0.006: its turn isn't sent.
+    let (bodies, provider) = pursued_within(
+        vec![
+            reply("Started."),
+            reply("not met: the tests still fail"),
+            reply("Past the limit."),
+        ],
+        &PLAIN,
+        Some("0.006"),
+    );
+    assert_eq!(provider.requests().len(), 2);
+    let stops: Vec<Goal> = goals(&bodies)
+        .into_iter()
+        .filter(|goal| matches!(goal, Goal::Stopped { .. }))
+        .collect();
+    assert_eq!(stops, [stopped_at("0.006")], "stopped once, by the limit");
+    assert_eq!(
+        inputs(&bodies)[1],
+        "the tests still fail\n\nSpent so far: $0.0066 of $0.006."
+    );
+    // The judge's "met" reaches it: the goal was met.
+    let (bodies, _) = pursued_within(
+        vec![reply("Started."), reply("met: done")],
+        &PLAIN,
+        Some("0.006"),
+    );
+    assert_eq!(
+        goals(&bodies).last(),
+        Some(&Goal::Stopped { why: GoalStop::Met })
+    );
+    assert!(
+        !bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::Error(error) if error.class == "budget"))
+    );
 }
