@@ -326,6 +326,57 @@ fn gemini_and_deepseek_are_offered_with_their_models_and_reasoning() {
 }
 
 #[test]
+fn four_hosts_of_open_models_ask_for_the_models_name_with_their_reasoning() {
+    for (choice, endpoint, address, field) in [
+        (
+            "9",
+            "huggingface",
+            "https://router.huggingface.co/v1",
+            ReasoningField::None,
+        ),
+        (
+            "10",
+            "together",
+            "https://api.together.ai/v1",
+            ReasoningField::ReasoningContent,
+        ),
+        (
+            "11",
+            "fireworks",
+            "https://api.fireworks.ai/inference/v1",
+            ReasoningField::ReasoningContent,
+        ),
+        (
+            "12",
+            "groq",
+            "https://api.groq.com/openai/v1",
+            ReasoningField::Reasoning,
+        ),
+    ] {
+        let run = run_with(
+            &[choice, KEY, "vendor/open-model"],
+            &FakeKeychain::default(),
+        );
+        run.result.as_ref().unwrap();
+        let config = run.config();
+        let configured = &config.endpoints[&id(endpoint)];
+        assert_eq!(configured.base_url, address);
+        assert_eq!(
+            configured.dialect.reasoning_delta_field, field,
+            "{endpoint}"
+        );
+        assert_eq!(
+            configured.dialect.reasoning_param,
+            openclank_providers::openai::ReasoningParam::ReasoningEffort
+        );
+        assert_eq!(
+            config.model.unwrap().to_string(),
+            format!("{endpoint}/vendor/open-model")
+        );
+    }
+}
+
+#[test]
 fn lm_studio_is_offered_at_its_default_address() {
     let run = run_with(&["6", "", "", "", "qwen3-coder"], &FakeKeychain::default());
     run.result.as_ref().unwrap();
@@ -342,7 +393,7 @@ fn another_anthropic_compatible_endpoint_speaks_anthropics_protocol() {
     let keychain = FakeKeychain::default();
     let run = run_with(
         &[
-            "10",
+            "14",
             "MiniMax",
             "minimax",
             "",
@@ -386,7 +437,7 @@ fn another_endpoint_is_named_and_its_url_checked() {
     let keychain = FakeKeychain::default();
     let run = run_with(
         &[
-            "9",
+            "13",
             "Corp/LLM",
             "echo",
             "corp",
@@ -420,13 +471,13 @@ fn another_endpoint_is_named_and_its_url_checked() {
 #[test]
 fn numbers_out_of_range_are_asked_again() {
     let run = run_with(
-        &["11", "x", "0", "2", KEY, "7", "3"],
+        &["15", "x", "0", "2", KEY, "7", "3"],
         &FakeKeychain::default(),
     );
     run.result.as_ref().unwrap();
     let said = run.script.said.join("\n");
     assert_eq!(
-        said.matches("Answer with a number from 1 to 10.").count(),
+        said.matches("Answer with a number from 1 to 14.").count(),
         3
     );
     assert_eq!(said.matches("Answer with a number from 1 to 3.").count(), 1);
