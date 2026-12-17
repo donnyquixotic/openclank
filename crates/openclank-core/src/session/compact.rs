@@ -19,7 +19,7 @@ use crate::frontend::EventKind;
 use crate::provider::{Capabilities, ContentBlock, Message, MessageRole, ToolChoice};
 use crate::record::{
     Compacted, CompactedInTurn, Conversation, Cut, CutAt, ErrorClass, Op, RecordBody,
-    RequestOutcome, RequestStarted, RequestStatus,
+    RequestOutcome, RequestStatus,
 };
 
 /// The turns a compaction keeps as they were, the last one included.
@@ -160,14 +160,17 @@ impl Session {
         let mut attempt = 1;
         let mut waited_out = true;
         let ended = loop {
-            self.append(RecordBody::RequestStarted(RequestStarted {
-                op,
-                attempt,
-                endpoint: self.active.model.endpoint.to_string(),
-                model: self.active.model.model.to_string(),
-            }))?;
             request.tags.attempt = attempt;
-            let outcome = self.stream(request.clone(), false, cancel).await?;
+            let Some(outcome) = self.stream(request.clone(), false, cancel).await? else {
+                let why = "the spending limit was reached".to_owned();
+                return Ok((
+                    op,
+                    Aside::Failed {
+                        why,
+                        mendable: false,
+                    },
+                ));
+            };
             let ended = Ended::of(
                 outcome,
                 &self.redactor,
@@ -175,6 +178,7 @@ impl Session {
                 request.limits.max_output_tokens,
             );
             let cost = self.cost(&ended.usage)?;
+            self.count_spend(cost);
             self.append(RecordBody::RequestOutcome(RequestOutcome {
                 op,
                 attempt,

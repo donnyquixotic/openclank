@@ -708,3 +708,47 @@ fn a_paused_goal_holds_a_report_for_your_next_message_without_spinning() {
         "the run quit before another turn"
     );
 }
+
+#[test]
+fn a_plain_run_ends_at_its_limit_with_an_agent_that_never_finishes() {
+    use crate::record::{EngineError, TurnEnd};
+    // Each reply costs $0.0033: the delegating one stays under $0.005, the
+    // one that ends the turn reaches it, and nothing more is sent.
+    let d = background(
+        vec![
+            delegating("explorer", "Find where retries are configured."),
+            reply("Waiting for the explorer."),
+            reply("Unreachable: past the limit."),
+        ],
+        vec![vec![Scripted::Silent]],
+    );
+    let Delegation {
+        store,
+        provider,
+        session,
+        ..
+    } = d;
+    let session = session.with_spend_limit("0.005".parse().ok());
+    let (sender, commands) = mpsc::channel(8);
+    sender
+        .try_send(Command::Submit(Submission {
+            text: "Find where retries are configured.".to_owned(),
+            source: InputSource::ExecArg,
+        }))
+        .unwrap();
+    drop(sender);
+    let id = session.writer.session();
+    let last = block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+    assert_eq!(last, Some(TurnEnd::Error));
+    assert_eq!(provider.requests().len(), 2, "nothing past the limit");
+    let records = crate::record::read(&store.0, id).unwrap();
+    assert!(records.iter().any(|record| matches!(
+        &record.body,
+        RecordBody::Error(EngineError { class, message })
+            if class == "budget" && message.starts_with("stopped at the $0.005 limit; to go on: openclank exec --continue --max-budget-usd 0.005 ")
+    )));
+    assert!(matches!(
+        records.last().map(|record| &record.body),
+        Some(RecordBody::Shutdown(_))
+    ));
+}
