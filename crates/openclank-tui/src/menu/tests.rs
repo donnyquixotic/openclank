@@ -152,3 +152,15 @@ fn a_name_typed_whole_is_selected_though_others_start_with_it() {
         Chose::Send("/model".to_owned())
     );
 }
+
+#[test]
+fn compact_shows_it_takes_a_focus() {
+    assert_eq!(
+        shown(&yours(), "/comp"),
+        [
+            "Session",
+            "❯ /compact [focus]  summarize the earlier turns, keeping what you name",
+            "↑↓ move · Tab complete · Enter run · Esc close",
+        ]
+    );
+}

@@ -1071,7 +1071,7 @@ impl App {
                 )]);
                 None
             }
-            Typed::Compact => Some(Command::Compact),
+            Typed::Compact(focus) => Some(Command::Compact(focus)),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(Command::ShowDiff),
             Typed::Effort => {
