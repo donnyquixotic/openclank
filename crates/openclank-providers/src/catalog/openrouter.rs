@@ -57,7 +57,7 @@ pub async fn download(proxy: &Proxy) -> Result<String, RefreshError> {
         .get(target.url)
         .header(ACCEPT, "application/json")
         .send();
-    let mut response = match race(send, &cancel, DEADLINE, deadline).await {
+    let mut response = match race(send, &cancel, deadline).await {
         Raced::Done(Ok(response)) => response,
         Raced::Done(Err(_)) | Raced::Cancelled => return Err(RefreshError::Unreachable),
         Raced::TimedOut => return Err(RefreshError::TimedOut),
@@ -67,7 +67,7 @@ pub async fn download(proxy: &Proxy) -> Result<String, RefreshError> {
     }
     let mut body = Vec::new();
     loop {
-        match race(response.chunk(), &cancel, DEADLINE, deadline).await {
+        match race(response.chunk(), &cancel, deadline).await {
             Raced::Done(Ok(Some(bytes))) => {
                 if body.len() + bytes.len() > MAX_LISTING_BYTES {
                     return Err(RefreshError::TooLarge);

@@ -42,7 +42,6 @@ fn request(messages: Vec<Message>) -> ModelRequest {
         limits: Limits {
             max_output_tokens: 8_000,
             idle_timeout: Duration::from_secs(60),
-            total_timeout: Duration::from_secs(600),
         },
         tags: Tags {
             session: SessionId::generate(),

@@ -167,7 +167,6 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         limits: Limits {
             max_output_tokens: 8192,
             idle_timeout: Duration::from_secs(60),
-            total_timeout: Duration::from_secs(600),
         },
         files: None,
         shell: None,

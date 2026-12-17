@@ -79,7 +79,6 @@ fn request() -> ModelRequest {
         limits: Limits {
             max_output_tokens: 256,
             idle_timeout: Duration::from_secs(5),
-            total_timeout: Duration::from_secs(20),
         },
         tags: Tags {
             session: SessionId::generate(),

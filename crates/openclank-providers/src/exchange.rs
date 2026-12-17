@@ -114,7 +114,6 @@ struct Reading<D> {
     framer: Framer,
     decoder: D,
     idle: Duration,
-    deadline: Instant,
 }
 
 impl<W: Wire> Exchange<'_, W> {
@@ -140,11 +139,8 @@ impl<W: Wire> Exchange<'_, W> {
     /// Sends the request and returns its response once it is a success.
     async fn open(&self, request: &ModelRequest) -> Result<Reading<W::Decoder>, Failed> {
         let (post, decoder) = self.wire.prepare(request)?;
-        let (idle, deadline) = (
-            request.limits.idle_timeout,
-            Instant::now() + request.limits.total_timeout,
-        );
-        let response = match race(post.send(), &self.cancel, idle, deadline).await {
+        let idle = request.limits.idle_timeout;
+        let response = match race(post.send(), &self.cancel, Instant::now() + idle).await {
             Raced::Done(Ok(response)) => response,
             // A connection that never opened, refused or unresolved, carried
             // no byte of the request.
@@ -166,8 +162,7 @@ impl<W: Wire> Exchange<'_, W> {
             Raced::Cancelled => return Err(Box::new(cancelled(UsageSeen::default()))),
         };
         if !response.status().is_success() {
-            let failure =
-                status_failure(response, self.wire.redactor(), &self.cancel, idle, deadline).await;
+            let failure = status_failure(response, self.wire.redactor(), &self.cancel, idle).await;
             return Err(Box::new(failure));
         }
         Ok(Reading {
@@ -175,7 +170,6 @@ impl<W: Wire> Exchange<'_, W> {
             framer: Framer::new(),
             decoder,
             idle,
-            deadline,
         })
     }
 
@@ -183,8 +177,8 @@ impl<W: Wire> Exchange<'_, W> {
     /// where the decoder says, at its end, or at a failure, which is queued
     /// last.
     async fn read(&mut self, mut reading: Box<Reading<W::Decoder>>) -> Phase<W::Decoder> {
-        let (idle, deadline) = (reading.idle, reading.deadline);
-        let failure = match race(reading.response.chunk(), &self.cancel, idle, deadline).await {
+        let until = Instant::now() + reading.idle;
+        let failure = match race(reading.response.chunk(), &self.cancel, until).await {
             Raced::Done(Ok(Some(bytes))) => self
                 .decode(&mut reading, &bytes)
                 .err()
