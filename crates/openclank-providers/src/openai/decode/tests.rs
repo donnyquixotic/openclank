@@ -34,7 +34,7 @@ fn decode_with(
     let mut decoder = Decoder::new(field);
     let mut events = Vec::new();
     for frame in frames {
-        events.extend(decoder.frame(frame)?);
+        events.extend(decoder.frame(frame).map_err(Broken::invalid)?);
     }
     decoder.end()?;
     Ok(events)
@@ -198,8 +198,8 @@ fn assembled(frames: Vec<Frame>) -> Outcome {
             Ok(events) => events
                 .into_iter()
                 .for_each(|event| drop(assembler.push(Ok(event)))),
-            Err(reason) => {
-                let usage = decoder.usage_seen();
+            Err(broken) => {
+                let (reason, usage) = (broken.invalid(), decoder.usage_seen());
                 drop(assembler.push(Err(ProviderError::InvalidDelivery { reason, usage })));
             }
         }

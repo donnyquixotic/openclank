@@ -11,3 +11,5 @@ mod anthropic;
 mod fixture;
 #[path = "adapters/openai.rs"]
 mod openai;
+#[path = "adapters/responses.rs"]
+mod responses;

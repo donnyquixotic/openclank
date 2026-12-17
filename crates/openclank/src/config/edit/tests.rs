@@ -26,6 +26,7 @@ fn gateway(key: Option<KeySource>) -> EndpointConfig {
         base_url: "https://gw.example/v1".to_owned(),
         key,
         dialect: Dialect::default(),
+        reasoning_summaries: true,
     }
 }
 
@@ -43,6 +44,7 @@ fn a_first_configuration_reads_back_as_chosen() {
             max_completion_tokens: true,
             reasoning_delta_field: ReasoningField::ReasoningContent,
         },
+        reasoning_summaries: true,
     };
     let path = write(
         &dir,
@@ -181,6 +183,7 @@ reasoning = "none"
         base_url: "http://127.0.0.1:8080/v1".to_owned(),
         key: None,
         dialect: Dialect::default(),
+        reasoning_summaries: true,
     };
     let entry = NewEntry {
         name: "A".to_owned(),
