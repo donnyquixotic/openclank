@@ -20,6 +20,9 @@ use crate::keys::Key;
 /// before it calls the tool, and at most a few cents at any listed price.
 const OUTPUT_TOKENS: u32 = 128;
 
+/// The longest the whole request may take.
+const TIME_LIMIT: Duration = Duration::from_secs(60);
+
 /// The tool the request offers, which nothing runs.
 const TOOL: &str = "check";
 
@@ -81,7 +84,6 @@ pub(crate) fn probe(model: &ModelRef, connection: &Connection) -> Result<Answer,
         limits: Limits {
             max_output_tokens: OUTPUT_TOKENS,
             idle_timeout: Duration::from_secs(30),
-            total_timeout: Duration::from_secs(60),
         },
         tags: Tags {
             session: SessionId::generate(),
@@ -89,7 +91,7 @@ pub(crate) fn probe(model: &ModelRef, connection: &Connection) -> Result<Answer,
             attempt: 1,
         },
     };
-    runtime.block_on(async {
+    let answer = async {
         let mut stream = connection
             .provider
             .stream(request, CancellationToken::new());
@@ -107,5 +109,10 @@ pub(crate) fn probe(model: &ModelRef, connection: &Connection) -> Result<Answer,
             }
         }
         Ok(answer)
+    };
+    runtime.block_on(async {
+        tokio::time::timeout(TIME_LIMIT, answer)
+            .await
+            .unwrap_or_else(|_| Err("no full answer within a minute".to_owned()))
     })
 }

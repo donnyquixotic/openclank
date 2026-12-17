@@ -1,6 +1,6 @@
 //! What every HTTP adapter shares, whatever its wire protocol: the
 //! endpoint's credential, where its requests go and the client that sends
-//! them, the deadline every wait runs under, and the failure a non-success
+//! them, the limit every wait runs under, and the failure a non-success
 //! status stands for, with a redacted excerpt of its body.
 
 use std::fmt;
@@ -120,25 +120,22 @@ pub(crate) enum Raced<T> {
     TimedOut,
 }
 
-/// Waits for `future` until `cancel` fires or `idle` passes, and never past
-/// `deadline`.
+/// Waits for `future` until `cancel` fires or `until` passes.
 pub(crate) async fn race<F: Future>(
     future: F,
     cancel: &CancellationToken,
-    idle: Duration,
-    deadline: Instant,
+    until: Instant,
 ) -> Raced<F::Output> {
     let mut future = pin!(future);
     let mut cancelled = pin!(cancel.cancelled());
-    let expires_at = deadline.min(Instant::now() + idle);
-    let mut limit = pin!(sleep_until(expires_at));
+    let mut limit = pin!(sleep_until(until));
     // The limit is checked before the operation, so one that is ready at
-    // once cannot carry a response past its deadline.
+    // once cannot carry a response past its limit.
     poll_fn(|cx| {
         if cancelled.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Raced::Cancelled);
         }
-        if Instant::now() >= expires_at || limit.as_mut().poll(cx).is_ready() {
+        if Instant::now() >= until || limit.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Raced::TimedOut);
         }
         future.as_mut().poll(cx).map(Raced::Done)
@@ -202,14 +199,13 @@ pub(crate) const fn cancelled(usage: UsageSeen) -> ProviderError {
 }
 
 /// The failure the non-success status of `response` stands for, with a
-/// bounded excerpt of its body, read under the same limits as the request;
-/// redirects are among them, never followed.
+/// bounded excerpt of its body, each read of which may wait `idle`;
+/// redirects are among the statuses, never followed.
 pub(crate) async fn status_failure(
     mut response: Response,
     redactor: &Redactor,
     cancel: &CancellationToken,
     idle: Duration,
-    deadline: Instant,
 ) -> ProviderError {
     let code = response.status().as_u16();
     let retry_after = response
@@ -220,7 +216,7 @@ pub(crate) async fn status_failure(
         .map(Duration::from_secs);
     let mut body = Vec::new();
     let whole = loop {
-        match race(response.chunk(), cancel, idle, deadline).await {
+        match race(response.chunk(), cancel, Instant::now() + idle).await {
             Raced::Done(Ok(Some(bytes))) if body.len() + bytes.len() <= MAX_ERROR_BODY_BYTES => {
                 body.extend_from_slice(&bytes);
             }
