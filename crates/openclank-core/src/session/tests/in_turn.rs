@@ -11,9 +11,9 @@ use super::compact::{compacted, errors, first_text};
 use super::full::holding;
 use super::*;
 use crate::frontend::{Command, Submission};
-use crate::provider::ToolChoice;
+use crate::provider::{ContentBlock, ToolChoice};
 use crate::record::{CompactedInTurn, Goal, GoalStop};
-use crate::session::compact::{STILL_FULL, TOO_LARGE_ALONE};
+use crate::session::compact::{STILL_FULL, SUMMARY_PROMPT, TOO_LARGE_ALONE};
 use crate::session::inbox::Inbound;
 use crate::tools::FileTools;
 
@@ -541,4 +541,39 @@ fn a_goal_turn_whose_step_is_too_large_alone_pauses_the_goal_saying_so() {
         &record.body,
         RecordBody::Goal(Goal::Stopped { why: GoalStop::Unusable { message } }) if message == TOO_LARGE_ALONE
     )));
+}
+
+#[test]
+fn an_automatic_summary_after_a_compact_with_text_sends_the_prompt_alone() {
+    let before_the_last_turns = vec![
+        reply("One."),
+        reply("Two."),
+        reads(&["r1"], 25_000),
+        reply("The summary."),
+        reply("Done."),
+    ];
+    let mut inside_a_turn = vec![reply("One."), reply("Two.")];
+    inside_a_turn.extend(filling(reply("The summary."), reply("Done.")));
+    for (replies, cut) in [(before_the_last_turns, false), (inside_a_turn, true)] {
+        let (mut h, _root) = project(replies);
+        h.say("a");
+        h.say("b");
+        // Too early to compact, so nothing is sent; the text goes with it.
+        let compact = Command::Compact("keep the API unchanged".to_owned());
+        h.session.handle(Inbound::Command(compact), None).unwrap();
+        block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
+        assert_eq!(h.say("read it all").reason, TurnEnd::Completed);
+        assert_eq!(cuts(h.bodies()).len(), usize::from(cut));
+        assert_eq!(compacted(&h).len(), usize::from(!cut));
+        let prompts: Vec<String> = h
+            .provider
+            .requests()
+            .iter()
+            .filter_map(|request| match &request.messages.last()?.content[0] {
+                ContentBlock::Text { text } if text.starts_with("Summarize") => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prompts, [SUMMARY_PROMPT], "cut: {cut}");
+    }
 }

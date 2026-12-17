@@ -322,8 +322,8 @@ impl Session {
                 Ok(())
             }
             Command::SetAutonomy { switch, on } => self.set_autonomy(switch, on),
-            Command::Compact => {
-                self.compact_asked = true;
+            Command::Compact(focus) => {
+                self.compact_asked = Some(focus);
                 Ok(())
             }
             Command::Undo { confirmed } => self.undo(confirmed, turn.is_some()),

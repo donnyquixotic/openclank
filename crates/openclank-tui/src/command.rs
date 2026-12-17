@@ -38,8 +38,9 @@ pub(crate) enum Typed {
     Mcp,
     /// `/theme`: pick the colours, saved for later sessions.
     Theme,
-    /// `/compact`: summarize the earlier turns.
-    Compact,
+    /// `/compact [focus]`: summarize the earlier turns, keeping what the
+    /// focus names; empty for none.
+    Compact(String),
     /// `/undo`: put back the last turn's file changes.
     Undo,
     /// `/diff`: the working tree's changes.
@@ -207,7 +208,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("effort", _)) => Typed::Effort,
         Some(("theme", _)) => Typed::Theme,
         Some(("mcp", _)) => Typed::Mcp,
-        Some(("compact", _)) => Typed::Compact,
+        Some(("compact", rest)) => Typed::Compact(rest.trim().to_owned()),
         Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,
         Some(("tasks", _)) => Typed::Tasks,
@@ -468,7 +469,11 @@ mod tests {
             ("/models", Typed::Models),
             ("/cost\n", Typed::Cost),
             ("/config", Typed::Config),
-            ("/compact", Typed::Compact),
+            ("/compact", Typed::Compact(String::new())),
+            (
+                "/compact keep the API unchanged",
+                Typed::Compact("keep the API unchanged".to_owned()),
+            ),
             ("/undo", Typed::Undo),
             ("/diff", Typed::Diff),
             ("/init", Typed::Init(String::new())),
