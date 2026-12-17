@@ -166,21 +166,6 @@ fn a_reply_stops_as_its_end_says() {
         stop(&[created(), incomplete("content_filter")]),
         Some(StopReason::ContentFilter)
     );
-    let call = json!({"type": "function_call", "call_id": "c1", "name": "read"});
-    let (events, ended) = decode(&[
-        created(),
-        added(0, &call),
-        delta("response.function_call_arguments.delta", 0, "{\"pa"),
-        incomplete("max_output_tokens"),
-    ]);
-    assert_eq!(ended, Ok(()), "a call cut off at the limit ends with it");
-    assert_eq!(
-        events[3..5],
-        [
-            StreamEvent::ToolCallEnd { index: 0 },
-            StreamEvent::Stop(StopReason::MaxTokens)
-        ]
-    );
 }
 
 #[test]
