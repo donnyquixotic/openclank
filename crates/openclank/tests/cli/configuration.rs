@@ -227,47 +227,74 @@ fn exec_screens_its_whole_error_with_the_key_it_read() {
 }
 
 #[test]
-fn setup_tries_a_local_server_then_writes_the_configuration() {
-    let (port, server) = serve(vec![concat!(
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n",
+fn setup_offers_a_local_server_a_tool_says_whether_it_was_called_and_saves() {
+    let called = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"check\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
         "data: [DONE]\n\n",
-    )]);
-    let data = data_dir("setup-local");
-    let config = data.join("config");
-    let mut child = binary()
-        .current_dir(worktree())
-        .arg("setup")
-        .env("OPENCLANK_CONFIG_DIR", &config)
-        .env("OPENCLANK_NO_KEYCHAIN", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // The last answer declines Context7.
-    let answers = format!("4\nhttp://127.0.0.1:{port}/v1\n\nsmall-coder\nn\n");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(answers.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("It answered."), "{stdout}");
-    let request = server.join().unwrap().remove(0);
-    assert!(request.contains("\"model\":\"small-coder\""), "{request}");
-    assert!(
-        !request.to_ascii_lowercase().contains("authorization:"),
-        "{request}"
     );
-    let written = std::fs::read_to_string(config.join("config.toml")).unwrap();
-    assert!(
-        written.contains("model = \"local/small-coder\""),
-        "{written}"
+    // Text that only looks like a call is no call.
+    let text = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"{\\\"name\\\":\\\"check\\\",\\\"arguments\\\":{}}\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
     );
-    assert!(!written.contains("prices"), "{written}");
+    let cut_off = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Let me think\"},\"finish_reason\":\"length\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    for (case, reply, said) in [
+        ("called", called, "It answered and called the tool.\n"),
+        (
+            "text",
+            text,
+            "It answered but didn't call the tool it was offered; OpenClank needs a model that supports tool calls.\n",
+        ),
+        ("cut-off", cut_off, "It answered.\n"),
+    ] {
+        let (port, server) = serve(vec![reply]);
+        let data = data_dir(&format!("setup-local-{case}"));
+        let config = data.join("config");
+        let mut child = binary()
+            .current_dir(worktree())
+            .arg("setup")
+            .env("OPENCLANK_CONFIG_DIR", &config)
+            .env("OPENCLANK_NO_KEYCHAIN", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The last answer declines Context7.
+        let answers = format!("4\nhttp://127.0.0.1:{port}/v1\n\nsmall-coder\nn\n");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answers.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(&format!("short request...\n{said}")),
+            "{stdout}"
+        );
+        let request = server.join().unwrap().remove(0);
+        assert!(request.contains("\"model\":\"small-coder\""), "{request}");
+        assert!(request.contains("\"name\":\"check\""), "{request}");
+        assert!(request.contains("\"tool_choice\":\"auto\""), "{request}");
+        assert!(request.contains("\"max_tokens\":128"), "{request}");
+        assert!(
+            !request.to_ascii_lowercase().contains("authorization:"),
+            "{request}"
+        );
+        let written = std::fs::read_to_string(config.join("config.toml")).unwrap();
+        assert!(
+            written.contains("model = \"local/small-coder\""),
+            "{written}"
+        );
+        assert!(!written.contains("prices"), "{written}");
+    }
 }
 
 /// The configuration of an unreachable `fixture/small`, whose key comes

@@ -95,7 +95,7 @@ fn run_in(
     dir: Scratch,
     answers: &[&str],
     keychain: &FakeKeychain,
-    probe: &Result<(), String>,
+    probe: &Result<Answer, String>,
 ) -> Run {
     run_hooked(dir, answers, keychain, &|_| probe.clone())
 }
@@ -106,7 +106,7 @@ fn run_hooked(
     dir: Scratch,
     answers: &[&str],
     keychain: &FakeKeychain,
-    during: &dyn Fn(&Path) -> Result<(), String>,
+    during: &dyn Fn(&Path) -> Result<Answer, String>,
 ) -> Run {
     run_scripted(dir, Script::new(answers), keychain, during)
 }
@@ -115,7 +115,7 @@ fn run_scripted(
     dir: Scratch,
     mut script: Script,
     keychain: &FakeKeychain,
-    during: &dyn Fn(&Path) -> Result<(), String>,
+    during: &dyn Fn(&Path) -> Result<Answer, String>,
 ) -> Run {
     let catalog = Catalog::seed().unwrap();
     let variable = |name: &str| match name {
@@ -150,7 +150,7 @@ fn run_scripted(
 }
 
 fn run_with(answers: &[&str], keychain: &FakeKeychain) -> Run {
-    run_in(scratch(), answers, keychain, &Ok(()))
+    run_in(scratch(), answers, keychain, &Ok(Answer::Called))
 }
 
 fn id(name: &str) -> EndpointId {
@@ -488,7 +488,7 @@ fn a_rerun_keeps_what_else_the_file_holds() {
         dir,
         &["2", "$MY_KEY", ""],
         &FakeKeychain::default(),
-        &Ok(()),
+        &Ok(Answer::Called),
     );
     run.result.as_ref().unwrap();
     assert!(
@@ -506,7 +506,7 @@ fn a_file_setup_cannot_change_stops_it_before_the_try() {
     let dir = Scratch::created("setup");
     fs::write(dir.join(config::FILE), "endpoints = 3\n").unwrap();
     let keychain = FakeKeychain::default();
-    let run = run_in(dir, &["1", KEY, ""], &keychain, &Ok(()));
+    let run = run_in(dir, &["1", KEY, ""], &keychain, &Ok(Answer::Called));
     assert!(matches!(
         run.result,
         Err(SetupError::Config(ConfigError::Edit { .. }))
@@ -571,7 +571,7 @@ fn offered(dir: &Scratch, answers: &[&str], keyed: bool) -> (Result<(), SetupErr
         dir,
         keychain: &keychain,
         variable: &variable,
-        probe: &|_: &ModelRef, _: &Connection| Ok(()),
+        probe: &|_: &ModelRef, _: &Connection| Ok(Answer::Called),
         redactor: Redactor::new(),
     };
     let result = offer_context7(&mut context);

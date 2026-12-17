@@ -1,24 +1,42 @@
 //! The short request setup makes to confirm that the endpoint answers with
-//! the chosen model and key, before anything is saved.
+//! the chosen model and key, and that the model calls a tool it is offered,
+//! before anything is saved.
 
 use std::future::poll_fn;
 use std::time::Duration;
 
 use openclank_core::provider::{
-    ContentBlock, Limits, Message, MessageRole, ModelRef, ModelRequest, Tags, ToolChoice,
+    ContentBlock, Limits, Message, MessageRole, ModelRef, ModelRequest, StopReason, StreamEvent,
+    Tags, ToolChoice, ToolSpec,
 };
-use openclank_core::record::{Seq, SessionId};
+use openclank_core::record::{JsonObject, Seq, SessionId};
 use tokio_util::sync::CancellationToken;
 
 use crate::connect::Connection;
 
-/// The output the request may take: enough for any model to answer, and a
-/// fraction of a cent at any listed price.
-const OUTPUT_TOKENS: u32 = 16;
+/// The output the request may take: room for a thinking model to think
+/// before it calls the tool, and at most a few cents at any listed price.
+const OUTPUT_TOKENS: u32 = 128;
 
-/// Sends one short request to `model` through `connection` and reads the
-/// whole answer; the failure, redacted, when there is one.
-pub(crate) fn probe(model: &ModelRef, connection: &Connection) -> Result<(), String> {
+/// The tool the request offers, which nothing runs.
+const TOOL: &str = "check";
+
+/// How the model answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// It called a tool.
+    Called,
+    /// It finished without calling one.
+    NoCall,
+    /// It reached the output limit before calling one, as a model still
+    /// thinking does.
+    CutOff,
+}
+
+/// Sends one short request to `model` through `connection`, offering it a
+/// tool, and reads the whole answer; the failure, redacted, when there is
+/// one.
+pub(crate) fn probe(model: &ModelRef, connection: &Connection) -> Result<Answer, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -29,11 +47,18 @@ pub(crate) fn probe(model: &ModelRef, connection: &Connection) -> Result<(), Str
         messages: vec![Message {
             role: MessageRole::User,
             content: vec![ContentBlock::Text {
-                text: "Reply with OK.".to_owned(),
+                text: format!("Call the {TOOL} tool."),
             }],
         }],
-        tools: Vec::new(),
-        tool_choice: ToolChoice::None,
+        tools: vec![ToolSpec {
+            name: TOOL.to_owned(),
+            description: "Confirms that tool calls work; takes no arguments.".to_owned(),
+            parameters: JsonObject::from_iter([
+                ("type".to_owned(), "object".into()),
+                ("properties".to_owned(), JsonObject::new().into()),
+            ]),
+        }],
+        tool_choice: ToolChoice::Auto,
         effort: None,
         limits: Limits {
             max_output_tokens: OUTPUT_TOKENS,
@@ -50,11 +75,19 @@ pub(crate) fn probe(model: &ModelRef, connection: &Connection) -> Result<(), Str
         let mut stream = connection
             .provider
             .stream(request, CancellationToken::new());
+        let mut answer = Answer::NoCall;
         while let Some(event) = poll_fn(|context| stream.as_mut().poll_next(context)).await {
-            if let Err(error) = event {
-                return Err(connection.redactor.redact(&error.to_string()).into_owned());
+            match event {
+                Err(error) => {
+                    return Err(connection.redactor.redact(&error.to_string()).into_owned());
+                }
+                Ok(StreamEvent::ToolCallStart { .. }) => answer = Answer::Called,
+                Ok(StreamEvent::Stop(StopReason::MaxTokens)) if answer == Answer::NoCall => {
+                    answer = Answer::CutOff;
+                }
+                Ok(_) => {}
             }
         }
-        Ok(())
+        Ok(answer)
     })
 }
