@@ -922,6 +922,7 @@ fn listed(id: &str, input: &str) -> openclank_core::record::Listed {
         started_at: "2026-11-16T10:00:00.000Z".to_owned(),
         first_input: Some(input.to_owned()),
         parent: None,
+        used: None,
     }
 }
 

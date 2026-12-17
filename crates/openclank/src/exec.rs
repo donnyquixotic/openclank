@@ -1,5 +1,5 @@
 //! `openclank exec`: one task without the interface, in a new session or, with
-//! `--continue`, the newest one of this directory. The prompt is the
+//! `--continue`, the one of this directory used last. The prompt is the
 //! argument; piped standard input is read to its end and attached to it, or
 //! is the prompt when there is no argument. With `--json` every record is
 //! printed as the session file holds it, `--stream` adding the transient
@@ -59,7 +59,7 @@ pub(crate) struct Args {
     /// The prompt; piped standard input is attached to it, or is the prompt
     /// when this is absent.
     prompt: Option<String>,
-    /// Continues the newest session of this directory.
+    /// Continues the session of this directory used last.
     #[arg(long = "continue")]
     continue_session: bool,
     /// Print every record as a JSON line, exactly as the session file holds

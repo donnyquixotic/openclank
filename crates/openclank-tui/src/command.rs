@@ -513,6 +513,7 @@ mod tests {
             started_at: at.to_owned(),
             first_input: input.map(str::to_owned),
             parent: None,
+            used: None,
         };
         let sessions = [
             session(

@@ -47,7 +47,7 @@ struct Cli {
     /// Continues a session of this directory, by its id.
     #[arg(long, value_name = "SESSION_ID", conflicts_with = "continue_session")]
     resume: Option<SessionId>,
-    /// Continues the newest session of this directory.
+    /// Continues the session of this directory used last.
     #[arg(long = "continue", conflicts_with = "resume")]
     continue_session: bool,
     /// The permission mode to start in, over the configured `mode`; ask by
