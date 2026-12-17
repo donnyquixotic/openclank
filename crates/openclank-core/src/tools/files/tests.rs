@@ -202,10 +202,20 @@ fn listings_and_searches_skip_ignored_excluded_and_git_entries() {
     root.file("src/lib.rs", "a\nneedle here\n");
     root.file("src/Main.rs", "NEEDLE\n");
     root.file("README.md", "needle\n");
+    root.file("checkouts/.gitignore", "/*\n");
+    root.file("checkouts/agent/src/lib.rs", "needle\n");
     let tools = tools(&root);
     assert_eq!(
         run(&tools, ReadTool::List, json!({})).unwrap(),
-        ".gitignore\nREADME.md\nsrc/\n"
+        ".gitignore\nREADME.md\ncheckouts/\nsrc/\n"
+    );
+    assert_eq!(
+        run(&tools, ReadTool::List, json!({"path": "checkouts"})).unwrap(),
+        "No entries; ignored files are skipped.\n"
+    );
+    assert_eq!(
+        run(&tools, ReadTool::Glob, json!({"pattern": "*.toml"})).unwrap(),
+        "No files match; ignored files are skipped.\n"
     );
     let found = run(&tools, ReadTool::Grep, json!({"pattern": "needle"})).unwrap();
     let sep = std::path::MAIN_SEPARATOR;
@@ -232,7 +242,7 @@ fn listings_and_searches_skip_ignored_excluded_and_git_entries() {
     );
     assert_eq!(
         run(&tools, ReadTool::Grep, json!({"pattern": "absent"})).unwrap(),
-        "No matches.\n"
+        "No matches; ignored files are skipped.\n"
     );
     assert!(matches!(
         run(&tools, ReadTool::Grep, json!({"pattern": "("})),
@@ -496,7 +506,7 @@ fn a_file_over_the_limit_is_named_by_grep_and_refused_by_read_and_write() {
     );
     assert_eq!(
         run(&tools, ReadTool::Grep, json!({"pattern": "haystack"})).unwrap(),
-        format!("No matches.\n{skipped}")
+        format!("No matches; ignored files are skipped.\n{skipped}")
     );
     let Err(ReadFailure::Failed(refused)) = run(&tools, ReadTool::Read, json!({"path": "big.log"}))
     else {
