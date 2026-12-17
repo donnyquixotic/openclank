@@ -1,0 +1,28 @@
+---
+source: crates/openclank-tui/src/terminal/tests/fullscreen.rs
+expression: "shown(&screen).join(\"\\n\")"
+---
+paragraph 1
+
+paragraph 2
+
+paragraph 3
+
+still stre
+
+
+
+
+
+
+
+
+Resume a session, last used first · 2 of 3 match
+Filter: retry
+❯ 1  1h ago   fix the retry test that fails on Windows
+  3  3d ago   add jitter to the retry backoff
+Last message: now run clippy and open the pull request
+↑↓ move · Enter resume · Esc close
+────────────────────────────────────────────────────────────────────────────────
+❯
+○ $0 · ? for help

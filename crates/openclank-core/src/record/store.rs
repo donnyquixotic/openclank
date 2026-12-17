@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use serde_json::Value;
 use serde_json::error::Category;
 
-use super::{Op, Record, RecordBody, Repair, SCHEMA, Seq, SessionId, time};
+use super::{Op, Record, RecordBody, Repair, SCHEMA, Seq, SessionId, UserInput, time};
 use crate::redact::Redactor;
 
 /// The records, inside a session's directory.
@@ -328,6 +328,12 @@ fn redact_strings(value: &mut Value, redactor: &Redactor) -> bool {
     }
 }
 
+/// Whether another process has the session `id` under `sessions` open.
+#[must_use]
+pub fn in_use(sessions: &Path, id: SessionId) -> bool {
+    matches!(lock(&sessions.join(id.to_string())), Ok(None))
+}
+
 /// Takes the session's lock, or `None` when another process holds it.
 fn lock(dir: &Path) -> io::Result<Option<File>> {
     let file = OpenOptions::new()
@@ -524,4 +530,67 @@ fn summary(id: SessionId, path: &Path) -> Option<Listed> {
         parent,
         used,
     })
+}
+
+/// How much of the file [`last_input`] reads at a time.
+const BLOCK: u64 = 64 * 1024;
+
+/// How far into a line its record's type is sure to be: after its
+/// sequence number, session and time.
+const TYPE_WITHIN: usize = 256;
+
+/// How an input's line names its type.
+const USER_INPUT: &[u8] = br#""type":"user_input""#;
+
+/// The text of the last input in the session `id` under `sessions` that
+/// `wanted` accepts, found by reading the file backward from its end, so
+/// a long session costs its tail and the start of each line in it. A line
+/// that isn't a record, such as a torn final one, is passed over.
+pub fn last_input(
+    sessions: &Path,
+    id: SessionId,
+    wanted: impl Fn(&UserInput) -> bool,
+) -> Option<String> {
+    let mut file = File::open(sessions.join(id.to_string()).join(RECORDS)).ok()?;
+    let mut line_end = file.metadata().ok()?.len();
+    let mut scanned = line_end;
+    let mut block = Vec::new();
+    while scanned > 0 {
+        let start = scanned.saturating_sub(BLOCK);
+        block.resize(usize::try_from(scanned - start).ok()?, 0);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut block).ok()?;
+        for at in (0..block.len()).rev().filter(|&at| block[at] == b'\n') {
+            let newline = start + u64::try_from(at).ok()?;
+            if let Some(text) = input_in(&mut file, newline + 1..line_end, &wanted) {
+                return Some(text);
+            }
+            line_end = newline;
+        }
+        scanned = start;
+    }
+    input_in(&mut file, 0..line_end, &wanted)
+}
+
+/// The input's text when the line at `range` of `file` is an input
+/// `wanted` accepts; only the line's start is read when it isn't one.
+fn input_in(
+    file: &mut File,
+    range: std::ops::Range<u64>,
+    wanted: impl Fn(&UserInput) -> bool,
+) -> Option<String> {
+    let length = usize::try_from(range.end - range.start).ok()?;
+    let mut line = vec![0; length.min(TYPE_WITHIN)];
+    file.seek(SeekFrom::Start(range.start)).ok()?;
+    file.read_exact(&mut line).ok()?;
+    if !line.windows(USER_INPUT.len()).any(|at| at == USER_INPUT) {
+        return None;
+    }
+    let peeked = line.len();
+    line.resize(length, 0);
+    file.read_exact(&mut line[peeked..]).ok()?;
+    match serde_json::from_slice::<Record>(&line).ok()?.body {
+        RecordBody::UserInput(input) if wanted(&input) => Some(input.text),
+        _ => None,
+    }
 }

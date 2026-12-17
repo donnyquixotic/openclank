@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::iter;
 
 use openclank_core::provider::ModelRef;
-use openclank_core::record::{Listed, PermissionMode};
+use openclank_core::record::PermissionMode;
 use openclank_core::session::IMPLEMENT;
 
 use crate::menu::ENTRIES;
@@ -129,9 +129,6 @@ pub(crate) enum ResumeCommand {
 
 /// How `/resume` is used, for the notes that teach it.
 pub(crate) const RESUME_USAGE: &str = "resume one with /resume and its number";
-
-/// The most characters of a session's first input the list shows.
-const FIRST_INPUT_CHARS: usize = 60;
 
 /// What `/permissions` asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -295,29 +292,6 @@ pub(crate) fn as_typed(text: &str) -> Cow<'_, str> {
 /// `/init`'s prompt, or what accepting a plan sends.
 pub(crate) fn written_for_you(text: &str) -> bool {
     text.starts_with(PLAN_PROMPT) || text.starts_with(INIT_PROMPT) || text == IMPLEMENT
-}
-
-/// The items `/resume` alone lists: `sessions`, newest first and numbered
-/// as `/resume` and a number picks them, each with when it started and how
-/// it began.
-pub(crate) fn session_items(sessions: &[Listed]) -> Vec<String> {
-    sessions
-        .iter()
-        .rev()
-        .enumerate()
-        .map(|(index, session)| {
-            // RFC 3339 down to the minute, with the `T` as a space.
-            let started = session.started_at.get(..16).unwrap_or(&session.started_at);
-            let began = session.first_input.as_deref().map_or_else(
-                || "(no input)".to_owned(),
-                |text| {
-                    let line = text.lines().next().unwrap_or_default();
-                    line.chars().take(FIRST_INPUT_CHARS).collect()
-                },
-            );
-            format!("{}  {}  {began}", index + 1, started.replacen('T', " ", 1))
-        })
-        .collect()
 }
 
 fn model(rest: &str) -> ModelCommand {
@@ -503,38 +477,6 @@ mod tests {
                 "{text}"
             );
         }
-    }
-
-    #[test]
-    fn the_sessions_are_numbered_newest_first_by_how_each_began() {
-        let session = |id: &str, at: &str, input: Option<&str>| Listed {
-            id: id.parse().unwrap(),
-            workspace: "/work".to_owned(),
-            started_at: at.to_owned(),
-            first_input: input.map(str::to_owned),
-            parent: None,
-            used: None,
-        };
-        let sessions = [
-            session(
-                "019a6d0e-7c00-7000-8000-000000000001",
-                "2026-11-15T09:30:12.000Z",
-                Some("fix the parser\nand its tests"),
-            ),
-            session(
-                "019a6d0e-7c00-7000-8000-000000000002",
-                "2026-11-16T10:42:00.500Z",
-                None,
-            ),
-        ];
-        assert_eq!(
-            session_items(&sessions),
-            [
-                "1  2026-11-16 10:42  (no input)",
-                "2  2026-11-15 09:30  fix the parser",
-            ]
-        );
-        assert_eq!(session_items(&[]), Vec::<String>::new());
     }
 
     #[test]

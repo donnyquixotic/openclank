@@ -261,7 +261,7 @@ fn run(
     runtime: &Runtime,
     signals: &Signals,
 ) -> Result<Option<(Next, Option<PermissionMode>)>, InteractiveError> {
-    let mut place = launch::place(opening)?;
+    let place = launch::place(opening)?;
     let connection = launch::connection_at(&place, flags.model.as_deref(), redactor)?;
     let mode = kept.unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
     let sandboxing = flags.sandboxing;
@@ -294,8 +294,7 @@ fn run(
         .with_screen(connection.tui)
         .with_usage(connection.usage)
         .with_details(place.details())
-        .with_git_root(place.git_root().map(Path::to_owned))
-        .with_sessions(std::mem::take(&mut place.others));
+        .with_git_root(place.git_root().map(Path::to_owned));
     let prompts = place.prompts();
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
     let (sink, events) = std_mpsc::channel();
@@ -318,7 +317,9 @@ fn run(
     watcher.abort();
     trusted?;
     let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
-    let mut app = app.with_start(&started.start);
+    let mut app = app
+        .with_start(&started.start)
+        .with_sessions(Box::new(started.others));
     if flags.remote {
         app.start_remote();
     }

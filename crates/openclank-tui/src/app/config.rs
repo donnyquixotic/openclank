@@ -17,7 +17,7 @@ use openclank_core::record::{Effort, PermissionMode};
 use openclank_core::tools::command::FullAuto;
 use openclank_core::tools::mcp::CONTEXT7_OFFER;
 
-use super::{App, McpStart, Picking, SandboxCheck};
+use super::{App, McpStart, Open, Picking, SandboxCheck};
 use crate::mark;
 use crate::picker::Picker;
 use crate::settings::{
@@ -76,7 +76,7 @@ impl App {
                     .collect();
                 let index = Setting::ALL.iter().position(|&setting| setting == selected);
                 self.picker = Picker::new("Settings:", items, index.unwrap_or(0))
-                    .map(|picker| (picker.tabbed(&TABS, 0), Picking::Settings));
+                    .map(|picker| Open::Picker(picker.tabbed(&TABS, 0), Picking::Settings));
             }
             Err(error) => self.transcript.notice(&[&format!(
                 "The settings can't be changed until the file is fixed: {error}"
@@ -112,7 +112,7 @@ impl App {
             .map(|level| self.label(&Change::Effort(*level)))
             .collect();
         self.picker = Picker::new("Effort for this session:", items, current)
-            .map(|picker| (picker.with_current(current), Picking::Effort));
+            .map(|picker| Open::Picker(picker.with_current(current), Picking::Effort));
     }
 
     /// Opens the Status tab: the version, the session's model, what the
@@ -139,7 +139,7 @@ impl App {
         .chain(self.details.iter().cloned())
         .collect();
         self.picker = Picker::new("", lines, 0)
-            .map(|picker| (picker.tabbed(&TABS, 1).read_only(), Picking::Status));
+            .map(|picker| Open::Picker(picker.tabbed(&TABS, 1).read_only(), Picking::Status));
     }
 
     /// Lists the MCP servers in your configuration and what the start found
@@ -177,8 +177,8 @@ impl App {
             lines.push(CONTEXT7_OFFER.to_owned());
             lines.push("Add it with: openclank mcp context7".to_owned());
         }
-        self.picker =
-            Picker::new("MCP servers:", lines, 0).map(|picker| (picker.read_only(), Picking::Mcp));
+        self.picker = Picker::new("MCP servers:", lines, 0)
+            .map(|picker| Open::Picker(picker.read_only(), Picking::Mcp));
     }
 
     /// Lists the choices for `setting`, or goes back to the panel when it
@@ -191,7 +191,7 @@ impl App {
             .position(|choice| Some(choice) == current.as_ref());
         let items = choices.iter().map(|choice| self.label(choice)).collect();
         self.picker = Picker::new(setting.label(), items, index.unwrap_or(0))
-            .map(|picker| (picker, Picking::Setting(setting)));
+            .map(|picker| Open::Picker(picker, Picking::Setting(setting)));
         if self.picker.is_none() {
             self.open_panel(setting);
         }
@@ -218,7 +218,7 @@ impl App {
             .unwrap_or(0);
         let items = THEMES.map(|theme| theme_name(theme).to_owned()).to_vec();
         self.picker = Picker::new("Theme:", items, current)
-            .map(|picker| (picker.with_current(current), Picking::Theme));
+            .map(|picker| Open::Picker(picker.with_current(current), Picking::Theme));
     }
 
     /// Saves and applies the theme at `index`; without a configuration

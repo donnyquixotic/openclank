@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::background_commands::Task;
 use super::tasks::TaskRow;
-use super::{App, Picking, kind};
+use super::{App, Open, Picking, kind};
 use crate::mark::{self, Mark};
 use crate::picker::Picker;
 use crate::prompt::Prompt;
@@ -358,8 +358,8 @@ impl App {
         };
         let heading = format!("Discard {}'s checkout and its changes?", agent.name);
         let choices = vec!["Yes, discard them".to_owned(), "No".to_owned()];
-        self.picker =
-            Picker::new(&heading, choices, 1).map(|picker| (picker, Picking::Discard(child)));
+        self.picker = Picker::new(&heading, choices, 1)
+            .map(|picker| Open::Picker(picker, Picking::Discard(child)));
     }
 
     /// Notes that the writer `child`'s work landed in your folder, `files`
