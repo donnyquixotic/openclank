@@ -106,6 +106,43 @@ fn a_full_configuration_reads_as_written() {
 }
 
 #[test]
+fn openai_on_either_protocol_reads_as_written_and_summaries_are_asked_unless_turned_off() {
+    let text = r#"
+[endpoints.openai]
+protocol = "openai_compatible"
+base_url = "https://api.openai.com/v1"
+
+[endpoints.responses]
+protocol = "openai_responses"
+base_url = "https://api.openai.com/v1"
+
+[endpoints.unverified]
+protocol = "openai_responses"
+base_url = "https://api.openai.com/v1"
+reasoning_summaries = false
+"#;
+    let config = load_text(text, None).unwrap().unwrap();
+    let endpoint = |name: &str| &config.endpoints[&name.parse::<EndpointId>().unwrap()];
+    let adapter = |name: &str| {
+        endpoint(name)
+            .adapter(
+                name.parse().unwrap(),
+                None,
+                CatalogEntry::assumed(model(name, "gpt-6.1-sol")).capabilities(),
+                Arc::new(Redactor::new()),
+                Proxy::default(),
+            )
+            .unwrap()
+            .protocol()
+    };
+    // An existing configuration keeps Chat Completions until it is changed.
+    assert_eq!(adapter("openai"), Protocol::OpenAiCompatible);
+    assert_eq!(adapter("responses"), Protocol::OpenAiResponses);
+    assert!(endpoint("responses").reasoning_summaries);
+    assert!(!endpoint("unverified").reasoning_summaries);
+}
+
+#[test]
 fn an_empty_file_has_no_model_yet() {
     let config = load_text("", None).unwrap().unwrap();
     assert_eq!(config.model, None);

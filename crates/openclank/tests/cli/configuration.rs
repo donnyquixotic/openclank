@@ -483,6 +483,57 @@ fn reasoning_and_a_calls_signature_go_back_with_every_later_request() {
 }
 
 #[test]
+fn openais_reasoning_and_phase_go_back_unchanged_and_in_place_after_a_resume_too() {
+    // Written with its keys in the order the records keep them.
+    let reasoning = r#"{"encrypted_content":"gAAA","id":"rs_1","summary":[],"type":"reasoning"}"#;
+    let first = format!(
+        "{}{}{}{}{}{}",
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n",
+        format_args!(
+            "data: {{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{reasoning}}}\n\n"
+        ),
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"message\",\"phase\":\"commentary\"}}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"output_index\":1,\"delta\":\"Reading.\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":2,\"delta\":\"{\\\"path\\\":\\\"notes.txt\\\"}\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"notes.txt\\\"}\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n",
+    );
+    let answer = |text: &str| {
+        format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"{text}\"}}\n\ndata: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":10,\"output_tokens\":5}}}}}}\n\n"
+        )
+    };
+    let (port, server) = serve(vec![
+        first,
+        answer("Nothing there."),
+        answer("Still nothing."),
+    ]);
+    let data = data_dir("exec-responses-state");
+    std::fs::create_dir_all(data.join("config")).unwrap();
+    let config = fixture_config(port).replace(
+        "protocol = \"openai_compatible\"",
+        "protocol = \"openai_responses\"",
+    );
+    std::fs::write(data.join("config/config.toml"), config).unwrap();
+    let first = exec_keyed(&data, &["What do the notes say?"], Some(KEY));
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let again = exec_keyed(&data, &["--continue", "And now?"], Some(KEY));
+    assert_eq!(again.status.code(), Some(0), "{again:?}");
+    let requests = server.join().unwrap();
+    assert!(
+        requests[0].starts_with("POST /v1/responses "),
+        "{}",
+        requests[0]
+    );
+    let replayed = format!(
+        r#"{reasoning},{{"type":"message","role":"assistant","content":"Reading.","phase":"commentary"}},{{"type":"function_call","call_id":"c1","name":"read","arguments":"{{\"path\":\"notes.txt\"}}"}},{{"type":"function_call_output","call_id":"c1","output":"notes.txt does not exist."}}"#
+    );
+    for request in &requests[1..] {
+        assert!(request.contains(&replayed), "{request}");
+        assert!(request.contains(r#""store":false"#), "{request}");
+    }
+}
+
+#[test]
 fn exec_starts_in_the_configured_mode_unless_the_flag_names_one() {
     let mode_record = |output: &Output| {
         String::from_utf8(output.stdout.clone())

@@ -244,7 +244,7 @@ pub(crate) async fn status_failure(
 /// went silent or ran past [`MAX_ERROR_BODY_BYTES`] (`None`), which could
 /// end inside a key. Redacting first matters, since a cut through a key
 /// leaves a part of it that redaction no longer recognizes.
-fn excerpt(redactor: &Redactor, body: Option<&[u8]>) -> String {
+pub(crate) fn excerpt(redactor: &Redactor, body: Option<&[u8]>) -> String {
     let Some(body) = body else {
         return NOT_READ_WHOLE.to_owned();
     };

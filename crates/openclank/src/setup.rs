@@ -202,6 +202,7 @@ pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
         base_url,
         key: None,
         dialect: preset.dialect,
+        reasoning_summaries: true,
     };
     endpoint.key = match &answer {
         KeyAnswer::Pasted(_) => Some(KeySource::Keychain),

@@ -55,6 +55,7 @@ fn endpoints(config: &Config) -> Vec<String> {
     lines.extend(config.endpoints.iter().map(|(id, endpoint)| {
         let protocol = match endpoint.protocol {
             Protocol::OpenAiCompatible => "openai_compatible",
+            Protocol::OpenAiResponses => "openai_responses",
             Protocol::AnthropicMessages => "anthropic_messages",
         };
         let key = match &endpoint.key {

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::ReasoningField;
-use crate::exchange::Decode;
+use crate::exchange::{Broken, Decode};
 use crate::sse::Frame;
 
 /// One streamed chunk; every field the decoder does not read is ignored.
@@ -444,7 +444,7 @@ impl Decoder {
 /// its call could start; a call that never named itself breaks it at the
 /// stop.
 impl Decode for Decoder {
-    fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, InvalidReason> {
+    fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, Broken> {
         let mut events = Vec::new();
         match frame {
             Frame::Data(text) => {

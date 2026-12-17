@@ -13,7 +13,7 @@ use openclank_core::provider::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::exchange::Decode;
+use crate::exchange::{Broken, Decode};
 use crate::sse::Frame;
 
 /// One stream event; every field the decoder does not read is ignored.
@@ -361,9 +361,9 @@ fn stop_reason(reason: &str) -> StopReason {
 /// that never started, gives a second stop reason, or stops the message
 /// with a block open.
 impl Decode for Decoder {
-    fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, InvalidReason> {
+    fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, Broken> {
         let Frame::Data(text) = frame else {
-            return Err(InvalidReason::Protocol);
+            return Err(InvalidReason::Protocol.into());
         };
         let event: Event = serde_json::from_str(&text).map_err(|_| InvalidReason::Protocol)?;
         let mut events = Vec::new();

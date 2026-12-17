@@ -16,7 +16,9 @@ use reqwest::{RequestBuilder, Response};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::http::{Failed, Raced, cancelled, race, status_failure, transport, unreachable};
+use crate::http::{
+    Failed, Raced, cancelled, excerpt, race, status_failure, transport, unreachable,
+};
 use crate::sse::{Frame, Framer};
 
 /// What one adapter sends and how it reads what comes back.
@@ -31,10 +33,39 @@ pub(crate) trait Wire: Sync {
     fn redactor(&self) -> &Redactor;
 }
 
+/// Why a frame ends the response.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Broken {
+    Invalid(InvalidReason),
+    /// A failure the endpoint reported inside its reply, as the HTTP status
+    /// that would have said the same, with the endpoint's message.
+    Reported {
+        code: u16,
+        message: String,
+    },
+}
+
+#[cfg(test)]
+impl Broken {
+    /// The protocol violation this is, for a test that expects one.
+    pub(crate) fn invalid(self) -> InvalidReason {
+        match self {
+            Self::Invalid(reason) => reason,
+            Self::Reported { .. } => panic!("a reported failure: {self:?}"),
+        }
+    }
+}
+
+impl From<InvalidReason> for Broken {
+    fn from(reason: InvalidReason) -> Self {
+        Self::Invalid(reason)
+    }
+}
+
 /// Turns one protocol's frames into stream events, in wire order.
 pub(crate) trait Decode {
-    /// The events one frame stands for, or why it breaks the protocol.
-    fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, InvalidReason>;
+    /// The events one frame stands for, or why it ends the response.
+    fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, Broken>;
 
     /// Whether the response has ended, after which nothing can change it.
     fn is_done(&self) -> bool;
@@ -157,11 +188,11 @@ impl<W: Wire> Exchange<'_, W> {
             Raced::Done(Ok(Some(bytes))) => self
                 .decode(&mut reading, &bytes)
                 .err()
-                .map(|reason| invalid(reason, &reading.decoder)),
+                .map(|broken| self.failure(broken, &reading.decoder)),
             Raced::Done(Ok(None)) => self
                 .finish(&mut reading)
                 .err()
-                .map(|reason| invalid(reason, &reading.decoder)),
+                .map(|broken| self.failure(broken, &reading.decoder)),
             Raced::Done(Err(_)) => Some(transport(
                 "the response broke off",
                 reading.decoder.usage_seen(),
@@ -188,11 +219,7 @@ impl<W: Wire> Exchange<'_, W> {
     /// Frames and decodes one piece of at most a chunk, queuing every event
     /// before any failure. Nothing after the end is a failure, so the
     /// outcome does not depend on where the reads fall.
-    fn decode(
-        &mut self,
-        reading: &mut Reading<W::Decoder>,
-        piece: &[u8],
-    ) -> Result<(), InvalidReason> {
+    fn decode(&mut self, reading: &mut Reading<W::Decoder>, piece: &[u8]) -> Result<(), Broken> {
         if reading.decoder.is_done() {
             return Ok(());
         }
@@ -205,25 +232,33 @@ impl<W: Wire> Exchange<'_, W> {
                 return Ok(());
             }
         }
-        framed
+        Ok(framed?)
     }
 
     /// Ends the response at the stream's end: a last frame, then the
     /// decoder's check that the response ended.
-    fn finish(&mut self, reading: &mut Reading<W::Decoder>) -> Result<(), InvalidReason> {
+    fn finish(&mut self, reading: &mut Reading<W::Decoder>) -> Result<(), Broken> {
         if let Some(frame) = reading.framer.finish()?
             && !reading.decoder.is_done()
         {
             let events = reading.decoder.frame(frame)?;
             self.pending.extend(events.into_iter().map(Ok));
         }
-        reading.decoder.end()
+        Ok(reading.decoder.end()?)
     }
-}
 
-fn invalid(reason: InvalidReason, decoder: &impl Decode) -> ProviderError {
-    ProviderError::InvalidDelivery {
-        reason,
-        usage: decoder.usage_seen(),
+    /// The failure `broken` stands for: a reported one as its status, with
+    /// the message redacted and cut as an error body's excerpt is.
+    fn failure(&self, broken: Broken, decoder: &impl Decode) -> ProviderError {
+        let usage = decoder.usage_seen();
+        match broken {
+            Broken::Invalid(reason) => ProviderError::InvalidDelivery { reason, usage },
+            Broken::Reported { code, message } => ProviderError::Status {
+                code,
+                retry_after: None,
+                body_excerpt: excerpt(self.wire.redactor(), Some(message.as_bytes())),
+                usage,
+            },
+        }
     }
 }
