@@ -146,7 +146,7 @@ fn config_opens_its_config_tab_of_the_twelve_settings_ten_at_a_time_printing_not
             "  Sandbox network  off",
             "  Screen           fullscreen",
             "  Theme            auto",
-            "↑↓ to move, Enter to pick, Esc to close (1 of 12)",
+            "↑↓ to move, Enter to pick, Tab switches, Esc to close (1 of 12)",
         ]
     );
     assert_eq!(press(&mut app, KeyCode::End), None);
@@ -154,7 +154,7 @@ fn config_opens_its_config_tab_of_the_twelve_settings_ten_at_a_time_printing_not
     assert_eq!(shown[10], "❯ Agents at once   6");
     assert_eq!(
         shown[11],
-        "↑↓ to move, Enter to pick, Esc to close (12 of 12)"
+        "↑↓ to move, Enter to pick, Tab switches, Esc to close (12 of 12)"
     );
     assert_eq!(press(&mut app, KeyCode::Enter), None);
     assert_eq!(press(&mut app, KeyCode::Home), None);
