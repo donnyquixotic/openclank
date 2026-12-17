@@ -9,9 +9,9 @@ The conventions every contributor and every agent follows in this repository. Th
 | `crates/openclank-core` | The engine: commands and events, the session loop, session records, the system prompt, skills, agents, the workspace and its tools, permissions, redaction, and the provider contract |
 | `crates/openclank-noise` | The remote's encryption: its Noise handshakes, the channel after them, the plaintext they bind and what each end says on the channel, built natively and for the phone's page as WebAssembly |
 | `crates/openclank-page` | The phone's page, compiled to WebAssembly: pairing, the painted screen and the key row and text box; its build, which `ci/page.sh` writes and the relay serves, sits in `crates/openclank/src/relay/page` |
-| `crates/openclank-providers` | Provider adapters (OpenAI-compatible, and the built-in echo) and the model catalog |
+| `crates/openclank-providers` | Provider adapters (OpenAI-compatible, Anthropic Messages and the built-in echo), the model catalog, and the HTTP client that `web_fetch` and remote MCP servers share |
 | `crates/openclank-tui` | The terminal user interface |
-| `crates/openclank` | The `openclank` binary: argument parsing, setup, keys, configuration, `doctor`, headless mode, the command launchers and process entry points |
+| `crates/openclank` | The `openclank` binary: argument parsing, setup, keys, configuration, `doctor`, headless mode, the sandbox, MCP servers, the remote and its relay, the command launchers and process entry points |
 | `ci/` | Scripts the CI workflows run, and the one that writes the catalog's models.dev snapshot before a release; each one also runs locally |
 | `.github/` | Workflows, templates, Dependabot, code owners |
 
