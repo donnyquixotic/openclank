@@ -215,3 +215,37 @@ fn the_list_fits_80_by_24_and_44_by_14() {
         assert_snapshot!(format!("resume_{width}x{height}"), backend);
     }
 }
+
+#[test]
+fn a_confirmation_that_opens_replaces_the_list_and_takes_the_keys() {
+    let mut app = folder(Vec::new());
+    assert!(matches!(
+        submit(&mut app, "/plan add a flag"),
+        Some(Command::Plan(_))
+    ));
+    assert_eq!(submit(&mut app, "/resume"), None);
+    app.apply(&turn_finished(TurnEnd::Completed));
+    assert!(!screen(&app).contains("Resume a session"), "{}", screen(&app));
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::AcceptPlan { clear: false })
+    );
+    assert_eq!(app.next(), None);
+}
+
+#[test]
+fn a_configured_key_typed_into_the_filter_is_drawn_redacted() {
+    let mut redactor = openclank_core::redact::Redactor::new();
+    redactor.add_key("abcdefgh-1234").unwrap();
+    let mut app = App::new(Arc::new(redactor))
+        .with_screen(crate::settings::Screen::Scrollback)
+        .with_sessions(Box::new(Folder {
+            listed: sessions(),
+            elsewhere: Vec::new(),
+        }));
+    assert_eq!(submit(&mut app, "/resume"), None);
+    app.paste("abcdefgh-1234");
+    let shown = screen(&app);
+    assert!(!shown.contains("abcdefgh-1234"), "{shown}");
+    assert!(shown.contains("Filter: [REDACTED"), "{shown}");
+}

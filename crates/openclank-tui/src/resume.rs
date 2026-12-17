@@ -6,6 +6,7 @@ use std::io;
 use std::time::{Duration, SystemTime};
 
 use openclank_core::record::{SessionId, timestamp};
+use openclank_core::redact::Redactor;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 
@@ -68,11 +69,6 @@ impl ResumeList {
         })
     }
 
-    /// The session numbered `index + 1`.
-    pub(crate) fn session(&self, index: usize) -> Option<SessionId> {
-        self.sessions.get(index).map(|session| session.id)
-    }
-
     /// Moves, filters, picks a session by its index or closes.
     pub(crate) fn key(&mut self, code: KeyCode) -> Picked {
         match code {
@@ -116,10 +112,15 @@ impl ResumeList {
         self.selected = 0;
     }
 
-    /// The heading, the filter, the sessions around the selection, the
-    /// selected one's last message and the keys, each in one line of
+    /// The heading, the filter with `redactor`'s keys hidden, the sessions
+    /// around the selection, the selected one's last message and the keys, each in one line of
     /// `width`, with where among them the selection is.
-    pub(crate) fn rows(&self, width: u16, now: SystemTime) -> (Vec<Row>, Option<usize>) {
+    pub(crate) fn rows(
+        &self,
+        width: u16,
+        now: SystemTime,
+        redactor: &Redactor,
+    ) -> (Vec<Row>, Option<usize>) {
         let full = width >= FULL_WIDTH;
         let heading = if full {
             "Resume a session, last used first"
@@ -134,7 +135,7 @@ impl ResumeList {
         };
         let mut rows = vec![
             Row::plain(&heading),
-            Row::plain(&format!("Filter: {}", self.filter)),
+            Row::plain(&format!("Filter: {}", redactor.redact(&self.filter))),
         ];
         let first = self
             .selected

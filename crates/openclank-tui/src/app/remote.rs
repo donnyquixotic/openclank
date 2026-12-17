@@ -7,7 +7,7 @@
 use openclank_noise::{Event, Update};
 use ratatui::crossterm::event::KeyCode;
 
-use super::{App, Picking};
+use super::{App, Open, Picking};
 use crate::picker::{Picked, Picker};
 use crate::qr;
 use crate::remote::{Offered, PhoneScreen, Remote, RemoteState};
@@ -110,7 +110,8 @@ impl App {
             .chain(std::iter::once("Turn off".to_owned()))
             .collect();
         let heading = remote.problem().unwrap_or_else(|| "Remote:".to_owned());
-        self.picker = Picker::new(&heading, items, 0).map(|picker| (picker, Picking::Remote));
+        self.picker =
+            Picker::new(&heading, items, 0).map(|picker| Open::Picker(picker, Picking::Remote));
     }
 
     /// The panel's choice at `index`: keeping remote on, forgetting the
