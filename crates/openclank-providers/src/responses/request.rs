@@ -1,7 +1,7 @@
 //! The Responses request body: the system prompt as the first developer
 //! message, the conversation as input items with this protocol's own
 //! reasoning items echoed verbatim where they came, the tools, and how hard
-//! the model thinks. Nothing is stored on OpenAI's side.
+//! the model thinks. Every request sets `store: false`.
 
 use std::borrow::Cow;
 
