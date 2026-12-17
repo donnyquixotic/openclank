@@ -225,7 +225,11 @@ fn a_confirmation_that_opens_replaces_the_list_and_takes_the_keys() {
     ));
     assert_eq!(submit(&mut app, "/resume"), None);
     app.apply(&turn_finished(TurnEnd::Completed));
-    assert!(!screen(&app).contains("Resume a session"), "{}", screen(&app));
+    assert!(
+        !screen(&app).contains("Resume a session"),
+        "{}",
+        screen(&app)
+    );
     assert_eq!(
         app.key(key(KeyCode::Enter)),
         Some(Command::AcceptPlan { clear: false })
