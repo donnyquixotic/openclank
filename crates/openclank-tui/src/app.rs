@@ -44,6 +44,7 @@ use crate::transcript::Transcript;
 mod agents;
 mod attention;
 mod background_commands;
+pub(crate) use background_commands::Task;
 mod config;
 mod permissions;
 mod remote;
@@ -138,12 +139,12 @@ pub struct App {
     /// The agents the session delegated to, by their sessions.
     agents: HashMap<SessionId, agents::Agent>,
     /// The background agents and commands, in the order they started.
-    background: Vec<background_commands::Task>,
+    background: Vec<Task>,
     /// The background commands that started, by session and call.
     commands: HashMap<(SessionId, Op), background_commands::BackgroundCommand>,
     /// The background agent whose thread, or the command whose output, the
     /// live area shows, read-only.
-    viewing: Option<background_commands::Task>,
+    viewing: Option<Task>,
     /// `/tasks`, while it's open; an approval or another list open shows
     /// in its place and takes the keys.
     tasks: Option<tasks::Tasks>,
@@ -1260,15 +1261,15 @@ impl App {
         fit_units(self.transcript.finished_after(from), width)
     }
 
-    /// The thread or command output open, wrapped to `width`: its line
-    /// naming it and the keys, and the rest; `None` when none is open.
-    pub(crate) fn thread(&self, width: u16) -> Option<(Vec<Line<'static>>, Vec<Vec<Fitted>>)> {
+    /// The thread or command output open: which it is, the first line of
+    /// its heading at `width`, and the rest wrapped to it; `None` when none
+    /// is open.
+    pub(crate) fn thread(&self, width: u16) -> Option<(Task, Line<'static>, Vec<Vec<Fitted>>)> {
+        let task = self.viewing()?;
         let mut units = self.thread_units()?.into_iter();
-        let head = screen::fit_unit(&units.next()?, width);
-        Some((
-            head,
-            fit_units(units.as_slice().iter().map(Vec::as_slice), width),
-        ))
+        let head = screen::fit_unit(&units.next()?, width).into_iter().next()?;
+        let rest = fit_units(units.as_slice().iter().map(Vec::as_slice), width);
+        Some((task, head, rest))
     }
 
     /// The reply still arriving and the input queued behind it, wrapped to

@@ -38,7 +38,7 @@ use ratatui::layout::{Position, Size};
 use ratatui::text::Line;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use crate::app::{App, Question};
+use crate::app::{App, Question, Task};
 use crate::settings;
 
 mod activity;
@@ -347,7 +347,7 @@ fn input<B: Surface>(
 ) -> Option<Command> {
     // A thread open takes the view's keys, and Esc goes back from it.
     let (view, reply, overlay) = match (screen.thread.as_mut(), screen.conversation.as_mut()) {
-        (Some(thread), _) => (Some(thread), Vec::new(), true),
+        (Some((_, thread)), _) => (Some(thread), Vec::new(), true),
         (None, Some(view)) => {
             let reply = app.reply(view.width());
             (Some(view), reply, app.overlay_open())
@@ -512,7 +512,7 @@ struct Screen<B: Surface> {
     conversation: Option<Conversation>,
     /// The thread or command output drawn in the conversation's place,
     /// while one is open there.
-    thread: Option<Conversation>,
+    thread: Option<(Task, Conversation)>,
     /// Whether collapsed output was written whole.
     expanded: bool,
 }

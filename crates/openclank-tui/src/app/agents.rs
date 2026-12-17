@@ -511,8 +511,9 @@ impl App {
             None => agent.progress(),
             Some(ending) => format!("{}{sep}{}", ended(ending), agent.progress()),
         };
+        // The task last, where a line too narrow cuts it.
         let head = Row::plain(&format!(
-            "{}{sep}{}{sep}{state}{sep}Esc returns, Ctrl-C stops it",
+            "{}{sep}{state}{sep}Esc returns, Ctrl-C stops it{sep}{}",
             agent.name, agent.task
         ));
         let mut units = vec![vec![head]];

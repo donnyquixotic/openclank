@@ -2823,7 +2823,10 @@ mod delegation {
         assert!(screen(&app).contains("o opens explorer-1's thread"));
         assert_eq!(app.key(key(KeyCode::Char('o'))), None);
         let thread = screen(&app);
-        assert!(thread.contains("explorer-1 · Build it."), "{thread}");
+        assert!(
+            thread.contains("explorer-1 · ") && thread.contains(" · Build it."),
+            "{thread}"
+        );
         assert!(
             thread.contains("explorer-1 wants to run this command"),
             "{thread}"

@@ -123,6 +123,18 @@ impl Conversation {
         }
     }
 
+    /// Replaces the units with `units`, wrapped to the same width, keeping a
+    /// selection whose rows didn't change.
+    pub(super) fn replace(&mut self, units: Vec<Vec<Fitted>>) {
+        let selection = self.selection.filter(|selection| {
+            let (from, to) = selection.ends();
+            let count = to.row - from.row + 1;
+            lines(&self.units, from.row, count).eq(lines(&units, from.row, count))
+        });
+        self.rewrap(units, self.width);
+        self.selection = selection;
+    }
+
     /// Says `notice` in place of the foot row until the next key or mouse
     /// event.
     pub(super) fn notify(&mut self, notice: String) {
@@ -482,16 +494,17 @@ impl<B: Surface> Screen<B> {
         // A thread opens following its newest row, and keeps its place while
         // it stays open.
         let opened = app.thread(size.width);
-        if opened.is_none() {
+        if self.thread.as_ref().map(|(task, _)| *task) != opened.as_ref().map(|(task, ..)| *task) {
             self.thread = None;
         }
-        let thread = opened.map(|(head, units)| {
-            let view = self
+        let thread = opened.map(|(task, head, units)| {
+            let (_, view) = self
                 .thread
-                .get_or_insert_with(|| Conversation::new(Vec::new(), size.width));
-            // Rows that didn't change keep a selection.
-            if view.units != units || view.width != size.width {
+                .get_or_insert_with(|| (task, Conversation::new(Vec::new(), size.width)));
+            if view.width != size.width {
                 view.rewrap(units, size.width);
+            } else if view.units != units {
+                view.replace(units);
             }
             (head, view)
         });
@@ -506,10 +519,8 @@ impl<B: Surface> Screen<B> {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
             match thread {
                 Some((head, view)) => {
-                    let rows = u16::try_from(head.len()).unwrap_or(above.height);
                     let [head_area, rest] =
-                        Layout::vertical([Constraint::Length(rows), Constraint::Fill(1)])
-                            .areas(above);
+                        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(above);
                     frame.render_widget(Paragraph::new(head), head_area);
                     view.draw(frame, rest, &[]);
                 }
@@ -520,6 +531,16 @@ impl<B: Surface> Screen<B> {
         })?;
         Ok(question_shown)
     }
+}
+
+/// The `count` lines of `units` from the line `from` on.
+fn lines(units: &[Vec<Fitted>], from: usize, count: usize) -> impl Iterator<Item = &Line<'static>> {
+    units
+        .iter()
+        .flatten()
+        .skip(from)
+        .take(count)
+        .map(|(line, _)| line)
 }
 
 /// Draws the list's `lines` over the foot of `area` with a blank row above

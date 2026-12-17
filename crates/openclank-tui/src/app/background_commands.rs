@@ -24,7 +24,7 @@ const KEPT_BYTES: usize = 64 * 1024;
 /// A row of `/tasks`: a background agent, or a background command by the
 /// session that started it and its `shell` call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Task {
+pub(crate) enum Task {
     Agent(SessionId),
     Command(SessionId, Op),
 }
@@ -262,8 +262,9 @@ impl App {
         let state = command
             .ending
             .map_or_else(|| "running".to_owned(), Ended::how);
+        // The command last, where a line too narrow cuts it.
         let head = Row::plain(&format!(
-            "{}{sep}{}{sep}{state}{sep}Esc returns, Ctrl-C stops it",
+            "{}{sep}{state}{sep}Esc returns, Ctrl-C stops it{sep}{}",
             command.name, command.command
         ));
         let shown = command.output.lines().map(Row::plain).collect();
