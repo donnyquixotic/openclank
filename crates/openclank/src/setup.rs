@@ -65,6 +65,10 @@ pub(crate) enum SetupError {
     },
 }
 
+/// The models the server at a base URL lists, asked with a key; `None`
+/// when it can't say.
+pub(crate) type Served = dyn Fn(&str, Option<&Key>) -> Option<Vec<String>>;
+
 /// What setup works with, so that tests can stand in for the terminal,
 /// the keychain, the environment and the network.
 pub(crate) struct Context<'a> {
@@ -77,6 +81,7 @@ pub(crate) struct Context<'a> {
     /// Tries the model: how it answered, or the redacted failure when it
     /// does not.
     pub(crate) probe: &'a dyn Fn(&ModelRef, &Connection) -> Result<Answer, String>,
+    pub(crate) served: &'a Served,
     /// Holds the key from the moment it is accepted, and redacts
     /// everything setup shows after.
     pub(crate) redactor: Redactor,
@@ -138,6 +143,7 @@ pub(crate) fn main(then: Then) -> ExitCode {
         keychain: keychain.as_ref(),
         variable: &variable,
         probe: &probe::probe,
+        served: &probe::served,
         redactor: Redactor::new(),
     };
     let done = run(&mut context)
@@ -185,7 +191,12 @@ pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
     let id = endpoint_id(cx, preset)?;
     let base_url = base_url(cx, preset, &id)?;
     let answer = key(cx, preset, &id)?;
-    let (model, entry) = choose_model(cx, preset, &id)?;
+    let served = if preset.confirm_base_url {
+        served_models(cx, &base_url, &id, &answer)
+    } else {
+        Vec::new()
+    };
+    let (model, entry) = choose_model(cx, preset, &id, &served)?;
     let mut endpoint = EndpointConfig {
         protocol: preset.protocol,
         base_url,
@@ -381,17 +392,37 @@ fn key(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<KeyAnsw
     }
 }
 
-/// A model from the endpoint's shortlist or one the user names, with a new
-/// catalog entry for a name the catalog does not know.
+/// The models the server at `base_url` lists, asked with the key `answer`
+/// gives for `id`; none when it lists none it can say.
+fn served_models(
+    cx: &Context<'_>,
+    base_url: &str,
+    id: &EndpointId,
+    answer: &KeyAnswer,
+) -> Vec<ModelId> {
+    let key = match answer {
+        KeyAnswer::Pasted(key) => Some(key.clone()),
+        KeyAnswer::Variable(name) => cx.keys().read(id, &KeySource::Env(name.clone())).ok(),
+        KeyAnswer::None => None,
+    };
+    (cx.served)(base_url, key.as_ref())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| name.parse().ok())
+        .collect()
+}
+
+/// A model from the endpoint's shortlist, from the models its server
+/// `served`, or one the user names, with a new catalog entry for a model
+/// the catalog does not know.
 fn choose_model(
     cx: &mut Context<'_>,
     preset: &Preset,
     id: &EndpointId,
+    served: &[ModelId],
 ) -> Result<(ModelRef, Option<NewEntry>), SetupError> {
     let shortlist: Vec<&CatalogEntry> = cx.catalog.shortlist(&preset.id).collect();
-    let listed = if shortlist.is_empty() {
-        None
-    } else {
+    let listed = if !shortlist.is_empty() {
         cx.say(&format!("Models on {}, per million tokens:", preset.name))?;
         for (number, entry) in shortlist.iter().enumerate() {
             cx.say(&format!("  {}. {}", number + 1, describe(entry)))?;
@@ -401,12 +432,23 @@ fn choose_model(
             .position(|entry| entry.recommended)
             .unwrap_or(0);
         Some((shortlist.len(), default))
+    } else if served.is_empty() {
+        None
+    } else {
+        cx.say(&format!("Models on {}:", preset.name))?;
+        for (number, model) in served.iter().enumerate() {
+            cx.say(&format!("  {}. {model}", number + 1))?;
+        }
+        Some((served.len(), 0))
     };
     let prompt = listed.map_or_else(
         || "Model, as the endpoint names it: ".to_owned(),
         |(count, default)| format!("Model [1-{count}, default {}, or its name]: ", default + 1),
     );
     let (name, model_id) = match pick_model(cx, &prompt, listed)? {
+        Picked::Listed(index) if shortlist.is_empty() => {
+            (served[index].to_string(), served[index].clone())
+        }
         Picked::Listed(index) => return Ok((shortlist[index].model.clone(), None)),
         Picked::Named(name, model_id) => (name, model_id),
     };

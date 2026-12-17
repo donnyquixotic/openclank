@@ -2,16 +2,19 @@
 //! OpenRouter, OpenAI and local servers speak it, with the dialect flags
 //! that tell them apart. Requests are serialized with the configured keys
 //! replaced; responses are decoded frame by frame into
-//! the engine's stream events, in wire order.
+//! the engine's stream events, in wire order. A server's own list of the
+//! models it serves is read here too.
 
 mod decode;
 mod provider;
 mod request;
+mod served;
 
 pub use decode::Decoder;
 pub use provider::{Endpoint, OpenAiCompatible};
 pub use request::body;
 use serde::Deserialize;
+pub use served::served;
 
 /// How an endpoint's chat-completions dialect differs from the reference;
 /// setup presets fill it from data, and the code reads only these flags.

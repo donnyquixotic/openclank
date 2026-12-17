@@ -544,3 +544,49 @@ fn nothing_after_done_is_a_failure_however_the_reads_fall() {
         );
     }
 }
+
+#[test]
+fn a_servers_models_are_its_listing_and_none_when_it_cannot_list_them() {
+    let served = |reply: Reply, key: Option<&str>| {
+        let fixture = Fixture::serve(reply);
+        let credential = key.map(|key| Credential::new(key.to_owned()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let names = runtime.block_on(openclank_providers::openai::served(
+            &fixture.base_url(),
+            credential.as_ref(),
+            &Proxy::default(),
+        ));
+        (names, fixture.received())
+    };
+    let json = |status: u16, body: &str| Reply {
+        status,
+        headers: vec![("content-type", "application/json".to_owned())],
+        body: vec![Piece::Bytes(body.as_bytes().to_vec())],
+    };
+    let (names, received) = served(
+        json(
+            200,
+            r#"{"object":"list","data":[{"id":"qwen3-coder"},{"id":"gemma-4"}]}"#,
+        ),
+        Some(KEY),
+    );
+    assert_eq!(names.unwrap(), ["qwen3-coder", "gemma-4"]);
+    assert!(
+        received[0].head.starts_with("GET /v1/models "),
+        "{}",
+        received[0].head
+    );
+    assert!(received[0].head.to_ascii_lowercase().contains(&format!(
+        "authorization: bearer {}",
+        KEY.to_ascii_lowercase()
+    )));
+    assert_eq!(
+        served(json(200, r#"{"data":[]}"#), None).0,
+        Some(Vec::new())
+    );
+    assert_eq!(served(json(404, "Not found"), None).0, None);
+    assert_eq!(served(json(200, "<html>"), None).0, None);
+}
