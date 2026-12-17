@@ -434,7 +434,7 @@ fn choose_model(
 /// One line of the shortlist: the model's name, its price per million
 /// tokens and its context.
 pub(crate) fn describe(entry: &CatalogEntry) -> String {
-    let price = entry.prices.map_or_else(
+    let price = entry.prices.as_ref().map_or_else(
         || "price unknown".to_owned(),
         |prices| format!("${} in, ${} out", prices.input, prices.output),
     );

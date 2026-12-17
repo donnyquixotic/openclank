@@ -467,6 +467,7 @@ fn a_stream_cut_after_a_prompt_count_keeps_it_and_its_cost() {
         output: "15".parse().unwrap(),
         cache_read: None,
         cache_write: None,
+        tiers: Vec::new(),
     };
     assert_eq!(prices.cost(&usage), Some("0.003".parse().unwrap()));
 }

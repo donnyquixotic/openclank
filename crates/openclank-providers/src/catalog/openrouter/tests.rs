@@ -66,6 +66,7 @@ fn a_listed_model_becomes_an_entry_on_openrouter() {
             output: "10".parse().unwrap(),
             cache_read: Some("0.1".parse().unwrap()),
             cache_write: Some("2.5".parse().unwrap()),
+            tiers: Vec::new(),
         })
     );
     assert!(claude.images && claude.tools && !claude.open_weight);
@@ -85,4 +86,33 @@ fn a_listing_that_is_not_the_apis_json_is_refused() {
             "{listing}"
         );
     }
+}
+
+#[test]
+fn a_price_override_for_a_larger_prompt_is_a_tier_and_one_by_time_is_passed_over() {
+    let listing = json!({"data": [{
+        "id": "openai/gpt-6.1-sol",
+        "name": "OpenAI: GPT-6.1 Sol",
+        "context_length": 1_050_000,
+        "pricing": {"prompt": "0.000002", "completion": "0.00001", "overrides": [
+            {"min_prompt_tokens": 272_000, "prompt": "0.000004", "completion": "0.000015",
+             "input_cache_read": "0.0000002"},
+            {"utc_start": "00:00", "utc_end": "08:00", "prompt": "0.000001", "completion": "0.000005"}
+        ]}
+    }]});
+    let entries = entries(&listing.to_string()).unwrap();
+    let prices = entries[0].prices.as_ref().unwrap();
+    assert_eq!(
+        prices.tiers,
+        [Tier {
+            above: 271_999,
+            prices: Prices {
+                input: "4".parse().unwrap(),
+                output: "15".parse().unwrap(),
+                cache_read: Some("0.2".parse().unwrap()),
+                cache_write: None,
+                tiers: Vec::new(),
+            },
+        }]
+    );
 }

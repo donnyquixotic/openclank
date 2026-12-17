@@ -29,7 +29,7 @@ pub use request::{
     Limits, ModelRef, ModelRefError, ModelRequest, SystemBlock, Tags, ToolChoice, ToolSpec,
 };
 pub use stream::{Completion, StopReason, StreamEvent};
-pub use usage::{PendingUsage, Prices, UsageSeen};
+pub use usage::{PendingUsage, Prices, Tier, UsageSeen};
 
 use crate::record::JsonObject;
 

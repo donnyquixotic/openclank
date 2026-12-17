@@ -426,6 +426,7 @@ impl Session {
     pub(super) fn cost(&self, usage: &Usage) -> Result<Option<Money>, SessionError> {
         self.active
             .prices
+            .as_ref()
             .map(|prices| prices.cost(usage).ok_or(SessionError::Money))
             .transpose()
     }
