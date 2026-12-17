@@ -605,9 +605,18 @@ fn a_list_too_tall_to_draw_whole_keeps_its_selection_in_view() {
     let mut app = app.with_personal(Box::new(Empty));
     app.paste("/config");
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
-    let rows = shown(&screen);
-    assert!(
-        rows.iter().any(|row| row.starts_with("❯ Default model")),
-        "{rows:#?}"
-    );
+    for (key, selected) in [
+        (None, "❯ Default model"),
+        (Some(KeyCode::Down), "❯ Default mode"),
+        (Some(KeyCode::End), "❯ Agents at once"),
+    ] {
+        if let Some(key) = key {
+            press(&mut app, &mut screen, key, KeyModifiers::NONE);
+        }
+        let rows = shown(&screen);
+        assert!(
+            rows.iter().any(|row| row.starts_with(selected)),
+            "{selected}: {rows:#?}"
+        );
+    }
 }
