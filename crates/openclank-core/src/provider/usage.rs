@@ -2,6 +2,8 @@
 //! record's `Usage`, and what a request costs, computed exactly and rounded
 //! once at the end.
 
+use serde::Deserialize;
+
 use crate::record::{Money, Usage};
 
 /// Token counts as a stream reports them, each absent until the adapter has
@@ -39,24 +41,53 @@ impl UsageSeen {
 
 /// A model's prices in US dollars per million tokens; a missing cache price
 /// charges those tokens at the input price.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Prices {
     pub input: Money,
     pub output: Money,
     pub cache_read: Option<Money>,
     pub cache_write: Option<Money>,
+    /// The prices of a request whose input is over a tier's size, which
+    /// replace these for the whole request.
+    #[serde(default)]
+    pub tiers: Vec<Tier>,
+}
+
+/// The prices of a request whose input, cached tokens included, is over
+/// `above` tokens.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tier {
+    pub above: u64,
+    /// Its own tiers are empty.
+    pub prices: Prices,
 }
 
 impl Prices {
-    /// What `usage` costs, each term exact and the sum rounded half-up to
-    /// nine fractional digits once; `None` beyond the range of money.
+    /// What `usage` costs at the prices of the highest tier its input is
+    /// over, each term exact and the sum rounded half-up to nine fractional
+    /// digits once; `None` beyond the range of money.
     #[must_use]
     pub fn cost(&self, usage: &Usage) -> Option<Money> {
+        let size = usage
+            .input
+            .saturating_add(usage.cache_read)
+            .saturating_add(usage.cache_write);
+        let prices = self
+            .tiers
+            .iter()
+            .filter(|tier| size > tier.above)
+            .max_by_key(|tier| tier.above)
+            .map_or(self, |tier| &tier.prices);
         let terms = [
-            (usage.input, self.input),
-            (usage.output, self.output),
-            (usage.cache_read, self.cache_read.unwrap_or(self.input)),
-            (usage.cache_write, self.cache_write.unwrap_or(self.input)),
+            (usage.input, prices.input),
+            (usage.output, prices.output),
+            (usage.cache_read, prices.cache_read.unwrap_or(prices.input)),
+            (
+                usage.cache_write,
+                prices.cache_write.unwrap_or(prices.input),
+            ),
         ];
         sum(&terms)
     }
