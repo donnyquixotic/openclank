@@ -11,7 +11,7 @@ struct Folder {
 }
 
 impl Sessions for Folder {
-    fn list(&self) -> Result<Vec<Resumable>, String> {
+    fn list(&self) -> std::io::Result<Vec<Resumable>> {
         Ok(self.listed.clone())
     }
 
@@ -130,20 +130,33 @@ fn typing_narrows_the_list_by_first_or_last_message_whatever_the_case() {
 #[test]
 fn esc_closes_the_list_and_keeps_the_draft() {
     let mut app = folder(Vec::new());
-    assert_eq!(submit(&mut app, "/resume"), None);
-    typed(&mut app, "retry");
+    app.paste("half a thought");
+    // The phone sends `/resume` past the draft, as Enter would send it.
+    assert_eq!(app.submit("/resume".to_owned()), None);
+    typed(&mut app, "ret");
+    app.paste("ry");
+    assert!(screen(&app).contains("Filter: retry"), "{}", screen(&app));
     assert_eq!(app.key(key(KeyCode::Esc)), None);
     assert!(
         !screen(&app).contains("Resume a session"),
         "{}",
         screen(&app)
     );
-    assert_eq!(
-        app.input.text().0,
-        "",
-        "what the filter took stays out of the input"
-    );
+    assert_eq!(app.input.text().0, "half a thought");
     assert_eq!(app.next(), None);
+}
+
+#[test]
+fn the_list_takes_the_keys_over_a_task_list_opened_behind_it() {
+    use super::delegation::{CHILD, in_background};
+    let mut app = folder(Vec::new());
+    app.apply(&in_background(CHILD, "explorer-1"));
+    assert_eq!(submit(&mut app, "/resume"), None);
+    assert_eq!(app.key(ctrl('t')), None);
+    for c in "xad".chars() {
+        assert_eq!(app.key(key(KeyCode::Char(c))), None, "{c}");
+    }
+    assert!(screen(&app).contains("Filter: xad"), "{}", screen(&app));
 }
 
 #[test]
@@ -165,8 +178,11 @@ fn a_number_picks_from_the_list_last_opened_and_keeps_its_numbers_while_filterin
 #[test]
 fn a_session_open_in_another_terminal_leaves_you_where_you_are() {
     let mut app = folder(vec![1]);
-    assert_eq!(submit(&mut app, "/resume"), None);
+    app.paste("half a thought");
+    assert_eq!(app.submit("/resume".to_owned()), None);
     assert_eq!(app.key(key(KeyCode::Enter)), None);
+    assert_eq!(app.input.text().0, "half a thought");
+    app.input.clear_into_history();
     assert_eq!(submit(&mut app, "/resume 1"), None);
     assert_eq!(
         finished(&mut app),

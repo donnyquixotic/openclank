@@ -331,9 +331,8 @@ impl openclank_tui::Sessions for FolderSessions {
     /// Those you sent something in, without agents' sessions, each with
     /// the last thing you typed: what a goal, a hook or accepting a plan
     /// sends doesn't count.
-    fn list(&self) -> Result<Vec<Resumable>, String> {
-        let listed =
-            openclank_core::record::list(&self.sessions).map_err(|error| error.to_string())?;
+    fn list(&self) -> io::Result<Vec<Resumable>> {
+        let listed = openclank_core::record::list(&self.sessions)?;
         let mut here: Vec<_> = listed
             .into_iter()
             .filter(|session| {
@@ -751,7 +750,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resume_lists_this_folders_sessions_you_typed_in_last_used_first_with_your_last_message() {
+    fn resume_lists_this_folders_sessions_you_typed_in_by_last_use_with_your_last_message() {
         let sessions = crate::fixture::Scratch::created("sessions");
         let session = |workspace: &str, inputs: &[(&str, InputSource)]| {
             let mut writer = Writer::create(&sessions, Arc::default()).unwrap();
@@ -790,6 +789,13 @@ mod tests {
         session("/elsewhere", &[("not here", InputSource::Tui)]);
         let newer = session("/work", &[("fix the parser", InputSource::Tui)]);
         let current = session("/work", &[("this one", InputSource::Tui)]);
+        // Used after the newer one was made.
+        std::fs::File::options()
+            .write(true)
+            .open(sessions.join(older.to_string()).join("session.jsonl"))
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_hours(1))
+            .unwrap();
         let listed = FolderSessions {
             sessions: sessions.to_path_buf(),
             workspace: "/work".to_owned(),
@@ -804,8 +810,8 @@ mod tests {
         assert_eq!(
             shown,
             [
-                (newer, "fix the parser", Some("fix the parser")),
                 (older, "plan the cache", Some("make it smaller")),
+                (newer, "fix the parser", Some("fix the parser")),
             ]
         );
     }

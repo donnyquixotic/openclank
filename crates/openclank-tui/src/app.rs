@@ -688,6 +688,11 @@ impl App {
             }
             return answer;
         }
+        // The list drawn in front takes the keys, over a task list opened
+        // behind it.
+        if self.resuming.is_some() && !ctrl {
+            return self.resume_key(key.code);
+        }
         if self.tasks.is_some() && self.picker.is_none() && !ctrl {
             return self.tasks_key(key.code);
         }
@@ -718,9 +723,6 @@ impl App {
                 self.open_panel(Setting::Model);
             }
             return None;
-        }
-        if self.resuming.is_some() && !ctrl {
-            return self.resume_key(key.code);
         }
         if self.picker.is_some() && !ctrl {
             return self.picker_key(key.code);
@@ -1240,6 +1242,10 @@ impl App {
 
     /// Inserts pasted text into the input.
     pub fn paste(&mut self, text: &str) {
+        if let Some(list) = &mut self.resuming {
+            list.filter_more(text);
+            return;
+        }
         self.input.paste(text);
         self.menu.edited(self.input.text().0);
     }

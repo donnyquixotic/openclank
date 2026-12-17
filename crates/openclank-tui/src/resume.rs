@@ -2,6 +2,7 @@
 //! what you type narrows by your first or last message, and the last
 //! message of the one selected.
 
+use std::io;
 use std::time::{Duration, SystemTime};
 
 use openclank_core::record::{SessionId, timestamp};
@@ -39,7 +40,7 @@ pub trait Sessions {
     /// # Errors
     ///
     /// Returns why they can't be read.
-    fn list(&self) -> Result<Vec<Resumable>, String>;
+    fn list(&self) -> io::Result<Vec<Resumable>>;
 
     /// Whether another terminal has the session `id` open.
     fn open_elsewhere(&self, id: SessionId) -> bool;
@@ -89,13 +90,16 @@ impl ResumeList {
                 self.filter.pop();
                 self.narrow();
             }
-            KeyCode::Char(typed) => {
-                self.filter.push(typed);
-                self.narrow();
-            }
+            KeyCode::Char(typed) => self.filter_more(&typed.to_string()),
             _ => {}
         }
         Picked::Open
+    }
+
+    /// Adds `text`, typed or pasted, to the filter.
+    pub(crate) fn filter_more(&mut self, text: &str) {
+        self.filter.push_str(text);
+        self.narrow();
     }
 
     /// Matches the filter anywhere in a first or last message, ignoring

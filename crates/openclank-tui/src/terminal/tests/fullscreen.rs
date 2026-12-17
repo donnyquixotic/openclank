@@ -627,7 +627,7 @@ fn resumes_list_fits_80_by_24_and_44_by_14() {
     struct Folder;
 
     impl crate::resume::Sessions for Folder {
-        fn list(&self) -> Result<Vec<crate::resume::Resumable>, String> {
+        fn list(&self) -> io::Result<Vec<crate::resume::Resumable>> {
             let now = std::time::SystemTime::now();
             Ok([
                 (1, "fix the retry test that fails on Windows"),
