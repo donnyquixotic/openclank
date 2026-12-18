@@ -1,8 +1,9 @@
 #!/bin/sh
 # Pins install.sh's behavior against releases made in a temporary folder:
-# each platform's archive is found and installed, a newer one replaces it, a
-# mismatched sum installs nothing and leaves an install as it was, an
-# unsupported system is named, and the PATH line is printed only when needed.
+# each platform's archive is found and installed, a shell under Rosetta gets
+# the Apple silicon one, a newer one replaces an install, a mismatched sum
+# installs nothing and leaves an install as it was, an unsupported system is
+# named, and the PATH line is printed only when needed.
 # Runs from the repository's root, as CI runs it.
 
 set -eu
@@ -33,11 +34,17 @@ release() {
 	(cd "$3" && sha256sum "$archive" >SHA256SUMS)
 }
 
-# A uname that reports system $1 and machine $2, first on PATH.
+# A uname that reports system $1 and machine $2, first on PATH, beside a
+# sysctl that prints $3 when it is given.
 pretend() {
 	mkdir -p "$work/uname"
 	printf '#!/bin/sh\ncase "$1" in -s) echo %s ;; -m) echo %s ;; esac\n' "$1" "$2" >"$work/uname/uname"
 	chmod 755 "$work/uname/uname"
+	rm -f "$work/uname/sysctl"
+	if [ -n "${3:-}" ]; then
+		printf '#!/bin/sh\necho %s\n' "$3" >"$work/uname/sysctl"
+		chmod 755 "$work/uname/sysctl"
+	fi
 }
 
 # Runs install.sh from release folder $1 into $2, with PATH $3.
@@ -54,13 +61,25 @@ for platform in \
 	"Linux x86_64 x86_64-unknown-linux-musl" \
 	"Linux aarch64 aarch64-unknown-linux-musl" \
 	"Darwin arm64 aarch64-apple-darwin" \
-	"Darwin x86_64 x86_64-apple-darwin"; do
+	"Darwin x86_64 x86_64-apple-darwin 0" \
+	"Darwin x86_64 aarch64-apple-darwin 1"; do
 	set -- $platform
-	pretend "$1" "$2"
+	pretend "$1" "$2" "${4:-}"
 	release 1.0.0 "$3" "$work/$3"
-	out=$(install "$work/$3" "$work/bin-$3" "$system_path") || true
-	check "$1 $2 installs $3" "$("$work/bin-$3/openclank")" "openclank 1.0.0"
+	bin=$work/bin-$1-$2-${4:-}
+	out=$(install "$work/$3" "$bin" "$system_path") || true
+	check "$1 $2${4:+ with proc_translated $4} installs $3" "$("$bin/openclank")" "openclank 1.0.0"
 done
+
+# A PATH with the tools install.sh runs but no sysctl.
+mkdir "$work/tools"
+for tool in sh curl grep sha256sum mkdir tar gzip cp chmod mv mktemp rm; do
+	ln -s "$(command -v "$tool")" "$work/tools/$tool"
+done
+pretend Darwin x86_64
+out=$(install "$work/x86_64-apple-darwin" "$work/bin-no-sysctl" "$work/uname:$work/tools") || true
+check "Darwin x86_64 without sysctl installs x86_64-apple-darwin" \
+	"$("$work/bin-no-sysctl/openclank")" "openclank 1.0.0"
 
 pretend Linux x86_64
 target=x86_64-unknown-linux-musl

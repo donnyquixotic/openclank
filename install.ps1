@@ -16,6 +16,8 @@
 
 & {
     $ErrorActionPreference = 'Stop'
+    # Windows PowerShell 5.1 draws its progress bar slowly enough to slow the download.
+    $ProgressPreference = 'SilentlyContinue'
     $repository = 'https://github.com/donnyquixotic/openclank'
 
     function Get-Release([string] $From, [string] $Name, [string] $To) {
