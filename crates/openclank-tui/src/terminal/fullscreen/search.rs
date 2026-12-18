@@ -51,7 +51,7 @@ impl Conversation {
     /// What `key` does while search is open: every key but a control one
     /// stays with it, so none can answer a question; Enter and Esc close it,
     /// saying whether its place is kept.
-    pub(super) fn search_key(&mut self, key: KeyEvent) -> Used {
+    pub(super) fn search_key(&mut self, key: KeyEvent, reply: usize) -> Used {
         let Some(search) = &mut self.search else {
             return Used::Not;
         };
@@ -81,7 +81,7 @@ impl Conversation {
             }
             _ => {}
         }
-        self.show_match();
+        self.show_match(reply);
         Used::View
     }
 
@@ -107,19 +107,35 @@ impl Conversation {
             }
         };
         search.current = (count > 0).then_some(picked);
-        self.show_match();
+        self.show_match(reply.len());
     }
 
-    /// Scrolls the current match into the middle of the view, unless it is
-    /// in view already.
-    fn show_match(&mut self) {
+    /// Holds the view on the current match, with `reply` rows after the
+    /// finished ones: where it is when the match is in view, and otherwise
+    /// with the match in its middle, so new output doesn't move it.
+    fn show_match(&mut self, reply: usize) {
         let Some((start, _)) = self.search.as_ref().and_then(Search::current_match) else {
             return;
         };
         let height = usize::from(self.area.height);
-        let top = self.top_row(0);
+        let mut top = self.top_row(reply);
         if start.row < top || start.row >= top + height.saturating_sub(1) {
-            self.scroll_to(self.unit_at(start.row.saturating_sub(height / 2)));
+            top = start.row.saturating_sub(height / 2);
+        }
+        self.scroll_to(self.unit_at(top));
+    }
+
+    /// Takes off the current match's number the matches in the first
+    /// `rows`, which a command's output dropped from its front; when the
+    /// current one went with them, the oldest left is current.
+    pub(super) fn search_dropped(&mut self, rows: usize) {
+        if let Some(search) = &mut self.search {
+            let gone = search
+                .matches
+                .iter()
+                .filter(|(start, _)| start.row < rows)
+                .count();
+            search.current = search.current.map(|at| at.saturating_sub(gone));
         }
     }
 

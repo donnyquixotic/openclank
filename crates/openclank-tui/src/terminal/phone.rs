@@ -82,6 +82,7 @@ pub(super) fn draw(app: &mut App, phone: &mut Option<Attached>, changed: bool) -
             })
         }
     };
+    attached.screen.settle_thread(app);
     app.searching(true, attached.screen.searching());
     let backend = attached.screen.terminal.backend_mut();
     let resized = backend.measure()? != size;

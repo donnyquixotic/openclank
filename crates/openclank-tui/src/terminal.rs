@@ -350,6 +350,15 @@ fn input<B: Surface>(
     event: TerminalEvent,
     blocked: bool,
 ) -> Option<Command> {
+    if let TerminalEvent::Key(key) = event
+        && key.kind != KeyEventKind::Release
+        && key.code == KeyCode::Char('f')
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+    {
+        screen.find(app, String::new());
+        return None;
+    }
+    let in_thread = screen.thread.is_some();
     // A thread open takes the view's keys, and Esc goes back from it.
     let (view, reply, overlay) = match (screen.thread.as_mut(), screen.conversation.as_mut()) {
         (Some((_, thread)), _) => (Some(thread), Vec::new(), true),
@@ -360,17 +369,6 @@ fn input<B: Surface>(
         (None, None) => (None, Vec::new(), false),
     };
     if let Some(view) = view {
-        if let TerminalEvent::Key(key) = event
-            && key.kind != KeyEventKind::Release
-            && key.code == KeyCode::Char('f')
-            && key.modifiers.contains(KeyModifiers::CONTROL)
-        {
-            // Not over a list, whose keys it would take.
-            if !app.lists_open() {
-                view.find(String::new(), reply.len());
-            }
-            return None;
-        }
         let used = match event {
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
                 view.key(key, &reply, overlay)
@@ -398,7 +396,7 @@ fn input<B: Surface>(
             }
             Used::Searched { kept } => {
                 if kept {
-                    app.keep_whole();
+                    app.keep_whole(in_thread);
                 }
                 return None;
             }
@@ -616,10 +614,13 @@ impl<B: Surface> Screen<B> {
         drawn.and(ended).map(|()| true)
     }
 
-    /// Writes the finished lines above the viewport, or the whole transcript
-    /// once the width has settled at a new one, then fits the viewport's
-    /// height and draws it; first switches to the screen `app` is set to,
-    /// and in the fullscreen view draws that instead. The size is read
+    /// Lets go of a thread view whose thread is no longer the one open.
+    pub(super) fn settle_thread(&mut self, app: &App) {
+        if self.thread.as_ref().map(|(key, _)| key) != app.thread_key().as_ref() {
+            self.thread = None;
+        }
+    }
+
     /// Whether the view shown has search open.
     fn searching(&self) -> bool {
         let thread = self.thread.as_ref().map(|(_, thread)| thread);
@@ -628,9 +629,12 @@ impl<B: Surface> Screen<B> {
             .is_some_and(Conversation::searching)
     }
 
-    /// Opens search for `words` in the view shown: an open thread, or the
-    /// conversation.
+    /// Opens search for `words` in the view shown, an open thread or the
+    /// conversation; not over a list, whose keys it would take.
     pub(super) fn find(&mut self, app: &App, words: String) {
+        if app.lists_open() {
+            return;
+        }
         let view = match (self.thread.as_mut(), self.conversation.as_mut()) {
             (Some((_, thread)), _) => Some((thread, 0)),
             (None, Some(view)) => {
@@ -644,18 +648,26 @@ impl<B: Surface> Screen<B> {
         }
     }
 
+    /// Writes the finished lines above the viewport, or the whole transcript
+    /// once the width has settled at a new one, then fits the viewport's
+    /// height and draws it; first switches to the screen `app` is set to,
+    /// and in the fullscreen view draws that instead. The size is read
     /// once, so the lines are wrapped, inserted and drawn at one size.
     fn update(&mut self, app: &mut App, size: Size, now: Instant) -> Result<(), B::Error> {
-        app.searching(false, self.searching());
+        if let Some(words) = app.take_find() {
+            self.find(app, words);
+        }
+        // Search's state once the view shown is settled, so this frame
+        // already shows what it changes.
+        self.settle_thread(app);
+        let shown = app.screen() == settings::Screen::Fullscreen;
+        app.searching(false, shown && self.searching());
         // Ctrl+O expanded or collapsed what was written.
         let rewrite = mem::replace(&mut self.expanded, app.expanded()) != app.expanded();
         match (app.screen(), self.conversation.is_some()) {
             (settings::Screen::Fullscreen, false) => self.enter_fullscreen(app, size)?,
             (settings::Screen::Scrollback, true) => return self.return_to_scrollback(app, size),
             (settings::Screen::Fullscreen, true) | (settings::Screen::Scrollback, false) => {}
-        }
-        if let Some(words) = app.take_find() {
-            self.find(app, words);
         }
         if self.conversation.is_some() {
             return self.update_fullscreen(app, size, rewrite).map(drop);

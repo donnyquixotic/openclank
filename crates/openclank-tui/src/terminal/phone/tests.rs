@@ -712,3 +712,24 @@ fn find_from_the_phone_moves_the_phones_view_and_esc_at_the_desk_keeps_it_whole(
     draw(&mut app, &mut phone, true).unwrap();
     assert!(!app.expanded());
 }
+
+#[test]
+fn find_from_the_phone_does_nothing_over_a_list() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 40, 12);
+    draw(&mut app, &mut phone, false).unwrap();
+    app.submit("/theme".to_owned());
+    let find = Event::Prompt {
+        number: 7,
+        text: "/find anything".to_owned(),
+    };
+    send(&mut app, &mut phone, &seen, 1, find);
+    draw(&mut app, &mut phone, true).unwrap();
+    let on_phone = painted(&sent(&seen, 1).iter().collect::<Vec<_>>());
+    assert!(
+        !on_phone.iter().any(|row| row.starts_with("Find:")),
+        "{on_phone:?}"
+    );
+}

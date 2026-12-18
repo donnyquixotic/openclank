@@ -75,8 +75,8 @@ pub struct App {
     sessions: Option<Box<dyn Sessions>>,
     /// What `/find` asked to search for, until the screen opens it.
     find: Option<String>,
-    /// Which views have search open, and how long output showed before.
-    searching: Searching,
+    /// Whether the terminal's view, then the phone's, has search open.
+    searching: [bool; 2],
     /// The sessions of the list `/resume` opened last, by their numbers,
     /// less one, which `/resume` and a number picks from.
     listed: Vec<SessionId>,
@@ -197,15 +197,6 @@ pub(crate) enum Question {
     /// Whether to pair a phone, counted from 1 apart from the others, so
     /// a question it covered is a new one once it closes.
     Pairing(u32),
-}
-
-/// Which views have search open, the terminal's and the phone's, and
-/// whether long output was shown whole before search showed it so.
-#[derive(Default)]
-struct Searching {
-    desk: bool,
-    phone: bool,
-    whole_before: bool,
 }
 
 /// The list open, which takes the keys.
@@ -658,28 +649,21 @@ impl App {
     }
 
     /// Notes whether the phone's view, or the terminal's, has search open
-    /// now, as each says when it draws: while either has, long output shows
-    /// whole, so matches inside it can be found and seen, and once neither
-    /// has, it goes back as it was.
+    /// now, as each says before it draws: while either has, long output
+    /// shows whole, so matches inside it can be found and seen.
     pub(crate) fn searching(&mut self, phone: bool, open: bool) {
-        let was = self.searching.desk || self.searching.phone;
-        if phone {
-            self.searching.phone = open;
-        } else {
-            self.searching.desk = open;
-        }
-        let now = self.searching.desk || self.searching.phone;
-        if now && !was {
-            self.searching.whole_before = self.expanded();
-        }
+        let was = self.searching.contains(&true);
+        self.searching[usize::from(phone)] = open;
+        let now = self.searching.contains(&true);
         if now != was {
-            self.show_whole(now || self.searching.whole_before);
+            self.show_whole(now, None);
         }
     }
 
-    /// Keeps long output whole after a search Enter closed, until Ctrl+O.
-    pub(crate) const fn keep_whole(&mut self) {
-        self.searching.whole_before = true;
+    /// Keeps long output whole, after search, in the thread open when
+    /// `in_thread`, or in the conversation: Enter closed it there.
+    pub(crate) fn keep_whole(&mut self, in_thread: bool) {
+        self.show_whole(self.searching.contains(&true), Some(in_thread));
     }
 
     /// Asks the screen to open search for `words`; scrollback has the
@@ -1335,19 +1319,25 @@ impl App {
     /// The thread or command output open: which it is, its heading cut to
     /// `width`, and the rest wrapped to it; `None` when none is open.
     pub(crate) fn thread(&self, width: u16) -> Option<(String, Line<'static>, Vec<Vec<Fitted>>)> {
-        let open = match &self.picker {
-            // An approval's request shows in the conversation, in front.
-            Some(Open::Changes(view)) if self.prompt.is_none() => view
-                .file(&self.redactor)
-                .map(|parts| (view.selected, parts)),
-            _ => None,
-        };
-        let (task, (head, body)) = match open {
-            Some((at, parts)) => (format!("file {at}"), parts),
-            None => (format!("{:?}", self.viewing()?), self.thread_parts()?),
+        let task = self.thread_key()?;
+        let (head, body) = match &self.picker {
+            Some(Open::Changes(view)) if task.starts_with("file") => view.file(&self.redactor)?,
+            _ => self.thread_parts()?,
         };
         let rest = fit_units(body.iter().map(Vec::as_slice), width);
         Some((task, Line::from(screen::cut(&head, width)), rest))
+    }
+
+    /// What [`Self::thread`] shows, named: an open file of the review view,
+    /// unless an approval's request shows in front, or the thread or command
+    /// output open.
+    pub(crate) fn thread_key(&self) -> Option<String> {
+        match &self.picker {
+            Some(Open::Changes(view)) if self.prompt.is_none() && view.is_open() => {
+                Some(format!("file {}", view.selected))
+            }
+            _ => self.viewing().map(|task| format!("{task:?}")),
+        }
     }
 
     /// The reply still arriving and the input queued behind it, wrapped to

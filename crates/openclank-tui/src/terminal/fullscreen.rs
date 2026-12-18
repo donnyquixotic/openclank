@@ -137,6 +137,9 @@ impl Conversation {
             let count = to.row - from.row + 1;
             lines(&self.units, from.row, count).eq(lines(&units, from.row, count))
         });
+        if self.search.is_some() {
+            self.search_dropped(dropped(&self.units, &units));
+        }
         self.rewrap(units, self.width);
         self.selection = selection;
     }
@@ -156,7 +159,7 @@ impl Conversation {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         self.notice = None;
         if self.search.is_some() && !control {
-            return self.search_key(key);
+            return self.search_key(key, reply.len());
         }
         if let Some(selection) = self.selection.take()
             && control
@@ -546,6 +549,21 @@ impl<B: Surface> Screen<B> {
         })?;
         Ok(question_shown)
     }
+}
+
+/// How many rows went from the front of `old` for `new` to follow on from
+/// what is left, as a command's output drops its oldest lines; all of them
+/// when nothing is left.
+fn dropped(old: &[Vec<Fitted>], new: &[Vec<Fitted>]) -> usize {
+    let old: Vec<&Fitted> = old.iter().flatten().collect();
+    (0..old.len())
+        .find(|&from| {
+            old[from..]
+                .iter()
+                .zip(new.iter().flatten())
+                .all(|(was, now)| *was == now)
+        })
+        .unwrap_or(old.len())
 }
 
 /// The `count` lines of `units` from the line `from` on.

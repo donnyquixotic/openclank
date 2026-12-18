@@ -527,21 +527,26 @@ impl App {
         Some((agent.name.clone(), state, agent.task.clone(), units))
     }
 
-    /// Shows the open agent's thread's collapsed output whole, or collapsed
-    /// again, as Ctrl+O does in the conversation.
-    /// Shows long output whole, or collapsed, in the conversation and every
-    /// agent's thread.
-    pub(super) fn show_whole(&mut self, whole: bool) {
-        self.transcript.set_expanded(whole);
-        for thread in self
-            .agents
-            .values_mut()
-            .filter_map(|agent| agent.thread.as_mut())
-        {
-            thread.set_expanded(whole);
+    /// Shows long output whole in the conversation and every agent's thread
+    /// while `searched`, and keeps it whole in the open thread or the
+    /// conversation, as `kept_in_thread` says, once a search there kept it.
+    pub(super) fn show_whole(&mut self, searched: bool, kept_in_thread: Option<bool>) {
+        let open = match self.viewing {
+            Some(Task::Agent(child)) => Some(child),
+            _ => None,
+        };
+        self.transcript
+            .set_searched(searched, kept_in_thread == Some(false));
+        for (child, agent) in &mut self.agents {
+            if let Some(thread) = &mut agent.thread {
+                let kept = kept_in_thread == Some(true) && open == Some(*child);
+                thread.set_searched(searched, kept);
+            }
         }
     }
 
+    /// Shows the open agent's thread's collapsed output whole, or collapsed
+    /// again, as Ctrl+O does in the conversation.
     pub(super) fn toggle_thread_expanded(&mut self) {
         if let Some(Task::Agent(child)) = self.viewing
             && let Some(thread) = self
