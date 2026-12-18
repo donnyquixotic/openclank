@@ -3,7 +3,7 @@
 //! a `.gitignore` line, relative to the directory holding the `.openclank`
 //! folder it came from, and covers everything beneath a directory it names.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
@@ -13,8 +13,6 @@ use super::matches_builtin_secret_name;
 #[derive(Clone, Debug, Default)]
 pub struct Exclusions {
     configured: Vec<Gitignore>,
-    /// Each root with its patterns, as added.
-    added: Vec<(PathBuf, Vec<String>)>,
 }
 
 impl Exclusions {
@@ -33,30 +31,6 @@ impl Exclusions {
             builder.add_line(None, pattern)?;
         }
         self.configured.push(builder.build()?);
-        self.added.push((root.to_owned(), patterns.to_vec()));
-        Ok(())
-    }
-
-    /// Covers the same paths beneath `to` as beneath `from`, for a checkout
-    /// of the repository at `from`: each pattern added under it is added
-    /// again under the same folder of `to`, and still covers `from`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a pattern that is not a valid glob, which
-    /// [`Exclusions::add`] took before.
-    pub fn also_under(&mut self, from: &Path, to: &Path) -> Result<(), ignore::Error> {
-        let moved: Vec<(PathBuf, Vec<String>)> = self
-            .added
-            .iter()
-            .filter_map(|(root, patterns)| {
-                let within = root.strip_prefix(from).ok()?;
-                Some((to.join(within), patterns.clone()))
-            })
-            .collect();
-        for (root, patterns) in moved {
-            self.add(&root, &patterns)?;
-        }
         Ok(())
     }
 
@@ -81,22 +55,6 @@ mod tests {
         let patterns: Vec<String> = patterns.iter().map(|&p| p.to_owned()).collect();
         exclusions.add(Path::new("/repo"), &patterns).unwrap();
         exclusions
-    }
-
-    #[test]
-    fn a_checkout_is_covered_as_the_repository_is_and_the_repository_still_is() {
-        let mut exclusions = configured(&["/config/production.json"]);
-        exclusions
-            .also_under(
-                Path::new("/repo"),
-                Path::new("/repo/.openclank/worktrees/w"),
-            )
-            .unwrap();
-        assert!(exclusions.excludes(Path::new("/repo/config/production.json")));
-        assert!(exclusions.excludes(Path::new(
-            "/repo/.openclank/worktrees/w/config/production.json"
-        )));
-        assert!(!exclusions.excludes(Path::new("/repo/.openclank/worktrees/w/config/dev.json")));
     }
 
     #[test]

@@ -308,7 +308,7 @@ fn outputs_and_undo_copies_are_kept_beside_the_records() {
     let sessions = Scratch::new();
     let writer = Writer::create(&sessions, redactor()).unwrap();
     writer.save_output(Seq(7), "all of it").unwrap();
-    writer.save_preimage(Seq(9), b"before", None).unwrap();
+    writer.save_preimage(Seq(9), b"before").unwrap();
     let dir = sessions.join(writer.session().to_string());
     assert_eq!(
         fs::read_to_string(dir.join("output/7.txt")).unwrap(),

@@ -59,7 +59,7 @@ const BUILT_IN: [(&str, &str, &str, bool); 3] = [
     ),
     (
         "worker",
-        "Implements a task in its own checkout: changes the files, builds and tests, and reports what it changed.",
+        "Implements a task: changes the files, builds and tests, and reports what it changed.",
         include_str!("agents/worker.md"),
         true,
     ),

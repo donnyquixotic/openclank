@@ -1,7 +1,7 @@
 //! `/fork`: this session's records, up to a point, copied into a new
 //! session that the interface opens in this one's place, as a resume of
 //! it. What came before the fork point is the conversation's history only:
-//! its cost, `/undo`, agents and checkouts stay with the original.
+//! its cost, `/undo` and agents stay with the original.
 
 use std::mem;
 use std::path::PathBuf;

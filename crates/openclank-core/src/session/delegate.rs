@@ -3,36 +3,27 @@
 //! session answers as they stand. The agent sees nothing of this
 //! conversation, and its records and events carry its own session id. Every
 //! agent runs in the background (see [`background`](super::background)): the
-//! call returns at once, and its report comes later. In a Git repository
-//! with a commit, a writer works in its own checkout, with its own commands
-//! and sandbox.
+//! call returns at once, and its report comes later. Every agent works in
+//! this session's folder, with its commands and sandbox, writers beside one
+//! another.
 
-use std::io;
-use std::path::Path;
 use std::sync::Arc;
 
-use super::commands::{Ending, Refusal};
+use super::commands::Refusal;
 use super::compact::text_of;
 use super::model::{Active, Roles};
 use super::{Session, SessionError, Setup};
 use crate::agents::{Agent, AgentModel, Agents};
 use crate::behavior::agent_prompt;
-use crate::permissions::Rules;
 use crate::provider::{ModelRef, SystemBlock};
 use crate::record::{
-    Checkout, ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, Op,
-    PermissionMode, RecordBody, ToolIntent, ToolStatus, TurnEnd, TurnFinished, Writer,
+    ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, Op, RecordBody, ToolIntent,
+    ToolStatus, TurnEnd, TurnFinished, Writer,
 };
-use crate::tools::command::CommandBackend;
-use crate::tools::{DelegateArgs, FileTools, OutputCollector};
-use crate::workspace::worktree::Worktree;
+use crate::tools::{DelegateArgs, OutputCollector};
 
 /// What the report says when the agent's last reply holds no text.
 const NO_MESSAGE: &str = "The agent finished without a final message.";
-
-/// What `exec`'s model is told of a writer's changes, which nobody can
-/// apply in that run.
-pub(super) const COPY_IN: &str = "Nobody can apply them in this run, so copy them into the user's folder yourself with `cp`, writing out every path; where `cp` isn't allowed, as on Windows, use `write`. A copy refused only for how it is written may be redone.";
 
 impl Session {
     /// Starts the agent `call` names on its task in the background and
@@ -85,41 +76,19 @@ impl Session {
         }))?;
         let writer = Writer::create(self.writer.sessions(), Arc::clone(&self.redactor))?;
         let label = self.next_label(&agent.name);
-        // In a Git repository with a commit, a writer gets its own checkout;
-        // elsewhere it works in this folder.
-        let repository = self
-            .files
-            .as_ref()
-            .and_then(|files| files.workspace().git_root().map(Path::to_owned));
-        let mut checkout = None;
-        if let (Some(repository), true) = (&repository, agent.writes()) {
-            match self.checkout(repository, &label, &writer) {
-                Ok(made) => checkout = made,
-                Err(error) => {
-                    let text = format!(
-                        "The agent {} can't get its own checkout: {error}.",
-                        agent.name
-                    );
-                    return self.not_delegated(op, &text);
-                }
-            }
-        }
         self.append_synced(RecordBody::Delegated(Delegated {
             op,
             child: writer.session(),
             agent: agent.name.clone(),
             label: Some(label.clone()),
-            checkout: checkout.as_ref().map(|place: &Place| place.record()),
+            checkout: None,
         }))?;
-        let mut child = self.child(writer, &agent, model, op, checkout.as_ref())?;
+        let mut child = self.child(writer, &agent, model, op)?;
         child.submit(call.task, InputSource::Delegate)?;
-        let text = match &checkout {
-            Some(place) => place.started(&label, self.ending == Ending::Exec),
-            None => format!(
-                "Started {label} in the background. Its report comes as a message when it finishes; go on meanwhile, without waiting or checking for it."
-            ),
-        };
-        self.run_in_background(child, label, checkout.map(|place| place.tree));
+        let text = format!(
+            "Started {label} in the background. Its report comes as a message when it finishes; go on meanwhile, without waiting or checking for it."
+        );
+        self.run_in_background(child, label);
         self.finish_call(op, ToolStatus::Ok, None, None, 0, &text)
     }
 
@@ -192,79 +161,20 @@ impl Session {
         }
     }
 
-    /// A checkout for the writer `label` on `writer` in `repository`, with
-    /// its workspace, tools and commands there; `None` before a first
-    /// commit.
-    fn checkout(
-        &self,
-        repository: &Path,
-        label: &str,
-        writer: &Writer,
-    ) -> io::Result<Option<Place>> {
-        let Some(files) = &self.files else {
-            return Ok(None);
-        };
-        let id = writer.session().to_string();
-        let slug = format!("{label}-{}", &id[id.len().saturating_sub(4)..]);
-        let Some(tree) = Worktree::make(repository, &slug)? else {
-            return Ok(None);
-        };
-        // A checkout made for a writer that can't start goes again.
-        self.equip(repository, files, tree.clone())
-            .map_err(|error| match tree.remove() {
-                Ok(()) => error,
-                Err(left) => io::Error::other(format!(
-                    "{error}, and its checkout at {} couldn't be removed: {left}",
-                    tree.path.display()
-                )),
-            })
-            .map(Some)
-    }
-
-    /// The workspace, file tools, commands and rules of a writer in
-    /// `tree`, checked so that in full-auto its own sandbox runs.
-    fn equip(&self, repository: &Path, files: &FileTools, tree: Worktree) -> io::Result<Place> {
-        let uncommitted = Worktree::uncommitted(repository)?;
-        let mut workspace = files.workspace().elsewhere(&tree.path)?;
-        let shell = self
-            .shell
-            .as_ref()
-            .map(|shell| shell.in_workspace(&mut workspace))
-            .transpose()?;
-        if self.mode() == PermissionMode::FullAuto
-            && let Some(shell) = &shell
-        {
-            shell.full_auto().map_err(io::Error::other)?;
-        }
-        let rules = self
-            .rules
-            .for_checkout(repository, &tree.path)
-            .map_err(io::Error::other)?;
-        Ok(Place {
-            root: workspace.root().display().to_string(),
-            files: Arc::new(files.for_workspace(workspace)),
-            shell,
-            rules,
-            tree,
-            uncommitted,
-        })
-    }
-
     /// The agent's session on `writer`, started by the call `op`, with the
-    /// session's mode, rules and session answers as they stand, in `place`
-    /// for a writer with a checkout; it keeps that mode while it runs.
+    /// session's mode, rules and session answers as they stand; it keeps
+    /// that mode while it runs.
     fn child(
         &self,
         writer: Writer,
         agent: &Agent,
         model: Active,
         op: Op,
-        place: Option<&Place>,
     ) -> Result<Self, SessionError> {
         let setup = Setup {
-            workspace: place.map_or_else(|| self.workspace.clone(), |place| place.root.clone()),
+            workspace: self.workspace.clone(),
             mode: self.mode(),
-            rules: place.map_or_else(|| (*self.rules).clone(), |place| place.rules.clone()),
+            rules: (*self.rules).clone(),
             rule_files: self.rule_files.clone(),
             model: model.binding(),
             provider: model.provider,
@@ -275,17 +185,11 @@ impl Session {
                 cache_boundary: true,
             }],
             limits: self.limits,
-            files: match place {
-                Some(place) => Some(Arc::clone(&place.files)),
-                None => self
-                    .files
-                    .as_ref()
-                    .map(|files| Arc::new(files.for_new_session())),
-            },
-            shell: match place {
-                Some(place) => place.shell.clone(),
-                None => self.shell.clone(),
-            },
+            files: self
+                .files
+                .as_ref()
+                .map(|files| Arc::new(files.for_new_session())),
+            shell: self.shell.clone(),
             fetcher: self.fetcher.clone(),
             mcp: self.mcp.clone(),
             skills: self.skills.clone(),
@@ -355,48 +259,4 @@ fn failure(child: &Session) -> Option<&str> {
             RecordBody::Error(error) => Some(error.message.as_str()),
             _ => None,
         })
-}
-
-/// Where a writer works: its checkout, with its workspace, file tools and
-/// commands there.
-struct Place {
-    root: String,
-    files: Arc<FileTools>,
-    shell: Option<Arc<dyn CommandBackend>>,
-    /// The session's, with the secret exclusions covering the checkout.
-    rules: Rules,
-    tree: Worktree,
-    /// The files of the user's that changed since the last commit, which
-    /// the checkout lacks.
-    uncommitted: usize,
-}
-
-impl Place {
-    fn record(&self) -> Checkout {
-        Checkout {
-            path: self.tree.path.display().to_string(),
-            branch: self.tree.branch.clone(),
-            base: self.tree.base.clone(),
-        }
-    }
-
-    /// What the model is told of the writer `label` it started here, in
-    /// `exec` when `exec` says so.
-    fn started(&self, label: &str, exec: bool) -> String {
-        let missing = match self.uncommitted {
-            0 => String::new(),
-            1 => " The 1 uncommitted change in the user's folder isn't there.".to_owned(),
-            count => format!(" The {count} uncommitted changes in the user's folder aren't there."),
-        };
-        let stay = if exec {
-            format!("Its changes stay there. {COPY_IN}")
-        } else {
-            "Its changes stay there until the user applies them.".to_owned()
-        };
-        format!(
-            "Started {label} in the background, in its own checkout at {} on branch {}, from the last commit.{missing} {stay} Its report comes as a message when it finishes; go on meanwhile, without waiting or checking for it.",
-            self.tree.path.display(),
-            self.tree.branch
-        )
-    }
 }

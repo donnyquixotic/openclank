@@ -710,7 +710,7 @@ fn applied_note(applied: &Applied) -> String {
 const FORKED: &str = "This conversation was forked from an earlier one at this point, so files may have changed since: check them before relying on what was said. The earlier agents and background commands aren't available here.";
 
 /// The records from the first one after a fork's point, or all of them in
-/// a session that is no fork: what its cost, `/undo`, agents and checkouts
+/// a session that is no fork: what its cost, `/undo` and agents
 /// come from. Its agents' records, numbered from 1, may follow.
 #[must_use]
 pub fn since_fork(records: &[Record]) -> &[Record] {

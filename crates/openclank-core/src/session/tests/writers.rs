@@ -1,554 +1,387 @@
-//! Writers in their own checkouts: in a Git repository with a commit, an
-//! agent that can edit runs in the background in a worktree of its own,
-//! from the last commit, and its report names what it changed there.
+//! Writers in your folder: an agent that changes files works beside the
+//! others in the session's folder, in a Git repository or not, sees what
+//! you haven't committed, and leaves its work there, with nothing to apply.
 
 use std::fs;
 use std::path::Path;
-use std::process::Command as Process;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use super::delegate::{Delegation, delegating};
+use super::delegate::{Delegation, agent};
 use super::*;
-use crate::frontend::{Command, PromptAnswer};
-use crate::record::{AgentReport, ToolOutcome};
+use crate::frontend::{Command, Submission};
+use crate::record::{AgentEnding, AgentReport, Sandbox, ShutdownReason, ToolOutcome, ToolStatus};
 
 /// Runs `git` in `dir` as a test sets a repository up.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Process::new("git")
+fn git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)
-        .output()
+        .status()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}");
-    String::from_utf8(output.stdout).unwrap()
+    assert!(status.success(), "git {args:?}");
 }
 
-/// A session over a scratch repository with a commit, in `mode`, whose
-/// agents run on their own model answering with `agents`.
-fn writing(
-    responses: Vec<Vec<Scripted>>,
-    agents: Vec<Vec<Scripted>>,
-    mode: PermissionMode,
-) -> (Delegation, Arc<FakeProvider>) {
-    let agents = Arc::new(FakeProvider::new(agents));
-    let models = FakeModels {
-        models: vec![("agents".to_owned(), Arc::clone(&agents))],
-        ..FakeModels::default()
-    };
-    let roles = Roles {
-        agents: Some("fake/agents".parse().unwrap()),
-        ..Roles::default()
-    };
-    let d = Delegation::with(&[], responses, mode, None, models, roles);
-    let repo = d.root.join("repo");
-    fs::remove_dir_all(repo.join(".git")).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "first"]);
-    (d, agents)
+/// A call of `tool` with `args`.
+fn call(id: &str, tool: &str, args: &serde_json::Value) -> Vec<Scripted> {
+    calls(&[(id, tool, &args.to_string())])
 }
 
-fn writing_file(id: &str, path: &str) -> Vec<Scripted> {
-    let args = json!({ "path": path, "content": "made\n" }).to_string();
-    calls(&[(id, "write", &args)])
-}
-
-fn reports(records: &[Record]) -> Vec<AgentReport> {
-    records
-        .iter()
-        .filter_map(|record| match &record.body {
-            RecordBody::AgentReport(report) => Some(report.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn outcomes(records: &[Record]) -> Vec<ToolOutcome> {
-    records
-        .iter()
-        .filter_map(|record| match &record.body {
-            RecordBody::ToolOutcome(outcome) => Some(outcome.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-#[test]
-fn two_writers_finish_separate_tasks_in_their_own_checkouts_without_touching_your_folder() {
-    let args = json!({ "agent": "worker", "task": "Make a file." }).to_string();
-    let (mut d, _) = writing(
-        vec![
-            calls(&[("d1", "delegate", &args), ("d2", "delegate", &args)]),
-            reply("Waiting."),
-        ],
-        vec![
-            writing_file("w1", "a.txt"),
-            writing_file("w2", "b.txt"),
-            reply("Made a.txt."),
-            reply("Made b.txt."),
-        ],
-        PermissionMode::AutoEdit,
-    );
-    fs::write(d.root.join("repo/AGENTS.md"), "Changed, not committed.\n").unwrap();
-    d.say("Make two files.");
-    let started = outcomes(&d.records().0);
-    assert!(
-        started[0]
-            .result
-            .starts_with("Started worker-1 in the background, in its own checkout at "),
-        "{}",
-        started[0].result
-    );
-    assert!(
-        started[0]
-            .result
-            .contains("The 1 uncommitted change in the user's folder isn't there.")
-    );
-    d.finish_agents();
-    let repo = d.root.join("repo");
-    assert!(!repo.join("a.txt").exists() && !repo.join("b.txt").exists());
-    let mut changed: Vec<Vec<String>> = reports(&d.records().0)
-        .into_iter()
-        .map(|report| report.files)
-        .collect();
-    changed.sort();
-    assert_eq!(changed, [["a.txt"], ["b.txt"]]);
-    let worktrees = fs::read_dir(repo.join(".openclank/worktrees"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("worker-"))
-        .count();
-    assert_eq!(worktrees, 2);
-    // Your folder's status shows only your own change.
-    assert_eq!(git(&repo, &["status", "--porcelain"]), " M AGENTS.md\n");
-}
-
-#[test]
-fn in_exec_the_model_is_told_to_copy_a_writers_changes_in_and_the_last_line_names_continue() {
-    let args = json!({ "agent": "worker", "task": "Make a file." }).to_string();
-    let run = |ending: Ending| {
-        let (mut d, _) = writing(
-            vec![calls(&[("d1", "delegate", &args)]), reply("Waiting.")],
-            vec![writing_file("w1", "a.txt"), reply("Made a.txt.")],
-            PermissionMode::AutoEdit,
-        );
-        d.session.ending = ending;
-        d.say("Make a file.");
-        d.finish_agents();
-        let started = outcomes(&d.records().0)[0].result.clone();
-        let report = reports(&d.records().0)[0].text.clone();
-        (started, report, d.session.checkouts_left())
-    };
-    let copy = "Nobody can apply them in this run, so copy them into the user's folder yourself with `cp`, writing out every path; where `cp` isn't allowed, as on Windows, use `write`.";
-    let (started, report, left) = run(Ending::Exec);
-    assert!(
-        started.contains(&format!("Its changes stay there. {copy}")),
-        "{started}"
-    );
-    assert!(!started.contains("until the user"), "{started}");
-    assert!(
-        report.ends_with(&format!(
-            "a.txt. {copy} A copy refused only for how it is written may be redone."
-        )),
-        "{report}"
-    );
-    assert!(
-        left[0].ends_with(": openclank --continue, then /tasks, applies or discards them."),
-        "{left:?}"
-    );
-    let (started, report, left) = run(Ending::Interactive);
-    assert!(
-        started.contains("Its changes stay there until the user applies them."),
-        "{started}"
-    );
-    assert!(!report.contains(copy), "{report}");
-    assert!(
-        left[0].ends_with(": /tasks applies or discards them."),
-        "{left:?}"
-    );
-}
-
-#[test]
-fn a_writer_searches_its_own_checkout_and_your_searches_stay_out_of_it() {
-    let searches = [
-        ("s1", "glob", r#"{"pattern":"**/AGENTS.md"}"#),
-        ("s2", "grep", r#"{"pattern":"Run the tests"}"#),
-        ("s3", "list", r#"{"path":"."}"#),
-    ];
-    let (mut d, _) = writing(
-        vec![
-            delegating("worker", "Look, then make a file."),
-            reply("Waiting."),
-            calls(&[("y1", "glob", r#"{"pattern":"**/*.{md,txt}"}"#)]),
-            reply("Found it."),
-        ],
-        vec![
-            calls(&searches),
-            writing_file("w1", "a.txt"),
-            reply("Made it."),
-        ],
-        PermissionMode::AutoEdit,
-    );
-    d.say("Go.");
-    d.finish_agents();
-    let found: Vec<String> = outcomes(&d.records().1)
-        .into_iter()
-        .take(3)
-        .map(|outcome| outcome.result)
-        .collect();
-    assert_eq!(found.len(), 3);
-    for result in &found {
-        assert!(result.contains("AGENTS.md"), "{result}");
-    }
-    let repo = d.root.join("repo");
-    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
-    // The checkout, with its own AGENTS.md and a.txt, is still there.
-    d.say("Search.");
-    let yours = outcomes(&d.records().0).pop().unwrap().result;
-    assert_eq!(yours.trim(), "AGENTS.md");
-}
-
-#[test]
-fn a_writer_that_changed_nothing_leaves_no_checkout_or_branch() {
-    let (mut d, _) = writing(
-        vec![delegating("worker", "Look, then stop."), reply("Waiting.")],
-        vec![reply("Nothing to do.")],
-        PermissionMode::AutoEdit,
-    );
-    d.say("Go.");
-    d.finish_agents();
-    let started = &outcomes(&d.records().0)[0];
-    assert!(
-        started.result.starts_with("Started worker-1"),
-        "{}",
-        started.result
-    );
-    let reported = reports(&d.records().0);
-    assert_eq!(reported[0].files, Vec::<String>::new());
-    assert!(
-        reported[0]
-            .text
-            .ends_with("It changed no files, so its checkout was removed."),
-        "{}",
-        reported[0].text
-    );
-    let repo = d.root.join("repo");
-    assert_eq!(git(&repo, &["branch", "--list", "openclank/*"]), "");
-    assert_eq!(git(&repo, &["worktree", "list"]).lines().count(), 1);
-}
-
-#[test]
-fn yes_for_the_session_to_your_edit_through_a_real_approval_lets_a_running_writers_next_edit_pass()
-{
-    let gate = Arc::new(AtomicBool::new(false));
-    let mut waiting = vec![Scripted::Gate(Arc::clone(&gate))];
-    waiting.extend(calls(&[("g1", "glob", r#"{"pattern":"*.md"}"#)]));
-    let (d, _) = writing(
-        vec![
-            delegating("worker", "Make a file."),
-            writing_file("m1", "mine.txt"),
-            reply("Done."),
-        ],
-        vec![waiting, writing_file("w1", "theirs.txt"), reply("Made it.")],
-        PermissionMode::Ask,
-    );
-    let Delegation { store, session, .. } = d;
-    let id = session.writer.session();
-    let (sender, commands) = mpsc::channel(8);
-    let answering = sender.clone();
-    let opened = Arc::clone(&gate);
-    // Your own edit's prompt is answered "yes for this session"; then the
-    // writer goes on. A prompt of the writer's would get no answer.
-    *session.events.lock().unwrap() = Box::new(move |event: Event| {
-        let EventKind::Record(appended) = &event.kind else {
-            return;
-        };
-        match &appended.record.body {
-            RecordBody::ApprovalRequested(requested) if event.session == id => {
-                answering
-                    .try_send(Command::Answer {
-                        session: None,
-                        op: requested.op,
-                        answer: PromptAnswer::ForSession,
-                    })
-                    .unwrap();
-            }
-            RecordBody::ApprovalAnswered(_) if event.session == id => {
-                opened.store(true, Ordering::SeqCst);
-            }
-            // The writer asking, or ending, ends the session.
-            RecordBody::ApprovalRequested(_) | RecordBody::AgentReport(_) => {
-                answering.try_send(Command::Quit).ok();
-            }
-            _ => {}
-        }
-    });
-    sender
-        .try_send(Command::Submit(crate::frontend::Submission {
-            text: "Make two files.".to_owned(),
-            source: InputSource::Tui,
-        }))
-        .unwrap();
-    drop(sender);
-    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
-    let parent = crate::record::read(&store.0, id).unwrap();
-    let (child, checkout) = parent
-        .iter()
-        .find_map(|record| match &record.body {
-            RecordBody::Delegated(delegated) => {
-                Some((delegated.child, delegated.checkout.clone().unwrap()))
-            }
-            _ => None,
-        })
-        .unwrap();
-    let records = crate::record::read(&store.0, child).unwrap();
-    assert!(
-        !records
-            .iter()
-            .any(|record| matches!(record.body, RecordBody::ApprovalRequested(_))),
-        "the writer's edit asked"
-    );
-    assert_eq!(
-        fs::read_to_string(Path::new(&checkout.path).join("theirs.txt")).unwrap(),
-        "made\n"
-    );
-}
-
-/// As [`writing`], with `backend` running the commands.
-fn writing_with(
-    responses: Vec<Vec<Scripted>>,
-    agents: Vec<Vec<Scripted>>,
-    mode: PermissionMode,
-    backend: shell::Backend,
+/// Two writers, `a` and `b`, each on its own model, answering with `a`'s
+/// and `b`'s responses, and a session in `mode` that delegates to both at
+/// once and then answers with `then`; its repository holds `files`,
+/// committed.
+fn two_writers(
+    files: &[(&str, &str)],
+    a: Vec<Vec<Scripted>>,
+    b: Vec<Vec<Scripted>>,
+    then: Vec<Vec<Scripted>>,
 ) -> Delegation {
-    let agents = Arc::new(FakeProvider::new(agents));
     let models = FakeModels {
-        models: vec![("agents".to_owned(), agents)],
+        models: vec![
+            ("a".to_owned(), Arc::new(FakeProvider::new(a))),
+            ("b".to_owned(), Arc::new(FakeProvider::new(b))),
+        ],
         ..FakeModels::default()
     };
-    let roles = Roles {
-        agents: Some("fake/agents".parse().unwrap()),
-        ..Roles::default()
-    };
-    let d = Delegation::with(&[], responses, mode, Some(backend), models, roles);
+    let writer_a = agent(
+        "name: writer-a\ndescription: Writes.\nmodel: fake/a",
+        "Write.",
+    );
+    let writer_b = agent(
+        "name: writer-b\ndescription: Writes.\nmodel: fake/b",
+        "Write.",
+    );
+    let mut agents = vec![
+        ("user/writer-a.md", writer_a.as_str()),
+        ("user/writer-b.md", writer_b.as_str()),
+    ];
+    let in_repo: Vec<(String, &str)> = files
+        .iter()
+        .map(|(path, text)| (format!("repo/{path}"), *text))
+        .collect();
+    agents.extend(in_repo.iter().map(|(path, text)| (path.as_str(), *text)));
+    let both = json!({ "agent": "writer-a", "task": "Do a." }).to_string();
+    let other = json!({ "agent": "writer-b", "task": "Do b." }).to_string();
+    let mut responses = vec![calls(&[
+        ("d1", "delegate", &both),
+        ("d2", "delegate", &other),
+    ])];
+    responses.extend(then);
+    let d = Delegation::with(
+        &agents,
+        responses,
+        PermissionMode::AutoEdit,
+        None,
+        models,
+        Roles::default(),
+    );
     let repo = d.root.join("repo");
-    fs::remove_dir_all(repo.join(".git")).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "first"]);
     d
 }
 
-#[test]
-fn in_full_auto_a_writer_whose_own_sandbox_fails_doesnt_start_and_leaves_no_checkout() {
-    let mut backend = shell::Backend::default();
-    backend.checkout_full_auto = Some(Err("the sandbox failed here".to_owned()));
-    let mut d = writing_with(
-        vec![delegating("worker", "Make a file."), reply("It couldn't.")],
-        vec![writing_file("w1", "a.txt")],
-        PermissionMode::FullAuto,
-        backend,
-    );
-    d.say("Make a file.");
-    let refused = &outcomes(&d.records().0)[0];
-    assert_eq!(refused.status, crate::record::ToolStatus::Error);
-    assert!(
-        refused
-            .result
-            .contains("can't get its own checkout: the sandbox failed here"),
-        "{}",
-        refused.result
-    );
-    assert_eq!(d.session.running(), 0);
-    let repo = d.root.join("repo");
-    assert_eq!(git(&repo, &["branch", "--list", "openclank/*"]), "");
-    assert!(!repo.join("a.txt").exists());
-}
-
-#[test]
-fn a_writer_whose_checkout_git_can_t_make_fails_the_call_and_never_runs_in_your_folder() {
-    let (mut d, agents) = writing(
-        vec![delegating("worker", "Make a file."), reply("It couldn't.")],
-        // Spare answers, so a writer run in your folder shows below.
-        vec![writing_file("w1", "a.txt"), reply("Made it.")],
-        PermissionMode::AutoEdit,
-    );
-    let repo = d.root.join("repo");
-    git(&repo, &["config", "core.repositoryformatversion", "99"]);
-    d.say("Make a file.");
-    let refused = &outcomes(&d.records().0)[0];
-    assert!(
-        refused.result.contains("can't get its own checkout"),
-        "{}",
-        refused.result
-    );
-    assert_eq!(agents.requests().len(), 0);
-    assert!(!repo.join("a.txt").exists());
-}
-
-#[test]
-fn after_a_crash_resume_tells_the_model_where_a_writers_changes_are() {
-    let (mut d, _) = writing(
-        vec![delegating("worker", "Make a file."), reply("Waiting.")],
-        vec![writing_file("w1", "a.txt"), vec![Scripted::Silent]],
-        PermissionMode::AutoEdit,
-    );
-    d.say("Make a file.");
-    // Polled until the writer has written and waits on its next request.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let checkout = d
-        .records()
+fn reports(d: &Delegation) -> Vec<AgentReport> {
+    d.records()
         .0
+        .into_iter()
+        .filter_map(|record| match record.body {
+            RecordBody::AgentReport(report) => Some(report),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The outcomes of the calls the agent `label` made.
+fn agent_outcomes(d: &Delegation, label: &str) -> Vec<ToolOutcome> {
+    let (parent, _) = d.records();
+    let child = parent
         .iter()
         .find_map(|record| match &record.body {
-            RecordBody::Delegated(delegated) => delegated.checkout.clone(),
+            RecordBody::Delegated(delegated) if delegated.label.as_deref() == Some(label) => {
+                Some(delegated.child)
+            }
             _ => None,
         })
         .unwrap();
-    let made = Path::new(&checkout.path).join("a.txt");
-    block_on(std::future::poll_fn(|cx| {
-        d.session.poll_background(cx);
-        if made.exists() || Instant::now() > deadline {
-            return std::task::Poll::Ready(());
-        }
-        cx.waker().wake_by_ref();
-        std::task::Poll::Pending
-    }));
-    let id = d.session.writer.session();
-    let Delegation { store, session, .. } = d;
-    drop(session);
+    crate::record::read(&d.store.0, child)
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| match record.body {
+            RecordBody::ToolOutcome(outcome) => Some(outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn two_writers_started_together_leave_their_work_in_the_folder_and_see_what_wasnt_committed() {
+    let mut d = two_writers(
+        &[("notes.txt", "committed\n")],
+        vec![
+            call("r", "read", &json!({ "path": "notes.txt" })),
+            call("w", "write", &json!({ "path": "a.txt", "content": "a\n" })),
+            reply("Wrote a."),
+        ],
+        vec![
+            call("w", "write", &json!({ "path": "b.txt", "content": "b\n" })),
+            reply("Wrote b."),
+        ],
+        vec![reply("Both started.")],
+    );
+    let repo = d.root.join("repo");
+    fs::write(repo.join("notes.txt"), "not committed yet\n").unwrap();
+    d.say("Do a and b.");
+    d.finish_agents();
+    let endings: Vec<AgentEnding> = reports(&d).iter().map(|report| report.ending).collect();
+    assert_eq!(endings, [AgentEnding::Finished; 2]);
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "a\n");
+    assert_eq!(fs::read_to_string(repo.join("b.txt")).unwrap(), "b\n");
+    assert!(
+        agent_outcomes(&d, "writer-a-1")[0]
+            .result
+            .contains("not committed yet")
+    );
+    assert!(!repo.join(".openclank/worktrees").exists());
+    let branches = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["branch", "--list"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&branches.stdout).lines().count(), 1);
+}
+
+#[test]
+fn two_writers_edits_to_one_file_land_one_after_the_other_and_an_overlapping_one_is_refused() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let mut later = vec![Scripted::Gate(Arc::clone(&gate))];
+    later.extend(call(
+        "e1",
+        "edit",
+        &json!({ "path": "list.txt", "old_string": "omega", "new_string": "OMEGA" }),
+    ));
+    let mut d = two_writers(
+        &[("list.txt", "alpha\nmiddle\nomega\n")],
+        vec![
+            call("r", "read", &json!({ "path": "list.txt" })),
+            call(
+                "e",
+                "edit",
+                &json!({ "path": "list.txt", "old_string": "alpha", "new_string": "ALPHA" }),
+            ),
+            reply("Changed alpha."),
+        ],
+        vec![
+            call("r", "read", &json!({ "path": "list.txt" })),
+            later,
+            call(
+                "e2",
+                "edit",
+                &json!({ "path": "list.txt", "old_string": "alpha", "new_string": "beta" }),
+            ),
+            reply("Changed omega."),
+        ],
+        vec![reply("Both started.")],
+    );
+    d.say("Change both ends.");
+    // writer-b waits until writer-a has saved its edit.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while agent_outcomes(&d, "writer-a-1").len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "writer-a never saved");
+        block_on(std::future::poll_fn(|cx| {
+            d.session.poll_background(cx);
+            std::task::Poll::Ready(())
+        }));
+    }
+    gate.store(true, Ordering::SeqCst);
+    d.finish_agents();
+    let repo = d.root.join("repo");
+    assert_eq!(
+        fs::read_to_string(repo.join("list.txt")).unwrap(),
+        "ALPHA\nmiddle\nOMEGA\n"
+    );
+    let b = agent_outcomes(&d, "writer-b-1");
+    assert_eq!(b[1].status, ToolStatus::Ok, "{}", b[1].result);
+    assert_eq!(b[2].status, ToolStatus::Error, "{}", b[2].result);
+}
+
+#[test]
+fn in_full_auto_a_writers_command_runs_in_the_sessions_sandbox() {
+    let backend = shell::Backend::default();
+    let (ran, placed) = (Arc::clone(&backend.ran), Arc::clone(&backend.placed));
+    let writer = agent("name: fixer\ndescription: Fixes.\nmodel: fake/a", "Fix.");
+    let models = FakeModels {
+        models: vec![(
+            "a".to_owned(),
+            Arc::new(FakeProvider::new(vec![
+                call("s", "shell", &json!({ "command": "make" })),
+                reply("Built."),
+            ])),
+        )],
+        ..FakeModels::default()
+    };
+    let task = json!({ "agent": "fixer", "task": "Build it." }).to_string();
+    let mut d = Delegation::with(
+        &[("user/fixer.md", &writer)],
+        vec![calls(&[("d", "delegate", &task)]), reply("Started.")],
+        PermissionMode::FullAuto,
+        Some(backend),
+        models,
+        Roles::default(),
+    );
+    d.say("Build it.");
+    d.finish_agents();
+    assert_eq!(*ran.lock().unwrap(), ["make"]);
+    assert_eq!(*placed.lock().unwrap(), [Sandbox::Sandboxed]);
+}
+
+#[test]
+fn exec_waits_for_two_writers_and_ends_with_their_work_in_the_folder() {
+    let d = two_writers(
+        &[],
+        vec![
+            call("w", "write", &json!({ "path": "a.txt", "content": "a\n" })),
+            reply("Wrote a."),
+        ],
+        vec![
+            call("w", "write", &json!({ "path": "b.txt", "content": "b\n" })),
+            reply("Wrote b."),
+        ],
+        vec![
+            reply("Waiting for both."),
+            reply("Both are done."),
+            reply("Both are done."),
+        ],
+    );
+    let (sender, commands) = mpsc::channel(8);
+    sender
+        .try_send(Command::Submit(Submission {
+            text: "Write a and b.".to_owned(),
+            source: InputSource::ExecArg,
+        }))
+        .unwrap();
+    drop(sender);
+    let Delegation {
+        store,
+        session,
+        root,
+        ..
+    } = d;
+    let id = session.writer.session();
+    block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+    assert_eq!(fs::read_to_string(root.join("repo/a.txt")).unwrap(), "a\n");
+    assert_eq!(fs::read_to_string(root.join("repo/b.txt")).unwrap(), "b\n");
+    let records = crate::record::read(&store.0, id).unwrap();
+    let written = serde_json::to_string(&records).unwrap();
+    assert!(!written.contains("checkout"), "{written}");
+    assert!(matches!(
+        &records.last().unwrap().body,
+        RecordBody::Shutdown(shutdown) if shutdown.reason == ShutdownReason::ExecDone
+    ));
+}
+
+#[test]
+fn a_session_an_older_build_recorded_with_an_apply_and_a_discard_still_resumes() {
+    use crate::record::{
+        Applied, AppliedFile, ApplyStarted, Checkout, Delegated, Discarded, Header, SCHEMA,
+        SessionId, TurnStarted,
+    };
+    let store = Store::new();
+    let mut writer = writer(&store);
+    let id = writer.session();
+    let (worker, other) = (SessionId::generate(), SessionId::generate());
+    let delegated = |child, label: &str| {
+        RecordBody::Delegated(Delegated {
+            op: Seq(2),
+            child,
+            agent: "worker".to_owned(),
+            label: Some(label.to_owned()),
+            checkout: Some(Checkout {
+                path: format!("/work/proj/.openclank/worktrees/{label}-abcd"),
+                branch: format!("openclank/{label}-abcd"),
+                base: "0123456789abcdef".to_owned(),
+            }),
+        })
+    };
+    let report = |child, label: &str| {
+        RecordBody::AgentReport(AgentReport {
+            child,
+            label: label.to_owned(),
+            ending: AgentEnding::Finished,
+            text: "Done.".to_owned(),
+            files: vec!["a.txt".to_owned()],
+        })
+    };
+    for body in [
+        RecordBody::Header(Header {
+            schema: SCHEMA,
+            workspace: "/work/proj".to_owned(),
+            model: binding("fake"),
+            openclank: "0.0.0".to_owned(),
+            forked: None,
+        }),
+        delegated(worker, "worker-1"),
+        delegated(other, "worker-2"),
+        report(worker, "worker-1"),
+        report(other, "worker-2"),
+        // An apply was a turn of its own.
+        RecordBody::TurnStarted(TurnStarted {
+            turn: 1,
+            inputs: Vec::new(),
+            mode: PermissionMode::Ask,
+            model: binding("fake"),
+        }),
+        RecordBody::ApplyStarted(ApplyStarted {
+            child: worker,
+            label: "worker-1".to_owned(),
+            files: vec![AppliedFile {
+                op: Seq(8),
+                path: "a.txt".to_owned(),
+            }],
+        }),
+        RecordBody::Applied(Applied {
+            child: worker,
+            label: "worker-1".to_owned(),
+            files: vec!["a.txt".to_owned()],
+        }),
+        RecordBody::Discarded(Discarded { child: other }),
+    ] {
+        writer.append(body).unwrap();
+    }
+    drop(writer);
     let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
-    let provider = Arc::new(FakeProvider::new(vec![reply("Noted.")]));
-    let mut resumed = Session::resume(
+    let provider = Arc::new(FakeProvider::new(vec![reply("Ok.")]));
+    let mut session = Session::resume(
         opened,
         setup(Arc::clone(&provider), &PLAIN),
         Box::new(|_| {}),
     )
     .unwrap();
-    resumed.submit("And?".to_owned(), InputSource::Tui).unwrap();
-    block_on(resumed.run_turn(&CancellationToken::new())).unwrap();
-    // The messages' own text, so a path reads as written on every platform.
-    let told: String = provider.requests()[0]
-        .messages
+    // The apply isn't taken back: an undo reaches only this build's turns.
+    session.undo(None, false).unwrap();
+    session
+        .submit("Go on.".to_owned(), InputSource::Tui)
+        .unwrap();
+    block_on(session.run_turn(&CancellationToken::new())).unwrap();
+    let records = crate::record::read(&store.0, id).unwrap();
+    let errors: Vec<&str> = records
         .iter()
-        .flat_map(|message| &message.content)
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+        .filter_map(|record| match &record.body {
+            RecordBody::Error(error) => Some(error.message.as_str()),
             _ => None,
         })
         .collect();
+    assert_eq!(errors, ["Nothing to undo."]);
+    let request = format!("{:?}", provider.requests()[0].messages);
     assert!(
-        told.contains(&format!(
-            "Its changes are in its checkout at {} on branch {}, not in the user's folder yet: a.txt.",
-            checkout.path, checkout.branch
-        )),
-        "{told}"
+        request.contains("The user applied worker-1's changes to their folder"),
+        "{request}"
     );
-}
-
-#[test]
-fn a_secret_your_configuration_excludes_stays_excluded_in_a_writers_checkout() {
-    let read = calls(&[("r1", "read", r#"{"path":"conf/prod.json"}"#)]);
-    // A change of its own keeps the checkout after it ends.
-    let agents = Arc::new(FakeProvider::new(vec![
-        read,
-        writing_file("w1", "notes.txt"),
-        reply("Read it."),
-    ]));
-    let models = FakeModels {
-        models: vec![("agents".to_owned(), Arc::clone(&agents))],
-        ..FakeModels::default()
-    };
-    let roles = Roles {
-        agents: Some("fake/agents".parse().unwrap()),
-        ..Roles::default()
-    };
-    let mut d = Delegation::with(
-        &[
-            (
-                "repo/.openclank/config.toml",
-                "exclude = [\"/conf/prod.json\"]\n",
-            ),
-            ("repo/.gitignore", "conf/prod.json\n"),
-            ("repo/.worktreeinclude", "conf/prod.json\n"),
-            ("repo/conf/prod.json", "{\"key\": \"production\"}\n"),
-        ],
-        vec![delegating("worker", "Read the config."), reply("Waiting.")],
-        PermissionMode::AutoEdit,
-        None,
-        models,
-        roles,
-    );
-    let repo = d.root.join("repo");
-    fs::remove_dir_all(repo.join(".git")).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "first"]);
-    d.say("Read the config.");
-    d.finish_agents();
-    let started = &outcomes(&d.records().0)[0];
-    assert!(
-        started.result.starts_with("Started worker-1"),
-        "{}",
-        started.result
-    );
-    let checkout = d
-        .records()
-        .0
-        .iter()
-        .find_map(|record| match &record.body {
-            RecordBody::Delegated(delegated) => delegated.checkout.clone(),
-            _ => None,
-        })
-        .unwrap();
-    // Copied in, and still excluded there.
-    assert!(Path::new(&checkout.path).join("conf/prod.json").exists());
-    let records = crate::record::read(
-        &d.store.0,
-        d.records().1.first().map(|record| record.session).unwrap(),
-    )
-    .unwrap();
-    let read = &outcomes(&records)[0];
-    assert_ne!(
-        read.status,
-        crate::record::ToolStatus::Ok,
-        "{}",
-        read.result
-    );
-    assert!(!read.result.contains("production"), "{}", read.result);
-}
-
-#[test]
-fn a_writers_hooks_run_in_its_own_checkout_and_name_the_agent() {
-    use super::hooks::{Runner, hook};
-    use crate::hooks::{HookRunner, Hooks};
-    let args = json!({ "agent": "worker", "task": "Make a file." }).to_string();
-    let (mut d, _) = writing(
-        vec![calls(&[("d1", "delegate", &args)]), reply("Waiting.")],
-        vec![writing_file("w1", "a.txt"), reply("Made a.txt.")],
-        PermissionMode::AutoEdit,
-    );
-    let runner = Arc::new(Runner::default());
-    d.session.hooks = Arc::new(Hooks {
-        pre_tool_use: vec![hook()],
-        ..Hooks::default()
-    });
-    d.session.hook_runner = Some(Arc::clone(&runner) as Arc<dyn HookRunner>);
-    d.say("Make a file.");
-    d.finish_agents();
-    let inputs = runner.inputs.lock().unwrap();
-    let agent = inputs
-        .iter()
-        .find(|input| input["agent_type"] == "worker")
-        .unwrap();
-    let folder = agent["folder"].as_str().unwrap();
-    assert!(folder.contains("worktrees"), "{folder}");
-    assert_eq!(agent["cwd"], agent["folder"]);
 }

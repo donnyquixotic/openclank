@@ -18,7 +18,6 @@ use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use commands::Refusal;
 use std::num::NonZeroUsize;
-mod apply;
 mod attach;
 mod background;
 pub use background::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
@@ -300,9 +299,6 @@ pub struct Session {
     lasting: background::SharedLasting,
     /// How many of the lasting answers this session has taken.
     lasting_taken: usize,
-    /// The writers whose work to apply once no turn runs, in the order
-    /// asked.
-    apply_asked: Vec<crate::record::SessionId>,
     /// The token [`Session::run`] quits on, which cancels the running turn
     /// before the quit is seen between turns.
     quit: Option<CancellationToken>,
@@ -450,7 +446,6 @@ impl Session {
             commands_ended: Vec::new(),
             lasting: background::SharedLasting::default(),
             lasting_taken: 0,
-            apply_asked: Vec::new(),
             quit: None,
             ending: Ending::Interactive,
         })

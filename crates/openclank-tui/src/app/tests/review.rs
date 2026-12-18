@@ -1,7 +1,6 @@
 use openclank_core::frontend::{ChangesRead, EventKind};
 use openclank_core::workspace::changes::{Change, Content, Shown, Status};
 
-use super::delegation::{SECOND, id, in_background, writer_report};
 use super::*;
 
 fn file(path: &str, status: Status, content: Content) -> Change {
@@ -34,10 +33,10 @@ fn files() -> Vec<Change> {
     ]
 }
 
-/// What a read asks for, whatever its number.
-fn asking(command: Option<Command>) -> Option<(Option<SessionId>, Option<Change>)> {
-    match command? {
-        Command::ReadChanges { checkout, file, .. } => Some((checkout, file)),
+/// The file a read asks for, `None` for the list, whatever its number.
+fn asking(command: Option<Command>) -> Option<Change> {
+    match command.expect("a read") {
+        Command::ReadChanges { file, .. } => file,
         other => panic!("not a read: {other:?}"),
     }
 }
@@ -72,8 +71,7 @@ fn lines(count: usize) -> String {
 #[test]
 fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
     let mut app = app();
-    let reading = |file: Option<Change>| Some((None, file));
-    assert_eq!(asking(submit(&mut app, "/diff")), reading(None));
+    assert_eq!(asking(submit(&mut app, "/diff")), None);
     assert!(
         screen(&app).contains("Reading changes…"),
         "{}",
@@ -90,7 +88,7 @@ fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
     assert!(list.contains("  logo.png  new  binary"), "{list}");
     assert_eq!(
         asking(app.key(key(KeyCode::Enter))),
-        reading(Some(files()[0].clone()))
+        Some(files()[0].clone())
     );
     read(
         &mut app,
@@ -111,7 +109,7 @@ fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
     assert!(!scrolled.contains("+line 30"), "{scrolled}");
     assert_eq!(
         asking(app.key(key(KeyCode::Right))),
-        reading(Some(files()[1].clone()))
+        Some(files()[1].clone())
     );
     read(&mut app, ChangesRead::Shown(Shown::Binary(Some(2048))));
     assert!(
@@ -146,29 +144,6 @@ fn esc_while_the_list_is_read_stops_it_and_it_never_opens() {
     submit(&mut app, "/diff");
     read(&mut app, ChangesRead::Failed("git: not found".to_owned()));
     assert_eq!(finished(&mut app).last().unwrap(), "git: not found");
-}
-
-#[test]
-fn v_in_tasks_reviews_a_writers_work_and_a_applies_it() {
-    let mut app = app();
-    app.apply(&in_background(SECOND, "worker-1"));
-    app.apply(&writer_report(SECOND, "worker-1", &["a.txt"]));
-    app.submitted("/tasks".to_owned());
-    assert_eq!(
-        asking(app.key(key(KeyCode::Char('v')))),
-        Some((Some(id(SECOND)), None))
-    );
-    listed(&mut app);
-    let list = screen(&app);
-    assert!(
-        list.contains("worker-1, not in your folder yet · 3 files"),
-        "{list}"
-    );
-    assert!(list.contains("a apply · d discard"), "{list}");
-    assert_eq!(
-        app.key(key(KeyCode::Char('a'))),
-        Some(Command::ApplyAgent(id(SECOND)))
-    );
 }
 
 #[test]
@@ -281,17 +256,5 @@ fn a_name_holding_a_key_is_drawn_redacted_and_read_as_it_is() {
     );
     read(&mut app, ChangesRead::Listed(vec![secret.clone()]));
     assert!(!screen(&app).contains("abcdefgh-1234"), "{}", screen(&app));
-    assert_eq!(
-        asking(app.key(key(KeyCode::Enter))),
-        Some((None, Some(secret)))
-    );
-}
-
-#[test]
-fn v_does_nothing_on_a_task_with_no_work_to_review() {
-    let mut app = app();
-    app.apply(&in_background(SECOND, "explorer-2"));
-    app.submitted("/tasks".to_owned());
-    assert_eq!(app.key(key(KeyCode::Char('v'))), None);
-    assert!(screen(&app).contains("explorer-2"), "{}", screen(&app));
+    assert_eq!(asking(app.key(key(KeyCode::Enter))), Some(secret));
 }

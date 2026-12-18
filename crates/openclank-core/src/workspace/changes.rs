@@ -1,9 +1,8 @@
-//! What changed in a Git working tree since a commit, file by file, and
-//! one file's change: what `/diff` shows of your folder, and `v` of a
-//! writer's checkout. OpenClank runs
-//! `git` itself, as for a writer's worktree, with no hook, filesystem
-//! monitor, external diff or text conversion, and it writes nothing, not
-//! even Git's index. A file's change is read up to [`MAX_SHOWN`].
+//! What changed in your folder since its last commit, file by file, and
+//! one file's change: what `/diff` shows. OpenClank runs `git` itself, with
+//! no hook, filesystem monitor, external diff or text conversion, and it
+//! writes nothing, not even Git's index. A file's change is read up to
+//! [`MAX_SHOWN`].
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -15,7 +14,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use super::worktree::{Worktree, git, names, restricted, run, text};
+use super::git::{git, names, restricted, run, text};
 use crate::tools::Stop;
 
 /// The most of one file's change that is read.
@@ -29,9 +28,6 @@ const BINARY_WITHIN: usize = 8000;
 pub struct Compared {
     top: PathBuf,
     base: String,
-    /// What Git looks for in a submodule: only its commit in your folder,
-    /// nothing in a writer's checkout.
-    submodules: &'static str,
 }
 
 /// A changed file, its name from the working tree's top.
@@ -109,19 +105,7 @@ impl Compared {
         Ok(Some(Self {
             base: text(&base).trim().to_owned(),
             top,
-            submodules: "--ignore-submodules=dirty",
         }))
-    }
-
-    /// A writer's checkout against the commit it started from, so its
-    /// commits and its uncommitted work both count.
-    #[must_use]
-    pub fn checkout(tree: &Worktree) -> Self {
-        Self {
-            top: tree.path.clone(),
-            base: tree.base.clone(),
-            submodules: "--ignore-submodules=all",
-        }
     }
 
     /// The files changed since the commit, new ones Git doesn't ignore
@@ -241,7 +225,8 @@ impl Compared {
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
-            self.submodules,
+            // Only a submodule's commit, not what's inside it.
+            "--ignore-submodules=dirty",
             &self.base,
         ];
         all.extend(args);

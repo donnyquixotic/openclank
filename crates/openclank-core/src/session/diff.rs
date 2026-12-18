@@ -1,10 +1,8 @@
-//! `/diff` and `v` in `/tasks`: the changes of your folder since its last
-//! commit, or of a writer's checkout since the commit it started from,
-//! shown to you and never sent to the model. They are read on a thread of
-//! their own, so they open during a turn and an approval can be answered
-//! over them; a new read or `StopReading` stops the one before.
+//! `/diff`: the changes of your folder since its last commit, shown to you
+//! and never sent to the model. They are read on a thread of their own, so
+//! they open during a turn and an approval can be answered over them; a new
+//! read or `StopReading` stops the one before.
 
-use std::path::Path;
 use std::sync::{Arc, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,11 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::Session;
 use crate::frontend::{ChangesRead, Command, Event, EventKind};
-use crate::record::SessionId;
 use crate::redact::Redactor;
 use crate::tools::{DEFAULT_TIMEOUT_S, Stop};
 use crate::workspace::changes::{Change, Compared, Shown};
-use crate::workspace::worktree::Worktree;
 
 /// What `/diff` says outside a Git repository.
 const NO_REPOSITORY: &str =
@@ -27,30 +23,15 @@ impl Session {
     /// Starts the read `ReadChanges` asks for, or stops the one running.
     pub(super) fn reading_asked(&mut self, command: Command) {
         match command {
-            Command::ReadChanges {
-                request,
-                checkout,
-                file,
-            } => self.read_changes(request, checkout, file),
+            Command::ReadChanges { request, file } => self.read_changes(request, file),
             _ => self.stop_reading(),
         }
     }
 
-    /// Starts reading the changes `ReadChanges` asked for: of the writer
-    /// `checkout`'s checkout, or of your folder, the list or `file`'s.
-    fn read_changes(&mut self, request: u64, checkout: Option<SessionId>, file: Option<Change>) {
+    /// Starts reading the changes `ReadChanges` asked for: the list, or
+    /// `file`'s.
+    fn read_changes(&mut self, request: u64, file: Option<Change>) {
         self.stop_reading();
-        let compared = match checkout {
-            Some(child) => match self.ended_checkout(child) {
-                Some((_, checkout)) => Ok(Some(Compared::checkout(&Worktree::at(
-                    Path::new(&checkout.path),
-                    &checkout.branch,
-                    &checkout.base,
-                )))),
-                None => Err("That agent has no checkout to show."),
-            },
-            None => Ok(None),
-        };
         let folder = self
             .files
             .as_ref()
@@ -67,14 +48,10 @@ impl Session {
                 cancel.clone(),
                 Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT_S),
             );
-            let read = match compared {
-                Err(why) => ChangesRead::Failed(why.to_owned()),
-                Ok(Some(compared)) => read(&compared, file.as_ref(), &stop),
-                Ok(None) => match folder.map(|folder| Compared::last_commit(&folder)) {
-                    Some(Ok(Some(compared))) => read(&compared, file.as_ref(), &stop),
-                    Some(Err(error)) => ChangesRead::Failed(error.to_string()),
-                    Some(Ok(None)) | None => ChangesRead::Failed(NO_REPOSITORY.to_owned()),
-                },
+            let read = match folder.map(|folder| Compared::last_commit(&folder)) {
+                Some(Ok(Some(compared))) => read(&compared, file.as_ref(), &stop),
+                Some(Err(error)) => ChangesRead::Failed(error.to_string()),
+                Some(Ok(None)) | None => ChangesRead::Failed(NO_REPOSITORY.to_owned()),
             };
             // A read stopped, or replaced, says nothing.
             if let Some(events) = events.upgrade()

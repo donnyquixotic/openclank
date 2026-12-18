@@ -11,30 +11,19 @@ use std::time::{Duration, Instant};
 
 use openclank_core::frontend::{Command, Event, EventKind, PromptAnswer};
 use openclank_core::record::{
-    AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent, Undone,
+    AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent,
 };
 use openclank_core::tools::WebFetchArgs;
 use serde_json::Value;
 
 use super::background_commands::Task;
 use super::tasks::TaskRow;
-use super::{App, Open, Picking, kind};
+use super::{App, kind};
 use crate::mark::{self, Mark};
-use crate::picker::Picker;
 use crate::prompt::Prompt;
 use crate::row::Row;
 use crate::status;
 use crate::transcript::Transcript;
-
-/// What became of a writer's work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Settled {
-    /// Applied to your folder in this turn.
-    Applied(u32),
-    Discarded,
-    /// Applied, then taken back by `/undo`.
-    Undone,
-}
 
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
@@ -56,10 +45,6 @@ pub(super) struct Agent {
     /// Its text and calls as they happen, which `/tasks` or its approval
     /// opens.
     thread: Transcript,
-    /// For a writer that ended, how many files its checkout changed.
-    changed: usize,
-    /// What became of its work, once applied or discarded.
-    settled: Option<Settled>,
     /// When it started, as the interface saw it; `None` from a resumed
     /// session's history.
     started: Option<Instant>,
@@ -74,12 +59,6 @@ impl Agent {
     /// Its label in the background, and otherwise its name.
     pub(super) fn name(&self) -> &str {
         &self.name
-    }
-
-    /// Whether it is a writer that ended with work in its checkout that's
-    /// still there.
-    const fn has_work(&self) -> bool {
-        self.ending.is_some() && self.changed > 0 && self.settled.is_none()
     }
 
     /// What the `delegate` call shows of it.
@@ -117,8 +96,6 @@ impl App {
                 ending: None,
                 requesting: None,
                 thread: self.transcript.alike(),
-                changed: 0,
-                settled: None,
                 started: at,
                 began: written,
                 took: None,
@@ -222,19 +199,14 @@ impl App {
     pub(super) fn reported(&mut self, report: &AgentReport, written: Option<u64>) {
         let sep = mark::separator();
         let how = ended(report.ending);
-        let changed = match report.files.len() {
-            0 => String::new(),
-            count => format!("{sep}{}{sep}/tasks to apply", status::files_changed(count)),
-        };
         let line = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
                 agent.took = status::between(agent.began, written)
                     .filter(|_| report.ending != AgentEnding::Interrupted);
-                agent.changed = report.files.len();
-                format!("{} {how}{sep}{}{changed}", report.label, agent.progress())
+                format!("{} {how}{sep}{}", report.label, agent.progress())
             }
-            None => format!("{} {how}{changed}", report.label),
+            None => format!("{} {how}", report.label),
         };
         self.transcript.notice(&[line]);
     }
@@ -268,26 +240,7 @@ impl App {
         };
         let (mark, state) = match agent.ending {
             None => (Mark::Working, after(agent.latest.clone())),
-            Some(ending) if agent.has_work() => (
-                Mark::NeedsYou,
-                format!(
-                    "needs you{sep}{}{sep}{}",
-                    ended(ending),
-                    status::files_changed(agent.changed)
-                ),
-            ),
-            Some(ending) => {
-                let settled = match agent.settled {
-                    Some(Settled::Applied(_)) => format!("{sep}applied"),
-                    Some(Settled::Discarded) => format!("{sep}discarded"),
-                    Some(Settled::Undone) => format!("{sep}applied, then undone"),
-                    None => String::new(),
-                };
-                (
-                    ending_mark(ending),
-                    format!("{}{settled}", after(Some(ended(ending).to_owned()))),
-                )
-            }
+            Some(ending) => (ending_mark(ending), after(Some(ended(ending).to_owned()))),
         };
         Some(TaskRow {
             mark,
@@ -324,75 +277,6 @@ impl App {
             Task::Agent(child) => self.agents.get(child),
             Task::Command(..) => None,
         })
-    }
-
-    /// How many writers ended with work in their checkouts that's still
-    /// there.
-    pub(super) fn unapplied(&self) -> usize {
-        self.agents
-            .values()
-            .filter(|agent| agent.has_work())
-            .count()
-    }
-
-    /// The agent `child`, if it is a writer that ended with work in its
-    /// checkout that's still there.
-    pub(super) fn with_work(&self, child: SessionId) -> Option<&Agent> {
-        self.agents.get(&child).filter(|agent| agent.has_work())
-    }
-
-    /// Asks before discarding the work of the writer `child`.
-    pub(super) fn ask_discard(&mut self, child: SessionId) {
-        let Some(agent) = self.with_work(child) else {
-            return;
-        };
-        let heading = format!("Discard {}'s checkout and its changes?", agent.name);
-        let choices = vec!["Yes, discard them".to_owned(), "No".to_owned()];
-        self.picker = Picker::new(&heading, choices, 1)
-            .map(|picker| Open::Picker(picker, Picking::Discard(child)));
-    }
-
-    /// Notes that the writer `child`'s work landed in your folder, `files`
-    /// of it.
-    pub(super) fn applied(&mut self, child: SessionId, files: usize) {
-        let sep = mark::separator();
-        let Some(agent) = self.agents.get_mut(&child) else {
-            return;
-        };
-        agent.settled = Some(Settled::Applied(self.status.last_turn()));
-        let files = if files == 1 {
-            "1 file".to_owned()
-        } else {
-            format!("{files} files")
-        };
-        let line = format!(
-            "Applied {}'s changes to your folder: {files}{sep}/undo takes them back",
-            agent.name
-        );
-        self.transcript.notice(&[line]);
-    }
-
-    /// Notes that `/undo` took back the turn `undone` names, and with it
-    /// the work of each writer applied in it.
-    pub(super) fn undone_apply(&mut self, undone: &Undone) {
-        if !undone.failed.is_empty() {
-            return;
-        }
-        for agent in self.agents.values_mut() {
-            if agent.settled == Some(Settled::Applied(undone.turn)) {
-                agent.settled = Some(Settled::Undone);
-            }
-        }
-    }
-
-    /// Notes that the writer `child`'s work was discarded.
-    pub(super) fn discarded(&mut self, child: SessionId) {
-        let Some(agent) = self.agents.get_mut(&child) else {
-            return;
-        };
-        agent.settled = Some(Settled::Discarded);
-        let line = format!("Discarded {}'s checkout and its changes", agent.name);
-        self.transcript.notice(&[line]);
     }
 
     /// Opens `prompt`, or queues it behind the one open: approvals open one

@@ -17,14 +17,13 @@ use std::task::{Context, Poll};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::commands::{DRAIN_LIMIT, Ending, Refusal};
+use super::commands::{DRAIN_LIMIT, Refusal};
 use super::{Session, SessionError};
 use crate::frontend::Command;
 use crate::permissions::Rule;
 use crate::record::{
     AgentEnding, AgentReport, PermissionMode, RecordBody, SessionId, TurnEnd, TurnFinished,
 };
-use crate::workspace::worktree::Worktree;
 
 /// The most background agents that run at once unless your configuration
 /// says otherwise.
@@ -52,8 +51,6 @@ pub(super) struct Ended {
     label: String,
     finished: Result<TurnFinished, SessionError>,
     stopped: bool,
-    /// A writer's checkout.
-    checkout: Option<Worktree>,
 }
 
 /// A lasting answer given in one thread of a session, which every thread
@@ -74,14 +71,9 @@ pub(super) enum Lasting {
 pub(super) type SharedLasting = Arc<Mutex<Vec<Lasting>>>;
 
 impl Session {
-    /// Runs `child`'s turn in the background as `label`, in `checkout` for
-    /// a writer, until it ends or is stopped.
-    pub(super) fn run_in_background(
-        &mut self,
-        mut child: Self,
-        label: String,
-        checkout: Option<Worktree>,
-    ) {
+    /// Runs `child`'s turn in the background as `label`, until it ends or
+    /// is stopped.
+    pub(super) fn run_in_background(&mut self, mut child: Self, label: String) {
         let stop = CancellationToken::new();
         let (answers, inbox) = mpsc::channel(DRAIN_LIMIT);
         // Without a front-end, the agent has none either.
@@ -98,7 +90,6 @@ impl Session {
                 label,
                 finished,
                 stopped: turn.is_cancelled(),
-                checkout,
             }
         });
         self.background.push(Running {
@@ -141,21 +132,13 @@ impl Session {
                     format!("The agent failed: {error}. Any changes it made remain."),
                 ),
             };
-            let (files, mut left) = ended
-                .checkout
-                .as_ref()
-                .map(|checkout| changes(checkout, true))
-                .unwrap_or_default();
-            if !files.is_empty() && self.ending == Ending::Exec {
-                left = format!("{left} {}", super::delegate::COPY_IN);
-            }
-            let text = self.bounded(&format!("{text}{left}"));
+            let text = self.bounded(&text);
             self.append(RecordBody::AgentReport(AgentReport {
                 child: ended.child.writer.session(),
                 label: ended.label,
                 ending,
                 text,
-                files,
+                files: Vec::new(),
             }))?;
         }
         self.record_command_ends()
@@ -266,42 +249,4 @@ fn report(
         AgentEnding::Finished | AgentEnding::Failed => super::delegate::ending(child, &finished),
     };
     (ending, text)
-}
-
-/// What a writer's `checkout` changed, and what the model is told of it.
-/// One that changed nothing is removed at once where it may be, `removing`.
-pub(super) fn changes(checkout: &Worktree, removing: bool) -> (Vec<String>, String) {
-    match checkout.changed() {
-        Ok(files) if files.is_empty() && removing => {
-            let removed = match checkout.remove() {
-                Ok(()) => "so its checkout was removed".to_owned(),
-                Err(error) => format!("and its checkout couldn't be removed: {error}"),
-            };
-            (files, format!("\n\nIt changed no files, {removed}."))
-        }
-        Ok(files) if files.is_empty() => (
-            files,
-            format!(
-                "\n\nIts checkout at {} on branch {} holds no change.",
-                checkout.path.display(),
-                checkout.branch
-            ),
-        ),
-        Ok(files) => {
-            let text = format!(
-                "\n\nIts changes are in its checkout at {} on branch {}, not in the user's folder yet: {}.",
-                checkout.path.display(),
-                checkout.branch,
-                files.join(", ")
-            );
-            (files, text)
-        }
-        Err(error) => (
-            Vec::new(),
-            format!(
-                "\n\nWhat it changed in its checkout at {} couldn't be listed: {error}.",
-                checkout.path.display()
-            ),
-        ),
-    }
 }

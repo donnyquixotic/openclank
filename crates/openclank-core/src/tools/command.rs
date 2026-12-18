@@ -4,11 +4,9 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use super::{ShellCall, Stop, Stopped};
 use crate::record::{Exit, Sandbox};
-use crate::workspace::Workspace;
 
 /// Runs commands for a session, configured when it starts.
 pub trait CommandBackend: Send + Sync {
@@ -47,15 +45,6 @@ pub trait CommandBackend: Send + Sync {
     /// Whether sandboxed commands share your network, from the next one on;
     /// nothing changes when full-auto runs commands without the sandbox.
     fn set_network(&self, network: bool);
-
-    /// A backend for commands in `workspace` instead, as for a writer in
-    /// its worktree, with its own temp directory, which becomes part of
-    /// `workspace`, and its own sandbox.
-    ///
-    /// # Errors
-    ///
-    /// Returns the failure to make the temp directory.
-    fn in_workspace(&self, workspace: &mut Workspace) -> io::Result<Arc<dyn CommandBackend>>;
 
     /// The shell every command runs in.
     fn shell(&self) -> Shell;
