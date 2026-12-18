@@ -417,7 +417,7 @@ fn linked(path: &Path) -> io::Error {
 
 /// Runs `git` in `dir` with `args`: its standard output, or its error as
 /// the failure.
-fn git<I, S>(dir: &Path, args: I) -> io::Result<Vec<u8>>
+pub(super) fn git<I, S>(dir: &Path, args: I) -> io::Result<Vec<u8>>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -436,7 +436,7 @@ where
 /// Runs `git -C dir` with `args`, however it ends, with no hook, no
 /// filesystem monitor and no submodule recursion: `core.hooksPath` names
 /// an empty folder of its own outside the repository, removed after.
-fn run<I, S>(dir: &Path, args: I) -> io::Result<Output>
+pub(super) fn run<I, S>(dir: &Path, args: I) -> io::Result<Output>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -450,16 +450,39 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    let (mut command, _hooks) = restricted(dir)?;
+    command.args(args);
+    match input {
+        None => command.output(),
+        Some(input) => fed(&mut command, input),
+    }
+}
+
+/// An empty folder of its own that `core.hooksPath` names, removed when
+/// dropped.
+pub(super) struct NoHooks(PathBuf);
+
+impl Drop for NoHooks {
+    fn drop(&mut self) {
+        // An empty folder in the temp directory: nothing is lost if it stays.
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+/// `git -C dir` with no hook, no filesystem monitor and no submodule
+/// recursion, ready for its arguments, and the folder its hooks path names,
+/// which must outlive it.
+pub(super) fn restricted(dir: &Path) -> io::Result<(Command, NoHooks)> {
     static MADE: AtomicU64 = AtomicU64::new(0);
-    let hooks = std::env::temp_dir().join(format!(
+    let hooks = NoHooks(std::env::temp_dir().join(format!(
         "openclank-no-hooks-{}-{}",
         process::id(),
         MADE.fetch_add(1, Ordering::Relaxed)
-    ));
+    )));
     // Made here, so nothing else put a hook in it.
-    fs::create_dir(&hooks)?;
+    fs::create_dir(&hooks.0)?;
     let mut hooks_path = std::ffi::OsString::from("core.hooksPath=");
-    hooks_path.push(&hooks);
+    hooks_path.push(&hooks.0);
     let mut command = Command::new("git");
     // A test's `git` reads none of the developer's configuration, as its
     // fixtures don't; yours reads yours.
@@ -477,15 +500,8 @@ where
             "core.fsmonitor=false",
             "-c",
             "submodule.recurse=false",
-        ])
-        .args(args);
-    let output = match input {
-        None => command.output(),
-        Some(input) => fed(&mut command, input),
-    };
-    // An empty folder in the temp directory: nothing is lost if it stays.
-    let _ = fs::remove_dir(&hooks);
-    output
+        ]);
+    Ok((command, hooks))
 }
 
 /// Runs `command` with `input` on its standard input, written beside the
@@ -548,12 +564,12 @@ fn regular_changes(listed: &[u8]) -> io::Result<Vec<Touched>> {
     Ok(files)
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(super) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// The names of `-z` output, as Git gives them.
-fn names(output: &[u8]) -> BTreeSet<Vec<u8>> {
+pub(super) fn names(output: &[u8]) -> BTreeSet<Vec<u8>> {
     output
         .split(|&byte| byte == 0)
         .filter(|name| !name.is_empty())
