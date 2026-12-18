@@ -58,10 +58,6 @@ pub(super) enum Refusal {
     Plan,
     /// An agent that runs on the session's model instead of its own.
     Delegate,
-    /// A writer's work that wasn't applied or discarded.
-    Apply,
-    /// The writers' work still in their checkouts.
-    Checkouts,
     /// A goal that couldn't be set or cleared.
     Goal,
     /// A `Stop` hook that kept sending the model back.
@@ -70,6 +66,8 @@ pub(super) enum Refusal {
     Reply,
     /// A request not sent past `exec`'s spending limit.
     Budget,
+    /// A fork whose copy couldn't be written.
+    Fork,
 }
 
 impl Refusal {
@@ -85,12 +83,11 @@ impl Refusal {
             Self::Undo => "undo",
             Self::Plan => "plan",
             Self::Delegate => "delegate",
-            Self::Apply => "apply",
-            Self::Checkouts => "checkouts",
             Self::Goal => "goal",
             Self::Hook => "hook",
             Self::Reply => "reply",
             Self::Budget => "budget",
+            Self::Fork => "fork",
         }
     }
 }
@@ -126,12 +123,10 @@ impl Session {
         let mut last = None;
         loop {
             self.report_ended()?;
-            self.apply_if_asked()?;
             // Compacting first lets a `!command` typed during the summary
             // run before the next turn or wait.
             self.compact_if_asked(&quit).await?;
             self.accept_plan_if_asked()?;
-            self.show_diff_if_asked(&quit).await?;
             self.run_user_commands(&quit).await?;
             while !self.quitting && self.turn_waiting()? {
                 let end = self.run_turn(&quit.child_token()).await?.reason;
@@ -144,10 +139,8 @@ impl Session {
                     self.pursue_goal(end, &quit.child_token()).await?;
                 }
                 self.report_ended()?;
-                self.apply_if_asked()?;
                 self.compact_if_asked(&quit).await?;
                 self.accept_plan_if_asked()?;
-                self.show_diff_if_asked(&quit).await?;
                 self.run_user_commands(&quit).await?;
             }
             // With no input to come, a paused goal or the spending limit ends
@@ -172,7 +165,6 @@ impl Session {
         }
         self.stop_at_limit(&mut last)?;
         self.stop_background().await?;
-        self.name_checkouts_left()?;
         let reason = if self.quitting {
             ShutdownReason::Quit
         } else {
@@ -272,6 +264,7 @@ impl Session {
                 }
                 Ok(())
             }
+            Command::Fork { at } => self.fork(at),
             Command::Quit => {
                 self.quitting = true;
                 if let Some(turn) = turn {
@@ -305,11 +298,6 @@ impl Session {
                 self.stop_command_now(op);
                 Ok(())
             }
-            Command::ApplyAgent(child) => {
-                self.apply_asked.push(child);
-                Ok(())
-            }
-            Command::DiscardAgent(child) => self.discard_agent(child),
             Command::SetModel(binding) => self.set_model(binding),
             Command::SetEffort(effort) => self.set_effort(effort),
             Command::SetMode(mode) => {
@@ -338,8 +326,8 @@ impl Session {
                 Ok(())
             }
             Command::TakeBack => self.take_back(turn.is_some()),
-            Command::ShowDiff => {
-                self.diff_asked = true;
+            command @ (Command::ReadChanges { .. } | Command::StopReading) => {
+                self.reading_asked(command);
                 Ok(())
             }
         }

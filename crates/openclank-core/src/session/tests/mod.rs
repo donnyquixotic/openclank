@@ -12,7 +12,6 @@ use crate::record::{TurnEnd, TurnFinished};
 use crate::scratch::Scratch;
 use fake::{FakeModels, FakeProvider, Scripted, Waits, block_on, calls, empty_reply, reply};
 
-mod applying;
 mod attach;
 mod background;
 mod background_commands;
@@ -23,6 +22,7 @@ mod delegate;
 mod diff;
 mod fake;
 mod files;
+mod fork;
 mod full;
 mod goal;
 mod hooks;
@@ -167,7 +167,6 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         limits: Limits {
             max_output_tokens: 8192,
             idle_timeout: Duration::from_secs(60),
-            total_timeout: Duration::from_secs(600),
         },
         files: None,
         shell: None,

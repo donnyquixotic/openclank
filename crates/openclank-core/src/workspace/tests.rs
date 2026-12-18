@@ -230,8 +230,6 @@ fn git_and_the_project_config_are_protected_however_windows_spells_them_there() 
     ] {
         assert!(!protected(&windows, requested), "{requested}");
     }
-    let elsewhere = windows.elsewhere(&root.join(".openclank")).unwrap();
-    assert!(protected(&elsewhere, "CONFIG.TOML."));
 }
 
 #[cfg(target_os = "linux")]

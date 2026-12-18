@@ -28,6 +28,8 @@ use crate::screen::Fitted;
 use crate::settings;
 use crate::theme::{self, Role};
 
+mod search;
+
 /// How many rows a notch of the wheel scrolls.
 const NOTCH: isize = 3;
 
@@ -51,6 +53,10 @@ pub(super) struct Conversation {
     /// A line in place of the foot row until the next key or mouse event,
     /// such as how a copy went.
     notice: Option<String>,
+    search: Option<search::Search>,
+    /// The number of the first line, counted from the first the output ever
+    /// had: a command's output drops its oldest lines.
+    pub(super) first_line: usize,
 }
 
 /// Text marked by a drag, from where it began to where it is now.
@@ -80,6 +86,8 @@ pub(super) enum Used {
     Copy(String),
     /// It asks for the clipboard to be pasted into the input.
     Paste,
+    /// It closed search, keeping its place or putting the view back.
+    Searched { kept: bool },
 }
 
 impl Conversation {
@@ -93,6 +101,8 @@ impl Conversation {
             area: Rect::ZERO,
             selection: None,
             notice: None,
+            search: None,
+            first_line: 0,
         }
     }
 
@@ -123,6 +133,18 @@ impl Conversation {
         }
     }
 
+    /// Replaces the units with `units`, wrapped to the same width, keeping a
+    /// selection whose rows didn't change.
+    pub(super) fn replace(&mut self, units: Vec<Vec<Fitted>>) {
+        let selection = self.selection.filter(|selection| {
+            let (from, to) = selection.ends();
+            let count = to.row - from.row + 1;
+            lines(&self.units, from.row, count).eq(lines(&units, from.row, count))
+        });
+        self.rewrap(units, self.width);
+        self.selection = selection;
+    }
+
     /// Says `notice` in place of the foot row until the next key or mouse
     /// event.
     pub(super) fn notify(&mut self, notice: String) {
@@ -137,6 +159,9 @@ impl Conversation {
         let half = isize::try_from(self.area.height / 2).map_or(isize::MAX, |half| half.max(1));
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         self.notice = None;
+        if self.search.is_some() && !control {
+            return self.search_key(key, reply.len());
+        }
         if let Some(selection) = self.selection.take()
             && control
             && key.code == KeyCode::Char('c')
@@ -222,6 +247,7 @@ impl Conversation {
     /// notice, or the jump row while scrolled up.
     pub(super) fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, reply: &[Fitted]) {
         self.area = area;
+        self.search_again(reply);
         let room = usize::from(area.height);
         let top = self.top_row(reply.len());
         let mut shown: Vec<Line<'static>> = self
@@ -234,9 +260,13 @@ impl Conversation {
             .map(|(line, _)| line.clone())
             .collect();
         let foot = self
-            .notice
-            .clone()
+            .search_foot()
+            .or_else(|| self.notice.clone())
             .or_else(|| self.top.map(|_| self.jump()));
+        let marked = Rect {
+            height: area.height.saturating_sub(u16::from(foot.is_some())),
+            ..area
+        };
         if let Some(foot) = foot
             && room > 0
         {
@@ -245,6 +275,7 @@ impl Conversation {
             shown.push(Line::styled(foot, theme::style(Role::Dim)));
         }
         frame.render_widget(Paragraph::new(shown), area);
+        self.mark_matches(frame.buffer_mut(), marked, top);
         if let Some(selection) = self.selection {
             let buffer = frame.buffer_mut();
             for y in area.top()..area.bottom() {
@@ -317,11 +348,16 @@ impl Conversation {
         text
     }
 
+    /// How many rows of output the view shows: all of its rows but the foot
+    /// row, while search, a notice or the jump row takes it.
+    fn room(&self) -> usize {
+        let foot = self.search.is_some() || self.notice.is_some() || self.top.is_some();
+        usize::from(self.area.height).saturating_sub(usize::from(foot))
+    }
+
     /// The first row in view, with `reply` rows after the finished ones.
     fn top_row(&self, reply: usize) -> usize {
-        let last = self
-            .rows(reply)
-            .saturating_sub(usize::from(self.area.height));
+        let last = self.rows(reply).saturating_sub(self.room());
         self.top.map_or(last, |(unit, row)| {
             let start: usize = self.units.iter().take(unit).map(Vec::len).sum();
             (start + row).min(last)
@@ -335,9 +371,7 @@ impl Conversation {
     /// Moves the view `by` rows, stopping at both ends; at the bottom it
     /// follows again.
     fn scroll(&mut self, by: isize, reply: usize) {
-        let last = self
-            .rows(reply)
-            .saturating_sub(usize::from(self.area.height));
+        let last = self.rows(reply).saturating_sub(self.room());
         let row = self.top_row(reply).saturating_add_signed(by);
         if row < last {
             self.scroll_to(self.unit_at(row));
@@ -438,6 +472,7 @@ impl<B: Surface> Screen<B> {
             .inner_mut()
             .leave_fullscreen(None)?;
         self.conversation = None;
+        self.thread = None;
         self.resized = None;
         self.purge(size)?;
         let all = app.take_all_finished(size.width);
@@ -478,6 +513,24 @@ impl<B: Surface> Screen<B> {
         } else {
             conversation.rewrap(app.finished_units(0, size.width), size.width);
         }
+        // A thread opens following its newest row, and keeps its place while
+        // it stays open.
+        let opened = app.thread(size.width);
+        if self.thread.as_ref().map(|(task, _)| task) != opened.as_ref().map(|(task, ..)| task) {
+            self.thread = None;
+        }
+        let thread = opened.map(|(task, head, units, first_line)| {
+            let (_, view) = self
+                .thread
+                .get_or_insert_with(|| (task, Conversation::new(Vec::new(), size.width)));
+            view.first_line = first_line;
+            if view.width != size.width {
+                view.rewrap(units, size.width);
+            } else if view.units != units {
+                view.replace(units);
+            }
+            (head, view)
+        });
         let reply = app.reply(size.width);
         let listed = app.listed(size.width);
         let input = Constraint::Length(fitted(
@@ -487,12 +540,30 @@ impl<B: Surface> Screen<B> {
         let mut question_shown = false;
         self.terminal.draw(|frame| {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
-            conversation.draw(frame, above, &reply);
+            match thread {
+                Some((head, view)) => {
+                    let [head_area, rest] =
+                        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(above);
+                    frame.render_widget(Paragraph::new(head), head_area);
+                    view.draw(frame, rest, &[]);
+                }
+                None => conversation.draw(frame, above, &reply),
+            }
             draw_over(frame, above, listed);
             question_shown = app.draw(frame, below, settings::Screen::Fullscreen);
         })?;
         Ok(question_shown)
     }
+}
+
+/// The `count` lines of `units` from the line `from` on.
+fn lines(units: &[Vec<Fitted>], from: usize, count: usize) -> impl Iterator<Item = &Line<'static>> {
+    units
+        .iter()
+        .flatten()
+        .skip(from)
+        .take(count)
+        .map(|(line, _)| line)
 }
 
 /// Draws the list's `lines` over the foot of `area` with a blank row above

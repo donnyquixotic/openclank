@@ -17,17 +17,14 @@ use crate::mark::{self, Mark};
 use crate::row::Row;
 use crate::status;
 
-/// At most this many of a command's last lines show in its view.
-const SHOWN_LINES: usize = 200;
-
-/// About this much of a command's last output is kept, which holds more
-/// than its view shows.
+/// About this much of a command's last output is kept, all of which its
+/// view shows.
 const KEPT_BYTES: usize = 64 * 1024;
 
 /// A row of `/tasks`: a background agent, or a background command by the
 /// session that started it and its `shell` call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Task {
+pub(crate) enum Task {
     Agent(SessionId),
     Command(SessionId, Op),
 }
@@ -53,6 +50,8 @@ pub(super) struct BackgroundCommand {
     command: String,
     /// The last part of what it printed so far.
     output: String,
+    /// How many lines of what it printed went before `output`.
+    dropped_lines: usize,
     /// How it ended, once its end came.
     ending: Option<Ended>,
     /// When it started, as the interface saw it; `None` from a resumed
@@ -126,6 +125,7 @@ impl App {
                     name,
                     command: first.unwrap_or_default().to_owned(),
                     output: String::new(),
+                    dropped_lines: 0,
                     ending: None,
                     started: at,
                     began: record.millis(),
@@ -175,8 +175,15 @@ impl App {
         if let Some(command) = self.commands.get_mut(&(event.session, *op)) {
             command.output.push_str(text);
             let excess = command.output.len().saturating_sub(KEPT_BYTES);
-            let cut = command.output.ceil_char_boundary(excess);
-            command.output.drain(..cut);
+            // Whole lines only, so the lines kept keep their places.
+            let from = command.output.ceil_char_boundary(excess);
+            let line_end = command.output[from..].find('\n').map(|at| from + at + 1);
+            let cut = if excess == 0 {
+                0
+            } else {
+                line_end.unwrap_or(command.output.len())
+            };
+            command.dropped_lines += command.output.drain(..cut).filter(|&c| c == '\n').count();
         }
         true
     }
@@ -257,23 +264,34 @@ impl App {
             .count()
     }
 
-    /// The command `key`'s view: a line naming it and the keys, then its
-    /// last lines of output.
-    pub(super) fn command_units(&self, key: (SessionId, Op)) -> Option<Vec<Vec<Row>>> {
-        let sep = mark::separator();
+    /// How many lines the command output open has dropped from its front;
+    /// none for anything else.
+    pub(super) fn dropped_lines(&self) -> usize {
+        match self.viewing {
+            Some(Task::Command(session, op)) => self
+                .commands
+                .get(&(session, op))
+                .map_or(0, |command| command.dropped_lines),
+            _ => 0,
+        }
+    }
+
+    /// The command `key`'s view: its name, state and command line, then the
+    /// output it keeps.
+    pub(super) fn command_view(
+        &self,
+        key: (SessionId, Op),
+    ) -> Option<(String, String, String, Vec<Vec<Row>>)> {
         let command = self.commands.get(&key)?;
         let state = command
             .ending
             .map_or_else(|| "running".to_owned(), Ended::how);
-        let head = Row::plain(&format!(
-            "{}{sep}{}{sep}{state}{sep}Esc returns, Ctrl-C stops it",
-            command.name, command.command
-        ));
-        let lines: Vec<&str> = command.output.lines().collect();
-        let shown = lines[lines.len().saturating_sub(SHOWN_LINES)..]
-            .iter()
-            .map(|line| Row::plain(line))
-            .collect();
-        Some(vec![vec![head], shown])
+        let shown = command.output.lines().map(Row::plain).collect();
+        Some((
+            command.name.clone(),
+            state,
+            command.command.clone(),
+            vec![shown],
+        ))
     }
 }

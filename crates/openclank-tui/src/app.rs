@@ -5,7 +5,7 @@
 use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use openclank_core::provider::{EndpointId, ModelRef};
@@ -13,8 +13,8 @@ use std::collections::{HashMap, VecDeque};
 
 use openclank_core::permissions::Autonomy;
 use openclank_core::record::{
-    ApprovalRequested, Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record,
-    RecordBody, SessionId, TurnEnd,
+    ApprovalRequested, Binding, ForSession, InputSource, Op, PermissionMode, Record, RecordBody,
+    Seq, SessionId, TurnEnd, since_fork,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::FullAuto;
@@ -33,6 +33,7 @@ use crate::menu::{Chose, Menu};
 use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::remote::{Asking, Remote};
+use crate::resume::{Resumable, ResumeList, Sessions};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
 use crate::settings::{Personal, Prompts, Screen, Setting, UsageShown, Values};
@@ -43,6 +44,9 @@ use crate::transcript::Transcript;
 mod agents;
 mod attention;
 mod background_commands;
+mod fork;
+mod review;
+pub(crate) use background_commands::Task;
 mod config;
 mod permissions;
 mod remote;
@@ -68,9 +72,24 @@ pub struct App {
     models: Vec<ModelRef>,
     /// What `/models` shows, one line each.
     listing: Vec<String>,
-    /// The other sessions in this folder, oldest first, which `/resume`
-    /// lists newest first.
-    sessions: Vec<Listed>,
+    /// This folder's other sessions, which `/resume` lists.
+    sessions: Option<Box<dyn Sessions>>,
+    /// What `/find` asked to search for, until the screen opens it.
+    find: Option<String>,
+    /// Whether the terminal's view, then the phone's, has search open.
+    searching: [bool; 2],
+    /// Your messages that began a turn, oldest first, which `/fork` can go
+    /// back to: where the fork's copy ends, and what goes into its input.
+    fork_points: Vec<(Seq, String)>,
+    /// The goal set just before the next message, which forking from that
+    /// message leaves out.
+    goal_set: Option<Seq>,
+    /// The message picked for the fork's input, which the fork takes once
+    /// written.
+    fork_draft: Option<String>,
+    /// The sessions of the list `/resume` opened last, by their numbers,
+    /// less one, which `/resume` and a number picks from.
+    listed: Vec<SessionId>,
     /// What `/config`'s Status tab shows of the files and endpoints, one
     /// line each.
     details: Vec<String>,
@@ -117,8 +136,8 @@ pub struct App {
     /// after its own.
     settled: Vec<Command>,
     /// The list `/model`, `/resume`, `/config` or a proposed plan opened,
-    /// while no approval is open.
-    picker: Option<(Picker, Picking)>,
+    /// while no approval is open; one opened in its place replaces it.
+    picker: Option<Open>,
     /// How many confirmations a list has asked, `/undo`'s or the offer to
     /// accept a plan, so each is a new question.
     confirmations: u32,
@@ -135,12 +154,12 @@ pub struct App {
     /// The agents the session delegated to, by their sessions.
     agents: HashMap<SessionId, agents::Agent>,
     /// The background agents and commands, in the order they started.
-    background: Vec<background_commands::Task>,
+    background: Vec<Task>,
     /// The background commands that started, by session and call.
     commands: HashMap<(SessionId, Op), background_commands::BackgroundCommand>,
     /// The background agent whose thread, or the command whose output, the
     /// live area shows, read-only.
-    viewing: Option<background_commands::Task>,
+    viewing: Option<Task>,
     /// `/tasks`, while it's open; an approval or another list open shows
     /// in its place and takes the keys.
     tasks: Option<tasks::Tasks>,
@@ -157,10 +176,20 @@ pub struct App {
 }
 
 /// The session the program opens once this one has ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
     /// The session of this folder `/resume` picked.
     Resume(SessionId),
+    /// The fork `/fork` wrote, which opens as a resume of it.
+    Fork {
+        /// Written by the engine before this session ended.
+        fork: SessionId,
+        /// What waits in its input, unsent; none for a fork from here.
+        draft: Option<String>,
+        /// The directories outside the workspace you allowed reads beneath,
+        /// which the fork keeps.
+        reads: Vec<PathBuf>,
+    },
     /// A new conversation, as `/clear` asks, leaving this one to `/resume`.
     New,
 }
@@ -174,6 +203,9 @@ enum Again {
 
 /// The status line's place after Ctrl+C on an empty input.
 const EXIT_AGAIN: &str = "Press Ctrl+C again to exit";
+
+/// What a fork says where its copy ends.
+const FORKED: &str = "Forked here: the conversation before this is a copy. No file was changed, and the original session keeps its cost, /undo, agents and background commands.";
 
 /// A question the keys answer, which the terminal shows, and drains the
 /// input typed before it, before keys may answer it.
@@ -190,11 +222,17 @@ pub(crate) enum Question {
     Pairing(u32),
 }
 
+/// The list open, which takes the keys.
+enum Open {
+    Picker(Picker, Picking),
+    Resume(ResumeList),
+    Changes(review::Changes),
+}
+
 /// Which command's list is open.
 #[derive(Clone, Copy)]
 enum Picking {
     Model,
-    Resume,
     /// The confirmation about this turn.
     Undo(u32),
     Plan,
@@ -214,10 +252,10 @@ enum Picking {
     Autonomy([(Autonomy, bool); 3]),
     /// `/permissions`' panel where no switch can be kept.
     Permissions,
-    /// The confirmation before discarding this writer's checkout.
-    Discard(SessionId),
     /// The choices for one of the panel's settings.
     Setting(Setting),
+    /// `/fork`'s points: from here, then your messages, newest first.
+    Fork,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -396,17 +434,22 @@ impl App {
         self
     }
 
-    /// The interface with `sessions`, oldest first, as what `/resume` can
-    /// switch to.
+    /// The interface with `sessions` as what `/resume` can switch to.
     #[must_use]
-    pub fn with_sessions(mut self, sessions: Vec<Listed>) -> Self {
-        self.sessions = sessions;
+    pub fn with_sessions(mut self, sessions: Box<dyn Sessions>) -> Self {
+        self.sessions = Some(sessions);
         self
     }
 
     /// The session the program opens next, once this one has ended.
     #[must_use]
-    pub const fn next(&self) -> Option<Next> {
+    pub const fn next(&self) -> Option<&Next> {
+        self.next.as_ref()
+    }
+
+    /// The session the program opens next, once this interface is done.
+    #[must_use]
+    pub fn into_next(self) -> Option<Next> {
         self.next
     }
 
@@ -426,27 +469,34 @@ impl App {
     /// Shows the records a resumed session already held, as the transcript
     /// and the status line saw them then; no prompt among them opens again.
     pub fn history(&mut self, records: &[Record]) {
-        for record in records {
+        // A fork's records before its point are its conversation only: what
+        // ran and was spent then stays with the original.
+        let (copied, own) = records.split_at(records.len() - since_fork(records).len());
+        for record in copied {
+            self.earlier_input(record);
+            self.transcript.history(record);
+            if !matches!(record.body, RecordBody::RequestOutcome(_)) {
+                self.status.record(&record.body);
+            }
+        }
+        if !copied.is_empty() {
+            self.transcript.notice(&[FORKED]);
+        }
+        for record in own {
             self.command_record(record.session, record, None);
             if self.agents.contains_key(&record.session) {
                 self.agent_record(record.session, &record.body);
                 continue;
             }
+            self.earlier_input(record);
             self.sent |= matches!(record.body, RecordBody::UserInput(_));
             match &record.body {
                 RecordBody::Delegated(delegated) => {
                     self.delegated(delegated, record.millis(), None);
                 }
                 RecordBody::AgentReport(report) => self.reported(report, record.millis()),
-                RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
-                RecordBody::Discarded(discarded) => self.discarded(discarded.child),
-                RecordBody::Undone(undone) => self.undone_apply(undone),
-                // Up and Ctrl+R reach what you sent before the session ended.
-                RecordBody::UserInput(input)
-                    if input.source == InputSource::Tui
-                        && !command::written_for_you(&input.text) =>
-                {
-                    self.input.remember(input.text.clone());
+                body @ (RecordBody::Applied(_) | RecordBody::Discarded(_)) => {
+                    self.older_apply(body);
                 }
                 _ => {}
             }
@@ -455,6 +505,18 @@ impl App {
             self.status.record(&record.body);
         }
         self.commands_interrupted();
+    }
+
+    /// Takes in what you sent before the session was opened: Up and Ctrl+R
+    /// reach it, and `/fork` can go back to it.
+    fn earlier_input(&mut self, record: &Record) {
+        self.fork_point(record);
+        if let RecordBody::UserInput(input) = &record.body
+            && input.source == InputSource::Tui
+            && !command::written_for_you(&input.text)
+        {
+            self.input.remember(input.text.clone());
+        }
     }
 
     /// Takes in one event from the engine.
@@ -490,18 +552,36 @@ impl App {
         if let EventKind::Permissions(permissions) = &event.kind {
             self.open_permissions(permissions);
         }
+        if let EventKind::Forked { fork, reads } = &event.kind {
+            self.next = Some(Next::Fork {
+                fork: *fork,
+                draft: self.fork_draft.take(),
+                reads: reads.clone(),
+            });
+        }
+        if let EventKind::Changes { request, read } = &event.kind
+            && let Some(Open::Changes(view)) = &mut self.picker
+            && let Err(said) = view.arrived(*request, read)
+        {
+            self.picker = None;
+            self.transcript.notice(&[said]);
+        }
         if let EventKind::UndoAsks { turn, .. } = &event.kind {
             let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
             self.confirmations += 1;
-            self.picker =
-                Picker::new("Undo it?", choices, 0).map(|picker| (picker, Picking::Undo(*turn)));
+            self.picker = Picker::new("Undo it?", choices, 0)
+                .map(|picker| Open::Picker(picker, Picking::Undo(*turn)));
         }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
                 // Live only: a session resumed again does not give it back
                 // twice.
                 RecordBody::InputReturned(returned) => self.input.prepend(&returned.text),
-                RecordBody::UserInput(_) => self.sent = true,
+                RecordBody::UserInput(_) => {
+                    self.sent = true;
+                    self.fork_point(&appended.record);
+                }
+                RecordBody::Goal(_) => self.fork_point(&appended.record),
                 RecordBody::Delegated(delegated) => {
                     self.delegated(delegated, appended.record.millis(), now);
                 }
@@ -525,16 +605,13 @@ impl App {
                 RecordBody::AgentReport(report) => {
                     self.reported(report, appended.record.millis());
                 }
-                RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
-                RecordBody::Discarded(discarded) => self.discarded(discarded.child),
-                RecordBody::Undone(undone) => self.undone_apply(undone),
                 RecordBody::TurnFinished(finished) => {
                     self.close_prompt(None, None);
                     if self.planning && finished.reason == TurnEnd::Completed {
                         let choices = command::PLAN_CHOICES.map(str::to_owned).to_vec();
                         self.confirmations += 1;
                         self.picker = Picker::new("Accept the plan?", choices, 0)
-                            .map(|picker| (picker, Picking::Plan));
+                            .map(|picker| Open::Picker(picker, Picking::Plan));
                     }
                 }
                 RecordBody::Mode(set) => self.mode_set(set.mode, previous_mode),
@@ -605,7 +682,7 @@ impl App {
         }
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),
-            (None, Some((_, Picking::Undo(_) | Picking::Plan))) => {
+            (None, Some(Open::Picker(_, Picking::Undo(_) | Picking::Plan))) => {
                 Some(Question::Confirmation(self.confirmations))
             }
             (None, _) => None,
@@ -615,6 +692,46 @@ impl App {
     /// Whether collapsed output is shown whole, as Ctrl+O switches it.
     pub(crate) const fn expanded(&self) -> bool {
         self.transcript.expanded()
+    }
+
+    /// What `/find` asked to search for, taken by the screen that opens it.
+    pub(crate) const fn take_find(&mut self) -> Option<String> {
+        self.find.take()
+    }
+
+    /// Whether a list or the `/` menu is open, whose keys search would take.
+    pub(crate) fn lists_open(&self) -> bool {
+        self.picker.is_some() || self.tasks.is_some() || self.menu_typed().is_some()
+    }
+
+    /// Notes whether the phone's view, or the terminal's, has search open
+    /// now, as each says before it draws: while either has, long output
+    /// shows whole, so matches inside it can be found and seen.
+    pub(crate) fn searching(&mut self, phone: bool, open: bool) {
+        let was = self.searching.contains(&true);
+        self.searching[usize::from(phone)] = open;
+        let now = self.searching.contains(&true);
+        if now != was {
+            self.show_whole(now, None);
+        }
+    }
+
+    /// Keeps long output whole, after search, in the thread open when
+    /// `in_thread`, or in the conversation: Enter closed it there.
+    pub(crate) fn keep_whole(&mut self, in_thread: bool) {
+        self.show_whole(self.searching.contains(&true), Some(in_thread));
+    }
+
+    /// Asks the screen to open search for `words`; scrollback has the
+    /// terminal's own.
+    fn find_asked(&mut self, words: String) -> Option<Command> {
+        if self.screen == Screen::Scrollback {
+            self.transcript
+                .notice(&["In scrollback, find with your terminal's own search."]);
+        } else {
+            self.find = Some(words);
+        }
+        None
     }
 
     /// Keeps new answer choices unavailable while the terminal drains pre-display input.
@@ -698,10 +815,14 @@ impl App {
                     None
                 }
                 KeyCode::Char('c') if ctrl => Some(task.stop()),
+                KeyCode::Char('o') if ctrl => {
+                    self.toggle_thread_expanded();
+                    None
+                }
                 _ => None,
             };
         }
-        if let Some((_, tab @ (Picking::Settings | Picking::Status))) = &self.picker
+        if let Some(Open::Picker(_, tab @ (Picking::Settings | Picking::Status))) = &self.picker
             && !ctrl
             && matches!(
                 key.code,
@@ -715,23 +836,8 @@ impl App {
             }
             return None;
         }
-        if let Some((picker, picking)) = &mut self.picker
-            && !ctrl
-        {
-            return match picker.key(key.code) {
-                Picked::Open => None,
-                Picked::Closed => {
-                    let picking = *picking;
-                    self.picker = None;
-                    self.closed(picking);
-                    None
-                }
-                Picked::Chosen(index) => {
-                    let picking = *picking;
-                    self.picker = None;
-                    self.picked(picking, index)
-                }
-            };
+        if self.picker.is_some() && !ctrl {
+            return self.picker_key(key.code);
         }
         if Menu::takes(key.code) && key.modifiers.is_empty() && self.menu_typed().is_some() {
             let chose = self.menu.key(key.code, self.input.text().0);
@@ -851,15 +957,6 @@ impl App {
                     effort: None,
                 })
             }),
-            Picking::Resume => {
-                self.next = self
-                    .sessions
-                    .iter()
-                    .rev()
-                    .nth(index)
-                    .map(|session| Next::Resume(session.id));
-                self.next.map(|_| Command::Quit)
-            }
             Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
                 confirmed: Some(turn),
             }),
@@ -870,7 +967,7 @@ impl App {
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
             Picking::Plan | Picking::Status | Picking::Mcp | Picking::Permissions => None,
-            Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
+            Picking::Fork => self.fork_from(index),
             Picking::Effort => Some(Command::SetEffort(
                 index
                     .checked_sub(1)
@@ -1019,7 +1116,7 @@ impl App {
             Some(current) => picker.map(|picker| picker.with_current(current)),
             None => picker,
         }
-        .map(|picker| (picker, Picking::Model));
+        .map(|picker| Open::Picker(picker, Picking::Model));
         if self.picker.is_none() {
             self.transcript
                 .notice(&["no model to switch to is configured"]);
@@ -1030,31 +1127,94 @@ impl App {
     fn resume_command(&mut self, resume: &ResumeCommand) -> Option<Command> {
         match resume {
             ResumeCommand::List => {
-                let listed = command::session_items(&self.sessions);
-                self.picker = Picker::new("Resume a session:", listed, 0)
-                    .map(|picker| (picker, Picking::Resume));
-                if self.picker.is_none() {
-                    self.transcript.notice(&["no other session in this folder"]);
-                }
+                let listed = self.list_sessions()?;
+                self.listed = listed.iter().map(|session| session.id).collect();
+                self.picker = ResumeList::new(listed).map(Open::Resume);
                 None
             }
             ResumeCommand::Pick(number) => {
-                let newest_first = self.sessions.iter().rev();
-                if let Some(picked) = newest_first.map(|session| session.id).nth(*number - 1) {
-                    self.next = Some(Next::Resume(picked));
-                    Some(Command::Quit)
-                } else {
-                    self.transcript.notice(&[format!(
-                        "there's no session {number}; /resume alone lists this folder's others"
-                    )]);
-                    None
+                if self.listed.is_empty() {
+                    self.listed = self
+                        .list_sessions()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|session| session.id)
+                        .collect();
                 }
+                if let Some(&picked) = self.listed.get(*number - 1) {
+                    return self.resume(picked);
+                }
+                self.transcript.notice(&[format!(
+                    "there's no session {number}; /resume alone lists this folder's others"
+                )]);
+                None
             }
             ResumeCommand::Usage => {
                 self.transcript.notice(&[RESUME_USAGE]);
                 None
             }
         }
+    }
+
+    /// This folder's other sessions, last used first; `None`, said, when
+    /// there are none or they can't be read.
+    fn list_sessions(&mut self) -> Option<Vec<Resumable>> {
+        match self.sessions.as_ref().map(|sessions| sessions.list()) {
+            Some(Ok(listed)) if !listed.is_empty() => Some(listed),
+            Some(Err(error)) => {
+                self.transcript
+                    .notice(&[format!("the sessions can't be read: {error}")]);
+                None
+            }
+            _ => {
+                self.transcript.notice(&["no other session in this folder"]);
+                None
+            }
+        }
+    }
+
+    /// What `code` does to the list open.
+    fn picker_key(&mut self, code: KeyCode) -> Option<Command> {
+        let picked = match self.picker.as_mut()? {
+            Open::Picker(picker, picking) => (picker.key(code), Some(*picking)),
+            Open::Resume(list) => (list.key(code), None),
+            Open::Changes(_) => return self.changes_key(code),
+        };
+        match picked {
+            (Picked::Open, _) => None,
+            (Picked::Closed, picking) => {
+                self.picker = None;
+                if let Some(picking) = picking {
+                    self.closed(picking);
+                }
+                None
+            }
+            (Picked::Chosen(index), Some(picking)) => {
+                self.picker = None;
+                self.picked(picking, index)
+            }
+            (Picked::Chosen(index), None) => {
+                let picked = self.listed.get(index).copied();
+                self.picker = None;
+                self.resume(picked?)
+            }
+        }
+    }
+
+    /// Ends this session to open `id` next, unless another terminal has it
+    /// open, which leaves you here.
+    fn resume(&mut self, id: SessionId) -> Option<Command> {
+        if self
+            .sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.open_elsewhere(id))
+        {
+            self.transcript
+                .notice(&["That session is open in another terminal."]);
+            return None;
+        }
+        self.next = Some(Next::Resume(id));
+        Some(Command::Quit)
     }
 
     /// `text` sent as Enter sends it typed into an empty input, as the
@@ -1086,7 +1246,9 @@ impl App {
             }
             Typed::Compact(focus) => Some(Command::Compact(focus)),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
-            Typed::Diff => Some(Command::ShowDiff),
+            Typed::Diff => Some(self.open_changes()),
+            Typed::Find(words) => self.find_asked(words),
+            Typed::Fork => self.open_fork(),
             Typed::Effort => {
                 self.pick_effort();
                 None
@@ -1128,14 +1290,7 @@ impl App {
                 self.remote_command(&line);
                 None
             }
-            Typed::Plan(task) if task.is_empty() => {
-                self.transcript.notice(&[command::PLAN_USAGE]);
-                None
-            }
-            Typed::Plan(task) => {
-                self.planning = true;
-                Some(Command::Plan(command::plan_prompt(&task)))
-            }
+            Typed::Plan(task) => self.plan_command(&task),
             Typed::Init(extra) => Some(Command::Submit(Submission {
                 text: command::init_prompt(&extra),
                 source: InputSource::Tui,
@@ -1170,6 +1325,16 @@ impl App {
         }
     }
 
+    /// `/plan`: plans `task`, or says how to use it without one.
+    fn plan_command(&mut self, task: &str) -> Option<Command> {
+        if task.is_empty() {
+            self.transcript.notice(&[command::PLAN_USAGE]);
+            return None;
+        }
+        self.planning = true;
+        Some(Command::Plan(command::plan_prompt(task)))
+    }
+
     /// Keeps `text`, just sent, for later sessions, redacted, or says why
     /// it couldn't.
     fn keep(&mut self, text: &str) {
@@ -1186,6 +1351,10 @@ impl App {
 
     /// Inserts pasted text into the input.
     pub fn paste(&mut self, text: &str) {
+        if let Some(Open::Resume(list)) = &mut self.picker {
+            list.filter_more(text);
+            return;
+        }
         self.input.paste(text);
         self.menu.edited(self.input.text().0);
     }
@@ -1205,6 +1374,35 @@ impl App {
     /// and the phone's are drawn from the same units.
     pub(crate) fn finished_units(&self, from: usize, width: u16) -> Vec<Vec<Fitted>> {
         fit_units(self.transcript.finished_after(from), width)
+    }
+
+    /// The thread or command output open: which it is, its heading cut to
+    /// `width`, the rest wrapped to it, and how many lines of it are gone;
+    /// `None` when none is open.
+    pub(crate) fn thread(
+        &self,
+        width: u16,
+    ) -> Option<(String, Line<'static>, Vec<Vec<Fitted>>, usize)> {
+        let task = self.thread_key()?;
+        let (head, body) = match &self.picker {
+            Some(Open::Changes(view)) if task.starts_with("file") => view.file(&self.redactor)?,
+            _ => self.thread_parts()?,
+        };
+        let rest = fit_units(body.iter().map(Vec::as_slice), width);
+        let head = Line::from(screen::cut(&head, width));
+        Some((task, head, rest, self.dropped_lines()))
+    }
+
+    /// What [`Self::thread`] shows, named: an open file of the review view,
+    /// unless an approval's request shows in front, or the thread or command
+    /// output open.
+    pub(crate) fn thread_key(&self) -> Option<String> {
+        match &self.picker {
+            Some(Open::Changes(view)) if self.prompt.is_none() && view.is_open() => {
+                Some(format!("file {}", view.selected))
+            }
+            _ => self.viewing().map(|task| format!("{task:?}")),
+        }
     }
 
     /// The reply still arriving and the input queued behind it, wrapped to
@@ -1282,10 +1480,11 @@ impl App {
             (_, None, None) => (self.tasks_rows(width, now), None),
             (Screen::Fullscreen, None, Some(_)) => (None, None),
         };
+        // The fullscreen view draws a thread in the conversation's place.
         let reply = match (self.thread_units(), screen) {
-            (Some(thread), _) => thread,
+            (Some(thread), Screen::Scrollback) => thread,
             (None, Screen::Scrollback) => self.transcript.live(),
-            (None, Screen::Fullscreen) => Vec::new(),
+            (_, Screen::Fullscreen) => Vec::new(),
         };
         let activity = (self.viewing().is_none() && self.tasks.is_none())
             .then(|| self.activity_line(width, now))
@@ -1308,8 +1507,7 @@ impl App {
             status: if self.again == Some(Again::Exit) {
                 Line::styled(EXIT_AGAIN, theme::style(Role::Dim))
             } else {
-                // The status line says "needs you" for a question open; work
-                // waiting to be applied shows on the activity line.
+                // The status line says "needs you" for a question open.
                 self.status.line(width, self.prompt.is_some(), now)
             },
         }
@@ -1329,7 +1527,10 @@ impl App {
                 self.picker
                     .as_ref()
                     .filter(|_| self.question().is_some())
-                    .map(|(picker, _)| picker.rows())
+                    .and_then(|open| match open {
+                        Open::Picker(picker, _) => Some(picker.rows()),
+                        Open::Resume(_) | Open::Changes(_) => None,
+                    })
             })
     }
 
@@ -1339,10 +1540,36 @@ impl App {
         if self.question().is_some() {
             return None;
         }
-        self.picker
-            .as_ref()
-            .map(|(picker, _)| (picker.rows(), picker.selected_row()))
-            .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
+        match &self.picker {
+            Some(Open::Picker(picker, _)) => Some((picker.rows(), picker.selected_row())),
+            Some(Open::Resume(list)) => Some(list.rows(width, SystemTime::now(), &self.redactor)),
+            // The full-screen view shows an open file in the conversation's
+            // place.
+            Some(Open::Changes(view)) => view.list_rows(&self.redactor).or_else(|| {
+                let scrollback = self.screen == Screen::Scrollback;
+                let (head, body) = scrollback.then(|| view.file(&self.redactor)).flatten()?;
+                // Scrolled by screen rows, so a line longer than the screen
+                // can be read whole; the live area keeps its newest rows, so
+                // the heading goes under the file, where it stays in view.
+                let lines = screen::fit_unit(&body.concat(), width);
+                view.rows.set(lines.len());
+                let shown = lines.len().saturating_sub(view.up).max(1);
+                let mut rows: Vec<Row> = lines
+                    .into_iter()
+                    .take(shown)
+                    .map(|line| {
+                        let mut row = Row::default();
+                        for span in &line.spans {
+                            row.push(&span.content, span.style);
+                        }
+                        row
+                    })
+                    .collect();
+                rows.push(Row::plain(&head));
+                Some((rows, None))
+            }),
+            None => self.menu_typed().map(|typed| self.menu.rows(typed, width)),
+        }
     }
 
     /// The list opened from the input, or the `/` menu, wrapped to `width`,

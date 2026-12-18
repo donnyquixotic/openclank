@@ -5,6 +5,7 @@
 use std::io;
 
 use super::{Session, SessionError};
+use crate::record::since_fork;
 use crate::record::{
     ErrorClass, ErrorInfo, JsonObject, Op, RecordBody, Seq, ToolIntent, ToolStatus,
 };
@@ -35,7 +36,15 @@ impl Session {
                 self.finish_call(op, ToolStatus::Ok, None, None, 0, &text)
             }
             Err(error) => {
-                let text = if error.kind() == io::ErrorKind::NotFound {
+                let before_fork = since_fork(&self.records)
+                    .first()
+                    .is_some_and(|first| id < first.seq);
+                let text = if error.kind() == io::ErrorKind::NotFound && before_fork {
+                    format!(
+                        "Command {} ran before this session was forked, and its saved output stays with the original session: run it again if you need its output.",
+                        call.id()
+                    )
+                } else if error.kind() == io::ErrorKind::NotFound {
                     format!(
                         "No output is saved for id {}: only a command whose result was cut, or a background command that printed something, has one.",
                         call.id()

@@ -20,6 +20,16 @@ pub struct Header {
     pub model: Binding,
     /// The version of the build that started the session.
     pub openclank: String,
+    /// Set for a fork: where its records were copied from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked: Option<Forked>,
+}
+
+/// The session a fork was copied from, and its last record copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forked {
+    pub from: SessionId,
+    pub at: Seq,
 }
 
 /// A torn final line was cut off when the session was opened.
@@ -251,16 +261,16 @@ pub struct Delegated {
     pub op: Op,
     pub child: SessionId,
     pub agent: String,
-    /// Set when the agent runs in the background: the name its thread goes
-    /// by, such as `explorer-2`. `None` for an agent the call waits for.
+    /// The name its thread goes by, such as `explorer-2`. `None` only from
+    /// an older build, for an agent its call waited for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Set for a writer in the background: the worktree it works in.
+    /// Set only by an older build, for a writer in its own worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
 }
 
-/// A writer's own checkout of the repository.
+/// A writer's own checkout of the repository, as an older build made one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkout {
     /// The worktree's folder.
@@ -280,17 +290,15 @@ pub struct AgentReport {
     pub ending: AgentEnding,
     /// Its final message, or what stopped it; bounded as a tool result is.
     pub text: String,
-    /// For a writer, the files its worktree changed, relative to its top;
-    /// empty for one that changed nothing, whose worktree is removed.
+    /// Set only by an older build: the files a writer's worktree changed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
 }
 
-/// An apply of a writer's changes, `child`'s, to the user's folder began,
-/// as a turn of its own, which `/undo` takes back: each file with the
-/// change that first wrote it, whose [`FileBefore`] kept what it held.
-/// Synced before anything is written; [`Applied`] or [`ApplyFailed`] says
-/// how it ended, and neither after a crash.
+/// An apply of a writer's changes, `child`'s, from its checkout to the
+/// user's folder began, as an older build applied them, each file with the
+/// change that first wrote it. [`Applied`] or [`ApplyFailed`] says how it
+/// ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyStarted {
     pub child: SessionId,
@@ -299,8 +307,7 @@ pub struct ApplyStarted {
     pub files: Vec<AppliedFile>,
 }
 
-/// An apply landed in full: the writer's work is in the user's folder. Its
-/// checkout is removed next.
+/// An apply landed in full: the writer's work is in the user's folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
     pub child: SessionId,
@@ -317,18 +324,18 @@ pub struct AppliedFile {
 }
 
 /// An apply of `child`'s work failed as it wrote, and what it had written
-/// was put back but for `unrestored`: with none, the work is still only in
-/// the checkout, and the apply can be tried again.
+/// was put back but for `unrestored`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyFailed {
     pub child: SessionId,
     /// The files that couldn't be put back, as paths are shown, each with
-    /// why; `/undo` tries them again.
+    /// why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unrestored: Vec<String>,
 }
 
-/// The user discarded a writer's checkout, `child`'s, and its branch.
+/// The user discarded a writer's checkout, `child`'s, and its branch, as an
+/// older build did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discarded {
     pub child: SessionId,

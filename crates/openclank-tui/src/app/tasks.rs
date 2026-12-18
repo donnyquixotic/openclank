@@ -67,10 +67,9 @@ impl App {
         self.tasks = Some(Tasks { selected });
     }
 
-    /// How many things need you: the approvals open and waiting, and the
-    /// writers' work not yet applied or discarded.
+    /// How many things need you: the approvals open and waiting.
     pub(super) fn needs_you(&self) -> usize {
-        usize::from(self.prompt.is_some()) + self.waiting.len() + self.unapplied()
+        usize::from(self.prompt.is_some()) + self.waiting.len()
     }
 
     /// Each background agent and command with its row at `now`: what needs
@@ -136,8 +135,6 @@ impl App {
                 "Enter open",
                 "x stop",
                 "X stop the agents",
-                "a apply",
-                "d discard",
                 "Esc close",
             ]
         };
@@ -146,9 +143,8 @@ impl App {
     }
 
     /// What a key does while `/tasks` is open: the arrows move, Enter
-    /// opens the selected task, `x` stops it, `X` stops the agents, `a`
-    /// applies a writer's work and `d` asks to discard it, each closing the
-    /// list, as Esc does.
+    /// opens the selected task, `x` stops it and `X` stops the agents, each
+    /// closing the list, as Esc does.
     pub(super) fn tasks_key(&mut self, code: KeyCode) -> Option<Command> {
         let selected = self.tasks.as_ref()?.selected;
         if let Some(moved) = self.moved(selected, code) {
@@ -159,7 +155,7 @@ impl App {
         }
         if matches!(
             code,
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('x' | 'X' | 'a' | 'd')
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('x' | 'X')
         ) {
             self.tasks = None;
         }
@@ -170,13 +166,6 @@ impl App {
                 None
             }
             (KeyCode::Char('x'), task) => self.task_runs(task).then(|| task.stop()),
-            (KeyCode::Char('a'), Task::Agent(child)) => {
-                self.with_work(child).map(|_| Command::ApplyAgent(child))
-            }
-            (KeyCode::Char('d'), Task::Agent(child)) => {
-                self.ask_discard(child);
-                None
-            }
             _ => None,
         }
     }

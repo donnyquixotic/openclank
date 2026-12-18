@@ -11,14 +11,14 @@ key = "required"
 key_env = "OPENROUTER_API_KEY"
 dialect = { reasoning_param = "reasoning_object", usage_include = true, reasoning_delta_field = "reasoning" }
 
+# OpenAI's current models call tools only over the Responses API.
 [[presets]]
 id = "openai"
 name = "OpenAI"
-protocol = "openai_compatible"
+protocol = "openai_responses"
 base_url = "https://api.openai.com/v1"
 key = "required"
 key_env = "OPENAI_API_KEY"
-dialect = { reasoning_param = "reasoning_effort", usage_include = true, max_completion_tokens = true }
 
 [[presets]]
 id = "anthropic"

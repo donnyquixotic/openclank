@@ -567,3 +567,83 @@ fn a_read_of_a_missing_path_names_it() {
     assert_eq!(outcome.status, ToolStatus::Error);
     assert_eq!(text(outcome), "src/gone.rs does not exist.");
 }
+
+/// Runs `session` on `commands` until it ends.
+fn run_once(session: Session, commands: Receiver<Command>) {
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+}
+
+#[test]
+fn reads_allowed_outside_go_with_a_fork_and_not_with_a_resume() {
+    let root = Scratch::new();
+    let outside = Scratch::new();
+    outside.file("a.txt", "first\n");
+    outside.file("b.txt", "second\n");
+    let read = |name: &str| {
+        format!(r#"{{"path":"{}"}}"#, outside.join(name).display()).replace('\\', "\\\\")
+    };
+    let store = Store::new();
+    let setup_reading = |name: &str| {
+        let provider = Arc::new(FakeProvider::new(vec![
+            calls(&[("r", "read", &read(name))]),
+            reply("done"),
+        ]));
+        let mut setup = setup(provider, &PLAIN);
+        setup.files = Some(Arc::new(FileTools::new(
+            Workspace::open(&root, &[]).unwrap(),
+            None,
+            &crate::permissions::Exclusions::default(),
+            Arc::default(),
+        )));
+        setup
+    };
+    // Answers yes for the session and ends the turn with `then`, counting
+    // the prompts and keeping the fork written.
+    let asked = Arc::new(Mutex::new(0));
+    let forked = Arc::new(Mutex::new(None));
+    let sink = |then: Command| {
+        let (sender, commands) = mpsc::channel(64);
+        let (asked, forked) = (Arc::clone(&asked), Arc::clone(&forked));
+        let sink = move |event: Event| {
+            let command = match event.kind {
+                EventKind::Forked { fork, reads } => {
+                    *forked.lock().unwrap() = Some((fork, reads));
+                    return;
+                }
+                EventKind::Record(appended) => match appended.record.body {
+                    RecordBody::ApprovalRequested(requested) => {
+                        *asked.lock().unwrap() += 1;
+                        Command::Answer {
+                            session: None,
+                            op: requested.op,
+                            answer: PromptAnswer::ForSession,
+                        }
+                    }
+                    RecordBody::TurnFinished(_) => then.clone(),
+                    _ => return,
+                },
+                _ => return,
+            };
+            sender.try_send(command).unwrap();
+        };
+        (Box::new(sink) as EventSink, commands)
+    };
+    let (events, commands) = sink(Command::Fork { at: None });
+    let mut original = Session::start(writer(&store), setup_reading("a.txt"), events).unwrap();
+    original.submit("go".to_owned(), InputSource::Tui).unwrap();
+    run_once(original, commands);
+    assert_eq!(*asked.lock().unwrap(), 1);
+    let (fork, reads) = forked.lock().unwrap().take().unwrap();
+    assert_eq!(reads, [outside.to_path_buf()]);
+    for (kept, prompts) in [(true, 1), (false, 2)] {
+        let (events, commands) = sink(Command::Quit);
+        let opened = crate::record::open(&store.0, fork, Arc::new(Redactor::new())).unwrap();
+        let mut session = Session::resume(opened, setup_reading("b.txt"), events).unwrap();
+        if kept {
+            session.keep_reads(reads.clone());
+        }
+        session.submit("more".to_owned(), InputSource::Tui).unwrap();
+        run_once(session, commands);
+        assert_eq!(*asked.lock().unwrap(), prompts, "kept: {kept}");
+    }
+}

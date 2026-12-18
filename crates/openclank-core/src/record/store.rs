@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use serde_json::Value;
 use serde_json::error::Category;
 
-use super::{Op, Record, RecordBody, Repair, SCHEMA, Seq, SessionId, time};
+use super::{Forked, Op, Record, RecordBody, Repair, SCHEMA, Seq, SessionId, UserInput, time};
 use crate::redact::Redactor;
 
 /// The records, inside a session's directory.
@@ -111,6 +111,9 @@ pub struct Listed {
     pub parent: Option<SessionId>,
     /// When its file was last written, where the system says.
     pub used: Option<SystemTime>,
+    /// Whether it is a fork, whose first input is the first after its
+    /// point.
+    pub forked: bool,
 }
 
 /// The one writer of a session's file, holding its lock.
@@ -247,37 +250,15 @@ impl Writer {
         fs::read(self.dir.join("output").join(format!("{op}.txt")))
     }
 
-    /// Keeps what a file held before the edit `op`, for undo: its bytes,
-    /// and its `permissions` on the copy itself.
+    /// Keeps what a file held before the edit `op`, for undo.
     ///
     /// # Errors
     ///
     /// Returns the [`io::Error`] that kept the copy from being written.
-    pub fn save_preimage(
-        &self,
-        op: Op,
-        bytes: &[u8],
-        permissions: Option<fs::Permissions>,
-    ) -> io::Result<()> {
+    pub fn save_preimage(&self, op: Op, bytes: &[u8]) -> io::Result<()> {
         let undo = self.dir.join("undo");
         fs::create_dir_all(&undo)?;
-        let copy = undo.join(op.to_string());
-        fs::write(&copy, bytes)?;
-        match permissions {
-            Some(permissions) => fs::set_permissions(copy, permissions),
-            None => Ok(()),
-        }
-    }
-
-    /// The permissions the copy of what a file held before the edit `op`
-    /// carries, as [`Writer::save_preimage`] kept them.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`io::Error`] of reading them; `NotFound` when no copy
-    /// was kept.
-    pub fn preimage_permissions(&self, op: Op) -> io::Result<fs::Permissions> {
-        Ok(fs::metadata(self.dir.join("undo").join(op.to_string()))?.permissions())
+        fs::write(undo.join(op.to_string()), bytes)
     }
 
     /// What a file held before the edit `op`, as [`Writer::save_preimage`]
@@ -326,6 +307,47 @@ fn redact_strings(value: &mut Value, redactor: &Redactor) -> bool {
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
+}
+
+/// Writes a fork of the session whose `records` these are, up to the last
+/// of them: a new session under `sessions` holding them at their times and
+/// numbers, its header naming that session and the last record copied.
+///
+/// # Errors
+///
+/// Returns the [`StoreError`] that kept the copy from being written.
+pub fn fork(sessions: &Path, records: &[Record]) -> Result<SessionId, StoreError> {
+    let mut writer = Writer::create(sessions, Arc::default())?;
+    let (Some(first), Some(last)) = (records.first(), records.last()) else {
+        return Err(io::Error::other("a session without records").into());
+    };
+    let forked = Forked {
+        from: first.session,
+        at: last.seq,
+    };
+    for record in records {
+        let mut body = record.body.clone();
+        if let RecordBody::Header(header) = &mut body {
+            header.forked = Some(forked);
+        }
+        let copy = Record {
+            seq: record.seq,
+            session: writer.session,
+            at: record.at.clone(),
+            body,
+        };
+        let mut line = serde_json::to_string(&copy)?;
+        line.push('\n');
+        writer.file.write_all(line.as_bytes())?;
+    }
+    writer.file.sync_data()?;
+    Ok(writer.session)
+}
+
+/// Whether another process has the session `id` under `sessions` open.
+#[must_use]
+pub fn in_use(sessions: &Path, id: SessionId) -> bool {
+    matches!(lock(&sessions.join(id.to_string())), Ok(None))
 }
 
 /// Takes the session's lock, or `None` when another process holds it.
@@ -506,9 +528,11 @@ fn summary(id: SessionId, path: &Path) -> Option<Listed> {
     // A torn final line is skipped here, as opening would cut it off. An
     // agent's link to its parent comes before its first input.
     let mut parent = None;
+    let after = start.forked.map_or(Seq(0), |forked| forked.at);
     let first_input = lines.map_while(Result::ok).find_map(|line| {
-        match serde_json::from_str::<Record>(&line).ok()?.body {
-            RecordBody::UserInput(input) => Some(input.text),
+        let record = serde_json::from_str::<Record>(&line).ok()?;
+        match record.body {
+            RecordBody::UserInput(input) if record.seq > after => Some(input.text),
             RecordBody::ChildOf(link) => {
                 parent = Some(link.parent);
                 None
@@ -523,5 +547,69 @@ fn summary(id: SessionId, path: &Path) -> Option<Listed> {
         first_input,
         parent,
         used,
+        forked: start.forked.is_some(),
     })
+}
+
+/// How much of the file [`last_input`] reads at a time.
+const BLOCK: u64 = 64 * 1024;
+
+/// How far into a line its record's type is sure to be: after its
+/// sequence number, session and time.
+const TYPE_WITHIN: usize = 256;
+
+/// How an input's line names its type.
+const USER_INPUT: &[u8] = br#""type":"user_input""#;
+
+/// The text of the last input in the session `id` under `sessions` that
+/// `wanted` accepts, found by reading the file backward from its end, so
+/// a long session costs its tail and the start of each line in it. A line
+/// that isn't a record, such as a torn final one, is passed over.
+pub fn last_input(
+    sessions: &Path,
+    id: SessionId,
+    wanted: impl Fn(&UserInput) -> bool,
+) -> Option<String> {
+    let mut file = File::open(sessions.join(id.to_string()).join(RECORDS)).ok()?;
+    let mut line_end = file.metadata().ok()?.len();
+    let mut scanned = line_end;
+    let mut block = Vec::new();
+    while scanned > 0 {
+        let start = scanned.saturating_sub(BLOCK);
+        block.resize(usize::try_from(scanned - start).ok()?, 0);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut block).ok()?;
+        for at in (0..block.len()).rev().filter(|&at| block[at] == b'\n') {
+            let newline = start + u64::try_from(at).ok()?;
+            if let Some(text) = input_in(&mut file, newline + 1..line_end, &wanted) {
+                return Some(text);
+            }
+            line_end = newline;
+        }
+        scanned = start;
+    }
+    input_in(&mut file, 0..line_end, &wanted)
+}
+
+/// The input's text when the line at `range` of `file` is an input
+/// `wanted` accepts; only the line's start is read when it isn't one.
+fn input_in(
+    file: &mut File,
+    range: std::ops::Range<u64>,
+    wanted: impl Fn(&UserInput) -> bool,
+) -> Option<String> {
+    let length = usize::try_from(range.end - range.start).ok()?;
+    let mut line = vec![0; length.min(TYPE_WITHIN)];
+    file.seek(SeekFrom::Start(range.start)).ok()?;
+    file.read_exact(&mut line).ok()?;
+    if !line.windows(USER_INPUT.len()).any(|at| at == USER_INPUT) {
+        return None;
+    }
+    let peeked = line.len();
+    line.resize(length, 0);
+    file.read_exact(&mut line[peeked..]).ok()?;
+    match serde_json::from_slice::<Record>(&line).ok()?.body {
+        RecordBody::UserInput(input) if wanted(&input) => Some(input.text),
+        _ => None,
+    }
 }

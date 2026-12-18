@@ -9,7 +9,7 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::panic;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread;
@@ -101,6 +101,17 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
         })
 }
 
+/// What a session hands the next one `/clear`, `/resume` or `/fork` opens:
+/// the mode it ended in, not the one the program started in, and for a
+/// fork the message picked, for its input, and the reads outside the
+/// folder you allowed.
+#[derive(Default)]
+struct Carried {
+    mode: Option<PermissionMode>,
+    draft: Option<String>,
+    reads: Vec<PathBuf>,
+}
+
 /// Runs the session `opening` names, then each one `/resume` picks, until
 /// one ends without a pick or a signal ends the process.
 fn sessions(
@@ -113,18 +124,24 @@ fn sessions(
     // too.
     let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
     let signals = Signals::listen(&runtime).map_err(InteractiveError::Signal)?;
-    // The session `/clear` or `/resume` opens keeps the mode the one before
-    // it ended in, not the one the program started in.
-    let mut kept = None;
+    let mut carried = Carried::default();
     loop {
-        match run(opening, kept, flags, redactor, known, &runtime, &signals)? {
+        match run(opening, carried, flags, redactor, known, &runtime, &signals)? {
             Some(_) if signals.quit.is_cancelled() => return Ok(()),
             Some((next, mode)) => {
+                carried = Carried {
+                    mode,
+                    ..Carried::default()
+                };
                 opening = match next {
                     Next::Resume(picked) => Opening::Resume(picked),
+                    Next::Fork { fork, draft, reads } => {
+                        carried.draft = draft;
+                        carried.reads = reads;
+                        Opening::Resume(fork)
+                    }
                     Next::New => Opening::New,
                 };
-                kept = mode;
             }
             None => return Ok(()),
         }
@@ -254,16 +271,18 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
 /// ended in.
 fn run(
     opening: Opening,
-    kept: Option<PermissionMode>,
+    carried: Carried,
     flags: &Flags,
     redactor: &mut Redactor,
     known: &Known,
     runtime: &Runtime,
     signals: &Signals,
 ) -> Result<Option<(Next, Option<PermissionMode>)>, InteractiveError> {
-    let mut place = launch::place(opening)?;
+    let place = launch::place(opening)?;
     let connection = launch::connection_at(&place, flags.model.as_deref(), redactor)?;
-    let mode = kept.unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
+    let mode = carried
+        .mode
+        .unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
     let sandboxing = flags.sandboxing;
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
@@ -294,8 +313,7 @@ fn run(
         .with_screen(connection.tui)
         .with_usage(connection.usage)
         .with_details(place.details())
-        .with_git_root(place.git_root().map(Path::to_owned))
-        .with_sessions(std::mem::take(&mut place.others));
+        .with_git_root(place.git_root().map(Path::to_owned));
     let prompts = place.prompts();
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
     let (sink, events) = std_mpsc::channel();
@@ -318,7 +336,9 @@ fn run(
     watcher.abort();
     trusted?;
     let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
-    let mut app = app.with_start(&started.start);
+    let mut app = app
+        .with_start(&started.start)
+        .with_sessions(Box::new(started.others));
     if flags.remote {
         app.start_remote();
     }
@@ -326,7 +346,11 @@ fn run(
     // session's own.
     app.history(&started.history);
     let mut app = app.with_prompts(Box::new(prompts), earlier);
-    let session = started.session;
+    if let Some(draft) = carried.draft {
+        app.paste(&draft);
+    }
+    let mut session = started.session;
+    session.keep_reads(carried.reads);
     let runtime = runtime.handle().clone();
     let (quit, hung_up) = (signals.quit.clone(), signals.hung_up.clone());
     let (sender, commands) = mpsc::channel(64);
@@ -354,7 +378,8 @@ fn run(
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
-    Ok(app.next().map(|next| (next, app.mode())))
+    let mode = app.mode();
+    Ok(app.into_next().map(|next| (next, mode)))
 }
 
 #[cfg(test)]

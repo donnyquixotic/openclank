@@ -18,7 +18,6 @@ use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use commands::Refusal;
 use std::num::NonZeroUsize;
-mod apply;
 mod attach;
 mod background;
 pub use background::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
@@ -29,6 +28,7 @@ mod delegate;
 mod diff;
 mod edit;
 mod error;
+mod fork;
 mod goal;
 mod hooks;
 mod inbox;
@@ -237,10 +237,9 @@ pub struct Session {
     /// The most background agents that run at once.
     max_agents: NonZeroUsize,
     pause: Arc<dyn Pause>,
-    /// The mode that decides from now on, shared with the sessions of the
-    /// agents it delegates to, so a switch or an answer in either holds
-    /// for both, in the order they happen.
-    mode: Arc<Mutex<PermissionMode>>,
+    /// The mode that decides from now on; an agent's session starts with
+    /// this session's and keeps its own.
+    mode: PermissionMode,
     /// Shared with the read workers, which skip what the exclusions name.
     rules: Arc<Rules>,
     rule_files: Option<RuleFiles>,
@@ -282,9 +281,8 @@ pub struct Session {
     /// Set by accepting a plan, with whether to clear the context first:
     /// the work starts once no turn runs.
     plan_accepted: Option<bool>,
-    /// Set by `/diff`: the working tree's changes are shown once no turn
-    /// runs.
-    diff_asked: bool,
+    /// Stops the read of changes running for `/diff` or `v`, if any.
+    reading: Option<CancellationToken>,
     /// The automatic compactions since a request last left enough room.
     compactions_in_a_row: u32,
     /// The background agents running now, in the order they started.
@@ -300,9 +298,6 @@ pub struct Session {
     lasting: background::SharedLasting,
     /// How many of the lasting answers this session has taken.
     lasting_taken: usize,
-    /// The writers whose work to apply once no turn runs, in the order
-    /// asked.
-    apply_asked: Vec<crate::record::SessionId>,
     /// The token [`Session::run`] quits on, which cancels the running turn
     /// before the quit is seen between turns.
     quit: Option<CancellationToken>,
@@ -355,6 +350,7 @@ impl Session {
             workspace: self.workspace.clone(),
             model: self.implementer.binding(),
             openclank: crate::VERSION.to_owned(),
+            forked: None,
         }))?;
         if let Some(parent) = self.parent.clone() {
             self.append(RecordBody::ChildOf(parent))?;
@@ -364,9 +360,8 @@ impl Session {
     }
 
     /// The mode that decides now.
-    fn mode(&self) -> PermissionMode {
-        // A copy is written whole, so a panicking holder left it valid.
-        *self.mode.lock().unwrap_or_else(PoisonError::into_inner)
+    const fn mode(&self) -> PermissionMode {
+        self.mode
     }
 
     /// The session on `writer` and its `records`, writing nothing yet.
@@ -423,7 +418,7 @@ impl Session {
             outside_reads: Vec::new(),
             pause: setup.pause,
             max_agents: setup.max_agents,
-            mode: Arc::new(Mutex::new(setup.mode)),
+            mode: setup.mode,
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
             changed_this_turn: BTreeMap::new(),
@@ -441,7 +436,7 @@ impl Session {
             idle_turns: 0,
             agent_type: None,
 
-            diff_asked: false,
+            reading: None,
             compactions_in_a_row: 0,
             background: Vec::new(),
             ended: Vec::new(),
@@ -449,10 +444,15 @@ impl Session {
             commands_ended: Vec::new(),
             lasting: background::SharedLasting::default(),
             lasting_taken: 0,
-            apply_asked: Vec::new(),
             quit: None,
             ending: Ending::Interactive,
         })
+    }
+
+    /// The session's id.
+    #[must_use]
+    pub const fn id(&self) -> crate::record::SessionId {
+        self.writer.session()
     }
 
     /// Records input from the user, which the next turn delivers.

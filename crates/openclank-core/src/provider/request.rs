@@ -125,10 +125,9 @@ pub enum ToolChoice {
 pub struct Limits {
     /// Before any thinking budget the effort adds.
     pub max_output_tokens: u32,
-    /// The longest silence between two events.
+    /// The longest the endpoint may stay silent: before its response
+    /// starts, and between two reads of it.
     pub idle_timeout: Duration,
-    /// The longest a whole response may take.
-    pub total_timeout: Duration,
 }
 
 /// The operation a request is an attempt of.

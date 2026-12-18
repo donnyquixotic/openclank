@@ -620,3 +620,866 @@ fn a_list_too_tall_to_draw_whole_keeps_its_selection_in_view() {
         );
     }
 }
+
+#[test]
+fn resumes_list_fits_80_by_24_and_44_by_14() {
+    /// Three sessions, last used an hour, a day and three days ago.
+    struct Folder;
+
+    impl crate::resume::Sessions for Folder {
+        fn list(&self) -> io::Result<Vec<crate::resume::Resumable>> {
+            let now = std::time::SystemTime::now();
+            Ok([
+                (1, "fix the retry test that fails on Windows"),
+                (25, "continue"),
+                (73, "add jitter to the retry backoff"),
+            ]
+            .into_iter()
+            .zip(1u64..)
+            .map(|((hours, first), number)| crate::resume::Resumable {
+                id: format!("019a6d0e-7c00-7000-8000-{number:012}")
+                    .parse()
+                    .unwrap(),
+                used: Some(now - Duration::from_secs(3600 * hours)),
+                first: first.to_owned(),
+                last: Some("now run clippy and open the pull request".to_owned()),
+                fork: false,
+            })
+            .collect())
+        }
+
+        fn open_elsewhere(&self, _: openclank_core::record::SessionId) -> bool {
+            false
+        }
+    }
+
+    for (width, height) in [(80, 24), (44, 14)] {
+        let (mut screen, app) = fullscreen(width, height, &paragraphs(3));
+        let mut app = app.with_sessions(Box::new(Folder));
+        app.paste("/resume");
+        press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+        for c in "retry".chars() {
+            press(&mut app, &mut screen, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        insta::assert_snapshot!(
+            format!("resume_{width}x{height}"),
+            shown(&screen).join("\n")
+        );
+    }
+}
+
+#[test]
+fn an_agents_thread_scrolls_in_the_conversations_place_under_its_name_and_esc_goes_back() {
+    use openclank_core::record::{Delegated, SessionId};
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(20));
+    let child: SessionId = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    app.apply(&record(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child,
+        agent: "explorer".to_owned(),
+        label: Some("explorer-1".to_owned()),
+        checkout: None,
+    })));
+    let lines: Vec<String> = (1..=40).map(|n| format!("thread line {n}")).collect();
+    let mut said = delta(1, &lines.join("\n\n"));
+    said.session = child;
+    app.apply(&said);
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    let place = shown(&screen);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let thread = shown(&screen);
+    assert!(
+        thread[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        "{thread:#?}"
+    );
+    assert!(
+        thread.iter().any(|row| row.starts_with("thread line 40")),
+        "it opens at its newest row: {thread:#?}"
+    );
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    let top = shown(&screen);
+    assert!(
+        top[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        "{top:#?}"
+    );
+    assert!(
+        top.iter().any(|row| row.starts_with("thread line 1")),
+        "{top:#?}"
+    );
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(shown(&screen), place, "the conversation is where it was");
+}
+
+#[test]
+fn ctrl_o_expands_and_collapses_a_long_result_in_a_thread() {
+    use openclank_core::record::{Delegated, SessionId, ToolOutcome, ToolStatus};
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
+    let child: SessionId = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    let in_child = |body| {
+        let mut event = record(body);
+        event.session = child;
+        if let openclank_core::frontend::EventKind::Record(appended) = &mut event.kind {
+            appended.record.session = child;
+        }
+        event
+    };
+    app.apply(&record(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child,
+        agent: "explorer".to_owned(),
+        label: Some("explorer-1".to_owned()),
+        checkout: None,
+    })));
+    app.apply(&in_child(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&in_child(RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(5),
+        status: ToolStatus::Ok,
+        reason: None,
+        error: None,
+        exit: None,
+        duration_ms: 1,
+        result: "one\ntwo\nthree\nfour\nfive".into(),
+        edit: None,
+    })));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let collapsed = "… +2 lines (ctrl+o to expand)".to_owned();
+    assert!(shown(&screen).contains(&collapsed), "{:#?}", shown(&screen));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(
+        !shown(&screen).contains(&collapsed),
+        "{:#?}",
+        shown(&screen)
+    );
+    assert!(shown(&screen).iter().any(|row| row.contains("five")));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(shown(&screen).contains(&collapsed));
+}
+
+/// The event of a record holding `body` in the session `session`.
+fn in_session(session: SessionIdOf, body: RecordBody) -> openclank_core::frontend::Event {
+    let mut event = record(body);
+    event.session = session;
+    if let openclank_core::frontend::EventKind::Record(appended) = &mut event.kind {
+        appended.record.session = session;
+    }
+    event
+}
+
+type SessionIdOf = openclank_core::record::SessionId;
+
+/// `name`, a background agent of `child`'s session, with `count` lines.
+fn agent(app: &mut App, child: SessionIdOf, name: &str, count: usize) {
+    use openclank_core::record::{Delegated, InputSource, InputState, UserInput};
+    app.apply(&record(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child,
+        agent: "explorer".to_owned(),
+        label: Some(name.to_owned()),
+        checkout: None,
+    })));
+    app.apply(&in_session(
+        child,
+        RecordBody::UserInput(UserInput {
+            text: "Read every file under src and list each retry loop it holds, with the \
+                   function it sits in, how many times it tries, and how long it waits"
+                .to_owned(),
+            source: InputSource::Delegate,
+            state: InputState::Immediate,
+        }),
+    ));
+    let lines: Vec<String> = (1..=count).map(|n| format!("{name} line {n}")).collect();
+    let mut said = delta(1, &lines.join("\n\n"));
+    said.session = child;
+    app.apply(&said);
+}
+
+#[test]
+fn a_long_task_keeps_its_threads_heading_to_one_row() {
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    let child = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    agent(&mut app, child, "explorer-1", 40);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let rows = shown(&screen);
+    assert!(
+        rows[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        "{rows:#?}"
+    );
+    assert!(
+        !rows[1..].iter().any(|row| row.contains("retry")),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn a_thread_opened_from_another_opens_at_its_own_newest_row() {
+    use openclank_core::record::{ApprovalRequested, ToolCall};
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    let first = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    let second = "019a6d0e-7c00-7000-8000-0000000000c2".parse().unwrap();
+    agent(&mut app, first, "explorer-1", 40);
+    agent(&mut app, second, "explorer-2", 40);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    app.apply(&in_session(
+        second,
+        RecordBody::ToolCall(ToolCall {
+            op: Seq(7),
+            call_id: "s".to_owned(),
+            tool: "shell".to_owned(),
+            args_display: String::new(),
+        }),
+    ));
+    app.apply(&in_session(
+        second,
+        RecordBody::ApprovalRequested(ApprovalRequested {
+            op: Seq(7),
+            display: "$ make".to_owned(),
+            for_session: None,
+            always: Vec::new(),
+            outside_sandbox: false,
+            call: 0,
+        }),
+    ));
+    screen.draw(&mut app, *START).unwrap();
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::NONE,
+    );
+    let rows = shown(&screen);
+    assert!(
+        rows[0].starts_with("Esc returns, Ctrl-C stops it · explorer-2"),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.starts_with("explorer-2 line 40")),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn output_arriving_during_a_drag_keeps_a_selection_of_rows_that_stay() {
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    let child = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    agent(&mut app, child, "explorer-1", 3);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let rows = shown(&screen);
+    let at = rows
+        .iter()
+        .position(|row| row.starts_with("explorer-1 line 1"))
+        .unwrap();
+    let row = u16::try_from(at).unwrap();
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Down(MouseButton::Left),
+        (0, row),
+    );
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Drag(MouseButton::Left),
+        (16, row),
+    );
+    let mut more = delta(1, "\n\nexplorer-1 line 4");
+    more.session = child;
+    app.apply(&more);
+    screen.draw(&mut app, *START).unwrap();
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Up(MouseButton::Left),
+        (16, row),
+    );
+    assert_eq!(clipboard(), "explorer-1 line 1");
+}
+
+/// Enter pressed, and the number of the read of changes it asks for.
+fn read_asked(app: &mut App, screen: &mut Screen<TestBackend>) -> u64 {
+    let enter = TerminalEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let asked = input(app, screen, enter, false);
+    screen.draw(app, *START).unwrap();
+    match asked {
+        Some(Command::ReadChanges { request, .. }) => request,
+        other => panic!("not a read: {other:?}"),
+    }
+}
+
+#[test]
+fn a_files_change_scrolls_in_the_conversations_place() {
+    use openclank_core::frontend::{ChangesRead, EventKind};
+    use openclank_core::workspace::changes::{Change, Content, Shown, Status};
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    app.paste("/diff");
+    let list = read_asked(&mut app, &mut screen);
+    let file = Change {
+        path: "long.txt".to_owned(),
+        status: Status::New,
+        content: Content::Text {
+            added: 3000,
+            removed: 0,
+        },
+    };
+    let read = |request, read| crate::testing::event(EventKind::Changes { request, read });
+    app.apply(&read(list, ChangesRead::Listed(vec![file])));
+    let opened = read_asked(&mut app, &mut screen);
+    let text = (1..=3000).fold(String::new(), |text, n| text + &format!("+line {n}\n"));
+    app.apply(&read(
+        opened,
+        ChangesRead::Shown(Shown::Diff { text, cut: false }),
+    ));
+    screen.draw(&mut app, *START).unwrap();
+    let rows = shown(&screen);
+    assert!(rows[0].contains("long.txt · 1 of 1"), "{rows:#?}");
+    assert!(
+        rows.iter().any(|row| row.starts_with("+line 3000")),
+        "{rows:#?}"
+    );
+    for _ in 0..300 {
+        press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    }
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.starts_with("+line 1495")),
+        "{:#?}",
+        shown(&screen)
+    );
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.contains("long.txt  new")),
+        "back to the list: {:#?}",
+        shown(&screen)
+    );
+}
+
+#[test]
+fn an_approval_shows_its_request_in_front_of_an_open_file() {
+    use openclank_core::frontend::{ChangesRead, EventKind};
+    use openclank_core::record::{ApprovalRequested, ToolCall};
+    use openclank_core::workspace::changes::{Change, Content, Shown, Status};
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(3));
+    app.paste("/diff");
+    let list = read_asked(&mut app, &mut screen);
+    let read = |request, read| crate::testing::event(EventKind::Changes { request, read });
+    let file = Change {
+        path: "a.txt".to_owned(),
+        status: Status::Changed,
+        content: Content::Text {
+            added: 1,
+            removed: 0,
+        },
+    };
+    app.apply(&read(list, ChangesRead::Listed(vec![file])));
+    let opened = read_asked(&mut app, &mut screen);
+    let in_file = Shown::Diff {
+        text: "+in the file\n".to_owned(),
+        cut: false,
+    };
+    app.apply(&read(opened, ChangesRead::Shown(in_file)));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(7),
+        call_id: "s".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(7),
+        display: "$ make deploy".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        call: 0,
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    let rows = shown(&screen);
+    assert!(
+        rows.iter().any(|row| row.contains("$ make deploy")),
+        "{rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("+in the file")),
+        "{rows:#?}"
+    );
+}
+
+fn ctrl_f(app: &mut App, screen: &mut Screen<TestBackend>) {
+    press(app, screen, KeyCode::Char('f'), KeyModifiers::CONTROL);
+}
+
+fn typing(app: &mut App, screen: &mut Screen<TestBackend>, text: &str) {
+    for c in text.chars() {
+        press(app, screen, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+}
+
+fn foot(screen: &Screen<TestBackend>) -> String {
+    shown(screen)
+        .into_iter()
+        .find(|row| row.starts_with("Find:"))
+        .unwrap_or_default()
+}
+
+#[test]
+fn search_finds_words_across_a_wrap_moves_between_matches_and_esc_puts_the_view_back() {
+    let text = format!(
+        "{}{}retry backoff here\n\nstill stre",
+        paragraphs(20).replace("\n\nstill stre", "\n\n"),
+        "word ".repeat(7)
+    );
+    let (mut screen, mut app) = fullscreen(44, 14, &text);
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    let place = shown(&screen);
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "RETRY BACKOFF");
+    assert!(
+        foot(&screen).starts_with("Find: RETRY BACKOFF · 1 of 1"),
+        "{:#?}",
+        shown(&screen)
+    );
+    for _ in 0..13 {
+        press(
+            &mut app,
+            &mut screen,
+            KeyCode::Backspace,
+            KeyModifiers::NONE,
+        );
+    }
+    typing(&mut app, &mut screen, "paragraph 1");
+    assert!(foot(&screen).contains(" of 11"), "{:#?}", shown(&screen));
+    let at = foot(&screen);
+    press(&mut app, &mut screen, KeyCode::Up, KeyModifiers::NONE);
+    assert_ne!(foot(&screen), at, "an older match");
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(shown(&screen), place, "the view as it was");
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "paragraph 2");
+    let kept = shown(&screen);
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(shown(&screen)[..10], kept[..10], "Enter keeps the place");
+    assert_eq!(foot(&screen), "");
+}
+
+#[test]
+fn search_shows_long_output_whole_and_esc_collapses_it_again() {
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ToolOutcome(
+        openclank_core::record::ToolOutcome {
+            op: Seq(5),
+            status: openclank_core::record::ToolStatus::Ok,
+            reason: None,
+            error: None,
+            exit: None,
+            duration_ms: 1,
+            result: "one\ntwo\nthree\nfour\nfive".into(),
+            edit: None,
+        },
+    )));
+    screen.draw(&mut app, *START).unwrap();
+    let collapsed = "… +2 lines (ctrl+o to expand)".to_owned();
+    assert!(shown(&screen).contains(&collapsed));
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "five");
+    assert!(
+        foot(&screen).starts_with("Find: five · 1 of 1"),
+        "{:#?}",
+        shown(&screen)
+    );
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(shown(&screen).contains(&collapsed), "{:#?}", shown(&screen));
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "five");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        !shown(&screen).contains(&collapsed),
+        "kept whole after Enter"
+    );
+}
+
+#[test]
+fn new_output_adds_to_the_count_without_moving_the_match_and_keys_never_answer() {
+    use openclank_core::record::ApprovalRequested;
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(20));
+    app.paste("/find paragraph 1");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        foot(&screen).starts_with("Find: paragraph 1 · "),
+        "{:#?}",
+        shown(&screen)
+    );
+    let before = foot(&screen);
+    let rows = shown(&screen);
+    app.apply(&delta(1, "ll streaming, paragraph 1 again"));
+    screen.draw(&mut app, *START).unwrap();
+    let after = foot(&screen);
+    assert_eq!(
+        before.split(" of ").next(),
+        after.split(" of ").next(),
+        "{after}"
+    );
+    assert!(after.contains(" of 12"), "{after}");
+    assert_eq!(shown(&screen)[..9], rows[..9], "the view stays");
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(7),
+        call_id: "s".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(7),
+        display: "$ make".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        call: 0,
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    let key = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(input(&mut app, &mut screen, key, false), None);
+    screen.draw(&mut app, *START).unwrap();
+    assert!(
+        foot(&screen).starts_with("Find: paragraph 1y"),
+        "{:#?}",
+        shown(&screen)
+    );
+}
+
+#[test]
+fn search_finds_in_an_open_thread() {
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    let child = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    agent(&mut app, child, "explorer-1", 40);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "line 7");
+    assert!(
+        foot(&screen).starts_with("Find: line 7 · 1 of 1"),
+        "{:#?}",
+        shown(&screen)
+    );
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.starts_with("explorer-1 line 7")),
+        "{:#?}",
+        shown(&screen)
+    );
+}
+
+#[test]
+fn search_fits_80_by_24_and_44_by_14() {
+    for (width, height) in [(80, 24), (44, 14)] {
+        let (mut screen, mut app) = fullscreen(width, height, &paragraphs(30));
+        ctrl_f(&mut app, &mut screen);
+        typing(&mut app, &mut screen, "paragraph 2");
+        insta::assert_snapshot!(
+            format!("search_{width}x{height}"),
+            shown(&screen).join("\n")
+        );
+    }
+}
+
+#[test]
+fn an_early_match_in_a_long_unfinished_paragraph_is_shown_and_held() {
+    let paragraph = format!("MARK {}", "word ".repeat(400));
+    let (mut screen, mut app) = fullscreen(44, 14, &format!("{}{paragraph}", paragraphs(3)));
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "mark");
+    let rows = shown(&screen);
+    assert!(
+        rows.iter().any(|row| row.contains("MARK word")),
+        "{rows:#?}"
+    );
+    app.apply(&delta(1, &"more ".repeat(100)));
+    screen.draw(&mut app, *START).unwrap();
+    assert_eq!(shown(&screen)[..10], rows[..10], "held on the match");
+}
+
+/// A conversation of the lines `from` to 12, each `line N`, with `hit` on
+/// lines 3, 6, 9 and 12, wrapped to 40 columns.
+fn numbered(from: usize) -> Vec<Vec<crate::screen::Fitted>> {
+    let rows: Vec<crate::row::Row> = (from..=12)
+        .map(|n| {
+            let hit = if n % 3 == 0 { " hit" } else { "" };
+            crate::row::Row::plain(&format!("line {n}{hit}"))
+        })
+        .collect();
+    vec![crate::screen::fit_unit_joined(&rows, 40)]
+}
+
+fn view_rows(view: &mut crate::terminal::Conversation) -> Vec<String> {
+    let mut terminal = ratatui::Terminal::new(TestBackend::new(40, 8)).unwrap();
+    terminal
+        .draw(|frame| view.draw(frame, frame.area(), &[]))
+        .unwrap();
+    rows(terminal.backend().buffer())
+}
+
+#[test]
+fn output_dropped_from_the_front_keeps_the_match_or_moves_to_the_oldest_left() {
+    let mut view = crate::terminal::Conversation::new(numbered(1), 40);
+    view_rows(&mut view);
+    view.find("hit".to_owned(), 0);
+    let found = view_rows(&mut view);
+    assert!(
+        found.last().unwrap().starts_with("Find: hit · 4 of 4"),
+        "{found:#?}"
+    );
+    assert!(
+        found.iter().any(|row| row == "line 12 hit"),
+        "the last row shows"
+    );
+    let mut kept_view = crate::terminal::Conversation::new(numbered(1), 40);
+    view_rows(&mut kept_view);
+    kept_view.find("hit".to_owned(), 0);
+    view_rows(&mut kept_view);
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    kept_view.key(enter, &[], false);
+    let accepted = view_rows(&mut kept_view);
+    assert!(
+        accepted.iter().any(|row| row == "line 12 hit"),
+        "{accepted:#?}"
+    );
+    view.first_line = 4;
+    view.replace(numbered(5));
+    let kept = view_rows(&mut view);
+    assert!(
+        kept.last().unwrap().starts_with("Find: hit · 3 of 3"),
+        "{kept:#?}"
+    );
+    assert!(kept.iter().any(|row| row == "line 12 hit"), "{kept:#?}");
+    let mut oldest = crate::terminal::Conversation::new(numbered(1), 40);
+    view_rows(&mut oldest);
+    oldest.find("hit".to_owned(), 0);
+    view_rows(&mut oldest);
+    for _ in 0..3 {
+        let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+        oldest.key(up, &[], false);
+    }
+    assert!(
+        view_rows(&mut oldest)
+            .last()
+            .unwrap()
+            .starts_with("Find: hit · 1 of 4")
+    );
+    oldest.first_line = 4;
+    oldest.replace(numbered(5));
+    let moved = view_rows(&mut oldest);
+    assert!(
+        moved.last().unwrap().starts_with("Find: hit · 1 of 3"),
+        "{moved:#?}"
+    );
+}
+
+#[test]
+fn find_inside_collapsed_output_shows_its_match_in_the_frame_it_opens() {
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ToolOutcome(
+        openclank_core::record::ToolOutcome {
+            op: Seq(5),
+            status: openclank_core::record::ToolStatus::Ok,
+            reason: None,
+            error: None,
+            exit: None,
+            duration_ms: 1,
+            result: "one\ntwo\nthree\nfour\nfive".into(),
+            edit: None,
+        },
+    )));
+    screen.draw(&mut app, *START).unwrap();
+    app.paste("/find five");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        foot(&screen).starts_with("Find: five · 1 of 1"),
+        "{:#?}",
+        shown(&screen)
+    );
+    // Ctrl+O while searching leaves it whole; it applies once search ends.
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(
+        foot(&screen).starts_with("Find: five · 1 of 1"),
+        "{:#?}",
+        shown(&screen)
+    );
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(
+        !shown(&screen)
+            .iter()
+            .any(|row| row.contains("ctrl+o to expand")),
+        "Ctrl+O set it whole"
+    );
+}
+
+#[test]
+fn a_threads_own_ctrl_o_setting_survives_a_search_and_enter_keeps_its_thread_whole() {
+    use openclank_core::record::{ToolOutcome, ToolStatus};
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
+    let child: openclank_core::record::SessionId =
+        "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    agent(&mut app, child, "explorer-1", 2);
+    app.apply(&in_session(
+        child,
+        RecordBody::ToolCall(ToolCall {
+            op: Seq(5),
+            call_id: "c".to_owned(),
+            tool: "shell".to_owned(),
+            args_display: String::new(),
+        }),
+    ));
+    app.apply(&in_session(
+        child,
+        RecordBody::ToolOutcome(ToolOutcome {
+            op: Seq(5),
+            status: ToolStatus::Ok,
+            reason: None,
+            error: None,
+            exit: None,
+            duration_ms: 1,
+            result: "one\ntwo\nthree\nfour\nfive".into(),
+            edit: None,
+        }),
+    ));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    let collapsed = |screen: &Screen<TestBackend>| {
+        shown(screen)
+            .iter()
+            .any(|row| row.contains("ctrl+o to expand"))
+    };
+    assert!(!collapsed(&screen), "the thread set whole");
+    ctrl_f(&mut app, &mut screen);
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!collapsed(&screen), "the thread's own setting stays");
+    assert!(!app.expanded(), "the conversation's too");
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(collapsed(&screen));
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "five");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(!collapsed(&screen), "Enter keeps the thread whole");
+    assert!(!app.expanded(), "and leaves the conversation as it was");
+}
+
+/// A view of `lines`, each a row of its own, 40 columns wide.
+fn lines_view(lines: &[&str]) -> Vec<Vec<crate::screen::Fitted>> {
+    let rows: Vec<crate::row::Row> = lines
+        .iter()
+        .map(|line| crate::row::Row::plain(line))
+        .collect();
+    vec![crate::screen::fit_unit_joined(&rows, 40)]
+}
+
+#[test]
+fn a_growing_last_line_leaves_the_match_on_where_it_is() {
+    let mut view = crate::terminal::Conversation::new(
+        lines_view(&["first hit", "second hit", "streaming wor"]),
+        40,
+    );
+    view_rows(&mut view);
+    view.find("hit".to_owned(), 0);
+    view_rows(&mut view);
+    view.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &[], false);
+    assert!(
+        view_rows(&mut view)
+            .last()
+            .unwrap()
+            .starts_with("Find: hit · 1 of 2")
+    );
+    view.replace(lines_view(&[
+        "first hit",
+        "second hit",
+        "streaming word hit",
+    ]));
+    let rows = view_rows(&mut view);
+    assert!(
+        rows.last().unwrap().starts_with("Find: hit · 1 of 3"),
+        "{rows:#?}"
+    );
+}

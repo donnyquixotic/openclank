@@ -702,7 +702,7 @@ fn effort_picks_this_sessions_level_or_says_the_model_takes_none() {
 fn clear_ends_this_session_for_a_new_one() {
     let mut app = app();
     assert_eq!(submit(&mut app, "/clear"), Some(Command::Quit));
-    assert_eq!(app.next(), Some(super::Next::New));
+    assert_eq!(app.next(), Some(&super::Next::New));
 }
 
 #[test]
@@ -913,45 +913,6 @@ fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
             "switched to openrouter/vendor/other, from the next turn",
         ]
     );
-}
-
-fn listed(id: &str, input: &str) -> openclank_core::record::Listed {
-    openclank_core::record::Listed {
-        id: id.parse().unwrap(),
-        workspace: "/work".to_owned(),
-        started_at: "2026-11-16T10:00:00.000Z".to_owned(),
-        first_input: Some(input.to_owned()),
-        parent: None,
-        used: None,
-    }
-}
-
-#[test]
-fn resume_opens_a_list_of_the_folders_sessions_or_picks_by_number() {
-    let older = "019a6d0e-7c00-7000-8000-000000000001";
-    let newer = "019a6d0e-7c00-7000-8000-000000000002";
-    let sessions = || vec![listed(older, "the parser"), listed(newer, "the docs")];
-    let mut listing = app().with_sessions(sessions());
-    assert_eq!(submit(&mut listing, "/resume"), None);
-    let menu = screen(&listing);
-    assert!(menu.contains("❯ 1  2026-11-16 10:00  the docs"), "{menu}");
-    assert_eq!(listing.key(key(KeyCode::Down)), None);
-    assert_eq!(listing.key(key(KeyCode::Enter)), Some(Command::Quit));
-    assert_eq!(
-        listing.next(),
-        Some(super::Next::Resume(older.parse().unwrap()))
-    );
-    let mut numbered = app().with_sessions(sessions());
-    assert_eq!(submit(&mut numbered, "/resume 3"), None);
-    assert_eq!(numbered.next(), None);
-    assert_eq!(submit(&mut numbered, "/resume 2"), Some(Command::Quit));
-    assert_eq!(
-        numbered.next(),
-        Some(super::Next::Resume(older.parse().unwrap()))
-    );
-    let mut alone = app();
-    assert_eq!(submit(&mut alone, "/resume"), None);
-    assert_eq!(finished(&mut alone), ["no other session in this folder"]);
 }
 
 #[test]
@@ -1482,7 +1443,7 @@ mod menu {
     #[test]
     fn up_walks_the_history_past_a_command() {
         let mut app = app();
-        for line in ["first message", "/diff", "last message"] {
+        for line in ["first message", "/cost", "last message"] {
             submit(&mut app, line);
         }
         for _ in 0..3 {
@@ -1505,11 +1466,11 @@ mod menu {
     #[test]
     fn an_edit_to_a_recalled_command_opens_the_menu() {
         let mut app = app();
-        submit(&mut app, "/diff");
+        submit(&mut app, "/cost");
         app.key(key(KeyCode::Up));
         assert!(app.menu_typed().is_none(), "recalled, not typed");
         app.key(key(KeyCode::Backspace));
-        assert_eq!(app.menu_typed(), Some("/dif"));
+        assert_eq!(app.menu_typed(), Some("/cos"));
     }
 
     #[test]
@@ -2045,28 +2006,13 @@ mod plan {
     }
 }
 
-#[test]
-fn diff_asks_the_engine_and_shows_what_it_sends() {
-    let mut app = app();
-    assert_eq!(submit(&mut app, "/diff"), Some(Command::ShowDiff));
-    app.apply(&crate::testing::event(
-        openclank_core::frontend::EventKind::Diff(
-            "diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+new\n".to_owned(),
-        ),
-    ));
-    assert_eq!(
-        finished(&mut app),
-        ["diff --git a/x b/x", "@@ -1 +1 @@", "-old", "+new"]
-    );
-}
-
 mod delegation {
     use openclank_core::frontend::{Event, EventKind, PromptAnswer};
     use openclank_core::record::{
-        AgentEnding, AgentReport, Appended, AppliedFile, ApplyFailed, ApplyStarted,
-        ApprovalRequested, BackgroundCommandEnded, CommandEnding, Delegated, Exit, JsonObject,
-        Money, RequestOutcome, RequestStarted, RequestStatus, Spending, ToolCall, ToolIntent,
-        ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
+        AgentEnding, AgentReport, Appended, ApprovalRequested, BackgroundCommandEnded,
+        CommandEnding, Delegated, Exit, JsonObject, Money, RequestOutcome, RequestStarted,
+        RequestStatus, Spending, ToolCall, ToolIntent, ToolOutcome, ToolStatus, TurnEnd,
+        TurnFinished, Usage,
     };
     use serde_json::json;
 
@@ -2165,18 +2111,6 @@ mod delegation {
         ]
     }
 
-    fn grep() -> Event {
-        in_session(
-            CHILD,
-            RecordBody::ToolIntent(ToolIntent {
-                op: Seq(6),
-                tool: "grep".to_owned(),
-                args: args(&json!({ "pattern": "retry" })),
-                sandbox: None,
-            }),
-        )
-    }
-
     fn outcome() -> Event {
         in_session(
             PARENT,
@@ -2191,50 +2125,6 @@ mod delegation {
                 edit: None,
             }),
         )
-    }
-
-    #[test]
-    fn a_delegation_shows_its_call_and_the_agents_progress_then_its_final_message() {
-        let mut app = app();
-        app.apply(&turn_started());
-        for event in delegating().iter().chain(&agent_request()) {
-            app.apply(event);
-        }
-        app.apply(&grep());
-        app.apply(&Event {
-            session: id(CHILD),
-            kind: EventKind::TextDelta {
-                op: Seq(4),
-                attempt: 1,
-                text: "thinking aloud".to_owned(),
-            },
-        });
-        let live = screen(&app);
-        assert!(
-            live.contains("● delegate explorer: Find the retries."),
-            "{live}"
-        );
-        assert!(live.contains("└ grep retry · 1 step · $0.01"), "{live}");
-        assert!(
-            !live.contains("thinking aloud") && !live.contains("All of them"),
-            "{live}"
-        );
-        assert_eq!(finished(&mut app), Vec::<String>::new());
-        app.apply(&outcome());
-        assert_eq!(
-            finished(&mut app),
-            ["● delegate explorer: Find the retries.", "In src/net.rs."]
-        );
-        assert!(!screen(&app).contains("└"));
-        assert!(
-            app.working(),
-            "the agent's records leave the session's turn running"
-        );
-        let cost = app.status.cost().join("\n");
-        assert!(
-            cost.contains("$0.01") && cost.contains("requests: 1"),
-            "{cost}"
-        );
     }
 
     #[test]
@@ -2512,144 +2402,6 @@ mod delegation {
     }
 
     #[test]
-    fn a_writers_finish_line_counts_the_files_it_changed_in_its_checkout() {
-        let mut app = app();
-        app.apply(&in_background(CHILD, "worker-1"));
-        app.apply(&in_session(
-            PARENT,
-            RecordBody::AgentReport(AgentReport {
-                child: id(CHILD),
-                label: "worker-1".to_owned(),
-                ending: AgentEnding::Finished,
-                text: "Done.".to_owned(),
-                files: vec!["a.txt".to_owned(), "b.txt".to_owned()],
-            }),
-        ));
-        let text = finished(&mut app).join("\n");
-        assert!(
-            text.contains("worker-1 finished · 0 steps · $0 · 2 files changed · /tasks to apply"),
-            "{text}"
-        );
-    }
-
-    /// `child`'s writer report, with `files` changed in its checkout.
-    pub(super) fn writer_report(child: &str, label: &str, files: &[&str]) -> Event {
-        in_session(
-            PARENT,
-            RecordBody::AgentReport(AgentReport {
-                child: id(child),
-                label: label.to_owned(),
-                ending: AgentEnding::Finished,
-                text: "Done.".to_owned(),
-                files: files.iter().map(|&file| file.to_owned()).collect(),
-            }),
-        )
-    }
-
-    /// The start of an apply of `child`'s work, which no outcome followed.
-    fn apply_started(child: &str) -> Event {
-        in_session(
-            PARENT,
-            RecordBody::ApplyStarted(ApplyStarted {
-                child: id(child),
-                label: "worker-1".to_owned(),
-                files: vec![AppliedFile {
-                    op: Seq(30),
-                    path: "a.txt".to_owned(),
-                }],
-            }),
-        )
-    }
-
-    #[test]
-    fn a_failed_apply_put_back_can_be_applied_again_live_and_after_a_resume() {
-        let failed = in_session(
-            PARENT,
-            RecordBody::ApplyFailed(ApplyFailed {
-                child: id(CHILD),
-                unrestored: Vec::new(),
-            }),
-        );
-        let events = [
-            in_background(CHILD, "worker-1"),
-            writer_report(CHILD, "worker-1", &["a.txt"]),
-            apply_started(CHILD),
-            failed,
-            turn_finished(TurnEnd::Completed),
-        ];
-        let mut live = app();
-        for event in &events {
-            live.apply(event);
-        }
-        let text = finished(&mut live).join("\n");
-        assert!(!text.contains("Applied worker-1's changes"), "{text}");
-        live.submitted("/tasks".to_owned());
-        assert_eq!(
-            live.key(key(KeyCode::Char('a'))),
-            Some(Command::ApplyAgent(id(CHILD)))
-        );
-        let records: Vec<Record> = events
-            .into_iter()
-            .map(|event| match event.kind {
-                EventKind::Record(appended) => appended.record,
-                _ => unreachable!(),
-            })
-            .collect();
-        let mut resumed = app();
-        resumed.history(&records);
-        resumed.submitted("/tasks".to_owned());
-        assert_eq!(
-            resumed.key(key(KeyCode::Char('a'))),
-            Some(Command::ApplyAgent(id(CHILD)))
-        );
-    }
-
-    #[test]
-    fn an_apply_cut_short_leaves_the_writers_work_to_apply_after_a_resume() {
-        let events = [
-            in_background(CHILD, "worker-1"),
-            writer_report(CHILD, "worker-1", &["a.txt"]),
-            apply_started(CHILD),
-            turn_finished(TurnEnd::Interrupted),
-        ];
-        let records: Vec<Record> = events
-            .into_iter()
-            .map(|event| match event.kind {
-                EventKind::Record(appended) => appended.record,
-                _ => unreachable!(),
-            })
-            .collect();
-        let mut resumed = app();
-        resumed.history(&records);
-        let text = finished(&mut resumed).join("\n");
-        assert!(!text.contains("Applied worker-1's changes"), "{text}");
-        resumed.submitted("/tasks".to_owned());
-        assert_eq!(
-            resumed.key(key(KeyCode::Char('a'))),
-            Some(Command::ApplyAgent(id(CHILD)))
-        );
-    }
-
-    #[test]
-    fn d_in_tasks_asks_once_before_discarding_a_writers_work() {
-        let mut app = app();
-        app.apply(&in_background(CHILD, "worker-1"));
-        app.apply(&writer_report(CHILD, "worker-1", &["a.txt"]));
-        app.submitted("/tasks".to_owned());
-        assert_eq!(app.key(key(KeyCode::Char('d'))), None);
-        assert!(screen(&app).contains("Discard worker-1's checkout and its changes?"));
-        // No is chosen first: Enter keeps the work.
-        assert_eq!(app.key(key(KeyCode::Enter)), None);
-        app.submitted("/tasks".to_owned());
-        app.key(key(KeyCode::Char('d')));
-        app.key(key(KeyCode::Up));
-        assert_eq!(
-            app.key(key(KeyCode::Enter)),
-            Some(Command::DiscardAgent(id(CHILD)))
-        );
-    }
-
-    #[test]
     fn a_background_agents_report_shows_a_line_naming_it_with_its_steps_and_cost() {
         let mut app = app();
         app.apply(&turn_started());
@@ -2689,7 +2441,7 @@ mod delegation {
     }
 
     #[test]
-    fn an_agents_errors_show_naming_it_and_its_mode_is_the_sessions() {
+    fn an_agents_errors_show_naming_it_and_its_mode_stays_its_own() {
         let mut app = app();
         for event in delegating() {
             app.apply(&event);
@@ -2713,7 +2465,7 @@ mod delegation {
                 .contains("error: explorer: The rule was not saved: read-only file system")
         );
         let (backend, _) = drawn(&app, 80, 4);
-        assert!(format!("{backend:?}").contains("auto-edit"));
+        assert!(!format!("{backend:?}").contains("auto-edit"));
     }
 
     /// `child`'s request of `model` as op `op`, started and then done for
@@ -2862,7 +2614,10 @@ mod delegation {
         assert!(screen(&app).contains("o opens explorer-1's thread"));
         assert_eq!(app.key(key(KeyCode::Char('o'))), None);
         let thread = screen(&app);
-        assert!(thread.contains("explorer-1 · Build it."), "{thread}");
+        assert!(
+            thread.contains("explorer-1 · ") && thread.contains(" · Build it."),
+            "{thread}"
+        );
         assert!(
             thread.contains("explorer-1 wants to run this command"),
             "{thread}"
@@ -3009,7 +2764,10 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
     assert_eq!(seconds(&app, later), None);
 }
 
+mod fork;
 mod remote;
+mod resume;
+mod review;
 mod tasks;
 
 #[test]
@@ -3053,4 +2811,14 @@ fn exit_and_quit_quit_and_an_unknown_command_says_so_instead_of_going_to_the_mod
     ] {
         assert!(sent(submit(&mut app, text)).is_some(), "{text}");
     }
+}
+
+#[test]
+fn find_in_scrollback_points_to_the_terminals_own_search() {
+    let mut app = app();
+    assert_eq!(submit(&mut app, "/find retry"), None);
+    assert_eq!(
+        finished(&mut app).last().unwrap(),
+        "In scrollback, find with your terminal's own search."
+    );
 }

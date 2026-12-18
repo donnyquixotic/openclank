@@ -161,8 +161,7 @@ async fn within<F: Future>(
     stop: &Stop,
     deadline: Instant,
 ) -> Result<F::Output, FetchError> {
-    let idle = deadline.saturating_duration_since(Instant::now());
-    match race(future, stop.cancel(), idle, deadline).await {
+    match race(future, stop.cancel(), deadline).await {
         Raced::Done(output) => Ok(output),
         Raced::Cancelled => Err(Stopped::Cancelled.into()),
         Raced::TimedOut => Err(Stopped::TimedOut.into()),

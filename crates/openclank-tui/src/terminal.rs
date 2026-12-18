@@ -29,8 +29,8 @@ use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use ratatui::buffer::Cell;
 use ratatui::crossterm::event::{
     self as terminal_event, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture,
-    EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event as TerminalEvent,
-    KeyEventKind,
+    EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event as TerminalEvent, KeyCode,
+    KeyEventKind, KeyModifiers,
 };
 use ratatui::crossterm::style::Print;
 use ratatui::crossterm::{cursor, execute, queue, terminal};
@@ -206,7 +206,12 @@ fn tick(
         *step = running;
         *changed = true;
     }
-    let redraw = *changed || ended || app.answers_blocked() || screen.settled(now);
+    // A search on the phone can show long output whole here too.
+    let redraw = *changed
+        || ended
+        || app.answers_blocked()
+        || screen.settled(now)
+        || screen.expanded != app.expanded();
     let shown = if redraw {
         *changed = false;
         let shown = screen.draw(app, now)?;
@@ -278,8 +283,8 @@ fn is_suspend(event: &TerminalEvent) -> bool {
         event,
         TerminalEvent::Key(key)
             if key.kind != KeyEventKind::Release
-                && key.code == terminal_event::KeyCode::Char('z')
-                && key.modifiers == terminal_event::KeyModifiers::CONTROL
+                && key.code == KeyCode::Char('z')
+                && key.modifiers == KeyModifiers::CONTROL
     )
 }
 
@@ -345,11 +350,28 @@ fn input<B: Surface>(
     event: TerminalEvent,
     blocked: bool,
 ) -> Option<Command> {
-    if let Some(view) = screen.conversation.as_mut() {
-        let reply = app.reply(view.width());
+    if let TerminalEvent::Key(key) = event
+        && key.kind != KeyEventKind::Release
+        && key.code == KeyCode::Char('f')
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+    {
+        screen.find(app, String::new());
+        return None;
+    }
+    let in_thread = screen.thread.is_some();
+    // A thread open takes the view's keys, and Esc goes back from it.
+    let (view, reply, overlay) = match (screen.thread.as_mut(), screen.conversation.as_mut()) {
+        (Some((_, thread)), _) => (Some(thread), Vec::new(), true),
+        (None, Some(view)) => {
+            let reply = app.reply(view.width());
+            (Some(view), reply, app.overlay_open())
+        }
+        (None, None) => (None, Vec::new(), false),
+    };
+    if let Some(view) = view {
         let used = match event {
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                view.key(key, &reply, app.overlay_open())
+                view.key(key, &reply, overlay)
             }
             TerminalEvent::Mouse(mouse) => view.mouse(mouse, &reply),
             _ => Used::Not,
@@ -372,6 +394,12 @@ fn input<B: Surface>(
                 }
                 return None;
             }
+            Used::Searched { kept } => {
+                if kept {
+                    app.keep_whole(in_thread);
+                }
+                return None;
+            }
         }
     }
     let command = take(app, event, blocked);
@@ -389,7 +417,7 @@ fn take(app: &mut App, event: TerminalEvent, blocked: bool) -> Option<Command> {
     match event {
         TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
             #[cfg(feature = "test-support")]
-            if key.code == terminal_event::KeyCode::Enter {
+            if key.code == KeyCode::Enter {
                 crate::test_support::at(crate::test_support::Point::Enter);
             }
             app.key_answering(key, blocked)
@@ -502,6 +530,9 @@ struct Screen<B: Surface> {
     resized: Option<Instant>,
     /// The conversation, while the fullscreen view is shown.
     conversation: Option<Conversation>,
+    /// The thread or command output drawn in the conversation's place,
+    /// while one is open there.
+    thread: Option<(String, Conversation)>,
     /// Whether collapsed output was written whole.
     expanded: bool,
 }
@@ -554,6 +585,7 @@ impl<B: Surface> Screen<B> {
             written: size.width,
             resized: None,
             conversation: None,
+            thread: None,
             expanded: false,
         }
     }
@@ -582,12 +614,54 @@ impl<B: Surface> Screen<B> {
         drawn.and(ended).map(|()| true)
     }
 
+    /// Lets go of a thread view whose thread is no longer the one open.
+    pub(super) fn settle_thread(&mut self, app: &App) {
+        if self.thread.as_ref().map(|(key, _)| key) != app.thread_key().as_ref() {
+            self.thread = None;
+        }
+    }
+
+    /// Whether the view shown has search open.
+    fn searching(&self) -> bool {
+        let thread = self.thread.as_ref().map(|(_, thread)| thread);
+        thread
+            .or(self.conversation.as_ref())
+            .is_some_and(Conversation::searching)
+    }
+
+    /// Opens search for `words` in the view shown, an open thread or the
+    /// conversation; not over a list, whose keys it would take.
+    pub(super) fn find(&mut self, app: &App, words: String) {
+        if app.lists_open() {
+            return;
+        }
+        let view = match (self.thread.as_mut(), self.conversation.as_mut()) {
+            (Some((_, thread)), _) => Some((thread, 0)),
+            (None, Some(view)) => {
+                let reply = app.reply(view.width()).len();
+                Some((view, reply))
+            }
+            (None, None) => None,
+        };
+        if let Some((view, reply)) = view {
+            view.find(words, reply);
+        }
+    }
+
     /// Writes the finished lines above the viewport, or the whole transcript
     /// once the width has settled at a new one, then fits the viewport's
     /// height and draws it; first switches to the screen `app` is set to,
     /// and in the fullscreen view draws that instead. The size is read
     /// once, so the lines are wrapped, inserted and drawn at one size.
     fn update(&mut self, app: &mut App, size: Size, now: Instant) -> Result<(), B::Error> {
+        if let Some(words) = app.take_find() {
+            self.find(app, words);
+        }
+        // Search's state once the view shown is settled, so this frame
+        // already shows what it changes.
+        self.settle_thread(app);
+        let shown = app.screen() == settings::Screen::Fullscreen;
+        app.searching(false, shown && self.searching());
         // Ctrl+O expanded or collapsed what was written.
         let rewrite = mem::replace(&mut self.expanded, app.expanded()) != app.expanded();
         match (app.screen(), self.conversation.is_some()) {
@@ -719,6 +793,7 @@ impl<B: Surface> Screen<B> {
     /// and shows the cursor, returning a failure to show it, which ratatui
     /// never sees.
     fn leave(&mut self, line: Option<&str>) -> Result<(), B::Error> {
+        self.thread = None;
         if self.conversation.take().is_some() {
             let backend = self.terminal.backend_mut().inner_mut();
             backend.leave_fullscreen(line)?;

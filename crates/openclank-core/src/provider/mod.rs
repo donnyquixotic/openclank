@@ -41,6 +41,9 @@ pub enum Protocol {
     /// Chat completions, as OpenRouter, OpenAI and local servers speak it.
     #[serde(rename = "openai_compatible")]
     OpenAiCompatible,
+    /// OpenAI's Responses API, which its current models call tools over.
+    #[serde(rename = "openai_responses")]
+    OpenAiResponses,
     AnthropicMessages,
 }
 

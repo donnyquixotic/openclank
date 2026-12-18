@@ -16,9 +16,8 @@ use serde_json::Value;
 use super::{Refusal, Session, SessionError};
 use crate::frontend::EventKind;
 use crate::hash::ContentHash;
-use crate::record::{
-    ApplyStarted, FileAtEnd, FileBefore, Op, Record, RecordBody, Seq, ToolStatus, Undone,
-};
+use crate::record::since_fork;
+use crate::record::{FileAtEnd, FileBefore, Op, Record, RecordBody, Seq, ToolStatus, Undone};
 use crate::tools::FileTools;
 use crate::workspace::{Location, Workspace};
 
@@ -47,24 +46,6 @@ struct ChangedTurn {
     commands: u32,
     /// The agents it delegated to, in order.
     agents: Vec<String>,
-    /// Whether it is an apply, whose undo restores the permissions its
-    /// kept copies carry. An edit never changes a file's permissions, so
-    /// its undo keeps the file's own.
-    apply: bool,
-}
-
-impl ChangedTurn {
-    /// Takes in the apply this turn is: its files are its writes.
-    fn apply(&mut self, applied: &ApplyStarted) {
-        self.input = format!("applying {}'s changes", applied.label);
-        self.apply = true;
-        self.writes.extend(
-            applied
-                .files
-                .iter()
-                .map(|file| (file.op, file.path.clone())),
-        );
-    }
 }
 
 /// A file to put back.
@@ -72,10 +53,6 @@ struct Target {
     location: Location,
     /// What it held before the turn; `None` when it was absent.
     before: Option<Vec<u8>>,
-    /// Its permissions before an apply, as the kept copy carries them;
-    /// `None` for an edit's file, which keeps its own, when it was absent,
-    /// or when the copy's can't be read.
-    permissions: Option<fs::Permissions>,
     /// Whether it exists now.
     exists: bool,
     /// Whether it changed after the turn ended, or the end is unknown.
@@ -116,7 +93,7 @@ impl Session {
         let Some(files) = self.files.clone() else {
             return self.refuse(Refusal::Undo, NOTHING);
         };
-        let Some(turn) = newest_changed(&self.records) else {
+        let Some(turn) = newest_changed(since_fork(&self.records)) else {
             return self.refuse(Refusal::Undo, NOTHING);
         };
         let Plan {
@@ -139,10 +116,7 @@ impl Session {
         for target in &targets {
             let path = target.location.path();
             let (done, list) = match &target.before {
-                Some(bytes) => (
-                    FileTools::restore(path, bytes, target.permissions.clone()),
-                    &mut restored,
-                ),
+                Some(bytes) => (FileTools::restore(path, bytes), &mut restored),
                 None => (remove(path), &mut deleted),
             };
             match done {
@@ -231,22 +205,18 @@ impl Session {
                 Err(error) => return Found::Failed(error.kind().to_string()),
             },
         };
-        let permissions = (turn.apply && before.is_some())
-            .then(|| self.writer.preimage_permissions(op).ok())
-            .flatten();
-        let (now, permissions_now) = match fs::symlink_metadata(location.path()) {
+        let now = match fs::symlink_metadata(location.path()) {
             Ok(metadata) if !metadata.is_file() => {
                 return Found::Skipped("it is now not a file".to_owned());
             }
-            Ok(metadata) => match fs::read(location.path()) {
-                Ok(bytes) => (Some(bytes), Some(metadata.permissions())),
+            Ok(_) => match fs::read(location.path()) {
+                Ok(bytes) => Some(bytes),
                 Err(error) => return Found::Failed(error.kind().to_string()),
             },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Found::Failed(error.kind().to_string()),
         };
-        // Back as it was, content and permissions alike.
-        if before == now && (permissions.is_none() || permissions == permissions_now) {
+        if before == now {
             return Found::Back;
         }
         let hash_now = now
@@ -261,7 +231,6 @@ impl Session {
         Found::Target(Target {
             location,
             before,
-            permissions,
             exists: now.is_some(),
             changed,
         })
@@ -331,18 +300,6 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
             RecordBody::TurnFiles(files) => {
                 if let Some(turn) = turns.get_mut(&files.turn) {
                     turn.at_end = Some(files.files.clone());
-                }
-            }
-            // A failed apply put back in full leaves nothing to undo.
-            RecordBody::ApplyFailed(failed) if failed.unrestored.is_empty() => {
-                if let Some(turn) = current.and_then(|turn| turns.get_mut(&turn)) {
-                    turn.writes.clear();
-                }
-            }
-            // An apply is a turn of its own, whose writes are its files.
-            RecordBody::ApplyStarted(applied) => {
-                if let Some(turn) = current.and_then(|turn| turns.get_mut(&turn)) {
-                    turn.apply(applied);
                 }
             }
             RecordBody::Undone(done) if done.failed.is_empty() => {

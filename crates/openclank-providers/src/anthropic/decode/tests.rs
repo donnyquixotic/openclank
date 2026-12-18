@@ -9,7 +9,7 @@ fn decode(events: &[Value]) -> (Vec<StreamEvent>, Result<(), InvalidReason>) {
     for event in events {
         match decoder.frame(Frame::Data(event.to_string())) {
             Ok(events) => out.extend(events),
-            Err(reason) => return (out, Err(reason)),
+            Err(broken) => return (out, Err(broken.invalid())),
         }
     }
     let ended = decoder.end();
@@ -247,5 +247,8 @@ fn a_stream_that_ends_before_message_stop_says_so_with_its_usage() {
     assert_eq!(decoder.end(), Err(InvalidReason::EofBeforeDone));
     assert_eq!(decoder.usage_seen(), UsageSeen(Some(usage(1))));
     assert!(!decoder.is_done());
-    assert_eq!(decoder.frame(Frame::Done), Err(InvalidReason::Protocol));
+    assert_eq!(
+        decoder.frame(Frame::Done).map_err(Broken::invalid),
+        Err(InvalidReason::Protocol)
+    );
 }

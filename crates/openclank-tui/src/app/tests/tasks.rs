@@ -3,16 +3,15 @@ use std::time::{Duration, Instant};
 
 use openclank_core::frontend::{ContextUse, Event, EventKind};
 use openclank_core::record::{
-    Answer, Applied, ApprovalAnswered, CommandEnding, Exit, ModeSet, Money, PermissionMode,
-    RequestOutcome, RequestStarted, RequestStatus, Spending, ToolIntent, ToolStatus, TurnEnd,
-    TurnFinished, Undone, Usage,
+    Answer, ApprovalAnswered, CommandEnding, Exit, ModeSet, Money, PermissionMode, RequestOutcome,
+    RequestStarted, RequestStatus, Spending, ToolIntent, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
 use ratatui::style::{Color, Modifier};
 use serde_json::json;
 
 use super::delegation::{
     CHILD, PARENT, SECOND, args, asking, background_command, command_ended, ctrl, finished_report,
-    id, in_background, in_session, requested, tasked, writer_report,
+    id, in_background, in_session, requested, tasked,
 };
 use super::*;
 use crate::testing::{event, header, texts, todo, turn_body};
@@ -155,12 +154,7 @@ fn a5(start: Instant) -> App {
     let mut command = background_command(PARENT, 3, "npm run dev", ToolStatus::Ok);
     command.push(output(3, "compiling\nready on :3000\n"));
     timed(&mut app, start, 50, command);
-    timed(
-        &mut app,
-        start,
-        100,
-        [writer_report(WORKER, "worker-1", &["tests/status_json.rs"])],
-    );
+    timed(&mut app, start, 100, [finished_report(WORKER, "worker-1")]);
     timed(
         &mut app,
         start,
@@ -232,10 +226,10 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
         a5_tasks(80),
         [
             "In the background, what needs you first:",
-            "❯ ● worker-1    write tests/stat…  needs you · finished · 1 file changed",
-            "  • reviewer-1  review the curre…  npm test · 6 steps · 4m 50s · $0.04",
+            "❯ • reviewer-1  review the curre…  npm test · 6 steps · 4m 50s · $0.04",
             "  • explorer-1  find where retri…  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
             "  • command-3   npm run dev        running 4m 10s · ready on :3000",
+            "  ● worker-1    write tests/stat…  finished · 0 steps · 1m 20s · $0",
             "  ● explorer-2  list who calls f…  finished · 9 steps · 48s · $0.02",
             "Todo 2/5",
             "  ● parse the flag",
@@ -243,23 +237,22 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
             "  • wire up the CLI · working",
             "  ○ tests",
             "  ○ docs",
-            "↑↓ move · Enter open · x stop · X stop the agents · a apply · d discard",
-            "Esc close",
+            "↑↓ move · Enter open · x stop · X stop the agents · Esc close",
         ]
     );
     assert_eq!(
         a5_tasks(120)[1..6],
         [
-            "❯ ● worker-1    write tests/status_json.rs         needs you · finished · 1 file changed",
-            "  • reviewer-1  review the current changes         npm test · 6 steps · 4m 50s · $0.04",
+            "❯ • reviewer-1  review the current changes         npm test · 6 steps · 4m 50s · $0.04",
             "  • explorer-1  find where retries are configured  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
             "  • command-3   npm run dev                        running 4m 10s · ready on :3000",
+            "  ● worker-1    write tests/status_json.rs         finished · 0 steps · 1m 20s · $0",
             "  ● explorer-2  list who calls fetch               finished · 9 steps · 48s · $0.02",
         ]
     );
     assert_eq!(
         a5_tasks(120).last().unwrap(),
-        "↑↓ move · Enter open · x stop · X stop the agents · a apply · d discard · Esc close"
+        "↑↓ move · Enter open · x stop · X stop the agents · Esc close"
     );
 }
 
@@ -270,10 +263,10 @@ fn tasks_in_its_plain_forms_is_ascii_as_d92_draws_it() {
         a5_tasks(80),
         [
             "In the background, what needs you first:",
-            "> * worker-1    write tests/st...  needs you | finished | 1 file changed",
-            "  o reviewer-1  review the cur...  npm test | 6 steps | 4m 50s | $0.04",
+            "> o reviewer-1  review the cur...  npm test | 6 steps | 4m 50s | $0.04",
             "  o explorer-1  find where ret...  grep \"retry\" src/ | 12 steps | 1m 02s | $0.03",
             "  o command-3   npm run dev        running 4m 10s | ready on :3000",
+            "  * worker-1    write tests/st...  finished | 0 steps | 1m 20s | $0",
             "  * explorer-2  list who calls...  finished | 9 steps | 48s | $0.02",
             "Todo 2/5",
             "  * parse the flag",
@@ -281,8 +274,7 @@ fn tasks_in_its_plain_forms_is_ascii_as_d92_draws_it() {
             "  o wire up the CLI | working",
             "  o tests",
             "  o docs",
-            "Up/Down move | Enter open | x stop | X stop the agents | a apply | d discard",
-            "Esc close",
+            "Up/Down move | Enter open | x stop | X stop the agents | Esc close",
         ]
     );
 }
@@ -301,19 +293,20 @@ fn each_row_of_tasks_has_its_states_mark_and_the_running_ones_move_each_second()
             .collect::<Vec<_>>()
     };
     let even = marks(300);
-    assert_eq!(even[0].0, Color::Yellow);
-    for running in &even[1..4] {
+    for running in &even[..3] {
         assert!(running.1.contains(Modifier::BOLD), "{even:?}");
     }
-    assert_eq!(even[4].0, Color::Green);
+    for ended in &even[3..] {
+        assert_eq!(ended.0, Color::Green, "{even:?}");
+    }
     let odd = marks(301);
-    for running in &odd[1..4] {
+    for running in &odd[..3] {
         assert!(running.1.contains(Modifier::DIM), "{odd:?}");
     }
 }
 
 #[test]
-fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_waits_on_the_activity_line() {
+fn the_status_line_needs_you_for_an_agents_request() {
     let start = Instant::now();
     let mut app = a5(start);
     let line = |app: &App| {
@@ -321,23 +314,6 @@ fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_waits_on_t
             .status
             .to_string()
     };
-    // The writer's work waits on the activity line; no question is open.
-    assert!(line(&app).starts_with("○ auto-edit · "), "{}", line(&app));
-    let rows: Vec<String> = app
-        .view(80, start + Duration::from_secs(300), app.screen())
-        .live
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert!(rows.iter().any(|row| row.contains("needs you")), "{rows:?}");
-    app.apply(&in_session(
-        PARENT,
-        RecordBody::Applied(Applied {
-            child: id(WORKER),
-            label: "worker-1".to_owned(),
-            files: vec!["tests/status_json.rs".to_owned()],
-        }),
-    ));
     assert!(line(&app).starts_with("○ auto-edit · "), "{}", line(&app));
     for event in asking(REVIEWER, "npm run lint") {
         app.apply(&event);
@@ -555,29 +531,15 @@ fn when_tasks_reorders_the_selected_row_keeps_its_target() {
         "{:?}",
         task_lines(&app)
     );
-    // The writer's work moves it first; explorer-2 stays selected.
-    app.apply(&writer_report(SECOND, "worker-1", &["a.txt"]));
+    // An agent that ended moves below those running; explorer-2 stays
+    // selected.
+    app.apply(&finished_report(CHILD, "explorer-1"));
     let lines = task_lines(&app);
-    assert!(lines[0].starts_with("  ● worker-1"), "{lines:?}");
-    assert!(lines[2].starts_with("❯ • explorer-2"), "{lines:?}");
+    assert!(lines[0].starts_with("❯ • explorer-2"), "{lines:?}");
+    assert!(lines[2].starts_with("  ● explorer-1"), "{lines:?}");
     assert_eq!(
         app.key(key(KeyCode::Char('x'))),
         Some(Command::StopAgent(id(REVIEWER)))
-    );
-    app.submitted("/tasks".to_owned());
-    assert!(task_lines(&app)[0].starts_with("❯ ● worker-1"));
-    app.key(key(KeyCode::End));
-    app.apply(&finished_report(CHILD, "explorer-1"));
-    assert!(task_lines(&app)[1].starts_with("❯ • explorer-2"));
-    app.key(key(KeyCode::Enter));
-    assert!(screen(&app).contains("explorer-2 · "), "{}", screen(&app));
-    app.key(key(KeyCode::Esc));
-    app.submitted("/tasks".to_owned());
-    app.key(key(KeyCode::Down));
-    app.key(key(KeyCode::Up));
-    assert_eq!(
-        app.key(key(KeyCode::Char('a'))),
-        Some(Command::ApplyAgent(id(SECOND)))
     );
 }
 
@@ -657,93 +619,6 @@ fn x_stops_the_selected_task_and_capital_x_all_the_agents() {
 }
 
 #[test]
-fn a_in_tasks_applies_a_finished_writers_work_and_only_then() {
-    let mut app = app();
-    app.apply(&in_background(CHILD, "worker-1"));
-    app.apply(&in_background(SECOND, "worker-2"));
-    app.submitted("/tasks".to_owned());
-    assert!(screen(&app).contains("a apply · d discard"));
-    // Still running: nothing to apply.
-    assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-    app.apply(&writer_report(CHILD, "worker-1", &["a.txt", "b.txt"]));
-    app.apply(&writer_report(SECOND, "worker-2", &[]));
-    app.submitted("/tasks".to_owned());
-    assert!(task_lines(&app)[0].contains("needs you · finished · 2 files changed"));
-    assert_eq!(
-        app.key(key(KeyCode::Char('a'))),
-        Some(Command::ApplyAgent(id(CHILD)))
-    );
-    // One that changed nothing has nothing to apply.
-    app.submitted("/tasks".to_owned());
-    app.key(key(KeyCode::Down));
-    assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-    app.apply(&in_session(
-        PARENT,
-        RecordBody::Applied(Applied {
-            child: id(CHILD),
-            label: "worker-1".to_owned(),
-            files: vec!["a.txt".to_owned(), "b.txt".to_owned()],
-        }),
-    ));
-    let text = finished(&mut app).join("\n");
-    assert!(
-        text.contains("Applied worker-1's changes to your folder: 2 files · /undo takes them back"),
-        "{text}"
-    );
-    app.submitted("/tasks".to_owned());
-    assert!(screen(&app).contains("· applied"));
-    assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-}
-
-#[test]
-fn an_apply_that_undo_took_back_is_listed_as_undone() {
-    let mut app = app();
-    app.apply(&in_background(CHILD, "worker-1"));
-    app.apply(&writer_report(CHILD, "worker-1", &["a.txt"]));
-    app.apply(&in_session(PARENT, turn_body()));
-    app.apply(&in_session(
-        PARENT,
-        RecordBody::Applied(Applied {
-            child: id(CHILD),
-            label: "worker-1".to_owned(),
-            files: vec!["a.txt".to_owned()],
-        }),
-    ));
-    let undone = |failed: Vec<String>| {
-        in_session(
-            PARENT,
-            RecordBody::Undone(Undone {
-                turn: 1,
-                input: "applying worker-1's changes".to_owned(),
-                restored: vec!["a.txt".to_owned()],
-                deleted: Vec::new(),
-                skipped: Vec::new(),
-                failed,
-                commands: 0,
-                agents: Vec::new(),
-            }),
-        )
-    };
-
-    // An undo that couldn't change a file leaves the apply as it was.
-    app.apply(&undone(vec!["a.txt: busy".to_owned()]));
-    app.submitted("/tasks".to_owned());
-    assert!(
-        task_lines(&app)[0].ends_with("· applied"),
-        "{:?}",
-        task_lines(&app)
-    );
-    app.apply(&undone(Vec::new()));
-    app.submitted("/tasks".to_owned());
-
-    assert!(
-        task_lines(&app)[0].contains("· applied, then undone"),
-        "{:?}",
-        task_lines(&app)
-    );
-}
-
-#[test]
 fn an_open_tasks_list_shows_the_agents_as_they_are_now() {
     let start = Instant::now();
     let mut app = app();
@@ -791,7 +666,9 @@ fn enter_in_tasks_opens_an_agents_thread_with_its_text_and_esc_returns() {
     });
     let thread = screen(&app);
     assert!(
-        thread.contains("explorer-1 · Find the retries. · 0 steps"),
+        thread.contains(
+            "Esc returns, Ctrl-C stops it · explorer-1 · 0 steps · $0 · Find the retries."
+        ),
         "{thread}"
     );
     assert!(thread.contains("Looking under src/net."), "{thread}");
@@ -831,9 +708,28 @@ fn tasks_lists_a_command_beside_the_agents_enter_shows_its_output_and_x_stops_it
     app.key(key(KeyCode::Down));
     app.key(key(KeyCode::Enter));
     let view = screen(&app);
-    assert!(view.contains("command-9 · npm run dev · running"), "{view}");
+    assert!(
+        view.contains("Esc returns, Ctrl-C stops it · command-9 · running · npm run dev"),
+        "{view}"
+    );
     assert!(view.contains("compiling"), "{view}");
     assert_eq!(app.key(ctrl(KeyCode::Char('c'))), Some(stop));
+    // Output past what is kept goes in whole lines, never part of one.
+    let filler = (0..5000).fold(String::new(), |all, n| {
+        all + &format!("filler line {n:05}\n")
+    });
+    app.apply(&output(9, &filler));
+    let units = app.thread_units().unwrap();
+    let first = units[1][0].text();
+    assert!(
+        first.starts_with("filler line ") && first.len() == 17,
+        "{first:?}"
+    );
+    // The view holds all the output kept, not only its last lines.
+    let lines = (1..=300).fold(String::new(), |all, n| all + &format!("line {n}\n"));
+    app.apply(&output(9, &lines));
+    let units = app.thread_units().unwrap();
+    assert!(units[1].len() > 300, "{}", units[1].len());
 }
 
 #[test]
@@ -998,4 +894,71 @@ fn esc_closes_a_tasks_list_a_question_opened_over_and_leaves_the_question_to_ans
             ..
         })
     ));
+}
+
+#[test]
+fn writers_an_older_build_applied_and_discarded_replay_their_lines_and_show_as_finished() {
+    use openclank_core::record::{AgentEnding, AgentReport, Applied, Discarded};
+    let report = |child: &str, label: &str| {
+        in_session(
+            PARENT,
+            RecordBody::AgentReport(AgentReport {
+                child: id(child),
+                label: label.to_owned(),
+                ending: AgentEnding::Finished,
+                text: "Done.".to_owned(),
+                files: vec!["a.txt".to_owned()],
+            }),
+        )
+    };
+    let applied = in_session(
+        PARENT,
+        RecordBody::Applied(Applied {
+            child: id(WORKER),
+            label: "worker-1".to_owned(),
+            files: vec!["a.txt".to_owned(), "b.txt".to_owned()],
+        }),
+    );
+    let discarded = in_session(
+        PARENT,
+        RecordBody::Discarded(Discarded { child: id(SECOND) }),
+    );
+    let records: Vec<Record> = [
+        in_background(WORKER, "worker-1"),
+        in_background(SECOND, "worker-2"),
+        report(WORKER, "worker-1"),
+        report(SECOND, "worker-2"),
+        applied,
+        discarded,
+    ]
+    .into_iter()
+    .map(|event| match event.kind {
+        EventKind::Record(appended) => appended.record,
+        _ => unreachable!(),
+    })
+    .collect();
+    let mut app = app();
+    app.history(&records);
+    let shown = finished(&mut app).join("\n");
+    assert!(
+        shown.contains("Applied worker-1's changes to your folder: 2 files")
+            && shown.contains("Discarded worker-2's checkout and its changes"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("worker-1 finished") && shown.contains("1 file changed"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("/tasks to apply") && !shown.contains("/undo"),
+        "{shown}"
+    );
+    app.open_tasks();
+    let rows = task_lines(&app);
+    assert!(
+        rows.iter()
+            .all(|row| row.contains("finished") && !row.contains("needs you")),
+        "{rows:?}"
+    );
+    assert_eq!(app.needs_you(), 0);
 }

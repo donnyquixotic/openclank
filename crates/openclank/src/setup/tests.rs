@@ -635,6 +635,13 @@ fn a_rerun_keeps_what_else_the_file_holds() {
     let config = run.config();
     assert_eq!(config.endpoints.len(), 2);
     assert_eq!(config.model.unwrap().to_string(), "openai/gpt-6.1-sol");
+    // OpenAI's choice speaks the Responses API, with no dialect to write.
+    assert!(
+        run.file()
+            .contains("[endpoints.openai]\nprotocol = \"openai_responses\"\nbase_url = \"https://api.openai.com/v1\"\nkey = { env = \"MY_KEY\" }\n"),
+        "{}",
+        run.file()
+    );
 }
 
 #[test]

@@ -6,18 +6,17 @@
 //! input queued before the end is given back, unsent. The session then
 //! goes on in the current mode, on the current model.
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
+use crate::record::since_fork;
 use crate::record::{
     AgentEnding, AgentReport, BackgroundCommandEnded, CommandEnding, CommandRan, InputReturned,
     ModeSet, ModelSet, Op, OpenCall, Opened, Record, RecordBody, Seq, SessionId, Spending,
     ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
 use crate::tools::DelegateArgs;
-use crate::workspace::worktree::Worktree;
 
 /// What the model is told of a call that may have run.
 const INTERRUPTED: &str = "The session ended while this call was running, so it may have completed. Check its effect before running it again.";
@@ -26,7 +25,8 @@ const INTERRUPTED: &str = "The session ended while this call was running, so it 
 /// it, and it never runs again by itself.
 const INTERRUPTED_COMMAND: &str = "The session ended while it was running, so it may have completed. Check its effect before running it again.";
 
-/// What the model is told of a delegation that may have run.
+/// What the model is told of a delegation cut while its agent ran, as an
+/// older build ran one with its call waiting.
 const INTERRUPTED_DELEGATION: &str = "The session ended while this agent was running, so it may have completed and changed files. Check them before delegating again.";
 
 /// What the model is told of a call that never ran.
@@ -61,7 +61,6 @@ impl Session {
         }
         session.report_interrupted_agents()?;
         session.report_interrupted_commands()?;
-        session.name_checkouts_left()?;
         session.resume_goal()?;
         // A `!command` that started without an end is closed as one that may
         // have completed; it waits for the next turn, as one that ran does.
@@ -111,7 +110,7 @@ impl Session {
     /// interrupted, possibly still running, its start's outcome written or
     /// not; the end waits for the next turn.
     fn report_interrupted_commands(&mut self) -> Result<(), SessionError> {
-        let interrupted: Vec<BackgroundCommandEnded> = unended_commands(&self.records)
+        let interrupted: Vec<BackgroundCommandEnded> = unended_commands(since_fork(&self.records))
             .into_iter()
             .map(|(op, command)| BackgroundCommandEnded {
                 op,
@@ -156,8 +155,7 @@ impl Session {
     /// Reports each background agent that has no report as interrupted; the
     /// report waits for the next turn.
     fn report_interrupted_agents(&mut self) -> Result<(), SessionError> {
-        let unreported: Vec<AgentReport> = self
-            .records
+        let unreported: Vec<AgentReport> = since_fork(&self.records)
             .iter()
             .filter_map(|record| match &record.body {
                 RecordBody::Delegated(delegated) => Some(delegated),
@@ -165,32 +163,20 @@ impl Session {
             })
             .filter_map(|delegated| {
                 let label = delegated.label.clone()?;
-                let reported = self.records.iter().any(|record| {
+                let reported = since_fork(&self.records).iter().any(|record| {
                     matches!(&record.body, RecordBody::AgentReport(report)
                         if report.child == delegated.child)
                 });
                 if reported {
                     return None;
                 }
-                // A writer's checkout stays, with what it changed so far.
-                let (files, kept) = delegated.checkout.as_ref().map_or_else(
-                    || (Vec::new(), String::new()),
-                    |checkout| {
-                        let tree = Worktree::at(
-                            Path::new(&checkout.path),
-                            &checkout.branch,
-                            &checkout.base,
-                        );
-                        super::background::changes(&tree, false)
-                    },
-                );
                 let running = self.commands_left(delegated.child);
                 Some(AgentReport {
                     child: delegated.child,
                     label,
                     ending: AgentEnding::Interrupted,
-                    text: format!("{}{kept}{running}", super::background::INTERRUPTED),
-                    files,
+                    text: format!("{}{running}", super::background::INTERRUPTED),
+                    files: Vec::new(),
                 })
             })
             .collect();

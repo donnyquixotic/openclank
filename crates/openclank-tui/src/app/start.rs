@@ -269,7 +269,9 @@ mod tests {
         let enter =
             ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Enter);
         assert_eq!(app.key(enter), None);
-        let (picker, _) = app.picker.as_ref().unwrap();
+        let Some(crate::app::Open::Picker(picker, _)) = &app.picker else {
+            panic!("no list open")
+        };
         let rows: Vec<String> = picker.rows().iter().map(Row::text).collect();
         assert_eq!(
             rows,
@@ -290,7 +292,9 @@ mod tests {
         });
         offered.paste("/mcp");
         offered.key(enter);
-        let (picker, _) = offered.picker.as_ref().unwrap();
+        let Some(crate::app::Open::Picker(picker, _)) = &offered.picker else {
+            panic!("no list open")
+        };
         let rows: Vec<String> = picker.rows().iter().map(Row::text).collect();
         assert!(
             !rows.iter().any(|row| row.contains("Add Context7")),
@@ -302,7 +306,9 @@ mod tests {
         });
         none.paste("/mcp");
         none.key(enter);
-        let (picker, _) = none.picker.as_ref().unwrap();
+        let Some(crate::app::Open::Picker(picker, _)) = &none.picker else {
+            panic!("no list open")
+        };
         assert!(
             picker.rows()[1]
                 .text()

@@ -133,6 +133,7 @@ pub(crate) fn header(model: &str) -> RecordBody {
         workspace: "/work".to_owned(),
         model: on_openrouter(model),
         openclank: "0.0.0".to_owned(),
+        forked: None,
     })
 }
 

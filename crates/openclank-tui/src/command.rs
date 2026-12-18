@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::iter;
 
 use openclank_core::provider::ModelRef;
-use openclank_core::record::{Listed, PermissionMode};
+use openclank_core::record::PermissionMode;
 use openclank_core::session::IMPLEMENT;
 
 use crate::menu::ENTRIES;
@@ -45,6 +45,10 @@ pub(crate) enum Typed {
     Undo,
     /// `/diff`: the working tree's changes.
     Diff,
+    /// `/find`: search the full-screen view for these words.
+    Find(String),
+    /// `/fork`: continue in a copy of the conversation.
+    Fork,
     /// `/tasks`: what needs you, the background agents and commands, and
     /// the todo list.
     Tasks,
@@ -97,7 +101,7 @@ const UNDO_KEEPS: &str =
     "(a command's or an agent's changes stay, except to a file the turn's edits changed)";
 
 /// What `/help` shows after the menu's entries.
-const HELP_REST: [&str; 16] = [
+const HELP_REST: [&str; 17] = [
     "  /<skill> [text]      run a skill with your text",
     "  !command             run a command yourself",
     "  @path                attach a file to your message",
@@ -110,6 +114,7 @@ const HELP_REST: [&str; 16] = [
     "  Ctrl+D               quit when the input is empty",
     "  Ctrl+O               show long output whole, or collapse it again",
     "  Ctrl+R               search what you sent earlier",
+    "  Ctrl+F               search the full-screen view; /find does too",
     "  Ctrl+T               /tasks",
     "  Shift+Tab            switch to ask, auto-edit or read-only in turn",
     "  /                    the commands and skills; Tab completes, Enter runs",
@@ -129,9 +134,6 @@ pub(crate) enum ResumeCommand {
 
 /// How `/resume` is used, for the notes that teach it.
 pub(crate) const RESUME_USAGE: &str = "resume one with /resume and its number";
-
-/// The most characters of a session's first input the list shows.
-const FIRST_INPUT_CHARS: usize = 60;
 
 /// What `/permissions` asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -163,7 +165,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 21] = [
+pub const COMMANDS: [&str; 23] = [
     "clear",
     "compact",
     "config",
@@ -171,6 +173,8 @@ pub const COMMANDS: [&str; 21] = [
     "diff",
     "effort",
     "exit",
+    "find",
+    "fork",
     "goal",
     "help",
     "init",
@@ -211,6 +215,8 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("compact", rest)) => Typed::Compact(rest.trim().to_owned()),
         Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,
+        Some(("find", rest)) => Typed::Find(rest.trim().to_owned()),
+        Some(("fork", _)) => Typed::Fork,
         Some(("tasks", _)) => Typed::Tasks,
         Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
         Some(("plan", rest)) => Typed::Plan(rest.trim().to_owned()),
@@ -295,29 +301,6 @@ pub(crate) fn as_typed(text: &str) -> Cow<'_, str> {
 /// `/init`'s prompt, or what accepting a plan sends.
 pub(crate) fn written_for_you(text: &str) -> bool {
     text.starts_with(PLAN_PROMPT) || text.starts_with(INIT_PROMPT) || text == IMPLEMENT
-}
-
-/// The items `/resume` alone lists: `sessions`, newest first and numbered
-/// as `/resume` and a number picks them, each with when it started and how
-/// it began.
-pub(crate) fn session_items(sessions: &[Listed]) -> Vec<String> {
-    sessions
-        .iter()
-        .rev()
-        .enumerate()
-        .map(|(index, session)| {
-            // RFC 3339 down to the minute, with the `T` as a space.
-            let started = session.started_at.get(..16).unwrap_or(&session.started_at);
-            let began = session.first_input.as_deref().map_or_else(
-                || "(no input)".to_owned(),
-                |text| {
-                    let line = text.lines().next().unwrap_or_default();
-                    line.chars().take(FIRST_INPUT_CHARS).collect()
-                },
-            );
-            format!("{}  {}  {began}", index + 1, started.replacen('T', " ", 1))
-        })
-        .collect()
 }
 
 fn model(rest: &str) -> ModelCommand {
@@ -503,38 +486,6 @@ mod tests {
                 "{text}"
             );
         }
-    }
-
-    #[test]
-    fn the_sessions_are_numbered_newest_first_by_how_each_began() {
-        let session = |id: &str, at: &str, input: Option<&str>| Listed {
-            id: id.parse().unwrap(),
-            workspace: "/work".to_owned(),
-            started_at: at.to_owned(),
-            first_input: input.map(str::to_owned),
-            parent: None,
-            used: None,
-        };
-        let sessions = [
-            session(
-                "019a6d0e-7c00-7000-8000-000000000001",
-                "2026-11-15T09:30:12.000Z",
-                Some("fix the parser\nand its tests"),
-            ),
-            session(
-                "019a6d0e-7c00-7000-8000-000000000002",
-                "2026-11-16T10:42:00.500Z",
-                None,
-            ),
-        ];
-        assert_eq!(
-            session_items(&sessions),
-            [
-                "1  2026-11-16 10:42  (no input)",
-                "2  2026-11-15 09:30  fix the parser",
-            ]
-        );
-        assert_eq!(session_items(&[]), Vec::<String>::new());
     }
 
     #[test]

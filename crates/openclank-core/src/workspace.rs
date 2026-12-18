@@ -90,20 +90,6 @@ impl Workspace {
         self
     }
 
-    /// The workspace at `start` instead, with the same directories the
-    /// tools never write; its temp directory is added by its own commands'
-    /// backend.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a `start` that cannot be resolved.
-    pub fn elsewhere(&self, start: &Path) -> io::Result<Self> {
-        Self::open(start, &self.own).map(|workspace| Self {
-            names: self.names,
-            ..workspace
-        })
-    }
-
     /// Why a `.git` around the workspace could not be read, so that the
     /// session works without a repository.
     #[must_use]
@@ -347,7 +333,12 @@ pub fn plain(path: &Path) -> PathBuf {
     }
 }
 
-pub mod worktree;
+#[expect(
+    missing_docs,
+    reason = "plain data: the names of the changes and their kinds carry the meaning"
+)]
+pub mod changes;
+mod git;
 
 #[cfg(test)]
 mod tests;

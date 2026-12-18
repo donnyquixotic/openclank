@@ -494,7 +494,7 @@ impl Session {
                 return Ok(Some(self.mcp_call(op, servers, name, args, cancel).await?));
             }
             Route::Delegate(args) => match DelegateArgs::validate(&args) {
-                Ok(call) => self.delegate(op, args, call, cancel).await?,
+                Ok(call) => self.delegate(op, args, call)?,
                 Err(invalid) => self.invalid_arguments(op, DelegateArgs::NAME, &invalid)?,
             },
             Route::Write(tool, backend, args) => match tool.validate(&args) {

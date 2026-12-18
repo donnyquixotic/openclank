@@ -198,6 +198,7 @@ fn endpoint(endpoint: &EndpointConfig) -> Table {
     let mut table = Table::new();
     table["protocol"] = value(match endpoint.protocol {
         Protocol::OpenAiCompatible => "openai_compatible",
+        Protocol::OpenAiResponses => "openai_responses",
         Protocol::AnthropicMessages => "anthropic_messages",
     });
     table["base_url"] = value(&endpoint.base_url);

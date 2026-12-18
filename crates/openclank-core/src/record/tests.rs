@@ -32,6 +32,7 @@ fn header(workspace: &str) -> RecordBody {
         workspace: workspace.to_owned(),
         model: model(),
         openclank: "0.0.0".to_owned(),
+        forked: None,
     })
 }
 
@@ -222,7 +223,9 @@ fn a_session_open_in_another_writer_cannot_be_opened() {
         open(&sessions, id, redactor()),
         Err(OpenError::InUse(busy)) if busy == id
     ));
+    assert!(in_use(&sessions, id));
     drop(held);
+    assert!(!in_use(&sessions, id));
     assert!(open(&sessions, id, redactor()).is_ok());
     let missing = SessionId::generate();
     assert!(matches!(
@@ -251,6 +254,37 @@ fn the_list_names_each_sessions_workspace_and_first_input() {
 }
 
 #[test]
+fn the_last_input_wanted_is_found_behind_megabytes_and_a_torn_final_line() {
+    let sessions = Scratch::new();
+    let goal = RecordBody::UserInput(UserInput {
+        text: "x".repeat(3 << 20),
+        source: InputSource::Goal,
+        state: InputState::Immediate,
+    });
+    let id = session(
+        &sessions,
+        vec![input("fix the parser"), input("now its tests"), goal],
+    );
+    OpenOptions::new()
+        .append(true)
+        .open(file(&sessions, id))
+        .unwrap()
+        .write_all(br#"{"seq":5,"session":"x","at":"y","type":"user_input","text":"torn"#)
+        .unwrap();
+    let typed = |input: &UserInput| input.source == InputSource::Tui;
+    assert_eq!(
+        last_input(&sessions, id, typed).as_deref(),
+        Some("now its tests")
+    );
+    assert_eq!(
+        last_input(&sessions, id, |input| input.text.starts_with("fix")).as_deref(),
+        Some("fix the parser")
+    );
+    assert_eq!(last_input(&sessions, id, |_| false), None);
+    assert_eq!(last_input(&sessions, SessionId::generate(), typed), None);
+}
+
+#[test]
 fn a_session_can_be_read_while_another_writer_holds_it() {
     let sessions = Scratch::new();
     let id = session(&sessions, vec![input("one")]);
@@ -274,7 +308,7 @@ fn outputs_and_undo_copies_are_kept_beside_the_records() {
     let sessions = Scratch::new();
     let writer = Writer::create(&sessions, redactor()).unwrap();
     writer.save_output(Seq(7), "all of it").unwrap();
-    writer.save_preimage(Seq(9), b"before", None).unwrap();
+    writer.save_preimage(Seq(9), b"before").unwrap();
     let dir = sessions.join(writer.session().to_string());
     assert_eq!(
         fs::read_to_string(dir.join("output/7.txt")).unwrap(),
@@ -655,4 +689,26 @@ fn money_shows_to_at_most_four_decimal_places_and_records_keep_every_digit() {
     assert_eq!(money("0.0000038").shown(), "<$0.0001");
     assert_eq!(Money::ZERO.shown(), "$0");
     assert_eq!(money("0.0009239").to_string(), "0.0009239");
+}
+
+#[test]
+fn a_fork_lists_only_once_sent_to_and_by_its_first_input_since_the_fork() {
+    let sessions = Scratch::new();
+    let id = session(&sessions, vec![input("fix the parser")]);
+    let records = read(&sessions, id).unwrap();
+    let fork = fork(&sessions, &records).unwrap();
+    let listed = |id| {
+        list(&sessions)
+            .unwrap()
+            .into_iter()
+            .find(|session| session.id == id)
+            .unwrap()
+    };
+    let copy = listed(fork);
+    assert!(copy.forked);
+    assert_eq!(copy.first_input, None, "nothing sent since the fork");
+    let mut opened = open(&sessions, fork, redactor()).unwrap();
+    opened.writer.append(input("now the tests")).unwrap();
+    assert_eq!(listed(fork).first_input.as_deref(), Some("now the tests"));
+    assert!(!listed(id).forked);
 }

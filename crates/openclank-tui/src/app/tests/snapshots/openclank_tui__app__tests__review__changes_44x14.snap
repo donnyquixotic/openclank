@@ -1,0 +1,18 @@
+---
+source: crates/openclank-tui/src/app/tests/review.rs
+expression: backend
+---
+"Changes since the last commit · 3 files ·   "
+"+144 -21                                    "
+"❯ src/client.rs  +48 -21                    "
+"  src/retry.rs  new  +96 -0                 "
+"  logo.png  new  binary                     "
+"↑↓ move · Enter open · Esc close            "
+"                                            "
+"                                            "
+"                                            "
+"                                            "
+"                                            "
+"────────────────────────────────────────────"
+"❯                                           "
+"○ $0 · ? for help                           "

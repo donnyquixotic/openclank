@@ -29,7 +29,7 @@ use openclank_core::session::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
 use openclank_providers::catalog::{CatalogEntry, CatalogError};
 use openclank_providers::http::{Credential, EndpointError};
 use openclank_providers::openai::{Dialect, OpenAiCompatible};
-use openclank_providers::{Echo, Proxy, anthropic, openai};
+use openclank_providers::{Echo, Proxy, anthropic, openai, responses};
 use openclank_tui::settings::{Screen, UsageShown};
 use openclank_tui::theme::{Overrides, Rgb, Role, Theme};
 use regex::Regex;
@@ -171,6 +171,15 @@ pub(crate) struct EndpointConfig {
     pub(crate) key: Option<KeySource>,
     #[serde(default)]
     pub(crate) dialect: Dialect,
+    /// Whether `openai_responses` asks a model that reasons for summaries
+    /// of it; written by hand, for an organization OpenAI hasn't verified.
+    #[serde(default = "asks_summaries")]
+    pub(crate) reasoning_summaries: bool,
+}
+
+/// Summaries are asked for unless the endpoint says otherwise.
+const fn asks_summaries() -> bool {
+    true
 }
 
 impl EndpointConfig {
@@ -192,6 +201,17 @@ impl EndpointConfig {
                     base_url,
                     credential,
                     dialect: self.dialect,
+                },
+                capabilities,
+                redactor,
+                proxy,
+            )?),
+            Protocol::OpenAiResponses => Arc::new(responses::OpenAiResponses::new(
+                responses::Endpoint {
+                    id,
+                    base_url,
+                    credential,
+                    reasoning_summaries: self.reasoning_summaries,
                 },
                 capabilities,
                 redactor,
@@ -225,6 +245,13 @@ pub(crate) fn check_endpoint(
             base_url,
             credential: None,
             dialect: Dialect::default(),
+        }
+        .check(),
+        Protocol::OpenAiResponses => responses::Endpoint {
+            id,
+            base_url,
+            credential: None,
+            reasoning_summaries: true,
         }
         .check(),
         Protocol::AnthropicMessages => anthropic::Endpoint {

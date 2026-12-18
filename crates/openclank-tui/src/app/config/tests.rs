@@ -109,10 +109,10 @@ fn pick(app: &mut App, down: usize) -> Option<Command> {
 
 /// The open list, as drawn.
 fn list(app: &App) -> Vec<String> {
-    app.picker
-        .as_ref()
-        .map(|(picker, _)| picker.rows().iter().map(Row::text).collect())
-        .unwrap_or_default()
+    match &app.picker {
+        Some(super::Open::Picker(picker, _)) => picker.rows().iter().map(Row::text).collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn notices(app: &mut App) -> Vec<String> {
