@@ -17,27 +17,18 @@ use crate::theme::{self, Role};
 /// How many rows of a result show until it's expanded.
 const COLLAPSED: usize = 3;
 
-/// A `delegate` call while its agent runs.
+/// A `delegate` call until its outcome: `delegate`, the agent and the first
+/// line of the task.
 pub(super) struct Delegation {
-    /// `delegate`, the agent and the first line of the task.
     call: String,
-    /// What the agent did last, how many requests it made and what it
-    /// spent; `None` before its first.
-    progress: Option<String>,
 }
 
 impl Delegation {
     pub(super) fn rows(&self) -> Vec<Row> {
-        let mut rows = vec![step_row(
+        vec![step_row(
             &self.call,
             Style::new().add_modifier(Modifier::BOLD),
-        )];
-        rows.extend(self.progress.as_deref().map(|progress| {
-            let mut row = Row::default();
-            row.push(&format!("  └ {progress}"), theme::style(Role::Dim));
-            row
-        }));
-        rows
+        )]
     }
 }
 
@@ -45,20 +36,7 @@ impl Transcript {
     /// Shows a `delegate` call live until its outcome, from its intent.
     pub(super) fn delegation(&mut self, intent: &ToolIntent) {
         if let Some(call) = delegation_line(intent) {
-            self.delegations.insert(
-                intent.op,
-                Delegation {
-                    call,
-                    progress: None,
-                },
-            );
-        }
-    }
-
-    /// Shows `progress` under the running `delegate` call `op`.
-    pub(crate) fn delegation_progress(&mut self, op: Op, progress: String) {
-        if let Some(delegation) = self.delegations.get_mut(&op) {
-            delegation.progress = Some(progress);
+            self.delegations.insert(intent.op, Delegation { call });
         }
     }
 

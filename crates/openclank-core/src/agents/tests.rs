@@ -88,7 +88,7 @@ fn agents_come_from_both_directories_and_the_project_wins_a_shared_name() {
     );
     assert_eq!(
         agents.listing(),
-        "- docs: Writes docs.\n- explorer (background): Searches and reads the repository to answer a question about it, without changing files.\n- fixer: The project's.\n- reviewer (background): Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n- worker: Implements a task in its own checkout: changes the files, builds and tests, and reports what it changed.\n"
+        "- docs: Writes docs.\n- explorer: Searches and reads the repository to answer a question about it, without changing files.\n- fixer: The project's.\n- reviewer: Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n- worker: Implements a task in its own checkout: changes the files, builds and tests, and reports what it changed.\n"
     );
 }
 

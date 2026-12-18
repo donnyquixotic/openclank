@@ -177,25 +177,6 @@ fn a_call_cut_after_its_intent_is_interrupted_and_the_model_is_told() {
 }
 
 #[test]
-fn a_delegation_cut_after_its_intent_may_have_changed_files_and_does_not_run_again() {
-    let store = Store::new();
-    crashed_calling(&store, "delegate", &["d1"], vec![call(5, "d1"), intent(5)]);
-    let h = resume(&store, Vec::new());
-    let [outcome] = &outcomes(&h)[..] else {
-        panic!("expected one outcome");
-    };
-    assert_eq!(outcome.status, ToolStatus::Interrupted);
-    assert!(
-        outcome
-            .result
-            .contains("may have completed and changed files"),
-        "{}",
-        outcome.result
-    );
-    assert_eq!(h.provider.requests().len(), 0, "nothing reruns");
-}
-
-#[test]
 fn calls_that_never_reached_their_intent_are_answered_as_not_run() {
     let store = Store::new();
     // The first call waited on its prompt; the second never reached the

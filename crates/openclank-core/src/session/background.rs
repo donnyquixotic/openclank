@@ -263,7 +263,7 @@ fn report(
             "The user stopped the agent before it finished. Any changes it made remain.".to_owned()
         }
         AgentEnding::Interrupted => INTERRUPTED.to_owned(),
-        AgentEnding::Finished | AgentEnding::Failed => super::delegate::ending(child, finished).1,
+        AgentEnding::Finished | AgentEnding::Failed => super::delegate::ending(child, &finished),
     };
     (ending, text)
 }

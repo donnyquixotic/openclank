@@ -40,8 +40,6 @@ enum Settled {
 pub(super) struct Agent {
     /// Its label in the background, and otherwise its name.
     name: String,
-    /// The `delegate` call it runs for.
-    call: Op,
     /// Its model requests so far.
     steps: u32,
     spent: Spending,
@@ -55,9 +53,9 @@ pub(super) struct Agent {
     ending: Option<AgentEnding>,
     /// The model of its request in flight.
     requesting: Option<String>,
-    /// Its thread, for one in the background: its text and calls as they
-    /// happen, which `/tasks` or its approval opens.
-    thread: Option<Transcript>,
+    /// Its text and calls as they happen, which `/tasks` or its approval
+    /// opens.
+    thread: Transcript,
     /// For a writer that ended, how many files its checkout changed.
     changed: usize,
     /// What became of its work, once applied or discarded.
@@ -111,7 +109,6 @@ impl App {
                     .label
                     .clone()
                     .unwrap_or_else(|| delegated.agent.clone()),
-                call: delegated.op,
                 steps: 0,
                 spent: Spending::default(),
                 latest: None,
@@ -119,7 +116,7 @@ impl App {
                 task: String::new(),
                 ending: None,
                 requesting: None,
-                thread: delegated.label.is_some().then(|| self.transcript.alike()),
+                thread: self.transcript.alike(),
                 changed: 0,
                 settled: None,
                 started: at,
@@ -138,9 +135,7 @@ impl App {
         let Some(agent) = self.agents.get_mut(&event.session) else {
             return false;
         };
-        if let Some(thread) = &mut agent.thread {
-            thread.apply(event);
-        }
+        agent.thread.apply(event);
         // Its text, meter and allowed changes show only in its thread.
         let EventKind::Record(appended) = &event.kind else {
             return true;
@@ -176,9 +171,6 @@ impl App {
             RecordBody::TurnFinished(_) => answered = Some(None),
             _ => {}
         }
-        let progress = agent.progress();
-        let call = agent.call;
-        self.transcript.delegation_progress(call, progress);
         if let Some(prompt) = asked {
             self.ask(prompt);
         }
@@ -190,8 +182,7 @@ impl App {
 
     /// Takes one record of the agent `session` into what is known of it, as
     /// it happens or from a resumed session's history: its requests count
-    /// with the session's, and its mode is the session's unless it runs in
-    /// the background.
+    /// with the session's.
     pub(super) fn agent_record(&mut self, session: SessionId, body: &RecordBody) {
         let Some(agent) = self.agents.get_mut(&session) else {
             return;
@@ -210,7 +201,6 @@ impl App {
                     .unwrap_or(agent.spent);
                 self.status.agent_request(agent.requesting.clone(), outcome);
             }
-            RecordBody::Mode(_) if agent.thread.is_none() => self.status.record(body),
             RecordBody::ToolCall(call) => {
                 agent.tools.insert(call.op, call.tool.clone());
             }
@@ -484,11 +474,7 @@ fn step(intent: &ToolIntent) -> String {
 impl App {
     /// Opens the thread of the background agent `child`.
     pub(super) fn open_thread(&mut self, child: SessionId) {
-        if self
-            .agents
-            .get(&child)
-            .is_some_and(|agent| agent.thread.is_some())
-        {
+        if self.agents.contains_key(&child) {
             self.viewing = Some(Task::Agent(child));
         }
     }
@@ -523,7 +509,7 @@ impl App {
             None => agent.progress(),
             Some(ending) => format!("{}{sep}{}", ended(ending), agent.progress()),
         };
-        let units = agent.thread.as_ref()?.units();
+        let units = agent.thread.units();
         Some((agent.name.clone(), state, agent.task.clone(), units))
     }
 
@@ -538,10 +524,8 @@ impl App {
         self.transcript
             .set_searched(searched, kept_in_thread == Some(false));
         for (child, agent) in &mut self.agents {
-            if let Some(thread) = &mut agent.thread {
-                let kept = kept_in_thread == Some(true) && open == Some(*child);
-                thread.set_searched(searched, kept);
-            }
+            let kept = kept_in_thread == Some(true) && open == Some(*child);
+            agent.thread.set_searched(searched, kept);
         }
     }
 
@@ -549,10 +533,7 @@ impl App {
     /// again, as Ctrl+O does in the conversation.
     pub(super) fn toggle_thread_expanded(&mut self) {
         if let Some(Task::Agent(child)) = self.viewing
-            && let Some(thread) = self
-                .agents
-                .get_mut(&child)
-                .and_then(|agent| agent.thread.as_mut())
+            && let Some(thread) = self.agents.get_mut(&child).map(|agent| &mut agent.thread)
         {
             thread.toggle_expanded();
         }
