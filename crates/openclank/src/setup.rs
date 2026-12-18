@@ -146,9 +146,7 @@ pub(crate) fn main(then: Then) -> ExitCode {
         served: &probe::served,
         redactor: Redactor::new(),
     };
-    let done = run(&mut context)
-        .and_then(|()| offer_context7(&mut context))
-        .and_then(|()| match then {
+    let done = set_up(&mut context).and_then(|()| match then {
         Then::Exit => Ok(context.say(
             "`openclank` in a repository opens a session there; `openclank doctor` checks the setup.",
         )?),
@@ -174,6 +172,21 @@ pub(crate) enum Then {
 fn failed(error: &SetupError, redactor: &Redactor) -> ExitCode {
     report::failure(&format_args!("setup: {error}"), redactor);
     ExitCode::FAILURE
+}
+
+/// Sets up one endpoint and model, then, when setup started with no
+/// configuration file, offers Context7; `openclank mcp add` adds it after.
+///
+/// # Errors
+///
+/// As [`run`] and [`offer_context7`].
+pub(crate) fn set_up(cx: &mut Context<'_>) -> Result<(), SetupError> {
+    let first = !cx.dir.join(config::FILE).exists();
+    run(cx)?;
+    if first {
+        offer_context7(cx)?;
+    }
+    Ok(())
 }
 
 /// Sets up one endpoint and model.
@@ -233,18 +246,10 @@ pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
     Ok(())
 }
 
-/// Asks once whether to add Context7, yes by default, unless a server of
-/// that name is configured already; nothing reaches Context7 unless you
-/// say yes. Input that ends is a no, and a failure to add it is said; setup
-/// succeeds either way.
+/// Asks once whether to add Context7, yes by default; nothing reaches
+/// Context7 unless you say yes. Input that ends is a no, and a failure to
+/// add it is said; setup succeeds either way.
 pub(crate) fn offer_context7(cx: &mut Context<'_>) -> Result<(), SetupError> {
-    let configured = config::load(cx.dir, None)
-        .ok()
-        .flatten()
-        .is_some_and(|config| config.mcp_servers.contains_key("context7"));
-    if configured {
-        return Ok(());
-    }
     // Setup has saved by now, so input that ends here declines.
     let answer = match ask(cx, &format!("{CONTEXT7_OFFER} [Y/n]: ")) {
         Ok(answer) => answer.to_ascii_lowercase(),
