@@ -175,7 +175,8 @@ fn failed(error: &SetupError, redactor: &Redactor) -> ExitCode {
 }
 
 /// Sets up one endpoint and model, then, when setup started with no
-/// configuration file, offers Context7; `openclank mcp add` adds it after.
+/// configuration file, offers Context7; `openclank mcp context7` adds it
+/// after.
 ///
 /// # Errors
 ///
