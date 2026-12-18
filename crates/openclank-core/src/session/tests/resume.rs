@@ -47,6 +47,7 @@ fn crashed_calling(store: &Store, tool: &str, ids: &[&str], after: Vec<RecordBod
         workspace: "/work/proj".to_owned(),
         model: binding("fake"),
         openclank: "0.0.0".to_owned(),
+        forked: None,
     }));
     let first = append(input("Deploy it.", InputState::Immediate));
     append(RecordBody::TurnStarted(TurnStarted {
@@ -368,6 +369,7 @@ fn a_resumed_session_runs_in_the_current_mode_and_records_a_changed_model() {
                 ..binding("fake")
             },
             openclank: "0.0.0".to_owned(),
+            forked: None,
         }))
         .unwrap();
     }
@@ -391,6 +393,7 @@ fn an_image_from_before_goes_to_a_model_that_takes_none_as_a_note() {
             workspace: "/work/proj".to_owned(),
             model: binding("fake"),
             openclank: "0.0.0".to_owned(),
+            forked: None,
         }));
         let first = append(input("What is in shot.png?", InputState::Immediate));
         append(RecordBody::TurnStarted(TurnStarted {

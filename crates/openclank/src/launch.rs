@@ -764,6 +764,7 @@ mod tests {
                         effort: None,
                     },
                     openclank: "0.0.0".to_owned(),
+                    forked: None,
                 }))
                 .unwrap();
             for &(text, source) in inputs {

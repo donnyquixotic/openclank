@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::fork::since_fork;
 use super::{Refusal, Session, SessionError};
 use crate::frontend::EventKind;
 use crate::hash::ContentHash;
@@ -116,7 +117,7 @@ impl Session {
         let Some(files) = self.files.clone() else {
             return self.refuse(Refusal::Undo, NOTHING);
         };
-        let Some(turn) = newest_changed(&self.records) else {
+        let Some(turn) = newest_changed(since_fork(&self.records)) else {
             return self.refuse(Refusal::Undo, NOTHING);
         };
         let Plan {

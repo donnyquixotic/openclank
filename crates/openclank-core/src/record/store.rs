@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use serde_json::Value;
 use serde_json::error::Category;
 
-use super::{Op, Record, RecordBody, Repair, SCHEMA, Seq, SessionId, UserInput, time};
+use super::{Forked, Op, Record, RecordBody, Repair, SCHEMA, Seq, SessionId, UserInput, time};
 use crate::redact::Redactor;
 
 /// The records, inside a session's directory.
@@ -326,6 +326,41 @@ fn redact_strings(value: &mut Value, redactor: &Redactor) -> bool {
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
+}
+
+/// Writes a fork of the session whose `records` these are, up to the last
+/// of them: a new session under `sessions` holding them at their times and
+/// numbers, its header naming that session and the last record copied.
+///
+/// # Errors
+///
+/// Returns the [`StoreError`] that kept the copy from being written.
+pub fn fork(sessions: &Path, records: &[Record]) -> Result<SessionId, StoreError> {
+    let mut writer = Writer::create(sessions, Arc::default())?;
+    let (Some(first), Some(last)) = (records.first(), records.last()) else {
+        return Err(io::Error::other("a session without records").into());
+    };
+    let forked = Forked {
+        from: first.session,
+        at: last.seq,
+    };
+    for record in records {
+        let mut body = record.body.clone();
+        if let RecordBody::Header(header) = &mut body {
+            header.forked = Some(forked);
+        }
+        let copy = Record {
+            seq: record.seq,
+            session: writer.session,
+            at: record.at.clone(),
+            body,
+        };
+        let mut line = serde_json::to_string(&copy)?;
+        line.push('\n');
+        writer.file.write_all(line.as_bytes())?;
+    }
+    writer.file.sync_data()?;
+    Ok(writer.session)
 }
 
 /// Whether another process has the session `id` under `sessions` open.

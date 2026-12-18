@@ -29,6 +29,7 @@ mod delegate;
 mod diff;
 mod edit;
 mod error;
+mod fork;
 mod goal;
 mod hooks;
 mod inbox;
@@ -354,6 +355,7 @@ impl Session {
             workspace: self.workspace.clone(),
             model: self.implementer.binding(),
             openclank: crate::VERSION.to_owned(),
+            forked: None,
         }))?;
         if let Some(parent) = self.parent.clone() {
             self.append(RecordBody::ChildOf(parent))?;

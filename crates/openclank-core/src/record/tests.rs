@@ -32,6 +32,7 @@ fn header(workspace: &str) -> RecordBody {
         workspace: workspace.to_owned(),
         model: model(),
         openclank: "0.0.0".to_owned(),
+        forked: None,
     })
 }
 
