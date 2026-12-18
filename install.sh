@@ -27,7 +27,14 @@ target() {
 	Linux/x86_64 | Linux/amd64) echo x86_64-unknown-linux-musl ;;
 	Linux/aarch64 | Linux/arm64) echo aarch64-unknown-linux-musl ;;
 	Darwin/arm64 | Darwin/aarch64) echo aarch64-apple-darwin ;;
-	Darwin/x86_64) echo x86_64-apple-darwin ;;
+	Darwin/x86_64)
+		# A shell under Rosetta reports x86_64 on Apple silicon.
+		if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+			echo aarch64-apple-darwin
+		else
+			echo x86_64-apple-darwin
+		fi
+		;;
 	*) fail "there is no release for $system on $machine; build it from source with: cargo install --locked --git $repository openclank" ;;
 	esac
 }
