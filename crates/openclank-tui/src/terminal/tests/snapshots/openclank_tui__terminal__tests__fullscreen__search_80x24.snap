@@ -1,0 +1,28 @@
+---
+source: crates/openclank-tui/src/terminal/tests/fullscreen.rs
+expression: "shown(&screen).join(\"\\n\")"
+---
+paragraph 21
+
+paragraph 22
+
+paragraph 23
+
+paragraph 24
+
+paragraph 25
+
+paragraph 26
+
+paragraph 27
+
+paragraph 28
+
+paragraph 29
+
+paragraph 30
+
+Find: paragraph 2 · 11 of 11 · ↑↓ match · Enter keep · Esc back
+────────────────────────────────────────────────────────────────────────────────
+❯
+○ $0 · ? for help

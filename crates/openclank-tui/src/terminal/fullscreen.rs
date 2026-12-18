@@ -28,6 +28,8 @@ use crate::screen::Fitted;
 use crate::settings;
 use crate::theme::{self, Role};
 
+mod search;
+
 /// How many rows a notch of the wheel scrolls.
 const NOTCH: isize = 3;
 
@@ -51,6 +53,7 @@ pub(super) struct Conversation {
     /// A line in place of the foot row until the next key or mouse event,
     /// such as how a copy went.
     notice: Option<String>,
+    search: Option<search::Search>,
 }
 
 /// Text marked by a drag, from where it began to where it is now.
@@ -80,6 +83,8 @@ pub(super) enum Used {
     Copy(String),
     /// It asks for the clipboard to be pasted into the input.
     Paste,
+    /// It closed search, keeping its place or putting the view back.
+    Searched { kept: bool },
 }
 
 impl Conversation {
@@ -93,6 +98,7 @@ impl Conversation {
             area: Rect::ZERO,
             selection: None,
             notice: None,
+            search: None,
         }
     }
 
@@ -149,6 +155,9 @@ impl Conversation {
         let half = isize::try_from(self.area.height / 2).map_or(isize::MAX, |half| half.max(1));
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         self.notice = None;
+        if self.search.is_some() && !control {
+            return self.search_key(key);
+        }
         if let Some(selection) = self.selection.take()
             && control
             && key.code == KeyCode::Char('c')
@@ -234,6 +243,7 @@ impl Conversation {
     /// notice, or the jump row while scrolled up.
     pub(super) fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, reply: &[Fitted]) {
         self.area = area;
+        self.search_again(reply);
         let room = usize::from(area.height);
         let top = self.top_row(reply.len());
         let mut shown: Vec<Line<'static>> = self
@@ -246,9 +256,13 @@ impl Conversation {
             .map(|(line, _)| line.clone())
             .collect();
         let foot = self
-            .notice
-            .clone()
+            .search_foot()
+            .or_else(|| self.notice.clone())
             .or_else(|| self.top.map(|_| self.jump()));
+        let marked = Rect {
+            height: area.height.saturating_sub(u16::from(foot.is_some())),
+            ..area
+        };
         if let Some(foot) = foot
             && room > 0
         {
@@ -257,6 +271,7 @@ impl Conversation {
             shown.push(Line::styled(foot, theme::style(Role::Dim)));
         }
         frame.render_widget(Paragraph::new(shown), area);
+        self.mark_matches(frame.buffer_mut(), marked, top);
         if let Some(selection) = self.selection {
             let buffer = frame.buffer_mut();
             for y in area.top()..area.bottom() {

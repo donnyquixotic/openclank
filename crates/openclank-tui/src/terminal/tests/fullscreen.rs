@@ -1049,3 +1049,191 @@ fn an_approval_shows_its_request_in_front_of_an_open_file() {
         "{rows:#?}"
     );
 }
+
+fn ctrl_f(app: &mut App, screen: &mut Screen<TestBackend>) {
+    press(app, screen, KeyCode::Char('f'), KeyModifiers::CONTROL);
+}
+
+fn typing(app: &mut App, screen: &mut Screen<TestBackend>, text: &str) {
+    for c in text.chars() {
+        press(app, screen, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+}
+
+fn foot(screen: &Screen<TestBackend>) -> String {
+    shown(screen)
+        .into_iter()
+        .find(|row| row.starts_with("Find:"))
+        .unwrap_or_default()
+}
+
+#[test]
+fn search_finds_words_across_a_wrap_moves_between_matches_and_esc_puts_the_view_back() {
+    let text = format!(
+        "{}{}retry backoff here\n\nstill stre",
+        paragraphs(20).replace("\n\nstill stre", "\n\n"),
+        "word ".repeat(7)
+    );
+    let (mut screen, mut app) = fullscreen(44, 14, &text);
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    let place = shown(&screen);
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "RETRY BACKOFF");
+    assert!(
+        foot(&screen).starts_with("Find: RETRY BACKOFF · 1 of 1"),
+        "{:#?}",
+        shown(&screen)
+    );
+    for _ in 0..13 {
+        press(
+            &mut app,
+            &mut screen,
+            KeyCode::Backspace,
+            KeyModifiers::NONE,
+        );
+    }
+    typing(&mut app, &mut screen, "paragraph 1");
+    assert!(foot(&screen).contains(" of 11"), "{:#?}", shown(&screen));
+    let at = foot(&screen);
+    press(&mut app, &mut screen, KeyCode::Up, KeyModifiers::NONE);
+    assert_ne!(foot(&screen), at, "an older match");
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(shown(&screen), place, "the view as it was");
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "paragraph 2");
+    let kept = shown(&screen);
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(shown(&screen)[..10], kept[..10], "Enter keeps the place");
+    assert_eq!(foot(&screen), "");
+}
+
+#[test]
+fn search_shows_long_output_whole_and_esc_collapses_it_again() {
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ToolOutcome(
+        openclank_core::record::ToolOutcome {
+            op: Seq(5),
+            status: openclank_core::record::ToolStatus::Ok,
+            reason: None,
+            error: None,
+            exit: None,
+            duration_ms: 1,
+            result: "one\ntwo\nthree\nfour\nfive".into(),
+            edit: None,
+        },
+    )));
+    screen.draw(&mut app, *START).unwrap();
+    let collapsed = "… +2 lines (ctrl+o to expand)".to_owned();
+    assert!(shown(&screen).contains(&collapsed));
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "five");
+    assert!(
+        foot(&screen).starts_with("Find: five · 1 of 1"),
+        "{:#?}",
+        shown(&screen)
+    );
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(shown(&screen).contains(&collapsed), "{:#?}", shown(&screen));
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "five");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        !shown(&screen).contains(&collapsed),
+        "kept whole after Enter"
+    );
+}
+
+#[test]
+fn new_output_adds_to_the_count_without_moving_the_match_and_keys_never_answer() {
+    use openclank_core::record::ApprovalRequested;
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(20));
+    app.paste("/find paragraph 1");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        foot(&screen).starts_with("Find: paragraph 1 · "),
+        "{:#?}",
+        shown(&screen)
+    );
+    let before = foot(&screen);
+    let rows = shown(&screen);
+    app.apply(&delta(1, "ll streaming, paragraph 1 again"));
+    screen.draw(&mut app, *START).unwrap();
+    let after = foot(&screen);
+    assert_eq!(
+        before.split(" of ").next(),
+        after.split(" of ").next(),
+        "{after}"
+    );
+    assert!(after.contains(" of 12"), "{after}");
+    assert_eq!(shown(&screen)[..10], rows[..10], "the view stays");
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(7),
+        call_id: "s".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(7),
+        display: "$ make".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        call: 0,
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    let key = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(input(&mut app, &mut screen, key, false), None);
+    screen.draw(&mut app, *START).unwrap();
+    assert!(
+        foot(&screen).starts_with("Find: paragraph 1y"),
+        "{:#?}",
+        shown(&screen)
+    );
+}
+
+#[test]
+fn search_finds_in_an_open_thread() {
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    let child = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    agent(&mut app, child, "explorer-1", 40);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "line 7");
+    assert!(
+        foot(&screen).starts_with("Find: line 7 · 1 of 1"),
+        "{:#?}",
+        shown(&screen)
+    );
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.starts_with("explorer-1 line 7")),
+        "{:#?}",
+        shown(&screen)
+    );
+}
+
+#[test]
+fn search_fits_80_by_24_and_44_by_14() {
+    for (width, height) in [(80, 24), (44, 14)] {
+        let (mut screen, mut app) = fullscreen(width, height, &paragraphs(30));
+        ctrl_f(&mut app, &mut screen);
+        typing(&mut app, &mut screen, "paragraph 2");
+        insta::assert_snapshot!(
+            format!("search_{width}x{height}"),
+            shown(&screen).join("\n")
+        );
+    }
+}

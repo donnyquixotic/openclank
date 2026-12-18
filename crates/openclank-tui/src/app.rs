@@ -73,6 +73,10 @@ pub struct App {
     listing: Vec<String>,
     /// This folder's other sessions, which `/resume` lists.
     sessions: Option<Box<dyn Sessions>>,
+    /// What `/find` asked to search for, until the screen opens it.
+    find: Option<String>,
+    /// Which views have search open, and how long output showed before.
+    searching: Searching,
     /// The sessions of the list `/resume` opened last, by their numbers,
     /// less one, which `/resume` and a number picks from.
     listed: Vec<SessionId>,
@@ -193,6 +197,15 @@ pub(crate) enum Question {
     /// Whether to pair a phone, counted from 1 apart from the others, so
     /// a question it covered is a new one once it closes.
     Pairing(u32),
+}
+
+/// Which views have search open, the terminal's and the phone's, and
+/// whether long output was shown whole before search showed it so.
+#[derive(Default)]
+struct Searching {
+    desk: bool,
+    phone: bool,
+    whole_before: bool,
 }
 
 /// The list open, which takes the keys.
@@ -632,6 +645,53 @@ impl App {
     /// Whether collapsed output is shown whole, as Ctrl+O switches it.
     pub(crate) const fn expanded(&self) -> bool {
         self.transcript.expanded()
+    }
+
+    /// What `/find` asked to search for, taken by the screen that opens it.
+    pub(crate) const fn take_find(&mut self) -> Option<String> {
+        self.find.take()
+    }
+
+    /// Whether a list or the `/` menu is open, whose keys search would take.
+    pub(crate) fn lists_open(&self) -> bool {
+        self.picker.is_some() || self.tasks.is_some() || self.menu_typed().is_some()
+    }
+
+    /// Notes whether the phone's view, or the terminal's, has search open
+    /// now, as each says when it draws: while either has, long output shows
+    /// whole, so matches inside it can be found and seen, and once neither
+    /// has, it goes back as it was.
+    pub(crate) fn searching(&mut self, phone: bool, open: bool) {
+        let was = self.searching.desk || self.searching.phone;
+        if phone {
+            self.searching.phone = open;
+        } else {
+            self.searching.desk = open;
+        }
+        let now = self.searching.desk || self.searching.phone;
+        if now && !was {
+            self.searching.whole_before = self.expanded();
+        }
+        if now != was {
+            self.show_whole(now || self.searching.whole_before);
+        }
+    }
+
+    /// Keeps long output whole after a search Enter closed, until Ctrl+O.
+    pub(crate) const fn keep_whole(&mut self) {
+        self.searching.whole_before = true;
+    }
+
+    /// Asks the screen to open search for `words`; scrollback has the
+    /// terminal's own.
+    fn find_asked(&mut self, words: String) -> Option<Command> {
+        if self.screen == Screen::Scrollback {
+            self.transcript
+                .notice(&["In scrollback, find with your terminal's own search."]);
+        } else {
+            self.find = Some(words);
+        }
+        None
     }
 
     /// Keeps new answer choices unavailable while the terminal drains pre-display input.
@@ -1147,6 +1207,7 @@ impl App {
             Typed::Compact(focus) => Some(Command::Compact(focus)),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(self.open_changes(None)),
+            Typed::Find(words) => self.find_asked(words),
             Typed::Effort => {
                 self.pick_effort();
                 None

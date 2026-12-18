@@ -27,6 +27,7 @@ use super::clipboard::{Copied, NoProgram};
 use super::guarded::Guarded;
 use super::{Screen, Surface};
 use crate::app::{App, Question};
+use crate::command::Typed;
 
 /// A backend that draws into updates for the phone's page.
 pub(super) struct Phone {
@@ -64,6 +65,7 @@ pub(super) struct Attached {
 pub(super) fn draw(app: &mut App, phone: &mut Option<Attached>, changed: bool) -> io::Result<()> {
     let Some(shown) = app.phone() else {
         *phone = None;
+        app.searching(true, false);
         return Ok(());
     };
     let size = Size::new(shown.width, shown.height);
@@ -80,6 +82,7 @@ pub(super) fn draw(app: &mut App, phone: &mut Option<Attached>, changed: bool) -
             })
         }
     };
+    app.searching(true, attached.screen.searching());
     let backend = attached.screen.terminal.backend_mut();
     let resized = backend.measure()? != size;
     backend.inner_mut().size = size;
@@ -150,6 +153,14 @@ impl Attached {
                     MouseEventKind::ScrollUp
                 };
                 super::input(app, &mut self.screen, mouse(kind, 0, 0), true)
+            }
+            // `/find` searches the phone's own view, not the desk's.
+            Event::Prompt { number, text }
+                if let Typed::Find(words) = crate::command::parse(text.clone()) =>
+            {
+                self.screen.find(app, words);
+                app.confirm_phone(self.attachment, number);
+                None
             }
             Event::Prompt { number, text } => {
                 let command = app.submit(text);

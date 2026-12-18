@@ -29,8 +29,8 @@ use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use ratatui::buffer::Cell;
 use ratatui::crossterm::event::{
     self as terminal_event, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture,
-    EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event as TerminalEvent,
-    KeyEventKind,
+    EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event as TerminalEvent, KeyCode,
+    KeyEventKind, KeyModifiers,
 };
 use ratatui::crossterm::style::Print;
 use ratatui::crossterm::{cursor, execute, queue, terminal};
@@ -206,7 +206,12 @@ fn tick(
         *step = running;
         *changed = true;
     }
-    let redraw = *changed || ended || app.answers_blocked() || screen.settled(now);
+    // A search on the phone can show long output whole here too.
+    let redraw = *changed
+        || ended
+        || app.answers_blocked()
+        || screen.settled(now)
+        || screen.expanded != app.expanded();
     let shown = if redraw {
         *changed = false;
         let shown = screen.draw(app, now)?;
@@ -278,8 +283,8 @@ fn is_suspend(event: &TerminalEvent) -> bool {
         event,
         TerminalEvent::Key(key)
             if key.kind != KeyEventKind::Release
-                && key.code == terminal_event::KeyCode::Char('z')
-                && key.modifiers == terminal_event::KeyModifiers::CONTROL
+                && key.code == KeyCode::Char('z')
+                && key.modifiers == KeyModifiers::CONTROL
     )
 }
 
@@ -355,6 +360,17 @@ fn input<B: Surface>(
         (None, None) => (None, Vec::new(), false),
     };
     if let Some(view) = view {
+        if let TerminalEvent::Key(key) = event
+            && key.kind != KeyEventKind::Release
+            && key.code == KeyCode::Char('f')
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            // Not over a list, whose keys it would take.
+            if !app.lists_open() {
+                view.find(String::new(), reply.len());
+            }
+            return None;
+        }
         let used = match event {
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
                 view.key(key, &reply, overlay)
@@ -380,6 +396,12 @@ fn input<B: Surface>(
                 }
                 return None;
             }
+            Used::Searched { kept } => {
+                if kept {
+                    app.keep_whole();
+                }
+                return None;
+            }
         }
     }
     let command = take(app, event, blocked);
@@ -397,7 +419,7 @@ fn take(app: &mut App, event: TerminalEvent, blocked: bool) -> Option<Command> {
     match event {
         TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
             #[cfg(feature = "test-support")]
-            if key.code == terminal_event::KeyCode::Enter {
+            if key.code == KeyCode::Enter {
                 crate::test_support::at(crate::test_support::Point::Enter);
             }
             app.key_answering(key, blocked)
@@ -598,14 +620,42 @@ impl<B: Surface> Screen<B> {
     /// once the width has settled at a new one, then fits the viewport's
     /// height and draws it; first switches to the screen `app` is set to,
     /// and in the fullscreen view draws that instead. The size is read
+    /// Whether the view shown has search open.
+    fn searching(&self) -> bool {
+        let thread = self.thread.as_ref().map(|(_, thread)| thread);
+        thread
+            .or(self.conversation.as_ref())
+            .is_some_and(Conversation::searching)
+    }
+
+    /// Opens search for `words` in the view shown: an open thread, or the
+    /// conversation.
+    pub(super) fn find(&mut self, app: &App, words: String) {
+        let view = match (self.thread.as_mut(), self.conversation.as_mut()) {
+            (Some((_, thread)), _) => Some((thread, 0)),
+            (None, Some(view)) => {
+                let reply = app.reply(view.width()).len();
+                Some((view, reply))
+            }
+            (None, None) => None,
+        };
+        if let Some((view, reply)) = view {
+            view.find(words, reply);
+        }
+    }
+
     /// once, so the lines are wrapped, inserted and drawn at one size.
     fn update(&mut self, app: &mut App, size: Size, now: Instant) -> Result<(), B::Error> {
+        app.searching(false, self.searching());
         // Ctrl+O expanded or collapsed what was written.
         let rewrite = mem::replace(&mut self.expanded, app.expanded()) != app.expanded();
         match (app.screen(), self.conversation.is_some()) {
             (settings::Screen::Fullscreen, false) => self.enter_fullscreen(app, size)?,
             (settings::Screen::Scrollback, true) => return self.return_to_scrollback(app, size),
             (settings::Screen::Fullscreen, true) | (settings::Screen::Scrollback, false) => {}
+        }
+        if let Some(words) = app.take_find() {
+            self.find(app, words);
         }
         if self.conversation.is_some() {
             return self.update_fullscreen(app, size, rewrite).map(drop);

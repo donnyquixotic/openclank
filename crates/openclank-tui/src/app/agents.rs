@@ -529,6 +529,19 @@ impl App {
 
     /// Shows the open agent's thread's collapsed output whole, or collapsed
     /// again, as Ctrl+O does in the conversation.
+    /// Shows long output whole, or collapsed, in the conversation and every
+    /// agent's thread.
+    pub(super) fn show_whole(&mut self, whole: bool) {
+        self.transcript.set_expanded(whole);
+        for thread in self
+            .agents
+            .values_mut()
+            .filter_map(|agent| agent.thread.as_mut())
+        {
+            thread.set_expanded(whole);
+        }
+    }
+
     pub(super) fn toggle_thread_expanded(&mut self) {
         if let Some(Task::Agent(child)) = self.viewing
             && let Some(thread) = self

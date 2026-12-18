@@ -134,6 +134,11 @@ impl Transcript {
         self.expanded = !self.expanded;
     }
 
+    /// Shows collapsed units whole when `whole`, or collapsed.
+    pub(crate) const fn set_expanded(&mut self, whole: bool) {
+        self.expanded = whole;
+    }
+
     /// Whether collapsed units are shown whole.
     pub(crate) const fn expanded(&self) -> bool {
         self.expanded
