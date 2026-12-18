@@ -200,14 +200,19 @@ impl App {
     pub(super) fn reported(&mut self, report: &AgentReport, written: Option<u64>) {
         let sep = mark::separator();
         let how = ended(report.ending);
+        // Only an older build's writer, in its own checkout, has files.
+        let changed = match report.files.len() {
+            0 => String::new(),
+            count => format!("{sep}{}", status::files_changed(count)),
+        };
         let line = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
                 agent.took = status::between(agent.began, written)
                     .filter(|_| report.ending != AgentEnding::Interrupted);
-                format!("{} {how}{sep}{}", report.label, agent.progress())
+                format!("{} {how}{sep}{}{changed}", report.label, agent.progress())
             }
-            None => format!("{} {how}", report.label),
+            None => format!("{} {how}{changed}", report.label),
         };
         self.transcript.notice(&[line]);
     }
@@ -278,6 +283,29 @@ impl App {
             Task::Agent(child) => self.agents.get(child),
             Task::Command(..) => None,
         })
+    }
+
+    /// Shows the line an older build's apply or discard of a writer's work
+    /// left in the session's history.
+    pub(super) fn older_apply(&mut self, body: &RecordBody) {
+        let line = match body {
+            RecordBody::Applied(applied) => {
+                let files = match applied.files.len() {
+                    1 => "1 file".to_owned(),
+                    count => format!("{count} files"),
+                };
+                format!(
+                    "Applied {}'s changes to your folder: {files}",
+                    applied.label
+                )
+            }
+            RecordBody::Discarded(discarded) => match self.agents.get(&discarded.child) {
+                Some(agent) => format!("Discarded {}'s checkout and its changes", agent.name),
+                None => return,
+            },
+            _ => return,
+        };
+        self.transcript.notice(&[line]);
     }
 
     /// Opens `prompt`, or queues it behind the one open: approvals open one
