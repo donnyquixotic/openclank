@@ -126,12 +126,16 @@ fn sessions(
     loop {
         match run(opening, carried, flags, redactor, known, &runtime, &signals)? {
             Some(_) if signals.quit.is_cancelled() => return Ok(()),
-            Some((next, kept)) => {
+            Some((next, mode)) => {
+                carried = Carried { mode, draft: None };
                 opening = match next {
                     Next::Resume(picked) => Opening::Resume(picked),
+                    Next::Fork { fork, draft } => {
+                        carried.draft = draft;
+                        Opening::Resume(fork)
+                    }
                     Next::New => Opening::New,
                 };
-                carried = kept;
             }
             None => return Ok(()),
         }
@@ -267,7 +271,7 @@ fn run(
     known: &Known,
     runtime: &Runtime,
     signals: &Signals,
-) -> Result<Option<(Next, Carried)>, InteractiveError> {
+) -> Result<Option<(Next, Option<PermissionMode>)>, InteractiveError> {
     let place = launch::place(opening)?;
     let connection = launch::connection_at(&place, flags.model.as_deref(), redactor)?;
     let mode = carried
@@ -367,14 +371,8 @@ fn run(
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
-    let next = app.next();
-    Ok(next.map(|next| {
-        let carried = Carried {
-            mode: app.mode(),
-            draft: app.take_fork_draft(),
-        };
-        (next, carried)
-    }))
+    let mode = app.mode();
+    Ok(app.into_next().map(|next| (next, mode)))
 }
 
 #[cfg(test)]

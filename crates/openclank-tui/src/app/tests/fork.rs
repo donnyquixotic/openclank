@@ -1,5 +1,7 @@
 use openclank_core::frontend::{Event, EventKind};
-use openclank_core::record::{Goal, Record, Spending};
+use openclank_core::record::{EngineError, Goal, Record, Spending};
+
+use crate::Next;
 
 use super::*;
 
@@ -44,14 +46,48 @@ fn fork_lists_here_then_your_messages_newest_first_and_puts_the_one_picked_in_th
     );
     let fork: SessionId = "019a6d0e-7c00-7000-8000-0000000000f1".parse().unwrap();
     app.apply(&crate::testing::event(EventKind::Forked(fork)));
-    assert_eq!(app.next(), Some(crate::Next::Resume(fork)));
-    assert_eq!(app.take_fork_draft().as_deref(), Some("/goal tests pass"));
+    assert_eq!(
+        app.next(),
+        Some(&Next::Fork {
+            fork,
+            draft: Some("/goal tests pass".to_owned())
+        })
+    );
+}
+
+#[test]
+fn a_refused_forks_message_waits_in_no_other_session() {
+    let mut app = app();
+    app.apply(&at(2, said("fix the parser")));
+    assert_eq!(submit(&mut app, "/fork"), None);
+    app.key(key(KeyCode::Down));
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::Fork { at: Some(Seq(2)) })
+    );
+    app.apply(&record(RecordBody::Error(EngineError {
+        class: "fork".to_owned(),
+        message: "The fork couldn't be written: no space left.".to_owned(),
+    })));
     assert_eq!(submit(&mut app, "/fork"), None);
     assert_eq!(
         app.key(key(KeyCode::Enter)),
         Some(Command::Fork { at: None })
     );
-    assert_eq!(app.take_fork_draft(), None, "from here, nothing waits");
+    let fork: SessionId = "019a6d0e-7c00-7000-8000-0000000000f1".parse().unwrap();
+    app.apply(&crate::testing::event(EventKind::Forked(fork)));
+    assert_eq!(
+        app.next(),
+        Some(&Next::Fork { fork, draft: None }),
+        "from here, nothing waits"
+    );
+    let mut cleared = super::app();
+    cleared.apply(&at(2, said("fix the parser")));
+    assert_eq!(submit(&mut cleared, "/fork"), None);
+    cleared.key(key(KeyCode::Down));
+    cleared.key(key(KeyCode::Enter));
+    assert_eq!(submit(&mut cleared, "/clear"), Some(Command::Quit));
+    assert_eq!(cleared.next(), Some(&Next::New));
 }
 
 #[test]
@@ -123,7 +159,10 @@ fn a_goal_set_during_a_turn_leaves_the_next_message_its_own() {
         app.key(key(KeyCode::Enter)),
         Some(Command::Fork { at: Some(Seq(9)) })
     );
-    assert_eq!(app.take_fork_draft().as_deref(), Some("now the docs"));
+    let fork: SessionId = "019a6d0e-7c00-7000-8000-0000000000f1".parse().unwrap();
+    app.apply(&crate::testing::event(EventKind::Forked(fork)));
+    let draft = Some("now the docs".to_owned());
+    assert_eq!(app.next(), Some(&Next::Fork { fork, draft }));
 }
 
 /// A request in `session` costing `usd`.

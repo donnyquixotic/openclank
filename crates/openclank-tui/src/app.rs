@@ -84,7 +84,8 @@ pub struct App {
     /// The goal set just before the next message, which forking from that
     /// message leaves out.
     goal_set: Option<Seq>,
-    /// What goes into the fork's input once this session ended for it.
+    /// The message picked for the fork's input, which the fork takes once
+    /// written.
     fork_draft: Option<String>,
     /// The sessions of the list `/resume` opened last, by their numbers,
     /// less one, which `/resume` and a number picks from.
@@ -175,10 +176,17 @@ pub struct App {
 }
 
 /// The session the program opens once this one has ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
     /// The session of this folder `/resume` picked.
     Resume(SessionId),
+    /// The fork `/fork` wrote, which opens as a resume of it.
+    Fork {
+        /// Written by the engine before this session ended.
+        fork: SessionId,
+        /// What waits in its input, unsent; none for a fork from here.
+        draft: Option<String>,
+    },
     /// A new conversation, as `/clear` asks, leaving this one to `/resume`.
     New,
 }
@@ -434,7 +442,13 @@ impl App {
 
     /// The session the program opens next, once this one has ended.
     #[must_use]
-    pub const fn next(&self) -> Option<Next> {
+    pub const fn next(&self) -> Option<&Next> {
+        self.next.as_ref()
+    }
+
+    /// The session the program opens next, once this interface is done.
+    #[must_use]
+    pub fn into_next(self) -> Option<Next> {
         self.next
     }
 
@@ -538,7 +552,10 @@ impl App {
             self.open_permissions(permissions);
         }
         if let EventKind::Forked(fork) = &event.kind {
-            self.next = Some(Next::Resume(*fork));
+            self.next = Some(Next::Fork {
+                fork: *fork,
+                draft: self.fork_draft.take(),
+            });
         }
         if let EventKind::Changes { request, read } = &event.kind
             && let Some(Open::Changes(view)) = &mut self.picker

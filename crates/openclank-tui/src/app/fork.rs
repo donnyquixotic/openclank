@@ -88,10 +88,4 @@ impl App {
         }
         busy
     }
-
-    /// The message to put in the fork's input, once this session ended for
-    /// it.
-    pub const fn take_fork_draft(&mut self) -> Option<String> {
-        self.fork_draft.take()
-    }
 }
