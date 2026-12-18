@@ -16,6 +16,7 @@ use serde_json::Value;
 use super::{Refusal, Session, SessionError};
 use crate::frontend::EventKind;
 use crate::hash::ContentHash;
+use crate::record::since_fork;
 use crate::record::{
     ApplyStarted, FileAtEnd, FileBefore, Op, Record, RecordBody, Seq, ToolStatus, Undone,
 };
@@ -116,7 +117,7 @@ impl Session {
         let Some(files) = self.files.clone() else {
             return self.refuse(Refusal::Undo, NOTHING);
         };
-        let Some(turn) = newest_changed(&self.records) else {
+        let Some(turn) = newest_changed(since_fork(&self.records)) else {
             return self.refuse(Refusal::Undo, NOTHING);
         };
         let Plan {

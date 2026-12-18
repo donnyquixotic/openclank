@@ -70,6 +70,8 @@ pub(super) enum Refusal {
     Reply,
     /// A request not sent past `exec`'s spending limit.
     Budget,
+    /// A fork whose copy couldn't be written.
+    Fork,
 }
 
 impl Refusal {
@@ -91,6 +93,7 @@ impl Refusal {
             Self::Hook => "hook",
             Self::Reply => "reply",
             Self::Budget => "budget",
+            Self::Fork => "fork",
         }
     }
 }
@@ -270,6 +273,7 @@ impl Session {
                 }
                 Ok(())
             }
+            Command::Fork { at } => self.fork(at),
             Command::Quit => {
                 self.quitting = true;
                 if let Some(turn) = turn {

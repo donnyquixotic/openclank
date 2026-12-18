@@ -32,6 +32,7 @@ fn header(workspace: &str) -> RecordBody {
         workspace: workspace.to_owned(),
         model: model(),
         openclank: "0.0.0".to_owned(),
+        forked: None,
     })
 }
 
@@ -688,4 +689,26 @@ fn money_shows_to_at_most_four_decimal_places_and_records_keep_every_digit() {
     assert_eq!(money("0.0000038").shown(), "<$0.0001");
     assert_eq!(Money::ZERO.shown(), "$0");
     assert_eq!(money("0.0009239").to_string(), "0.0009239");
+}
+
+#[test]
+fn a_fork_lists_only_once_sent_to_and_by_its_first_input_since_the_fork() {
+    let sessions = Scratch::new();
+    let id = session(&sessions, vec![input("fix the parser")]);
+    let records = read(&sessions, id).unwrap();
+    let fork = fork(&sessions, &records).unwrap();
+    let listed = |id| {
+        list(&sessions)
+            .unwrap()
+            .into_iter()
+            .find(|session| session.id == id)
+            .unwrap()
+    };
+    let copy = listed(fork);
+    assert!(copy.forked);
+    assert_eq!(copy.first_input, None, "nothing sent since the fork");
+    let mut opened = open(&sessions, fork, redactor()).unwrap();
+    opened.writer.append(input("now the tests")).unwrap();
+    assert_eq!(listed(fork).first_input.as_deref(), Some("now the tests"));
+    assert!(!listed(id).forked);
 }

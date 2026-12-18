@@ -224,7 +224,7 @@ impl Conversation {
         }
         state.waiting(&inputs, &ran, &started, &reports);
         state.queued = inputs.into_keys().collect();
-        Ok(state)
+        state.after_fork(records).map(|()| state)
     }
 
     /// Sorts what waits for the next turn: the `inputs` no turn delivered,
@@ -479,6 +479,32 @@ impl Conversation {
         self.known = 0;
     }
 
+    /// For a fork, counts only what was spent after its point, and tells
+    /// the model of the fork with the first turn after it.
+    fn after_fork(&mut self, records: &[Record]) -> Result<(), SpendingOverflow> {
+        let after = since_fork(records);
+        if after.len() == records.len() {
+            return Ok(());
+        }
+        self.spent = Spending::default();
+        for record in after {
+            if let RecordBody::RequestOutcome(outcome) = &record.body {
+                self.spent = self
+                    .spent
+                    .checked_add(outcome.cost_usd)
+                    .ok_or(SpendingOverflow)?;
+            }
+        }
+        let first = after.iter().find_map(|record| match &record.body {
+            RecordBody::TurnStarted(started) => self.starts.get(&started.turn),
+            _ => None,
+        });
+        if let Some(message) = first.and_then(|&at| self.messages.get_mut(at)) {
+            message.content.insert(0, text_block(FORKED.to_owned()));
+        }
+        Ok(())
+    }
+
     /// Adds an attempt's cost, and for a completed one takes its tokens as
     /// the context.
     fn request_outcome(&mut self, outcome: &RequestOutcome) -> Result<(), SpendingOverflow> {
@@ -678,6 +704,24 @@ fn applied_note(applied: &Applied) -> String {
         applied.label,
         files.join(", ")
     )
+}
+
+/// What the model is told with the first turn after a fork.
+const FORKED: &str = "This conversation was forked from an earlier one at this point, so files may have changed since: check them before relying on what was said. The earlier agents and background commands aren't available here.";
+
+/// The records from the first one after a fork's point, or all of them in
+/// a session that is no fork: what its cost, `/undo`, agents and checkouts
+/// come from. Its agents' records, numbered from 1, may follow.
+#[must_use]
+pub fn since_fork(records: &[Record]) -> &[Record] {
+    let at = match records.first().map(|record| &record.body) {
+        Some(RecordBody::Header(header)) => header.forked.map(|forked| forked.at),
+        _ => None,
+    };
+    at.map_or(records, |at| {
+        let first = records.iter().position(|record| record.seq > at);
+        &records[first.unwrap_or(records.len())..]
+    })
 }
 
 const fn text_block(text: String) -> ContentBlock {

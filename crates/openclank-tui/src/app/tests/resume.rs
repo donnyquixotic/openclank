@@ -63,6 +63,7 @@ fn sessions() -> Vec<Resumable> {
                     3 => Some("now run clippy and open the pull request".to_owned()),
                     _ => None,
                 },
+                fork: false,
             }
         })
         .collect()
@@ -124,7 +125,7 @@ fn typing_narrows_the_list_by_first_or_last_message_whatever_the_case() {
     assert_eq!(app.key(key(KeyCode::Enter)), None, "nothing to pick");
     app.key(key(KeyCode::Backspace));
     assert_eq!(app.key(key(KeyCode::Enter)), Some(Command::Quit));
-    assert_eq!(app.next(), Some(crate::Next::Resume(session_id(3))));
+    assert_eq!(app.next(), Some(&crate::Next::Resume(session_id(3))));
 }
 
 #[test]
@@ -172,7 +173,7 @@ fn a_number_picks_from_the_list_last_opened_and_keeps_its_numbers_while_filterin
     assert!(screen(&app).contains("❯  6  "), "{}", screen(&app));
     app.key(key(KeyCode::Esc));
     assert_eq!(submit(&mut app, "/resume 6"), Some(Command::Quit));
-    assert_eq!(app.next(), Some(crate::Next::Resume(session_id(6))));
+    assert_eq!(app.next(), Some(&crate::Next::Resume(session_id(6))));
 }
 
 #[test]

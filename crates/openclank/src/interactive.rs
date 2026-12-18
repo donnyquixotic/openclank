@@ -101,6 +101,15 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
         })
 }
 
+/// What a session hands the next one `/clear`, `/resume` or `/fork` opens:
+/// the mode it ended in, not the one the program started in, and for a
+/// fork the message picked, for its input.
+#[derive(Default)]
+struct Carried {
+    mode: Option<PermissionMode>,
+    draft: Option<String>,
+}
+
 /// Runs the session `opening` names, then each one `/resume` picks, until
 /// one ends without a pick or a signal ends the process.
 fn sessions(
@@ -113,18 +122,20 @@ fn sessions(
     // too.
     let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
     let signals = Signals::listen(&runtime).map_err(InteractiveError::Signal)?;
-    // The session `/clear` or `/resume` opens keeps the mode the one before
-    // it ended in, not the one the program started in.
-    let mut kept = None;
+    let mut carried = Carried::default();
     loop {
-        match run(opening, kept, flags, redactor, known, &runtime, &signals)? {
+        match run(opening, carried, flags, redactor, known, &runtime, &signals)? {
             Some(_) if signals.quit.is_cancelled() => return Ok(()),
             Some((next, mode)) => {
+                carried = Carried { mode, draft: None };
                 opening = match next {
                     Next::Resume(picked) => Opening::Resume(picked),
+                    Next::Fork { fork, draft } => {
+                        carried.draft = draft;
+                        Opening::Resume(fork)
+                    }
                     Next::New => Opening::New,
                 };
-                kept = mode;
             }
             None => return Ok(()),
         }
@@ -254,7 +265,7 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
 /// ended in.
 fn run(
     opening: Opening,
-    kept: Option<PermissionMode>,
+    carried: Carried,
     flags: &Flags,
     redactor: &mut Redactor,
     known: &Known,
@@ -263,7 +274,9 @@ fn run(
 ) -> Result<Option<(Next, Option<PermissionMode>)>, InteractiveError> {
     let place = launch::place(opening)?;
     let connection = launch::connection_at(&place, flags.model.as_deref(), redactor)?;
-    let mode = kept.unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
+    let mode = carried
+        .mode
+        .unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
     let sandboxing = flags.sandboxing;
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
@@ -327,6 +340,9 @@ fn run(
     // session's own.
     app.history(&started.history);
     let mut app = app.with_prompts(Box::new(prompts), earlier);
+    if let Some(draft) = carried.draft {
+        app.paste(&draft);
+    }
     let session = started.session;
     let runtime = runtime.handle().clone();
     let (quit, hung_up) = (signals.quit.clone(), signals.hung_up.clone());
@@ -355,7 +371,8 @@ fn run(
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
-    Ok(app.next().map(|next| (next, app.mode())))
+    let mode = app.mode();
+    Ok(app.into_next().map(|next| (next, mode)))
 }
 
 #[cfg(test)]

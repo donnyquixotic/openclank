@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use serde_json::Value;
 use serde_json::error::Category;
 
-use super::{Op, Record, RecordBody, Repair, SCHEMA, Seq, SessionId, UserInput, time};
+use super::{Forked, Op, Record, RecordBody, Repair, SCHEMA, Seq, SessionId, UserInput, time};
 use crate::redact::Redactor;
 
 /// The records, inside a session's directory.
@@ -111,6 +111,9 @@ pub struct Listed {
     pub parent: Option<SessionId>,
     /// When its file was last written, where the system says.
     pub used: Option<SystemTime>,
+    /// Whether it is a fork, whose first input is the first after its
+    /// point.
+    pub forked: bool,
 }
 
 /// The one writer of a session's file, holding its lock.
@@ -328,6 +331,41 @@ fn redact_strings(value: &mut Value, redactor: &Redactor) -> bool {
     }
 }
 
+/// Writes a fork of the session whose `records` these are, up to the last
+/// of them: a new session under `sessions` holding them at their times and
+/// numbers, its header naming that session and the last record copied.
+///
+/// # Errors
+///
+/// Returns the [`StoreError`] that kept the copy from being written.
+pub fn fork(sessions: &Path, records: &[Record]) -> Result<SessionId, StoreError> {
+    let mut writer = Writer::create(sessions, Arc::default())?;
+    let (Some(first), Some(last)) = (records.first(), records.last()) else {
+        return Err(io::Error::other("a session without records").into());
+    };
+    let forked = Forked {
+        from: first.session,
+        at: last.seq,
+    };
+    for record in records {
+        let mut body = record.body.clone();
+        if let RecordBody::Header(header) = &mut body {
+            header.forked = Some(forked);
+        }
+        let copy = Record {
+            seq: record.seq,
+            session: writer.session,
+            at: record.at.clone(),
+            body,
+        };
+        let mut line = serde_json::to_string(&copy)?;
+        line.push('\n');
+        writer.file.write_all(line.as_bytes())?;
+    }
+    writer.file.sync_data()?;
+    Ok(writer.session)
+}
+
 /// Whether another process has the session `id` under `sessions` open.
 #[must_use]
 pub fn in_use(sessions: &Path, id: SessionId) -> bool {
@@ -512,9 +550,11 @@ fn summary(id: SessionId, path: &Path) -> Option<Listed> {
     // A torn final line is skipped here, as opening would cut it off. An
     // agent's link to its parent comes before its first input.
     let mut parent = None;
+    let after = start.forked.map_or(Seq(0), |forked| forked.at);
     let first_input = lines.map_while(Result::ok).find_map(|line| {
-        match serde_json::from_str::<Record>(&line).ok()?.body {
-            RecordBody::UserInput(input) => Some(input.text),
+        let record = serde_json::from_str::<Record>(&line).ok()?;
+        match record.body {
+            RecordBody::UserInput(input) if record.seq > after => Some(input.text),
             RecordBody::ChildOf(link) => {
                 parent = Some(link.parent);
                 None
@@ -529,6 +569,7 @@ fn summary(id: SessionId, path: &Path) -> Option<Listed> {
         first_input,
         parent,
         used,
+        forked: start.forked.is_some(),
     })
 }
 

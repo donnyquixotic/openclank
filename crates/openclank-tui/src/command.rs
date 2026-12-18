@@ -47,6 +47,8 @@ pub(crate) enum Typed {
     Diff,
     /// `/find`: search the full-screen view for these words.
     Find(String),
+    /// `/fork`: continue in a copy of the conversation.
+    Fork,
     /// `/tasks`: what needs you, the background agents and commands, and
     /// the todo list.
     Tasks,
@@ -163,7 +165,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 22] = [
+pub const COMMANDS: [&str; 23] = [
     "clear",
     "compact",
     "config",
@@ -172,6 +174,7 @@ pub const COMMANDS: [&str; 22] = [
     "effort",
     "exit",
     "find",
+    "fork",
     "goal",
     "help",
     "init",
@@ -213,7 +216,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,
         Some(("find", rest)) => Typed::Find(rest.trim().to_owned()),
-
+        Some(("fork", _)) => Typed::Fork,
         Some(("tasks", _)) => Typed::Tasks,
         Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
         Some(("plan", rest)) => Typed::Plan(rest.trim().to_owned()),

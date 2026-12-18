@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
+use crate::record::since_fork;
 use crate::record::{
     AgentEnding, AgentReport, BackgroundCommandEnded, CommandEnding, CommandRan, InputReturned,
     ModeSet, ModelSet, Op, OpenCall, Opened, Record, RecordBody, Seq, SessionId, Spending,
@@ -111,7 +112,7 @@ impl Session {
     /// interrupted, possibly still running, its start's outcome written or
     /// not; the end waits for the next turn.
     fn report_interrupted_commands(&mut self) -> Result<(), SessionError> {
-        let interrupted: Vec<BackgroundCommandEnded> = unended_commands(&self.records)
+        let interrupted: Vec<BackgroundCommandEnded> = unended_commands(since_fork(&self.records))
             .into_iter()
             .map(|(op, command)| BackgroundCommandEnded {
                 op,
@@ -156,8 +157,7 @@ impl Session {
     /// Reports each background agent that has no report as interrupted; the
     /// report waits for the next turn.
     fn report_interrupted_agents(&mut self) -> Result<(), SessionError> {
-        let unreported: Vec<AgentReport> = self
-            .records
+        let unreported: Vec<AgentReport> = since_fork(&self.records)
             .iter()
             .filter_map(|record| match &record.body {
                 RecordBody::Delegated(delegated) => Some(delegated),
@@ -165,7 +165,7 @@ impl Session {
             })
             .filter_map(|delegated| {
                 let label = delegated.label.clone()?;
-                let reported = self.records.iter().any(|record| {
+                let reported = since_fork(&self.records).iter().any(|record| {
                     matches!(&record.body, RecordBody::AgentReport(report)
                         if report.child == delegated.child)
                 });

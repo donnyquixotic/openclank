@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::permissions::{Autonomy, Decision};
 use crate::record::{
-    Appended, Binding, Effort, InputSource, Op, PermissionMode, SessionId, Spending,
+    Appended, Binding, Effort, InputSource, Op, PermissionMode, Seq, SessionId, Spending,
 };
 
 mod view;
@@ -82,6 +82,9 @@ pub enum Command {
     },
     /// Stops the reading `ReadChanges` started, if it still runs.
     StopReading,
+    /// Continues in a copy of this session up to before the record `at`, or
+    /// of all of it, then ends this one; sent while nothing runs.
+    Fork { at: Option<Seq> },
     /// Gives the input still queued for the running turn back to the input
     /// box, so that no step delivers it.
     TakeBack,
@@ -156,6 +159,9 @@ pub enum EventKind {
     /// What `/undo` asks before it puts back files that changed after
     /// `turn` ended; yes sends the undo again, confirming that turn.
     UndoAsks { turn: u32, text: String },
+    /// The fork `Fork` asked for is written, as the session this id names,
+    /// and this session ends for it.
+    Forked(SessionId),
     /// What the `ReadChanges` numbered `request` read, redacted. Never
     /// sent to the model.
     Changes { request: u64, read: ChangesRead },
@@ -259,6 +265,10 @@ enum Transient<'a> {
         op: Op,
         text: &'a str,
     },
+    Forked {
+        session: SessionId,
+        fork: SessionId,
+    },
 }
 
 /// What a read of changes found.
@@ -330,6 +340,10 @@ impl Event {
                 session,
                 request: *request,
                 read,
+            },
+            EventKind::Forked(fork) => Transient::Forked {
+                session,
+                fork: *fork,
             },
             EventKind::CommandOutput { op, text } => Transient::CommandOutput {
                 session,

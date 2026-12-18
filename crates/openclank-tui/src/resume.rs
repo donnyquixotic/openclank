@@ -32,6 +32,8 @@ pub struct Resumable {
     pub first: String,
     /// The last thing you typed in it, when it can be read.
     pub last: Option<String>,
+    /// Whether it is a fork, which `first` begins after its point.
+    pub fork: bool,
 }
 
 /// This folder's other sessions, read each time `/resume` needs them.
@@ -152,7 +154,12 @@ impl ResumeList {
                 ("  ", Style::new())
             };
             let age = session.used.map_or_else(String::new, |used| age(used, now));
-            let label = first_line(&session.first);
+            let fork = if session.fork {
+                format!("fork{}", mark::separator())
+            } else {
+                String::new()
+            };
+            let label = format!("{fork}{}", first_line(&session.first));
             let line = format!("{selector}{:>number_width$}  {age:<7}  {label}", index + 1);
             let mut row = Row::default();
             row.push(&screen::cut(&line, width), style);

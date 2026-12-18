@@ -15,6 +15,7 @@ use std::path::Path;
 use super::commands::{Ending, Refusal};
 use super::{Session, SessionError};
 use crate::hash::ContentHash;
+use crate::record::since_fork;
 use crate::record::{
     Applied, AppliedFile, ApplyFailed, ApplyStarted, Checkout, Discarded, FileAtEnd, FileBefore,
     RecordBody, SessionId, Spending, TurnEnd, TurnFiles, TurnFinished, TurnStarted, Usage,
@@ -171,7 +172,7 @@ impl Session {
     pub(super) fn ended_checkout(&self, child: SessionId) -> Option<(String, Checkout)> {
         let mut found = None;
         let mut reported = false;
-        for record in &self.records {
+        for record in since_fork(&self.records) {
             match &record.body {
                 RecordBody::Delegated(delegated) if delegated.child == child => {
                     found = delegated.label.clone().zip(delegated.checkout.clone());
@@ -194,7 +195,7 @@ impl Session {
             Ending::Exec => "openclank --continue, then /tasks, applies or discards them",
         };
         let mut left = Vec::new();
-        for record in &self.records {
+        for record in since_fork(&self.records) {
             if let RecordBody::AgentReport(report) = &record.body
                 && !report.files.is_empty()
                 && let Some((label, checkout)) = self.ended_checkout(report.child)

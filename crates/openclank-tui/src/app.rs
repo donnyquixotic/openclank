@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use openclank_core::permissions::Autonomy;
 use openclank_core::record::{
     ApprovalRequested, Binding, ForSession, InputSource, Op, PermissionMode, Record, RecordBody,
-    SessionId, TurnEnd,
+    Seq, SessionId, TurnEnd, since_fork,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::FullAuto;
@@ -44,6 +44,7 @@ use crate::transcript::Transcript;
 mod agents;
 mod attention;
 mod background_commands;
+mod fork;
 mod review;
 pub(crate) use background_commands::Task;
 mod config;
@@ -77,6 +78,15 @@ pub struct App {
     find: Option<String>,
     /// Whether the terminal's view, then the phone's, has search open.
     searching: [bool; 2],
+    /// Your messages that began a turn, oldest first, which `/fork` can go
+    /// back to: where the fork's copy ends, and what goes into its input.
+    fork_points: Vec<(Seq, String)>,
+    /// The goal set just before the next message, which forking from that
+    /// message leaves out.
+    goal_set: Option<Seq>,
+    /// The message picked for the fork's input, which the fork takes once
+    /// written.
+    fork_draft: Option<String>,
     /// The sessions of the list `/resume` opened last, by their numbers,
     /// less one, which `/resume` and a number picks from.
     listed: Vec<SessionId>,
@@ -166,10 +176,17 @@ pub struct App {
 }
 
 /// The session the program opens once this one has ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
     /// The session of this folder `/resume` picked.
     Resume(SessionId),
+    /// The fork `/fork` wrote, which opens as a resume of it.
+    Fork {
+        /// Written by the engine before this session ended.
+        fork: SessionId,
+        /// What waits in its input, unsent; none for a fork from here.
+        draft: Option<String>,
+    },
     /// A new conversation, as `/clear` asks, leaving this one to `/resume`.
     New,
 }
@@ -183,6 +200,9 @@ enum Again {
 
 /// The status line's place after Ctrl+C on an empty input.
 const EXIT_AGAIN: &str = "Press Ctrl+C again to exit";
+
+/// What a fork says where its copy ends.
+const FORKED: &str = "Forked here: the conversation before this is a copy. No file was changed, and the original session keeps its cost, /undo, agents and background commands.";
 
 /// A question the keys answer, which the terminal shows, and drains the
 /// input typed before it, before keys may answer it.
@@ -233,6 +253,8 @@ enum Picking {
     Discard(SessionId),
     /// The choices for one of the panel's settings.
     Setting(Setting),
+    /// `/fork`'s points: from here, then your messages, newest first.
+    Fork,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -420,7 +442,13 @@ impl App {
 
     /// The session the program opens next, once this one has ended.
     #[must_use]
-    pub const fn next(&self) -> Option<Next> {
+    pub const fn next(&self) -> Option<&Next> {
+        self.next.as_ref()
+    }
+
+    /// The session the program opens next, once this interface is done.
+    #[must_use]
+    pub fn into_next(self) -> Option<Next> {
         self.next
     }
 
@@ -440,12 +468,26 @@ impl App {
     /// Shows the records a resumed session already held, as the transcript
     /// and the status line saw them then; no prompt among them opens again.
     pub fn history(&mut self, records: &[Record]) {
-        for record in records {
+        // A fork's records before its point are its conversation only: what
+        // ran and was spent then stays with the original.
+        let (copied, own) = records.split_at(records.len() - since_fork(records).len());
+        for record in copied {
+            self.earlier_input(record);
+            self.transcript.history(record);
+            if !matches!(record.body, RecordBody::RequestOutcome(_)) {
+                self.status.record(&record.body);
+            }
+        }
+        if !copied.is_empty() {
+            self.transcript.notice(&[FORKED]);
+        }
+        for record in own {
             self.command_record(record.session, record, None);
             if self.agents.contains_key(&record.session) {
                 self.agent_record(record.session, &record.body);
                 continue;
             }
+            self.earlier_input(record);
             self.sent |= matches!(record.body, RecordBody::UserInput(_));
             match &record.body {
                 RecordBody::Delegated(delegated) => {
@@ -455,13 +497,6 @@ impl App {
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
                 RecordBody::Undone(undone) => self.undone_apply(undone),
-                // Up and Ctrl+R reach what you sent before the session ended.
-                RecordBody::UserInput(input)
-                    if input.source == InputSource::Tui
-                        && !command::written_for_you(&input.text) =>
-                {
-                    self.input.remember(input.text.clone());
-                }
                 _ => {}
             }
             self.transcript.set_price(self.status.session_price());
@@ -469,6 +504,18 @@ impl App {
             self.status.record(&record.body);
         }
         self.commands_interrupted();
+    }
+
+    /// Takes in what you sent before the session was opened: Up and Ctrl+R
+    /// reach it, and `/fork` can go back to it.
+    fn earlier_input(&mut self, record: &Record) {
+        self.fork_point(record);
+        if let RecordBody::UserInput(input) = &record.body
+            && input.source == InputSource::Tui
+            && !command::written_for_you(&input.text)
+        {
+            self.input.remember(input.text.clone());
+        }
     }
 
     /// Takes in one event from the engine.
@@ -504,6 +551,12 @@ impl App {
         if let EventKind::Permissions(permissions) = &event.kind {
             self.open_permissions(permissions);
         }
+        if let EventKind::Forked(fork) = &event.kind {
+            self.next = Some(Next::Fork {
+                fork: *fork,
+                draft: self.fork_draft.take(),
+            });
+        }
         if let EventKind::Changes { request, read } = &event.kind
             && let Some(Open::Changes(view)) = &mut self.picker
             && let Err(said) = view.arrived(*request, read)
@@ -522,7 +575,11 @@ impl App {
                 // Live only: a session resumed again does not give it back
                 // twice.
                 RecordBody::InputReturned(returned) => self.input.prepend(&returned.text),
-                RecordBody::UserInput(_) => self.sent = true,
+                RecordBody::UserInput(_) => {
+                    self.sent = true;
+                    self.fork_point(&appended.record);
+                }
+                RecordBody::Goal(_) => self.fork_point(&appended.record),
                 RecordBody::Delegated(delegated) => {
                     self.delegated(delegated, appended.record.millis(), now);
                 }
@@ -912,6 +969,7 @@ impl App {
             }
             Picking::Plan | Picking::Status | Picking::Mcp | Picking::Permissions => None,
             Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
+            Picking::Fork => self.fork_from(index),
             Picking::Effort => Some(Command::SetEffort(
                 index
                     .checked_sub(1)
@@ -1192,6 +1250,7 @@ impl App {
             Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(self.open_changes(None)),
             Typed::Find(words) => self.find_asked(words),
+            Typed::Fork => self.open_fork(),
             Typed::Effort => {
                 self.pick_effort();
                 None
@@ -1233,14 +1292,7 @@ impl App {
                 self.remote_command(&line);
                 None
             }
-            Typed::Plan(task) if task.is_empty() => {
-                self.transcript.notice(&[command::PLAN_USAGE]);
-                None
-            }
-            Typed::Plan(task) => {
-                self.planning = true;
-                Some(Command::Plan(command::plan_prompt(&task)))
-            }
+            Typed::Plan(task) => self.plan_command(&task),
             Typed::Init(extra) => Some(Command::Submit(Submission {
                 text: command::init_prompt(&extra),
                 source: InputSource::Tui,
@@ -1273,6 +1325,16 @@ impl App {
                 None
             }
         }
+    }
+
+    /// `/plan`: plans `task`, or says how to use it without one.
+    fn plan_command(&mut self, task: &str) -> Option<Command> {
+        if task.is_empty() {
+            self.transcript.notice(&[command::PLAN_USAGE]);
+            return None;
+        }
+        self.planning = true;
+        Some(Command::Plan(command::plan_prompt(task)))
     }
 
     /// Keeps `text`, just sent, for later sessions, redacted, or says why

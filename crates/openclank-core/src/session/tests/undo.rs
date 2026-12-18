@@ -510,3 +510,50 @@ fn an_older_sessions_edit_undoes_with_each_files_own_permissions() {
     assert_eq!(fs::read_to_string(&secret).unwrap(), "one\n");
     assert_eq!(mode(&secret), 0o600);
 }
+
+#[test]
+fn a_fork_has_none_of_the_originals_turns_to_undo_and_the_original_keeps_them() {
+    let mut project = edited();
+    project.session.fork(None).unwrap();
+    let fork = project
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|event| match event.kind {
+            EventKind::Forked(fork) => Some(fork),
+            _ => None,
+        })
+        .unwrap();
+    let opened = crate::record::open(&project.store.0, fork, Arc::new(Redactor::new())).unwrap();
+    let mut setup = setup(Arc::new(FakeProvider::new(Vec::new())), &PLAIN);
+    setup.files = Some(Arc::new(FileTools::new(
+        Workspace::open(&project.root, &[]).unwrap(),
+        None,
+        &crate::permissions::Exclusions::default(),
+        Arc::default(),
+    )));
+    let refused = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&refused);
+    let mut forked = Session::resume(
+        opened,
+        setup,
+        Box::new(move |event: Event| {
+            if let EventKind::Record(appended) = event.kind
+                && let RecordBody::Error(error) = appended.record.body
+            {
+                sink.lock().unwrap().push(error.message);
+            }
+        }),
+    )
+    .unwrap();
+    forked.undo(None, false).unwrap();
+    assert_eq!(*refused.lock().unwrap(), ["Nothing to undo."]);
+    assert_eq!(project.read("kept.txt").as_deref(), Some("two\n"));
+    project.undo(None);
+    assert_eq!(
+        project.read("kept.txt").as_deref(),
+        Some("one\n"),
+        "the original undoes its turn"
+    );
+}

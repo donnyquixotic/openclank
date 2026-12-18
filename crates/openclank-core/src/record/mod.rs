@@ -19,11 +19,12 @@ mod tool;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod types;
 
-pub use conversation::{Conversation, Cut, CutAt, OpenCall, SpendingOverflow};
+pub use conversation::{Conversation, Cut, CutAt, OpenCall, SpendingOverflow, since_fork};
 pub use request::*;
 pub use session::*;
 pub use store::{
-    Appended, Listed, OpenError, Opened, StoreError, Writer, in_use, last_input, list, open, read,
+    Appended, Listed, OpenError, Opened, StoreError, Writer, fork, in_use, last_input, list, open,
+    read,
 };
 pub use time::timestamp;
 pub use tool::*;

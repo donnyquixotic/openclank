@@ -20,6 +20,16 @@ pub struct Header {
     pub model: Binding,
     /// The version of the build that started the session.
     pub openclank: String,
+    /// Set for a fork: where its records were copied from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked: Option<Forked>,
+}
+
+/// The session a fork was copied from, and its last record copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forked {
+    pub from: SessionId,
+    pub at: Seq,
 }
 
 /// A torn final line was cut off when the session was opened.

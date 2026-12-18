@@ -702,7 +702,7 @@ fn effort_picks_this_sessions_level_or_says_the_model_takes_none() {
 fn clear_ends_this_session_for_a_new_one() {
     let mut app = app();
     assert_eq!(submit(&mut app, "/clear"), Some(Command::Quit));
-    assert_eq!(app.next(), Some(super::Next::New));
+    assert_eq!(app.next(), Some(&super::Next::New));
 }
 
 #[test]
@@ -2958,6 +2958,7 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
     assert_eq!(seconds(&app, later), None);
 }
 
+mod fork;
 mod remote;
 mod resume;
 mod review;
