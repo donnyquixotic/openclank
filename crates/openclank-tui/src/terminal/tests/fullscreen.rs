@@ -693,14 +693,20 @@ fn an_agents_thread_scrolls_in_the_conversations_place_under_its_name_and_esc_go
     );
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
     let thread = shown(&screen);
-    assert!(thread[0].starts_with("explorer-1 · "), "{thread:#?}");
+    assert!(
+        thread[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        "{thread:#?}"
+    );
     assert!(
         thread.iter().any(|row| row.starts_with("thread line 40")),
         "it opens at its newest row: {thread:#?}"
     );
     press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
     let top = shown(&screen);
-    assert!(top[0].starts_with("explorer-1 · "), "{top:#?}");
+    assert!(
+        top[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        "{top:#?}"
+    );
     assert!(
         top.iter().any(|row| row.starts_with("thread line 1")),
         "{top:#?}"
@@ -827,7 +833,7 @@ fn a_long_task_keeps_its_threads_heading_to_one_row() {
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
     let rows = shown(&screen);
     assert!(
-        rows[0].starts_with("explorer-1 · Esc returns, Ctrl-C stops it"),
+        rows[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
         "{rows:#?}"
     );
     assert!(
@@ -880,7 +886,10 @@ fn a_thread_opened_from_another_opens_at_its_own_newest_row() {
         KeyModifiers::NONE,
     );
     let rows = shown(&screen);
-    assert!(rows[0].starts_with("explorer-2 · "), "{rows:#?}");
+    assert!(
+        rows[0].starts_with("Esc returns, Ctrl-C stops it · explorer-2"),
+        "{rows:#?}"
+    );
     assert!(
         rows.iter().any(|row| row.starts_with("explorer-2 line 40")),
         "{rows:#?}"

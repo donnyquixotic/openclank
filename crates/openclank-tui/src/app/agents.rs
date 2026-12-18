@@ -509,8 +509,8 @@ impl App {
             Task::Command(session, op) => self.command_view((session, op))?,
         };
         let sep = mark::separator();
-        // The keys before what can run long, where a narrow line cuts it.
-        let head = format!("{name}{sep}Esc returns, Ctrl-C stops it{sep}{state}{sep}{about}");
+        // The keys first, so a narrow line cuts what can run long instead.
+        let head = format!("Esc returns, Ctrl-C stops it{sep}{name}{sep}{state}{sep}{about}");
         Some((head, body))
     }
 

@@ -792,7 +792,7 @@ fn enter_in_tasks_opens_an_agents_thread_with_its_text_and_esc_returns() {
     let thread = screen(&app);
     assert!(
         thread.contains(
-            "explorer-1 · Esc returns, Ctrl-C stops it · 0 steps · $0 · Find the retries."
+            "Esc returns, Ctrl-C stops it · explorer-1 · 0 steps · $0 · Find the retries."
         ),
         "{thread}"
     );
@@ -834,7 +834,7 @@ fn tasks_lists_a_command_beside_the_agents_enter_shows_its_output_and_x_stops_it
     app.key(key(KeyCode::Enter));
     let view = screen(&app);
     assert!(
-        view.contains("command-9 · Esc returns, Ctrl-C stops it · running · npm run dev"),
+        view.contains("Esc returns, Ctrl-C stops it · command-9 · running · npm run dev"),
         "{view}"
     );
     assert!(view.contains("compiling"), "{view}");
