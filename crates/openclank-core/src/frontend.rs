@@ -6,6 +6,7 @@
 //! are never persisted.
 
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::workspace::changes::{self, Change};
@@ -159,9 +160,14 @@ pub enum EventKind {
     /// What `/undo` asks before it puts back files that changed after
     /// `turn` ended; yes sends the undo again, confirming that turn.
     UndoAsks { turn: u32, text: String },
-    /// The fork `Fork` asked for is written, as the session this id names,
+    /// The fork `Fork` asked for is written, as the session `fork` names,
     /// and this session ends for it.
-    Forked(SessionId),
+    Forked {
+        fork: SessionId,
+        /// The directories outside the workspace you allowed reads beneath,
+        /// which the fork keeps.
+        reads: Vec<PathBuf>,
+    },
     /// What the `ReadChanges` numbered `request` read, redacted. Never
     /// sent to the model.
     Changes { request: u64, read: ChangesRead },
@@ -341,7 +347,7 @@ impl Event {
                 request: *request,
                 read,
             },
-            EventKind::Forked(fork) => Transient::Forked {
+            EventKind::Forked { fork, .. } => Transient::Forked {
                 session,
                 fork: *fork,
             },

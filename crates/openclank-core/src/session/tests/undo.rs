@@ -521,7 +521,7 @@ fn a_fork_has_none_of_the_originals_turns_to_undo_and_the_original_keeps_them() 
         .unwrap()
         .iter()
         .find_map(|event| match event.kind {
-            EventKind::Forked(fork) => Some(fork),
+            EventKind::Forked { fork, .. } => Some(fork),
             _ => None,
         })
         .unwrap();

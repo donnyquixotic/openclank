@@ -186,7 +186,7 @@ impl Transcript {
             EventKind::Meter(_)
             | EventKind::Permissions(_)
             | EventKind::Changes { .. }
-            | EventKind::Forked(_)
+            | EventKind::Forked { .. }
             | EventKind::Context(_)
             | EventKind::CommandOutput { .. }
             | EventKind::Retrying { .. } => {}

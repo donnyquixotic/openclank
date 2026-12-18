@@ -6,6 +6,7 @@ use super::compact::first_text;
 use super::fake::with_state;
 use super::*;
 use crate::record::{Forked, SessionId, read};
+use crate::session::background::Lasting;
 
 /// The session `id` in `store` resumed on a model answering `responses`,
 /// with the provider and what it emitted.
@@ -34,7 +35,7 @@ fn forked(events: &Mutex<Vec<Event>>) -> SessionId {
         .unwrap()
         .iter()
         .find_map(|event| match event.kind {
-            EventKind::Forked(fork) => Some(fork),
+            EventKind::Forked { fork, .. } => Some(fork),
             _ => None,
         })
         .unwrap()
@@ -215,4 +216,29 @@ fn a_forks_first_request_is_what_a_resume_there_would_send_with_the_note() {
         });
         assert_eq!(called, !summarized, "the tool call, unless summarized");
     }
+}
+
+#[test]
+fn a_read_an_agent_was_allowed_for_the_session_goes_with_the_fork() {
+    let mut h = harness(vec![reply("Answer.")]);
+    h.say("Question.");
+    // As an agent's yes for the session leaves it, for this session's next
+    // step to take.
+    let directory = PathBuf::from("/elsewhere/docs");
+    h.session
+        .lasting
+        .lock()
+        .unwrap()
+        .push(Lasting::Read(directory.clone()));
+    h.session.fork(None).unwrap();
+    let reads = h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|event| match &event.kind {
+            EventKind::Forked { reads, .. } => Some(reads.clone()),
+            _ => None,
+        });
+    assert_eq!(reads, Some(vec![directory]));
 }

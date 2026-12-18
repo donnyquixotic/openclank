@@ -45,12 +45,17 @@ fn fork_lists_here_then_your_messages_newest_first_and_puts_the_one_picked_in_th
         "a goal's message forks from before the goal set"
     );
     let fork: SessionId = "019a6d0e-7c00-7000-8000-0000000000f1".parse().unwrap();
-    app.apply(&crate::testing::event(EventKind::Forked(fork)));
+    let reads = vec![std::path::PathBuf::from("/elsewhere/docs")];
+    app.apply(&crate::testing::event(EventKind::Forked {
+        fork,
+        reads: reads.clone(),
+    }));
     assert_eq!(
         app.next(),
         Some(&Next::Fork {
             fork,
-            draft: Some("/goal tests pass".to_owned())
+            draft: Some("/goal tests pass".to_owned()),
+            reads,
         })
     );
 }
@@ -75,10 +80,17 @@ fn a_refused_forks_message_waits_in_no_other_session() {
         Some(Command::Fork { at: None })
     );
     let fork: SessionId = "019a6d0e-7c00-7000-8000-0000000000f1".parse().unwrap();
-    app.apply(&crate::testing::event(EventKind::Forked(fork)));
+    app.apply(&crate::testing::event(EventKind::Forked {
+        fork,
+        reads: Vec::new(),
+    }));
     assert_eq!(
         app.next(),
-        Some(&Next::Fork { fork, draft: None }),
+        Some(&Next::Fork {
+            fork,
+            draft: None,
+            reads: Vec::new()
+        }),
         "from here, nothing waits"
     );
     let mut cleared = super::app();
@@ -160,9 +172,19 @@ fn a_goal_set_during_a_turn_leaves_the_next_message_its_own() {
         Some(Command::Fork { at: Some(Seq(9)) })
     );
     let fork: SessionId = "019a6d0e-7c00-7000-8000-0000000000f1".parse().unwrap();
-    app.apply(&crate::testing::event(EventKind::Forked(fork)));
+    app.apply(&crate::testing::event(EventKind::Forked {
+        fork,
+        reads: Vec::new(),
+    }));
     let draft = Some("now the docs".to_owned());
-    assert_eq!(app.next(), Some(&Next::Fork { fork, draft }));
+    assert_eq!(
+        app.next(),
+        Some(&Next::Fork {
+            fork,
+            draft,
+            reads: Vec::new()
+        })
+    );
 }
 
 /// A request in `session` costing `usd`.

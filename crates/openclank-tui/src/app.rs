@@ -186,6 +186,9 @@ pub enum Next {
         fork: SessionId,
         /// What waits in its input, unsent; none for a fork from here.
         draft: Option<String>,
+        /// The directories outside the workspace you allowed reads beneath,
+        /// which the fork keeps.
+        reads: Vec<PathBuf>,
     },
     /// A new conversation, as `/clear` asks, leaving this one to `/resume`.
     New,
@@ -551,10 +554,11 @@ impl App {
         if let EventKind::Permissions(permissions) = &event.kind {
             self.open_permissions(permissions);
         }
-        if let EventKind::Forked(fork) = &event.kind {
+        if let EventKind::Forked { fork, reads } = &event.kind {
             self.next = Some(Next::Fork {
                 fork: *fork,
                 draft: self.fork_draft.take(),
+                reads: reads.clone(),
             });
         }
         if let EventKind::Changes { request, read } = &event.kind
