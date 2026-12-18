@@ -11,7 +11,9 @@ use tokio::sync::mpsc;
 use super::delegate::{Delegation, agent};
 use super::*;
 use crate::frontend::{Command, Submission};
+use crate::permissions::Exclusions;
 use crate::record::{AgentEnding, AgentReport, Sandbox, ShutdownReason, ToolOutcome, ToolStatus};
+use crate::workspace::Workspace;
 
 /// Runs `git` in `dir` as a test sets a repository up.
 fn git(dir: &Path, args: &[&str]) {
@@ -358,12 +360,18 @@ fn a_session_an_older_build_recorded_with_an_apply_and_a_discard_still_resumes()
     drop(writer);
     let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
     let provider = Arc::new(FakeProvider::new(vec![reply("Ok.")]));
-    let mut session = Session::resume(
-        opened,
-        setup(Arc::clone(&provider), &PLAIN),
-        Box::new(|_| {}),
-    )
-    .unwrap();
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    // A workspace, so `/undo` looks at the records rather than stopping
+    // for want of file tools.
+    let root = Scratch::new();
+    root.file("a.txt", "applied\n");
+    setup.files = Some(Arc::new(FileTools::new(
+        Workspace::open(&root, &[]).unwrap(),
+        None,
+        &Exclusions::default(),
+        Arc::default(),
+    )));
+    let mut session = Session::resume(opened, setup, Box::new(|_| {})).unwrap();
     // The apply isn't taken back: an undo reaches only this build's turns.
     session.undo(None, false).unwrap();
     session
