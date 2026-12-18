@@ -643,6 +643,7 @@ fn resumes_list_fits_80_by_24_and_44_by_14() {
                 used: Some(now - Duration::from_secs(3600 * hours)),
                 first: first.to_owned(),
                 last: Some("now run clippy and open the pull request".to_owned()),
+                fork: false,
             })
             .collect())
         }

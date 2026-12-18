@@ -2958,6 +2958,7 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
     assert_eq!(seconds(&app, later), None);
 }
 
+mod fork;
 mod remote;
 mod resume;
 mod review;

@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use openclank_core::permissions::Autonomy;
 use openclank_core::record::{
     ApprovalRequested, Binding, ForSession, InputSource, Op, PermissionMode, Record, RecordBody,
-    SessionId, TurnEnd,
+    Seq, SessionId, TurnEnd, since_fork,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::FullAuto;
@@ -44,6 +44,7 @@ use crate::transcript::Transcript;
 mod agents;
 mod attention;
 mod background_commands;
+mod fork;
 mod review;
 pub(crate) use background_commands::Task;
 mod config;
@@ -73,6 +74,14 @@ pub struct App {
     listing: Vec<String>,
     /// This folder's other sessions, which `/resume` lists.
     sessions: Option<Box<dyn Sessions>>,
+    /// Your messages that began a turn, oldest first, which `/fork` can go
+    /// back to: where the fork's copy ends, and what goes into its input.
+    fork_points: Vec<(Seq, String)>,
+    /// The goal set just before the next message, which forking from that
+    /// message leaves out.
+    goal_set: Option<Seq>,
+    /// What goes into the fork's input once this session ended for it.
+    fork_draft: Option<String>,
     /// The sessions of the list `/resume` opened last, by their numbers,
     /// less one, which `/resume` and a number picks from.
     listed: Vec<SessionId>,
@@ -180,6 +189,9 @@ enum Again {
 /// The status line's place after Ctrl+C on an empty input.
 const EXIT_AGAIN: &str = "Press Ctrl+C again to exit";
 
+/// What a fork says where its copy ends.
+const FORKED: &str = "Forked here: the conversation before this is a copy. No file was changed, and the original session keeps its cost, /undo, agents and background commands.";
+
 /// A question the keys answer, which the terminal shows, and drains the
 /// input typed before it, before keys may answer it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +241,8 @@ enum Picking {
     Discard(SessionId),
     /// The choices for one of the panel's settings.
     Setting(Setting),
+    /// `/fork`'s points: from here, then your messages, newest first.
+    Fork,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -436,12 +450,24 @@ impl App {
     /// Shows the records a resumed session already held, as the transcript
     /// and the status line saw them then; no prompt among them opens again.
     pub fn history(&mut self, records: &[Record]) {
-        for record in records {
+        // A fork's records before its point are its conversation only: what
+        // ran and was spent then stays with the original.
+        let inherited = records.len() - since_fork(records).len();
+        for (at, record) in records.iter().enumerate() {
+            if at < inherited {
+                self.fork_point(record);
+                self.transcript.history(record);
+                if !matches!(record.body, RecordBody::RequestOutcome(_)) {
+                    self.status.record(&record.body);
+                }
+                continue;
+            }
             self.command_record(record.session, record, None);
             if self.agents.contains_key(&record.session) {
                 self.agent_record(record.session, &record.body);
                 continue;
             }
+            self.fork_point(record);
             self.sent |= matches!(record.body, RecordBody::UserInput(_));
             match &record.body {
                 RecordBody::Delegated(delegated) => {
@@ -465,6 +491,9 @@ impl App {
             self.status.record(&record.body);
         }
         self.commands_interrupted();
+        if inherited > 0 {
+            self.transcript.notice(&[FORKED]);
+        }
     }
 
     /// Takes in one event from the engine.
@@ -500,6 +529,9 @@ impl App {
         if let EventKind::Permissions(permissions) = &event.kind {
             self.open_permissions(permissions);
         }
+        if let EventKind::Forked(fork) = &event.kind {
+            self.next = Some(Next::Resume(*fork));
+        }
         if let EventKind::Changes { request, read } = &event.kind
             && let Some(Open::Changes(view)) = &mut self.picker
             && let Err(said) = view.arrived(*request, read)
@@ -518,7 +550,11 @@ impl App {
                 // Live only: a session resumed again does not give it back
                 // twice.
                 RecordBody::InputReturned(returned) => self.input.prepend(&returned.text),
-                RecordBody::UserInput(_) => self.sent = true,
+                RecordBody::UserInput(_) => {
+                    self.sent = true;
+                    self.fork_point(&appended.record);
+                }
+                RecordBody::Goal(_) => self.fork_point(&appended.record),
                 RecordBody::Delegated(delegated) => {
                     self.delegated(delegated, appended.record.millis(), now);
                 }
@@ -868,6 +904,7 @@ impl App {
             }
             Picking::Plan | Picking::Status | Picking::Mcp | Picking::Permissions => None,
             Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
+            Picking::Fork => self.fork_from(index),
             Picking::Effort => Some(Command::SetEffort(
                 index
                     .checked_sub(1)
@@ -1147,6 +1184,7 @@ impl App {
             Typed::Compact(focus) => Some(Command::Compact(focus)),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(self.open_changes(None)),
+            Typed::Fork => self.open_fork(),
             Typed::Effort => {
                 self.pick_effort();
                 None

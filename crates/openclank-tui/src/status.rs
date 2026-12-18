@@ -121,6 +121,7 @@ impl Status {
             | EventKind::Permissions(_)
             | EventKind::UndoAsks { .. }
             | EventKind::Changes { .. }
+            | EventKind::Forked(_)
             | EventKind::CommandOutput { .. } => {}
         }
     }

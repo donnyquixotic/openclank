@@ -111,6 +111,9 @@ pub struct Listed {
     pub parent: Option<SessionId>,
     /// When its file was last written, where the system says.
     pub used: Option<SystemTime>,
+    /// Whether it is a fork, whose first input is the first after its
+    /// point.
+    pub forked: bool,
 }
 
 /// The one writer of a session's file, holding its lock.
@@ -547,9 +550,11 @@ fn summary(id: SessionId, path: &Path) -> Option<Listed> {
     // A torn final line is skipped here, as opening would cut it off. An
     // agent's link to its parent comes before its first input.
     let mut parent = None;
+    let after = start.forked.map_or(Seq(0), |forked| forked.at);
     let first_input = lines.map_while(Result::ok).find_map(|line| {
-        match serde_json::from_str::<Record>(&line).ok()?.body {
-            RecordBody::UserInput(input) => Some(input.text),
+        let record = serde_json::from_str::<Record>(&line).ok()?;
+        match record.body {
+            RecordBody::UserInput(input) if record.seq > after => Some(input.text),
             RecordBody::ChildOf(link) => {
                 parent = Some(link.parent);
                 None
@@ -564,6 +569,7 @@ fn summary(id: SessionId, path: &Path) -> Option<Listed> {
         first_input,
         parent,
         used,
+        forked: start.forked.is_some(),
     })
 }
 

@@ -222,10 +222,9 @@ impl Conversation {
                 | RecordBody::Goal(_) => {}
             }
         }
-        state.after_fork(records)?;
         state.waiting(&inputs, &ran, &started, &reports);
         state.queued = inputs.into_keys().collect();
-        Ok(state)
+        state.after_fork(records).map(|()| state)
     }
 
     /// Sorts what waits for the next turn: the `inputs` no turn delivered,

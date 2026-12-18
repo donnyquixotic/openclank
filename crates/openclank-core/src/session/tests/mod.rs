@@ -23,6 +23,7 @@ mod delegate;
 mod diff;
 mod fake;
 mod files;
+mod fork;
 mod full;
 mod goal;
 mod hooks;

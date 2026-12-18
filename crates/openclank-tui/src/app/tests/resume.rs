@@ -63,6 +63,7 @@ fn sessions() -> Vec<Resumable> {
                     3 => Some("now run clippy and open the pull request".to_owned()),
                     _ => None,
                 },
+                fork: false,
             }
         })
         .collect()

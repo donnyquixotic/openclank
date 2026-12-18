@@ -54,7 +54,7 @@ impl Entry<'_> {
 }
 
 /// The interface's commands and the built-in skills, in the menu's order.
-pub(crate) const ENTRIES: [Entry<'static>; 25] = [
+pub(crate) const ENTRIES: [Entry<'static>; 26] = [
     entry(
         Group::Session,
         "plan",
@@ -108,6 +108,12 @@ pub(crate) const ENTRIES: [Entry<'static>; 25] = [
         "diff",
         "",
         "the working tree's changes, untracked files included",
+    ),
+    entry(
+        Group::Session,
+        "fork",
+        "",
+        "continue in a copy of the conversation, whole or from one of your messages",
     ),
     entry(
         Group::Session,

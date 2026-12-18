@@ -45,6 +45,8 @@ pub(crate) enum Typed {
     Undo,
     /// `/diff`: the working tree's changes.
     Diff,
+    /// `/fork`: continue in a copy of the conversation.
+    Fork,
     /// `/tasks`: what needs you, the background agents and commands, and
     /// the todo list.
     Tasks,
@@ -160,7 +162,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 21] = [
+pub const COMMANDS: [&str; 22] = [
     "clear",
     "compact",
     "config",
@@ -168,6 +170,7 @@ pub const COMMANDS: [&str; 21] = [
     "diff",
     "effort",
     "exit",
+    "fork",
     "goal",
     "help",
     "init",
@@ -208,6 +211,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("compact", rest)) => Typed::Compact(rest.trim().to_owned()),
         Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,
+        Some(("fork", _)) => Typed::Fork,
         Some(("tasks", _)) => Typed::Tasks,
         Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
         Some(("plan", rest)) => Typed::Plan(rest.trim().to_owned()),
