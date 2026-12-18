@@ -79,6 +79,45 @@ key = "required"
 key_env = "DEEPSEEK_API_KEY"
 dialect = { reasoning_param = "reasoning_effort", usage_include = true, reasoning_delta_field = "reasoning_content" }
 
+# Hosts of open models, which list no models here: setup asks for the
+# model's name. Hugging Face's router names no reasoning field; Groq streams
+# GPT-OSS's reasoning as `reasoning`, and other models' inside the text.
+[[presets]]
+id = "huggingface"
+name = "Hugging Face"
+protocol = "openai_compatible"
+base_url = "https://router.huggingface.co/v1"
+key = "required"
+key_env = "HF_TOKEN"
+dialect = { reasoning_param = "reasoning_effort", usage_include = true }
+
+[[presets]]
+id = "together"
+name = "Together AI"
+protocol = "openai_compatible"
+base_url = "https://api.together.ai/v1"
+key = "required"
+key_env = "TOGETHER_API_KEY"
+dialect = { reasoning_param = "reasoning_effort", usage_include = true, reasoning_delta_field = "reasoning_content" }
+
+[[presets]]
+id = "fireworks"
+name = "Fireworks AI"
+protocol = "openai_compatible"
+base_url = "https://api.fireworks.ai/inference/v1"
+key = "required"
+key_env = "FIREWORKS_API_KEY"
+dialect = { reasoning_param = "reasoning_effort", usage_include = true, reasoning_delta_field = "reasoning_content" }
+
+[[presets]]
+id = "groq"
+name = "Groq"
+protocol = "openai_compatible"
+base_url = "https://api.groq.com/openai/v1"
+key = "required"
+key_env = "GROQ_API_KEY"
+dialect = { reasoning_param = "reasoning_effort", usage_include = true, reasoning_delta_field = "reasoning" }
+
 [[presets]]
 id = "custom"
 name = "Another OpenAI-compatible endpoint"
