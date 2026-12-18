@@ -1,6 +1,5 @@
-//! Background agents. An agent without `edit` or `write` runs in a session
-//! of its own beside this one, which goes on taking input and running
-//! turns. It starts with the mode and rules in force then, and later
+//! Background agents. Every agent runs in a session of its own beside this
+//! one, which goes on taking input and running turns. It starts with the mode and rules in force then, and later
 //! switches here don't reach it; a lasting answer given in any thread holds
 //! for every thread from its next step. Its turn is polled whenever this
 //! session waits, and its report is recorded at the next safe point: the

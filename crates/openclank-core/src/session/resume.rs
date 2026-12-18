@@ -17,6 +17,7 @@ use crate::record::{
     ModeSet, ModelSet, Op, OpenCall, Opened, Record, RecordBody, Seq, SessionId, Spending,
     ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
+use crate::tools::DelegateArgs;
 use crate::workspace::worktree::Worktree;
 
 /// What the model is told of a call that may have run.
@@ -25,6 +26,10 @@ const INTERRUPTED: &str = "The session ended while this call was running, so it 
 /// What a `!command` the session ended during says: you and the model see
 /// it, and it never runs again by itself.
 const INTERRUPTED_COMMAND: &str = "The session ended while it was running, so it may have completed. Check its effect before running it again.";
+
+/// What the model is told of a delegation cut while its agent ran, as an
+/// older build ran one with its call waiting.
+const INTERRUPTED_DELEGATION: &str = "The session ended while this agent was running, so it may have completed and changed files. Check them before delegating again.";
 
 /// What the model is told of a call that never ran.
 const NOT_RUN: &str = "The session ended before this call ran.";
@@ -198,6 +203,7 @@ impl Session {
 
     /// Answers a call the session ended without answering.
     fn close(&mut self, call: OpenCall) -> Result<(), SessionError> {
+        let delegation = call.tool == DelegateArgs::NAME;
         let op = if let Some(op) = call.op {
             op
         } else {
@@ -210,7 +216,17 @@ impl Session {
             }))?
         };
         let (status, result) = if call.started {
-            (ToolStatus::Interrupted, INTERRUPTED.to_owned())
+            let result = if delegation {
+                let child = self.records.iter().find_map(|record| match &record.body {
+                    RecordBody::Delegated(delegated) if delegated.op == op => Some(delegated.child),
+                    _ => None,
+                });
+                let running = child.map(|child| self.commands_left(child));
+                format!("{INTERRUPTED_DELEGATION}{}", running.unwrap_or_default())
+            } else {
+                INTERRUPTED.to_owned()
+            };
+            (ToolStatus::Interrupted, result)
         } else {
             (ToolStatus::NotExecuted, NOT_RUN.to_owned())
         };

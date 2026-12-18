@@ -252,7 +252,7 @@ impl Session {
     /// What the mode decides about an edit inside the workspace: allowed
     /// under auto-edit and full-auto, asked about in ask. Read-only refuses
     /// an edit before it is decided.
-    fn edit_verdict(&self) -> Verdict {
+    const fn edit_verdict(&self) -> Verdict {
         match self.mode() {
             PermissionMode::AutoEdit | PermissionMode::FullAuto => Verdict::Allowed,
             PermissionMode::Ask | PermissionMode::ReadOnly => Verdict::Asks,
