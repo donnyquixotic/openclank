@@ -9,7 +9,7 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::panic;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread;
@@ -103,11 +103,13 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
 
 /// What a session hands the next one `/clear`, `/resume` or `/fork` opens:
 /// the mode it ended in, not the one the program started in, and for a
-/// fork the message picked, for its input.
+/// fork the message picked, for its input, and the reads outside the
+/// folder you allowed.
 #[derive(Default)]
 struct Carried {
     mode: Option<PermissionMode>,
     draft: Option<String>,
+    reads: Vec<PathBuf>,
 }
 
 /// Runs the session `opening` names, then each one `/resume` picks, until
@@ -127,11 +129,15 @@ fn sessions(
         match run(opening, carried, flags, redactor, known, &runtime, &signals)? {
             Some(_) if signals.quit.is_cancelled() => return Ok(()),
             Some((next, mode)) => {
-                carried = Carried { mode, draft: None };
+                carried = Carried {
+                    mode,
+                    ..Carried::default()
+                };
                 opening = match next {
                     Next::Resume(picked) => Opening::Resume(picked),
-                    Next::Fork { fork, draft } => {
+                    Next::Fork { fork, draft, reads } => {
                         carried.draft = draft;
+                        carried.reads = reads;
                         Opening::Resume(fork)
                     }
                     Next::New => Opening::New,
@@ -343,7 +349,8 @@ fn run(
     if let Some(draft) = carried.draft {
         app.paste(&draft);
     }
-    let session = started.session;
+    let mut session = started.session;
+    session.keep_reads(carried.reads);
     let runtime = runtime.handle().clone();
     let (quit, hung_up) = (signals.quit.clone(), signals.hung_up.clone());
     let (sender, commands) = mpsc::channel(64);

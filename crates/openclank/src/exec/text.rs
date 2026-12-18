@@ -78,7 +78,7 @@ impl Text {
             | EventKind::Permissions(_)
             | EventKind::UndoAsks { .. }
             | EventKind::Changes { .. }
-            | EventKind::Forked(_)
+            | EventKind::Forked { .. }
             | EventKind::CommandOutput { .. }
             | EventKind::Retrying { .. } => Ok(()),
         }
