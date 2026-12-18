@@ -165,25 +165,18 @@ impl Transcript {
             self.finish(rows);
         }
     }
+}
 
-    /// Shows the working tree's changes `/diff` asked for, each file's
-    /// header bold.
-    pub(super) fn diff(&mut self, text: &str) {
-        let rows = text
-            .lines()
-            .map(|line| {
-                let style = if line.starts_with("diff ") {
-                    Style::new().add_modifier(Modifier::BOLD)
-                } else {
-                    diff_style(line)
-                };
-                let mut row = Row::default();
-                row.push(line, style);
-                row
-            })
-            .collect();
-        self.show(rows);
-    }
+/// A line of a diff, drawn as [`diff_style`] says, a file's header bold.
+pub(crate) fn diff_row(line: &str) -> Row {
+    let style = if line.starts_with("diff ") {
+        Style::new().add_modifier(Modifier::BOLD)
+    } else {
+        diff_style(line)
+    };
+    let mut row = Row::default();
+    row.push(line, style);
+    row
 }
 
 /// A change's display as rows: its header bold, as a step, then its diff.

@@ -1,92 +1,112 @@
-//! `/diff`: your folder's changes since its last commit, shown to you and
-//! never sent to the model. OpenClank reads them with its own Git calls
-//! between turns, and Ctrl-C stops them.
+//! `/diff` and `v` in `/tasks`: the changes of your folder since its last
+//! commit, or of a writer's checkout since the commit it started from,
+//! shown to you and never sent to the model. They are read on a thread of
+//! their own, so they open during a turn and an approval can be answered
+//! over them; a new read or `StopReading` stops the one before.
 
-use std::io;
 use std::path::Path;
+use std::sync::{Arc, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
-use super::{Session, SessionError};
-use crate::frontend::EventKind;
+use super::Session;
+use crate::frontend::{ChangesRead, Event, EventKind};
+use crate::record::SessionId;
+use crate::redact::Redactor;
 use crate::tools::{DEFAULT_TIMEOUT_S, Stop};
-use crate::workspace::changes::{Compared, MAX_SHOWN, Shown, Status};
+use crate::workspace::changes::{Change, Compared, Shown};
+use crate::workspace::worktree::Worktree;
 
 /// What `/diff` says outside a Git repository.
 const NO_REPOSITORY: &str =
     "This folder isn't in a Git repository, so /diff has nothing to compare with.";
 
 impl Session {
-    /// Shows the working tree's changes when `/diff` asked for them.
-    pub(super) async fn show_diff_if_asked(
-        &mut self,
-        quit: &CancellationToken,
-    ) -> Result<(), SessionError> {
-        if !std::mem::take(&mut self.diff_asked) || self.quitting {
-            return Ok(());
-        }
-        let Some(folder) = self
+    /// Starts reading the changes `ReadChanges` asked for: of the writer
+    /// `checkout`'s checkout, or of your folder, the list or `file`'s.
+    pub(super) fn read_changes(&mut self, checkout: Option<SessionId>, file: Option<Change>) {
+        self.stop_reading();
+        let compared = match checkout {
+            Some(child) => match self.ended_checkout(child) {
+                Some((_, checkout)) => Ok(Some(Compared::checkout(&Worktree::at(
+                    Path::new(&checkout.path),
+                    &checkout.branch,
+                    &checkout.base,
+                )))),
+                None => Err("That agent has no checkout to show."),
+            },
+            None => Ok(None),
+        };
+        let folder = self
             .files
             .as_ref()
-            .map(|files| files.workspace().root().to_owned())
-        else {
-            self.emit(EventKind::Diff(NO_REPOSITORY.to_owned()));
-            return Ok(());
-        };
-        let cancel = quit.child_token();
-        let stop = Stop::new(
-            cancel.clone(),
-            Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT_S),
-        );
-        let read = self
-            .on_worker(&cancel, move || changes(&folder, &stop))
-            .await?;
-        let text = match read {
-            Ok(None) => NO_REPOSITORY.to_owned(),
-            Ok(Some(text)) if text.is_empty() => "No changes since the last commit.".to_owned(),
-            Ok(Some(text)) => self.redactor.redact(&text).into_owned(),
-            Err(error) => self.redactor.redact(&error.to_string()).into_owned(),
-        };
-        self.emit(EventKind::Diff(text));
-        Ok(())
-    }
-}
-
-/// Every change in the working tree `folder` lies in, as a diff; `None`
-/// outside one.
-fn changes(folder: &Path, stop: &Stop) -> io::Result<Option<String>> {
-    let Some(compared) = Compared::last_commit(folder)? else {
-        return Ok(None);
-    };
-    let mut text = String::new();
-    for change in compared.changes(stop)? {
-        let shown = compared.shown(&change, stop)?;
-        // Git's own diff names its file; anything else gets a line that does.
-        if !matches!(&shown, Shown::Diff { text, .. } if text.starts_with("diff ")) {
-            let status = match change.status {
-                Status::Changed => "",
-                Status::New => " (new)",
-                Status::Deleted => " (deleted)",
+            .map(|files| files.workspace().root().to_owned());
+        let cancel = CancellationToken::new();
+        self.reading = Some(cancel.clone());
+        let events = Arc::clone(&self.events);
+        let redactor = Arc::clone(&self.redactor);
+        let session = self.writer.session();
+        thread::spawn(move || {
+            let stop = Stop::new(
+                cancel.clone(),
+                Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT_S),
+            );
+            let read = match compared {
+                Err(why) => ChangesRead::Failed(why.to_owned()),
+                Ok(Some(compared)) => read(&compared, file.as_ref(), &stop),
+                Ok(None) => match folder.map(|folder| Compared::last_commit(&folder)) {
+                    Some(Ok(Some(compared))) => read(&compared, file.as_ref(), &stop),
+                    Some(Err(error)) => ChangesRead::Failed(error.to_string()),
+                    Some(Ok(None)) | None => ChangesRead::Failed(NO_REPOSITORY.to_owned()),
+                },
             };
-            text.extend(["diff ", &change.path, status, "\n"]);
-        }
-        text.push_str(&described(shown));
+            // A read stopped, or replaced, says nothing.
+            if !cancel.is_cancelled() {
+                let kind = EventKind::Changes(redacted(read, &redactor));
+                let mut sink = events.lock().unwrap_or_else(PoisonError::into_inner);
+                sink(Event { session, kind });
+            }
+        });
     }
-    Ok(Some(text))
+
+    /// Stops the read of changes still running, if any.
+    pub(super) fn stop_reading(&mut self) {
+        if let Some(reading) = self.reading.take() {
+            reading.cancel();
+        }
+    }
 }
 
-/// What `shown` says of a change.
-fn described(shown: Shown) -> String {
-    match shown {
-        Shown::Diff { text, cut: false } => text,
-        Shown::Diff { text, cut: true } => {
-            format!("{text}(cut at {} MB)\n", MAX_SHOWN >> 20)
-        }
-        Shown::Binary(Some(size)) => format!("Binary file, not shown, {size} bytes\n"),
-        Shown::Binary(None) => "Binary file, not shown\n".to_owned(),
-        Shown::Link(target) => format!("A link to {target}\n"),
-        Shown::Gone => "Gone since it was listed\n".to_owned(),
-        Shown::Listed => "A repository inside yours\n".to_owned(),
+/// The list of `compared`'s changes, or `file`'s change.
+fn read(compared: &Compared, file: Option<&Change>, stop: &Stop) -> ChangesRead {
+    let read = match file {
+        None => compared.changes(stop).map(ChangesRead::Listed),
+        Some(file) => compared.shown(file, stop).map(ChangesRead::Shown),
+    };
+    read.unwrap_or_else(|error| ChangesRead::Failed(error.to_string()))
+}
+
+/// `read` with configured keys redacted, in names and text alike.
+fn redacted(read: ChangesRead, redactor: &Redactor) -> ChangesRead {
+    let hide = |text: String| redactor.redact(&text).into_owned();
+    match read {
+        ChangesRead::Listed(changes) => ChangesRead::Listed(
+            changes
+                .into_iter()
+                .map(|change| Change {
+                    path: hide(change.path),
+                    ..change
+                })
+                .collect(),
+        ),
+        ChangesRead::Shown(Shown::Diff { text, cut }) => ChangesRead::Shown(Shown::Diff {
+            text: hide(text),
+            cut,
+        }),
+        ChangesRead::Shown(Shown::Link(target)) => ChangesRead::Shown(Shown::Link(hide(target))),
+        ChangesRead::Failed(why) => ChangesRead::Failed(hide(why)),
+        shown @ ChangesRead::Shown(_) => shown,
     }
 }

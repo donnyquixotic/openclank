@@ -494,7 +494,7 @@ impl<B: Surface> Screen<B> {
         // A thread opens following its newest row, and keeps its place while
         // it stays open.
         let opened = app.thread(size.width);
-        if self.thread.as_ref().map(|(task, _)| *task) != opened.as_ref().map(|(task, ..)| *task) {
+        if self.thread.as_ref().map(|(task, _)| task) != opened.as_ref().map(|(task, ..)| task) {
             self.thread = None;
         }
         let thread = opened.map(|(task, head, units)| {

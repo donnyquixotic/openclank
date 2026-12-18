@@ -938,3 +938,50 @@ fn output_arriving_during_a_drag_keeps_a_selection_of_rows_that_stay() {
     );
     assert_eq!(clipboard(), "explorer-1 line 1");
 }
+
+#[test]
+fn a_files_change_scrolls_in_the_conversations_place() {
+    use openclank_core::frontend::{ChangesRead, EventKind};
+    use openclank_core::workspace::changes::{Change, Content, Shown, Status};
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    app.paste("/diff");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let file = Change {
+        path: "long.txt".to_owned(),
+        status: Status::New,
+        content: Content::Text {
+            added: 3000,
+            removed: 0,
+        },
+    };
+    let read = |read| crate::testing::event(EventKind::Changes(read));
+    app.apply(&read(ChangesRead::Listed(vec![file])));
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let text = (1..=3000).fold(String::new(), |text, n| text + &format!("+line {n}\n"));
+    app.apply(&read(ChangesRead::Shown(Shown::Diff { text, cut: false })));
+    screen.draw(&mut app, *START).unwrap();
+    let rows = shown(&screen);
+    assert!(rows[0].contains("long.txt · 1 of 1"), "{rows:#?}");
+    assert!(
+        rows.iter().any(|row| row.starts_with("+line 3000")),
+        "{rows:#?}"
+    );
+    for _ in 0..300 {
+        press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    }
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.starts_with("+line 1495")),
+        "{:#?}",
+        shown(&screen)
+    );
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.contains("long.txt  new")),
+        "back to the list: {:#?}",
+        shown(&screen)
+    );
+}

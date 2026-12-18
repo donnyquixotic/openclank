@@ -243,8 +243,8 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
             "  • wire up the CLI · working",
             "  ○ tests",
             "  ○ docs",
-            "↑↓ move · Enter open · x stop · X stop the agents · a apply · d discard",
-            "Esc close",
+            "↑↓ move · Enter open · x stop · X stop the agents · v review · a apply",
+            "d discard · Esc close",
         ]
     );
     assert_eq!(
@@ -259,7 +259,7 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
     );
     assert_eq!(
         a5_tasks(120).last().unwrap(),
-        "↑↓ move · Enter open · x stop · X stop the agents · a apply · d discard · Esc close"
+        "↑↓ move · Enter open · x stop · X stop the agents · v review · a apply · d discard · Esc close"
     );
 }
 
@@ -281,8 +281,8 @@ fn tasks_in_its_plain_forms_is_ascii_as_d92_draws_it() {
             "  o wire up the CLI | working",
             "  o tests",
             "  o docs",
-            "Up/Down move | Enter open | x stop | X stop the agents | a apply | d discard",
-            "Esc close",
+            "Up/Down move | Enter open | x stop | X stop the agents | v review | a apply",
+            "d discard | Esc close",
         ]
     );
 }
@@ -662,7 +662,11 @@ fn a_in_tasks_applies_a_finished_writers_work_and_only_then() {
     app.apply(&in_background(CHILD, "worker-1"));
     app.apply(&in_background(SECOND, "worker-2"));
     app.submitted("/tasks".to_owned());
-    assert!(screen(&app).contains("a apply · d discard"));
+    let keys = screen(&app);
+    assert!(
+        keys.contains("v review") && keys.contains("a apply"),
+        "{keys}"
+    );
     // Still running: nothing to apply.
     assert_eq!(app.key(key(KeyCode::Char('a'))), None);
     app.apply(&writer_report(CHILD, "worker-1", &["a.txt", "b.txt"]));

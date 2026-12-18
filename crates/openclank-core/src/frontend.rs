@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
+use crate::workspace::changes::{self, Change};
 use serde::Serialize;
 
 use crate::permissions::{Autonomy, Decision};
@@ -69,8 +70,15 @@ pub enum Command {
     /// Turns an autonomy switch on or off in your global `rules.toml`, then
     /// shows the rules again.
     SetAutonomy { switch: Autonomy, on: bool },
-    /// Asks for the working tree's changes, shown once no turn runs.
-    ShowDiff,
+    /// Reads changes off the turn, as `/diff` and `v` in `/tasks` ask: the
+    /// list of a writer's checkout, or of your folder for `None`, or the
+    /// change to `file` in it. A new read stops the one before.
+    ReadChanges {
+        checkout: Option<SessionId>,
+        file: Option<Change>,
+    },
+    /// Stops the reading `ReadChanges` started, if it still runs.
+    StopReading,
     /// Gives the input still queued for the running turn back to the input
     /// box, so that no step delivers it.
     TakeBack,
@@ -145,11 +153,8 @@ pub enum EventKind {
     /// What `/undo` asks before it puts back files that changed after
     /// `turn` ended; yes sends the undo again, confirming that turn.
     UndoAsks { turn: u32, text: String },
-    /// The working tree's changes as `/diff` asked: Git's diff against the
-    /// last commit with each untracked file as an addition, or why there is
-    /// none; redacted and bounded as a command's output is. Never sent to
-    /// the model.
-    Diff(String),
+    /// What `ReadChanges` read, redacted. Never sent to the model.
+    Changes(ChangesRead),
     /// What the background command the `shell` call `op` started printed
     /// since its last such event, redacted; nothing after its first 8 MB.
     CommandOutput { op: Op, text: String },
@@ -236,9 +241,9 @@ enum Transient<'a> {
         turn: u32,
         text: &'a str,
     },
-    Diff {
+    Changes {
         session: SessionId,
-        text: &'a str,
+        read: &'a ChangesRead,
     },
     Retrying {
         session: SessionId,
@@ -249,6 +254,18 @@ enum Transient<'a> {
         op: Op,
         text: &'a str,
     },
+}
+
+/// What a read of changes found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangesRead {
+    /// The files changed, by name; none when nothing changed.
+    Listed(Vec<Change>),
+    /// One file's change.
+    Shown(changes::Shown),
+    /// Why nothing could be read.
+    Failed(String),
 }
 
 impl Event {
@@ -304,7 +321,7 @@ impl Event {
                 turn: *turn,
                 text,
             },
-            EventKind::Diff(text) => Transient::Diff { session, text },
+            EventKind::Changes(read) => Transient::Changes { session, read },
             EventKind::CommandOutput { op, text } => Transient::CommandOutput {
                 session,
                 op: *op,

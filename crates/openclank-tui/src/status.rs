@@ -120,7 +120,7 @@ impl Status {
             | EventKind::Change { .. }
             | EventKind::Permissions(_)
             | EventKind::UndoAsks { .. }
-            | EventKind::Diff(_)
+            | EventKind::Changes(_)
             | EventKind::CommandOutput { .. } => {}
         }
     }

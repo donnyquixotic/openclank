@@ -136,6 +136,7 @@ impl App {
                 "Enter open",
                 "x stop",
                 "X stop the agents",
+                "v review",
                 "a apply",
                 "d discard",
                 "Esc close",
@@ -159,7 +160,7 @@ impl App {
         }
         if matches!(
             code,
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('x' | 'X' | 'a' | 'd')
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('x' | 'X' | 'a' | 'd' | 'v')
         ) {
             self.tasks = None;
         }
@@ -176,6 +177,10 @@ impl App {
             (KeyCode::Char('d'), Task::Agent(child)) => {
                 self.ask_discard(child);
                 None
+            }
+            (KeyCode::Char('v'), Task::Agent(child)) => {
+                let name = self.with_work(child)?.name().to_owned();
+                Some(self.open_changes(Some((child, name))))
             }
             _ => None,
         }

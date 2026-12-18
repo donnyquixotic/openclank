@@ -1,0 +1,167 @@
+use openclank_core::frontend::{ChangesRead, EventKind};
+use openclank_core::workspace::changes::{Change, Content, Shown, Status};
+
+use super::delegation::{SECOND, id, in_background, writer_report};
+use super::*;
+
+fn file(path: &str, status: Status, content: Content) -> Change {
+    Change {
+        path: path.to_owned(),
+        status,
+        content,
+    }
+}
+
+fn files() -> Vec<Change> {
+    vec![
+        file(
+            "src/client.rs",
+            Status::Changed,
+            Content::Text {
+                added: 48,
+                removed: 21,
+            },
+        ),
+        file(
+            "src/retry.rs",
+            Status::New,
+            Content::Text {
+                added: 96,
+                removed: 0,
+            },
+        ),
+        file("logo.png", Status::New, Content::Binary),
+    ]
+}
+
+fn read(app: &mut App, read: ChangesRead) {
+    app.apply(&crate::testing::event(EventKind::Changes(read)));
+}
+
+fn listed(app: &mut App) {
+    read(app, ChangesRead::Listed(files()));
+}
+
+fn lines(count: usize) -> String {
+    (1..=count).fold(String::new(), |text, n| text + &format!("+line {n}\n"))
+}
+
+#[test]
+fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
+    let mut app = app();
+    let reading = |file: Option<Change>| {
+        Some(Command::ReadChanges {
+            checkout: None,
+            file,
+        })
+    };
+    assert_eq!(submit(&mut app, "/diff"), reading(None));
+    assert!(
+        screen(&app).contains("Reading changes…"),
+        "{}",
+        screen(&app)
+    );
+    listed(&mut app);
+    let list = screen(&app);
+    assert!(
+        list.contains("Changes since the last commit · 3 files · +144 -21"),
+        "{list}"
+    );
+    assert!(list.contains("❯ src/client.rs  +48 -21"), "{list}");
+    assert!(list.contains("  src/retry.rs  new  +96 -0"), "{list}");
+    assert!(list.contains("  logo.png  new  binary"), "{list}");
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        reading(Some(files()[0].clone()))
+    );
+    read(
+        &mut app,
+        ChangesRead::Shown(Shown::Diff {
+            text: lines(30),
+            cut: false,
+        }),
+    );
+    let opened = screen(&app);
+    assert!(
+        opened.contains("src/client.rs · 1 of 3 · +48 -21"),
+        "{opened}"
+    );
+    assert!(opened.contains("+line 30"), "{opened}");
+    app.key(key(KeyCode::PageUp));
+    let scrolled = screen(&app);
+    assert!(scrolled.contains("+line 20"), "{scrolled}");
+    assert!(!scrolled.contains("+line 30"), "{scrolled}");
+    assert_eq!(
+        app.key(key(KeyCode::Right)),
+        reading(Some(files()[1].clone()))
+    );
+    read(&mut app, ChangesRead::Shown(Shown::Binary(Some(2048))));
+    assert!(
+        screen(&app).contains("Binary file, not shown, 2048 bytes"),
+        "{}",
+        screen(&app)
+    );
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
+    assert!(
+        screen(&app).contains("  src/client.rs  +48 -21"),
+        "{}",
+        screen(&app)
+    );
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::StopReading));
+    assert!(!screen(&app).contains("src/client.rs"), "{}", screen(&app));
+}
+
+#[test]
+fn esc_while_the_list_is_read_stops_it_and_it_never_opens() {
+    let mut app = app();
+    submit(&mut app, "/diff");
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::StopReading));
+    listed(&mut app);
+    assert!(!screen(&app).contains("src/client.rs"), "{}", screen(&app));
+    submit(&mut app, "/diff");
+    read(&mut app, ChangesRead::Listed(Vec::new()));
+    assert_eq!(
+        finished(&mut app).last().unwrap(),
+        "No changes since the last commit."
+    );
+    submit(&mut app, "/diff");
+    read(&mut app, ChangesRead::Failed("git: not found".to_owned()));
+    assert_eq!(finished(&mut app).last().unwrap(), "git: not found");
+}
+
+#[test]
+fn v_in_tasks_reviews_a_writers_work_and_a_applies_it() {
+    let mut app = app();
+    app.apply(&in_background(SECOND, "worker-1"));
+    app.apply(&writer_report(SECOND, "worker-1", &["a.txt"]));
+    app.submitted("/tasks".to_owned());
+    assert_eq!(
+        app.key(key(KeyCode::Char('v'))),
+        Some(Command::ReadChanges {
+            checkout: Some(id(SECOND)),
+            file: None
+        })
+    );
+    listed(&mut app);
+    let list = screen(&app);
+    assert!(
+        list.contains("worker-1, not in your folder yet · 3 files"),
+        "{list}"
+    );
+    assert!(list.contains("a apply · d discard"), "{list}");
+    assert_eq!(
+        app.key(key(KeyCode::Char('a'))),
+        Some(Command::ApplyAgent(id(SECOND)))
+    );
+}
+
+#[test]
+fn the_list_fits_80_by_24_and_44_by_14() {
+    for (width, height) in [(80, 24), (44, 14)] {
+        let mut app = app();
+        submit(&mut app, "/diff");
+        listed(&mut app);
+        let (backend, _) = drawn(&app, width, height);
+        assert_snapshot!(format!("changes_{width}x{height}"), backend);
+    }
+}

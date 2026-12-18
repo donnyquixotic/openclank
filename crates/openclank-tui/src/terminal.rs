@@ -38,7 +38,7 @@ use ratatui::layout::{Position, Size};
 use ratatui::text::Line;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use crate::app::{App, Question, Task};
+use crate::app::{App, Question};
 use crate::settings;
 
 mod activity;
@@ -512,7 +512,7 @@ struct Screen<B: Surface> {
     conversation: Option<Conversation>,
     /// The thread or command output drawn in the conversation's place,
     /// while one is open there.
-    thread: Option<(Task, Conversation)>,
+    thread: Option<(String, Conversation)>,
     /// Whether collapsed output was written whole.
     expanded: bool,
 }

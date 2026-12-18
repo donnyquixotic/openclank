@@ -158,6 +158,11 @@ pub(crate) fn arrows() -> &'static str {
     if plain() { "Up/Down" } else { "↑↓" }
 }
 
+/// The left and right arrow keys, as a keys line names them.
+pub(crate) fn arrows_sideways() -> &'static str {
+    if plain() { "Left/Right" } else { "←→" }
+}
+
 /// What points down to the newest output.
 pub(crate) fn down() -> &'static str {
     if plain() { "v" } else { "↓" }

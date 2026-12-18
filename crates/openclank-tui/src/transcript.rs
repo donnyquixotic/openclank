@@ -161,14 +161,14 @@ impl Transcript {
             },
             EventKind::Change { op, display } => self.change(*op, display),
             EventKind::UndoAsks { text, .. } => self.notice(&text.lines().collect::<Vec<_>>()),
-            EventKind::Diff(text) => self.diff(text),
             EventKind::ReasoningDelta { op, attempt, text } => {
                 self.reason(*op, *attempt, text);
             }
             // A background command's output shows in its own view, and
-            // `/permissions`' panel in its list.
+            // `/permissions`' panel and changes read in their lists.
             EventKind::Meter(_)
             | EventKind::Permissions(_)
+            | EventKind::Changes(_)
             | EventKind::Context(_)
             | EventKind::CommandOutput { .. }
             | EventKind::Retrying { .. } => {}
@@ -808,7 +808,7 @@ fn fence_after(line: &str, open: Option<(char, usize)>) -> Option<(char, usize)>
 
 mod changes;
 
-pub(crate) use changes::todo_step;
+pub(crate) use changes::{diff_row, todo_step};
 
 /// The line a goal's record shows, with its mark; `None` for the setting,
 /// whose condition shows as your message, and for an end the verdict's
