@@ -1288,6 +1288,17 @@ fn output_dropped_from_the_front_keeps_the_match_or_moves_to_the_oldest_left() {
         found.iter().any(|row| row == "line 12 hit"),
         "the last row shows"
     );
+    let mut kept_view = crate::terminal::Conversation::new(numbered(1), 40);
+    view_rows(&mut kept_view);
+    kept_view.find("hit".to_owned(), 0);
+    view_rows(&mut kept_view);
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    kept_view.key(enter, &[], false);
+    let accepted = view_rows(&mut kept_view);
+    assert!(
+        accepted.iter().any(|row| row == "line 12 hit"),
+        "{accepted:#?}"
+    );
     view.first_line = 4;
     view.replace(numbered(5));
     let kept = view_rows(&mut view);

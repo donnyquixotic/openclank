@@ -175,7 +175,14 @@ impl App {
         if let Some(command) = self.commands.get_mut(&(event.session, *op)) {
             command.output.push_str(text);
             let excess = command.output.len().saturating_sub(KEPT_BYTES);
-            let cut = command.output.ceil_char_boundary(excess);
+            // Whole lines only, so the lines kept keep their places.
+            let from = command.output.ceil_char_boundary(excess);
+            let line_end = command.output[from..].find('\n').map(|at| from + at + 1);
+            let cut = if excess == 0 {
+                0
+            } else {
+                line_end.unwrap_or(command.output.len())
+            };
             command.dropped_lines += command.output.drain(..cut).filter(|&c| c == '\n').count();
         }
         true

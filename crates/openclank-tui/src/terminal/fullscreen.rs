@@ -348,10 +348,11 @@ impl Conversation {
         text
     }
 
-    /// How many rows of output the view shows: all of its rows but the
-    /// search's, while one is open.
+    /// How many rows of output the view shows: all of its rows but the foot
+    /// row, while search, a notice or the jump row takes it.
     fn room(&self) -> usize {
-        usize::from(self.area.height).saturating_sub(usize::from(self.search.is_some()))
+        let foot = self.search.is_some() || self.notice.is_some() || self.top.is_some();
+        usize::from(self.area.height).saturating_sub(usize::from(foot))
     }
 
     /// The first row in view, with `reply` rows after the finished ones.
