@@ -513,16 +513,20 @@ impl<B: Surface> Screen<B> {
         } else {
             conversation.rewrap(app.finished_units(0, size.width), size.width);
         }
-        // A thread opens following its newest row, and keeps its place while
-        // it stays open.
+        // A thread opens following its newest row, a file of `/diff` at its
+        // first, and each keeps its place while it stays open.
         let opened = app.thread(size.width);
         if self.thread.as_ref().map(|(task, _)| task) != opened.as_ref().map(|(task, ..)| task) {
             self.thread = None;
         }
         let thread = opened.map(|(task, head, units, first_line)| {
-            let (_, view) = self
-                .thread
-                .get_or_insert_with(|| (task, Conversation::new(Vec::new(), size.width)));
+            let (_, view) = self.thread.get_or_insert_with(|| {
+                let mut view = Conversation::new(Vec::new(), size.width);
+                if task.starts_with("file") {
+                    view.scroll_to((0, 0));
+                }
+                (task, view)
+            });
             view.first_line = first_line;
             if view.width != size.width {
                 view.rewrap(units, size.width);

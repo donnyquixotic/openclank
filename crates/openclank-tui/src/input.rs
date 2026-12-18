@@ -344,7 +344,7 @@ impl Input {
         self.cursor = self.text.len();
     }
 
-    /// The input drawn at `width` columns, wrapped by grapheme, and where
+    /// The input drawn at `width` columns, wrapped by word, and where
     /// the cursor sits among those lines, if anywhere. It is shown as typed,
     /// with what a terminal would act on stood in for and each key
     /// `redactor` holds replaced. What is submitted is the text as typed.
@@ -409,13 +409,16 @@ fn displayed(text: &str, cursor: usize, redactor: &Redactor) -> (String, usize) 
 
 /// The input laid out as drawn: one span per grapheme, so ratatui draws each
 /// as it was measured; the graphemes that take no cell left out, as ratatui
-/// leaves them out; and one too wide for any line drawn as U+FFFD.
+/// leaves them out; and one too wide for any line drawn as U+FFFD. A line
+/// breaks after its last space, as the conversation's do, or inside a word
+/// longer than the line.
 struct Laid {
     /// Each line's graphemes, after its prompt or hang.
     lines: Vec<Vec<String>>,
     prompt: &'static str,
     hang: &'static str,
-    cursor: Option<Position>,
+    /// The cursor's line, and the cells before it on that line.
+    cursor: Option<(usize, usize)>,
 }
 
 impl Laid {
@@ -451,8 +454,7 @@ impl Laid {
                     (grapheme, wide)
                 };
                 if wide > 0 && used + wide > room {
-                    laid.lines.push(Vec::new());
-                    used = 0;
+                    used = laid.wrap();
                 }
                 let count = grapheme.chars().count();
                 if (at..at + count).contains(&cursor) {
@@ -478,18 +480,45 @@ impl Laid {
         laid
     }
 
-    fn place(&mut self, used: usize) {
+    const fn place(&mut self, used: usize) {
+        self.cursor = Some((self.lines.len() - 1, used));
+    }
+
+    /// Starts a new line, carrying down the word the last one ends in, after
+    /// a space past its first grapheme, with the cursor if it's there;
+    /// returns the cells the new line holds.
+    fn wrap(&mut self) -> usize {
         let row = self.lines.len() - 1;
-        let lead = if row == 0 { self.prompt } else { self.hang };
-        self.cursor = Some(Position::new(
-            u16::try_from(usize::from(lead.cell_width()) + used).unwrap_or(u16::MAX),
-            u16::try_from(row).unwrap_or(u16::MAX),
-        ));
+        let line = &mut self.lines[row];
+        let start = line
+            .iter()
+            .rposition(|grapheme| grapheme == " ")
+            .filter(|&at| at > 0)
+            .map_or(line.len(), |at| at + 1);
+        let carried = line.split_off(start);
+        let kept = cells(line);
+        if let Some((at, used)) = &mut self.cursor
+            && *at == row
+            && *used >= kept
+        {
+            *at += 1;
+            *used -= kept;
+        }
+        let used = cells(&carried);
+        self.lines.push(carried);
+        used
     }
 
     fn into_parts(self) -> (Vec<Line<'static>>, Option<Position>) {
         let style = row::PROMPT_STYLE;
         let (prompt, hang) = (self.prompt, self.hang);
+        let cursor = self.cursor.map(|(at, used)| {
+            let lead = if at == 0 { prompt } else { hang };
+            Position::new(
+                u16::try_from(usize::from(lead.cell_width()) + used).unwrap_or(u16::MAX),
+                u16::try_from(at).unwrap_or(u16::MAX),
+            )
+        });
         let lines = self
             .lines
             .into_iter()
@@ -501,8 +530,16 @@ impl Laid {
                 Line::from(spans)
             })
             .collect();
-        (lines, self.cursor)
+        (lines, cursor)
     }
+}
+
+/// The cells `graphemes` take.
+fn cells(graphemes: &[String]) -> usize {
+    graphemes
+        .iter()
+        .map(|grapheme| usize::from(grapheme.cell_width()))
+        .sum()
 }
 
 #[cfg(test)]

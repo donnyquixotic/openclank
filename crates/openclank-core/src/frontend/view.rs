@@ -38,8 +38,11 @@ pub enum Shown {
     Display(String),
     /// One line standing for a call or a request.
     Line(String),
-    /// What a call returned, or why it failed.
-    Result { text: String, failed: bool },
+    /// What a call returned.
+    Result(String),
+    /// Why a call failed, and the line that says it ended so, naming the
+    /// call by its own line or else by its tool.
+    Failed { text: String, ended: String },
 }
 
 /// The tool calls under way, and what the view shows of each as its
@@ -53,8 +56,12 @@ pub struct Activity {
 #[derive(Debug)]
 struct Call {
     tool: Tool,
+    /// The tool's name, as the model called it.
+    name: String,
     /// The display's first line once shown, or what a lookup covers.
     line: Option<String>,
+    /// Whether its display was an approval's request, which stays shown.
+    asked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +153,13 @@ impl Activity {
         match body {
             RecordBody::ToolCall(call) => {
                 if let Some(tool) = Tool::of(&call.tool) {
-                    self.calls.insert(call.op, Call { tool, line: None });
+                    let shown = Call {
+                        tool,
+                        name: call.tool.clone(),
+                        line: None,
+                        asked: false,
+                    };
+                    self.calls.insert(call.op, shown);
                 }
                 None
             }
@@ -177,14 +190,15 @@ impl Activity {
     }
 
     /// Shows `display` once for a displayed call; an approval shows it in
-    /// every view, since it is what the user decides from. Its first line
-    /// stands for the call when it ends.
+    /// every view, since it is what the user decides from, and it stays as
+    /// the call's record. Its first line stands for the call when it ends.
     fn display(&mut self, op: Op, display: &str, approval: bool) -> Option<Shown> {
         let call = self.calls.get_mut(&op)?;
         if call.line.is_some() {
             return None;
         }
         call.line = Some(display.lines().next().unwrap_or_default().to_owned());
+        call.asked = approval;
         (call.tool.displayed()
             && (approval || self.view != View::Minimal || call.tool == Tool::Todo))
             .then(|| Shown::Display(display.to_owned()))
@@ -192,48 +206,72 @@ impl Activity {
 
     fn outcome(&mut self, outcome: &ToolOutcome) -> Option<Shown> {
         let call = self.calls.remove(&outcome.op)?;
-        let failed = outcome.status != ToolStatus::Ok;
-        let denied = outcome.status == ToolStatus::Denied;
-        match (call.tool, self.view, call.line, outcome.exit) {
-            // The display already showed the list, and the minimal view
-            // shows a delegation by its line alone.
-            (Tool::Todo, ..) | (Tool::Delegate, View::Minimal, ..) if !failed => None,
-            (Tool::Lookup | Tool::Fetch, view, Some(covered), _)
-                if denied || view == View::Verbose =>
-            {
-                Some(if failed {
-                    Shown::Result {
-                        text: format!("{covered}: {}", outcome.result),
-                        failed,
-                    }
-                } else {
-                    Shown::Line(format!("{covered} · {}", lines(&outcome.result)))
-                })
+        match (call.tool, self.view, &call.line, outcome.exit) {
+            // How a command exited follows its line, or the approval's
+            // request, which stays as the call's record.
+            (Tool::Command, View::Minimal, Some(_), Some(exit)) if call.asked => {
+                Some(Shown::Result(exited(exit)))
             }
-            (Tool::Lookup | Tool::Fetch, ..) => None,
             (Tool::Command, View::Minimal, Some(line), Some(exit)) => {
                 Some(Shown::Line(format!("{line} ({})", exited(exit))))
             }
-            (Tool::Change | Tool::Mcp, View::Minimal, Some(line), _) if !failed => {
-                Some(Shown::Line(line))
+            _ if outcome.status != ToolStatus::Ok => self.failed(call, outcome),
+            (Tool::Lookup | Tool::Fetch, View::Verbose, Some(covered), _) => Some(Shown::Line(
+                format!("{covered} · {}", lines(&outcome.result)),
+            )),
+            // The display already showed the list or the change, a lookup
+            // shows only in the verbose view, and a delegation's result only
+            // tells the model to go on.
+            (Tool::Todo | Tool::Lookup | Tool::Fetch, ..)
+            | (Tool::Delegate, View::Minimal | View::Normal, ..)
+            | (Tool::Change, View::Normal, Some(_), _) => None,
+            (Tool::Change | Tool::Mcp, View::Minimal, Some(line), _) => {
+                (!call.asked).then(|| Shown::Line(line.clone()))
             }
-            _ => Some(Shown::Result {
-                text: outcome.result.clone(),
-                failed,
-            }),
+            (Tool::Command, _, _, Some(Exit::Code(0))) => {
+                Some(Shown::Result(command_output(&outcome.result).to_owned()))
+            }
+            _ => Some(Shown::Result(outcome.result.clone())),
         }
+    }
+
+    /// What a call that didn't end well shows: why, and a line naming it
+    /// and saying whether it was refused or failed. A lookup or a fetch
+    /// shows only when refused, or in the verbose view.
+    fn failed(&self, call: Call, outcome: &ToolOutcome) -> Option<Shown> {
+        let denied = outcome.status == ToolStatus::Denied;
+        let text = match (call.tool, &call.line) {
+            (Tool::Lookup | Tool::Fetch, _) if !denied && self.view != View::Verbose => {
+                return None;
+            }
+            (Tool::Lookup | Tool::Fetch, Some(covered)) => format!("{covered}: {}", outcome.result),
+            (Tool::Lookup | Tool::Fetch, None) => return None,
+            _ => outcome.result.clone(),
+        };
+        let how = if denied { "refused" } else { "failed" };
+        let ended = format!("{} {how}", call.line.unwrap_or(call.name));
+        Some(Shown::Failed { text, ended })
     }
 }
 
-/// A `delegate` call's line: the agent and the first line of its task;
-/// `None` for another tool's intent.
+/// What a command that succeeded printed: its output without the sentence
+/// before it that says how it ended, or that sentence when it printed
+/// nothing.
 #[must_use]
-pub fn delegation_line(intent: &ToolIntent) -> Option<String> {
+pub fn command_output(result: &str) -> &str {
+    result.split_once('\n').map_or(result, |(_, output)| output)
+}
+
+/// A `delegate` call's line: the agent, by its `label` once it started,
+/// and the first line of its task; `None` for another tool's intent.
+#[must_use]
+pub fn delegation_line(intent: &ToolIntent, label: Option<&str>) -> Option<String> {
     if intent.tool != DelegateArgs::NAME {
         return None;
     }
     let task = argument(intent, "task").lines().next().unwrap_or_default();
-    Some(format!("delegate {}: {task}", argument(intent, "agent")))
+    let agent = label.unwrap_or_else(|| argument(intent, "agent"));
+    Some(format!("delegate {agent}: {task}"))
 }
 
 /// A hook run's line: a refusal, a failure, a continuation or an end, and

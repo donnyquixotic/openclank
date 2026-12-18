@@ -67,20 +67,112 @@ fn minimal_shows_one_line_per_edit_and_command_and_normal_their_diff_and_output(
             Shown::Line("$ cargo test (exit 101)".to_owned()),
         ]
     );
-    let normal = [
-        Shown::Display(EDIT.to_owned()),
-        Shown::Result {
-            text: "Wrote src/lib.rs.".to_owned(),
-            failed: false,
-        },
-        Shown::Display("$ cargo test".to_owned()),
-        Shown::Result {
-            text: "test failed".to_owned(),
-            failed: true,
-        },
-    ];
-    assert_eq!(edit_and_command(View::Normal), normal);
-    assert_eq!(edit_and_command(View::Verbose), normal);
+    let failed = Shown::Failed {
+        text: "test failed".to_owned(),
+        ended: "$ cargo test failed".to_owned(),
+    };
+    assert_eq!(
+        edit_and_command(View::Normal),
+        [
+            Shown::Display(EDIT.to_owned()),
+            Shown::Display("$ cargo test".to_owned()),
+            failed.clone(),
+        ]
+    );
+    assert_eq!(
+        edit_and_command(View::Verbose),
+        [
+            Shown::Display(EDIT.to_owned()),
+            Shown::Result("Wrote src/lib.rs.".to_owned()),
+            Shown::Display("$ cargo test".to_owned()),
+            failed,
+        ]
+    );
+}
+
+#[test]
+fn a_command_that_succeeded_shows_its_output_without_how_it_ended() {
+    let ran = |result: &str, status, exit| {
+        let mut activity = Activity::new(View::Normal);
+        activity.record(&call(1, "shell"));
+        activity.change(Seq(1), "$ python3 -m unittest");
+        activity.record(&outcome(1, status, Some(exit), result))
+    };
+    assert_eq!(
+        ran("Exit code 0.\n---\nOK\n", ToolStatus::Ok, Exit::Code(0)),
+        Some(Shown::Result("---\nOK\n".to_owned()))
+    );
+    assert_eq!(
+        ran("Exit code 0. No output.", ToolStatus::Ok, Exit::Code(0)),
+        Some(Shown::Result("Exit code 0. No output.".to_owned()))
+    );
+    assert_eq!(
+        ran("Exit code 1.\nFAILED\n", ToolStatus::Error, Exit::Code(1)),
+        Some(Shown::Failed {
+            text: "Exit code 1.\nFAILED\n".to_owned(),
+            ended: "$ python3 -m unittest failed".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_call_that_fails_before_its_display_is_named_by_its_tool() {
+    let mut activity = Activity::new(View::Minimal);
+    activity.record(&call(1, "edit"));
+    let stale =
+        "README.md was not read in this session; read it before editing (edit class: stale).";
+    assert_eq!(
+        activity.record(&outcome(1, ToolStatus::Error, None, stale)),
+        Some(Shown::Failed {
+            text: stale.to_owned(),
+            ended: "edit failed".to_owned(),
+        })
+    );
+    activity.record(&call(2, "shell"));
+    assert_eq!(
+        activity.record(&outcome(2, ToolStatus::Denied, None, "A rule denies it.")),
+        Some(Shown::Failed {
+            text: "A rule denies it.".to_owned(),
+            ended: "shell refused".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn an_answered_approval_is_the_calls_one_record() {
+    let requested = |display: &str| {
+        RecordBody::ApprovalRequested(ApprovalRequested {
+            op: Seq(1),
+            display: display.to_owned(),
+            for_session: None,
+            always: Vec::new(),
+            outside_sandbox: false,
+            reason: String::new(),
+            call: 0,
+        })
+    };
+    let answered = |view, tool, display: &str, exit, result: &str| {
+        let mut activity = Activity::new(view);
+        activity.record(&call(1, tool));
+        activity.record(&requested(display));
+        activity.record(&outcome(1, ToolStatus::Ok, exit, result))
+    };
+    for view in [View::Minimal, View::Normal] {
+        assert_eq!(
+            answered(view, "edit", EDIT, None, "Wrote src/lib.rs."),
+            None
+        );
+    }
+    assert_eq!(
+        answered(
+            View::Minimal,
+            "shell",
+            "$ make",
+            Some(Exit::Code(0)),
+            "Exit code 0. No output."
+        ),
+        Some(Shown::Result("exit 0".to_owned()))
+    );
 }
 
 #[test]
@@ -93,6 +185,7 @@ fn an_approval_shows_its_diff_in_every_view_and_a_failed_edit_its_error() {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        reason: String::new(),
         call: 0,
     });
     assert_eq!(
@@ -102,9 +195,9 @@ fn an_approval_shows_its_diff_in_every_view_and_a_failed_edit_its_error() {
     assert_eq!(activity.change(Seq(1), EDIT), None, "shown once");
     assert_eq!(
         activity.record(&outcome(1, ToolStatus::Error, None, "disk full")),
-        Some(Shown::Result {
+        Some(Shown::Failed {
             text: "disk full".to_owned(),
-            failed: true,
+            ended: "edit src/lib.rs (+1 -1) failed".to_owned(),
         })
     );
 }
@@ -127,28 +220,39 @@ fn every_view_shows_the_todo_list_once() {
 }
 
 #[test]
-fn minimal_keeps_a_delegations_line_and_drops_what_it_returned() {
-    let returned = |view| {
+fn only_verbose_shows_what_a_delegation_returned_and_every_view_its_failure() {
+    let returned = |view, status| {
         let mut activity = Activity::new(view);
         activity.record(&call(1, "delegate"));
-        activity.record(&outcome(1, ToolStatus::Ok, None, "the answer"))
+        activity.record(&outcome(1, status, None, "the answer"))
     };
-    assert_eq!(returned(View::Minimal), None);
+    assert_eq!(returned(View::Minimal, ToolStatus::Ok), None);
+    assert_eq!(returned(View::Normal, ToolStatus::Ok), None);
     assert_eq!(
-        returned(View::Normal),
-        Some(Shown::Result {
-            text: "the answer".to_owned(),
-            failed: false,
-        })
+        returned(View::Verbose, ToolStatus::Ok),
+        Some(Shown::Result("the answer".to_owned()))
     );
+    for view in [View::Minimal, View::Normal, View::Verbose] {
+        assert_eq!(
+            returned(view, ToolStatus::Error),
+            Some(Shown::Failed {
+                text: "the answer".to_owned(),
+                ended: "delegate failed".to_owned(),
+            })
+        );
+    }
     let delegated = intent(
         1,
         "delegate",
         &json!({"agent": "reviewer", "task": "Check it.\nThoroughly."}),
     );
     assert_eq!(
-        super::delegation_line(&delegated).as_deref(),
+        super::delegation_line(&delegated, None).as_deref(),
         Some("delegate reviewer: Check it.")
+    );
+    assert_eq!(
+        super::delegation_line(&delegated, Some("reviewer-2")).as_deref(),
+        Some("delegate reviewer-2: Check it.")
     );
 }
 
@@ -191,9 +295,9 @@ fn verbose_names_what_each_lookup_covered_and_how_much_came_back() {
     )));
     assert_eq!(
         activity.record(&outcome(1, ToolStatus::Error, None, "not found")),
-        Some(Shown::Result {
+        Some(Shown::Failed {
             text: "read gone.rs: not found".to_owned(),
-            failed: true,
+            ended: "read gone.rs failed".to_owned(),
         })
     );
 }
@@ -256,14 +360,15 @@ fn every_view_says_which_lookup_or_fetch_was_refused() {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                reason: String::new(),
                 call: 0,
             });
             assert_eq!(activity.record(&requested), None, "{tool} in {view:?}");
             assert_eq!(
                 activity.record(&outcome(1, ToolStatus::Denied, None, "Approval required.")),
-                Some(Shown::Result {
+                Some(Shown::Failed {
                     text: format!("{display}: Approval required."),
-                    failed: true,
+                    ended: format!("{display} refused"),
                 }),
                 "{tool} in {view:?}"
             );

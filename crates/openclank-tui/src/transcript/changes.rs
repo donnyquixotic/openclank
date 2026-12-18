@@ -4,7 +4,7 @@
 use std::iter;
 
 use openclank_core::frontend::{Shown, View, delegation_line};
-use openclank_core::record::{Op, RecordBody, ToolIntent};
+use openclank_core::record::{Delegated, Op, RecordBody, ToolIntent};
 use openclank_core::tools::{TodoArgs, TodoStatus};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
@@ -12,21 +12,38 @@ use ratatui::text::Span;
 use super::{Transcript, error_row, note_row, note_style};
 use crate::mark::{self, Mark};
 use crate::row::Row;
+use crate::screen;
 use crate::theme::{self, Role};
 
 /// How many rows of a result show until it's expanded.
 const COLLAPSED: usize = 3;
 
-/// A `delegate` call until its outcome: `delegate`, the agent and the first
-/// line of the task.
+/// The cells a delegation's line fits in outside the verbose view: one row
+/// of 80 columns, after its mark.
+const DELEGATION_CELLS: u16 = 78;
+
+/// A `delegate` call until its outcome, with its agent's label once it
+/// started.
 pub(super) struct Delegation {
-    call: String,
+    intent: ToolIntent,
+    label: Option<String>,
 }
 
 impl Delegation {
-    pub(super) fn rows(&self) -> Vec<Row> {
+    /// Its line: `delegate`, the agent and the first line of the task, cut
+    /// to one row unless `view` is verbose.
+    fn call(&self, view: View) -> String {
+        let line = delegation_line(&self.intent, self.label.as_deref()).unwrap_or_default();
+        if view == View::Verbose {
+            line
+        } else {
+            screen::cut(&line, DELEGATION_CELLS)
+        }
+    }
+
+    pub(super) fn rows(&self, view: View) -> Vec<Row> {
         vec![step_row(
-            &self.call,
+            &self.call(view),
             Style::new().add_modifier(Modifier::BOLD),
         )]
     }
@@ -35,8 +52,19 @@ impl Delegation {
 impl Transcript {
     /// Shows a `delegate` call live until its outcome, from its intent.
     pub(super) fn delegation(&mut self, intent: &ToolIntent) {
-        if let Some(call) = delegation_line(intent) {
-            self.delegations.insert(intent.op, Delegation { call });
+        if delegation_line(intent, None).is_some() {
+            let delegation = Delegation {
+                intent: intent.clone(),
+                label: None,
+            };
+            self.delegations.insert(intent.op, delegation);
+        }
+    }
+
+    /// Names a delegation's agent by its label once it started.
+    pub(super) fn delegated(&mut self, delegated: &Delegated) {
+        if let Some(delegation) = self.delegations.get_mut(&delegated.op) {
+            delegation.label.clone_from(&delegated.label);
         }
     }
 
@@ -91,14 +119,12 @@ impl Transcript {
 
     /// Shows how a call ended, after a delegation's call line.
     pub(super) fn tool_outcome(&mut self, op: Op, body: &RecordBody) {
-        let delegation = self.delegations.remove(&op);
+        let call = self
+            .delegations
+            .remove(&op)
+            .map(|delegation| delegation.call(self.activity.view()));
         let shown = self.activity.record(body);
-        self.shown(
-            shown,
-            delegation
-                .as_ref()
-                .map(|delegation| delegation.call.as_str()),
-        );
+        self.shown(shown, call.as_deref());
     }
 
     /// Finishes `shown`'s rows after a bold `call` line, if any. Outside
@@ -113,19 +139,12 @@ impl Transcript {
         match shown {
             Some(Shown::Display(display)) => rows.extend(change_rows(&display)),
             Some(Shown::Line(line)) => rows.push(step_row(&line, note_style())),
-            Some(Shown::Result { text, failed }) => {
-                rows.extend(text.split('\n').map(|line| {
-                    if failed {
-                        error_row(line)
-                    } else {
-                        note_row(line)
-                    }
-                }));
+            Some(Shown::Result(text)) => rows.extend(result_lines(&text).map(note_row)),
+            Some(Shown::Failed { text, ended }) => {
+                rows.extend(result_lines(&text).map(error_row));
                 // Scrollback can't be redrawn, so a step that failed says so
                 // below it.
-                if failed {
-                    rows.push(marked(Mark::Failed, "failed", Mark::Failed.style()));
-                }
+                rows.push(marked(Mark::Failed, &ended, Mark::Failed.style()));
             }
             None => {}
         }
@@ -145,31 +164,26 @@ impl Transcript {
     }
 }
 
-/// A line of a diff, drawn as [`diff_style`] says, a file's header bold.
+/// A result's lines, without the empty one after its last line ends.
+pub(super) fn result_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.strip_suffix('\n').unwrap_or(text).split('\n')
+}
+
+/// A line of a diff, drawn as [`diff_style`] says, wrapped lines hung one
+/// cell in, under the text rather than its `+` or `-`.
 pub(crate) fn diff_row(line: &str) -> Row {
-    let style = if line.starts_with("diff ") {
-        Style::new().add_modifier(Modifier::BOLD)
-    } else {
-        diff_style(line)
-    };
-    let mut row = Row::default();
-    row.push(line, style);
+    let mut row = Row::new(Vec::new(), vec![Span::raw(" ")]);
+    row.push(line, diff_style(line));
     row
 }
 
 /// A change's display as rows: its header bold, as a step, then its diff.
 fn change_rows(display: &str) -> Vec<Row> {
     let mut lines = display.lines();
-    let mut rows = Vec::new();
-    if let Some(header) = lines.next() {
-        rows.push(step_row(header, Style::new().add_modifier(Modifier::BOLD)));
-    }
-    for line in lines {
-        let mut row = Row::default();
-        row.push(line, diff_style(line));
-        rows.push(row);
-    }
-    rows
+    let header = lines
+        .next()
+        .map(|header| step_row(header, Style::new().add_modifier(Modifier::BOLD)));
+    header.into_iter().chain(lines.map(diff_row)).collect()
 }
 
 /// The todo list under its bold heading, each step marked.

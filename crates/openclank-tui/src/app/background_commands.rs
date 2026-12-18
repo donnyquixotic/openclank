@@ -237,6 +237,7 @@ impl App {
             name: command.name.clone(),
             work: command.command.clone(),
             state,
+            counts: String::new(),
         })
     }
 

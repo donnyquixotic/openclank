@@ -4,13 +4,18 @@
 //! terminal, control characters show as placeholders, as in the interface.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use openclank_core::frontend::{
     Activity, Event, EventKind, Shown, View, delegation_line, hook_line,
 };
-use openclank_core::record::{Goal, Op, RecordBody};
+use openclank_core::record::{Goal, Op, RecordBody, ToolIntent};
 use openclank_core::redact::Redactor;
+use openclank_core::tools::DelegateArgs;
+
+/// The columns a delegation's line fits in outside the verbose view.
+const DELEGATION_COLUMNS: u16 = 80;
 
 /// Which streams are terminals, where control characters are shown as
 /// placeholders, as the interface shows them; text piped or redirected
@@ -33,6 +38,9 @@ pub(super) struct Text {
     /// The request failure printed last, so a retry that fails the same way
     /// isn't printed again.
     failed: Option<(Op, String)>,
+    /// Each `delegate` call until its outcome prints its line, with its
+    /// agent's label once it started.
+    delegating: BTreeMap<Op, (ToolIntent, Option<String>)>,
 }
 
 impl Text {
@@ -44,6 +52,7 @@ impl Text {
             reasoning: false,
             answering: false,
             failed: None,
+            delegating: BTreeMap::new(),
         }
     }
 
@@ -130,14 +139,32 @@ impl Text {
             }
             RecordBody::ToolIntent(intent) => {
                 self.activity.record(body);
-                match delegation_line(intent) {
-                    Some(line) => self.line(out, err, &line),
-                    None => Ok(()),
+                if intent.tool == DelegateArgs::NAME {
+                    self.delegating.insert(intent.op, (intent.clone(), None));
                 }
+                Ok(())
             }
-            RecordBody::ToolCall(_)
-            | RecordBody::ApprovalRequested(_)
-            | RecordBody::ToolOutcome(_) => {
+            RecordBody::Delegated(delegated) => {
+                if let Some((_, label)) = self.delegating.get_mut(&delegated.op) {
+                    label.clone_from(&delegated.label);
+                }
+                Ok(())
+            }
+            RecordBody::ToolOutcome(outcome) => {
+                if let Some((intent, label)) = self.delegating.remove(&outcome.op)
+                    && let Some(line) = delegation_line(&intent, label.as_deref())
+                {
+                    let line = if self.activity.view() == View::Verbose {
+                        line
+                    } else {
+                        openclank_tui::cut(&line, DELEGATION_COLUMNS)
+                    };
+                    self.line(out, err, &line)?;
+                }
+                let shown = self.activity.record(body);
+                self.shown(shown, out, err)
+            }
+            RecordBody::ToolCall(_) | RecordBody::ApprovalRequested(_) => {
                 let shown = self.activity.record(body);
                 self.shown(shown, out, err)
             }
@@ -159,7 +186,6 @@ impl Text {
             | RecordBody::FileBefore(_)
             | RecordBody::TurnFiles(_)
             | RecordBody::Undone(_)
-            | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
             | RecordBody::BackgroundCommandEnded(_)
             | RecordBody::Applied(_)
@@ -183,9 +209,12 @@ impl Text {
         err: &mut impl Write,
     ) -> io::Result<()> {
         match shown {
-            Some(Shown::Display(text) | Shown::Line(text) | Shown::Result { text, .. }) => {
-                self.line(out, err, &text)
-            }
+            Some(
+                Shown::Display(text)
+                | Shown::Line(text)
+                | Shown::Result(text)
+                | Shown::Failed { text, .. },
+            ) => self.line(out, err, &text),
             None => Ok(()),
         }
     }

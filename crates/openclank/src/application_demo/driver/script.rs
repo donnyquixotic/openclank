@@ -127,7 +127,8 @@ fn assert_pending(root: &Path, op: u64) {
         .unwrap();
     let display = requested["display"].as_str().unwrap();
     assert!(display.starts_with("$ /bin/"), "{display}");
-    assert!(display.contains("redirects to a file"), "{display}");
+    let reason = requested["reason"].as_str().unwrap();
+    assert!(reason.contains("redirects to a file"), "{reason}");
     assert!(requested.get("always").is_none(), "{requested}");
 }
 

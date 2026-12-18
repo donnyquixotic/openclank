@@ -118,19 +118,26 @@ fn a_loaded_skill_shows_as_a_note_not_as_its_text() {
 }
 
 #[test]
-fn a_command_you_ran_shows_how_it_ended_and_its_output() {
+fn a_command_you_ran_shows_its_output_and_how_it_ended_only_when_it_failed() {
     let mut app = app();
-    app.apply(&record(RecordBody::CommandRan(CommandRan {
-        input: Seq(4),
-        exit: Some(Exit::Code(0)),
-        text: "Exit code 0.\nclean".to_owned(),
-    })));
+    let ran = |exit, text: &str| {
+        record(RecordBody::CommandRan(CommandRan {
+            input: Seq(4),
+            exit: Some(Exit::Code(exit)),
+            text: text.to_owned(),
+        }))
+    };
+    app.apply(&ran(0, "Exit code 0.\nclean\n"));
+    app.apply(&ran(2, "Exit code 2.\nno such file\n"));
     let shown: Vec<String> = app
         .take_finished(80)
         .iter()
         .map(ToString::to_string)
         .collect();
-    assert_eq!(shown, ["Exit code 0.", "clean"]);
+    assert_eq!(
+        shown,
+        ["clean", "", "error: Exit code 2.", "error: no such file"]
+    );
 }
 
 #[test]
@@ -260,10 +267,10 @@ fn a_running_turn_shows_its_reply_and_queued_input_above_the_prompt() {
     for c in "typing".chars() {
         app.key(key(KeyCode::Char(c)));
     }
-    assert_eq!(app.height(30, app.screen()), 6);
-    let (backend, cursor) = drawn(&app, 30, 6);
+    assert_eq!(app.height(30, app.screen()), 7);
+    let (backend, cursor) = drawn(&app, 30, 7);
     assert_snapshot!(backend);
-    assert_eq!(cursor, Position::new(8, 4));
+    assert_eq!(cursor, Position::new(8, 5));
 }
 
 #[test]
@@ -958,6 +965,7 @@ fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                reason: String::new(),
                 call: 0,
             }),
         ),
@@ -1012,6 +1020,7 @@ mod prompt {
             for_session: Some(openclank_core::record::ForSession::Edits),
             always: Vec::new(),
             outside_sandbox: false,
+            reason: String::new(),
             call: 0,
         })
     }
@@ -1031,6 +1040,7 @@ mod prompt {
             for_session: None,
             always: always.iter().map(|&rule| rule.to_owned()).collect(),
             outside_sandbox: false,
+            reason: String::new(),
             call: 0,
         })
     }
@@ -1062,6 +1072,32 @@ mod prompt {
     }
 
     #[test]
+    fn why_a_command_asks_shows_with_its_question_and_leaves_with_the_answer() {
+        let why = "`cargo test` needs approval; the rest of the command would run without asking.";
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        let mut requested = command_requested(&[]);
+        if let RecordBody::ApprovalRequested(asked) = &mut requested {
+            why.clone_into(&mut asked.reason);
+        }
+        app.apply(&record(requested));
+        let request = finished_text(&mut app);
+        assert!(
+            request.contains("$ cargo test --release") && !request.contains("needs approval"),
+            "{request}"
+        );
+        assert!(screen(&app).contains("needs approval"), "{}", screen(&app));
+        app.apply(&record(RecordBody::ApprovalAnswered(ApprovalAnswered {
+            op: Seq(5),
+            answer: Answer::Yes,
+            always: Vec::new(),
+        })));
+        assert!(!screen(&app).contains("needs approval"), "{}", screen(&app));
+        assert!(!finished_text(&mut app).contains("needs approval"));
+    }
+
+    #[test]
     fn a_fetch_prompt_offers_always_for_its_host() {
         let mut app = app();
         app.apply(&turn_started());
@@ -1072,6 +1108,7 @@ mod prompt {
             for_session: None,
             always: vec!["example.com".to_owned()],
             outside_sandbox: false,
+            reason: String::new(),
             call: 0,
         })));
         let menu = screen(&app);
@@ -1145,8 +1182,9 @@ mod prompt {
             shown.contains("stdout:\n") && shown.contains("first\n"),
             "{shown}"
         );
-        assert!(shown.contains("… +3 lines (ctrl+o to expand)"), "{shown}");
+        assert!(shown.contains("… +2 lines (ctrl+o to expand)"), "{shown}");
         assert!(!shown.contains("warning"), "{shown}");
+        assert!(!shown.contains("Command exited"), "{shown}");
         app.key(ctrl('o'));
         let whole = text_of(&app.take_all_finished(80));
         assert!(
@@ -1177,6 +1215,7 @@ mod prompt {
             for_session: None,
             always: vec!["mcp__github".to_owned()],
             outside_sandbox: false,
+            reason: String::new(),
             call: 0,
         })));
         let menu = screen(&app);
@@ -1241,7 +1280,7 @@ mod prompt {
     }
 
     #[test]
-    fn an_allowed_change_is_shown_once_then_its_result() {
+    fn an_allowed_change_is_shown_once_and_its_diff_stands_for_its_result() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("edit")));
@@ -1265,7 +1304,7 @@ mod prompt {
         })));
         let shown = finished_text(&mut app);
         assert_eq!(shown.matches("edit src/lib.rs").count(), 1, "{shown}");
-        assert!(shown.contains("Applied edit to src/lib.rs"), "{shown}");
+        assert!(!shown.contains("Applied edit to src/lib.rs"), "{shown}");
         assert!(!screen(&app).contains("Make this change?"));
     }
 
@@ -1480,9 +1519,9 @@ mod menu {
         typing(&mut app, "/re");
         assert_eq!(app.key(key(KeyCode::Esc)), None, "not a cancel");
         assert_eq!(draft(&app), "/re");
-        assert!(!lines(&app, 80, 6).iter().any(|line| line == "Session"));
+        assert!(!lines(&app, 80, 7).iter().any(|line| line == "Session"));
         typing(&mut app, "s");
-        assert!(lines(&app, 80, 6).iter().any(|line| line == "Session"));
+        assert!(lines(&app, 80, 7).iter().any(|line| line == "Session"));
     }
 }
 
@@ -1560,6 +1599,7 @@ mod permissions {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                reason: String::new(),
                 call: 0,
             },
         )));
@@ -2151,6 +2191,7 @@ mod delegation {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                reason: String::new(),
                 call: 0,
             }),
         ));
@@ -2212,6 +2253,7 @@ mod delegation {
                     for_session: None,
                     always: Vec::new(),
                     outside_sandbox: false,
+                    reason: String::new(),
                     call: 0,
                 }),
             ),
@@ -2632,6 +2674,131 @@ mod delegation {
         );
     }
 
+    /// `child`'s call running `command` as op `op`.
+    fn agent_runs(child: &str, op: u64, command: &str) -> [Event; 2] {
+        [
+            in_session(
+                child,
+                RecordBody::ToolCall(ToolCall {
+                    op: Seq(op),
+                    call_id: format!("c{op}"),
+                    tool: "shell".to_owned(),
+                    args_display: String::new(),
+                }),
+            ),
+            in_session(
+                child,
+                RecordBody::ToolIntent(ToolIntent {
+                    op: Seq(op),
+                    tool: "shell".to_owned(),
+                    args: args(&json!({ "command": command })),
+                    sandbox: None,
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_finished_line_leaves_out_the_last_call_the_thread_keeps() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "explorer-1"));
+        for event in agent_request()
+            .into_iter()
+            .chain(agent_runs(CHILD, 6, "cargo test"))
+        {
+            app.apply(&event);
+        }
+        app.apply(&finished_report(CHILD, "explorer-1"));
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains("explorer-1 finished · 1 step · $0.01") && !text.contains("cargo test"),
+            "{text}"
+        );
+        app.open_thread(id(CHILD));
+        let (head, _) = app.thread_parts().unwrap();
+        assert!(
+            head.starts_with("Esc returns · explorer-1 · finished · cargo test · 1 step"),
+            "an ended agent offers no stop: {head}"
+        );
+    }
+
+    #[test]
+    fn an_agent_on_this_computer_shows_its_tokens_where_others_show_a_cost() {
+        let mut app = app().with_model_prices(|model| {
+            if model.model.as_str() == "vendor/model" {
+                crate::status::Price::Local
+            } else {
+                crate::status::Price::Known
+            }
+        });
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "reviewer-1"));
+        for event in agent_request()
+            .into_iter()
+            .chain(requested(SECOND, "vendor/strict", 4))
+        {
+            app.apply(&event);
+        }
+        let row = app
+            .agent_task(id(CHILD), std::time::Instant::now())
+            .unwrap();
+        assert_eq!(row.counts.split(" · ").last(), Some("100 tokens"));
+        let cost = app.status.cost().join("\n");
+        assert!(
+            cost.contains("openrouter/vendor/model   100 tokens  1 request")
+                && cost.contains("openrouter/vendor/strict  $0.01       1 request"),
+            "{cost}"
+        );
+        app.apply(&finished_report(CHILD, "explorer-1"));
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains("explorer-1 finished · 1 step · 100 tokens"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_turn_a_report_started_ends_quietly_while_another_agent_works() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "reviewer-1"));
+        let report_turn = |app: &mut App, child, label| {
+            app.apply(&finished_report(child, label));
+            app.apply(&turn_started());
+            app.apply(&turn_finished(TurnEnd::Completed));
+            finished(app)
+        };
+        let first = report_turn(&mut app, CHILD, "explorer-1");
+        assert!(
+            !first.iter().any(|line| line.starts_with("● done")),
+            "{first:?}"
+        );
+        let last = report_turn(&mut app, SECOND, "reviewer-1");
+        assert!(
+            last.iter().any(|line| line.starts_with("● done")),
+            "{last:?}"
+        );
+    }
+
+    #[test]
+    fn an_agents_request_shows_its_name_in_the_session_and_stays_in_its_thread() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        for event in asking(CHILD, "make build") {
+            app.apply(&event);
+        }
+        let shown = finished(&mut app).join("\n");
+        assert!(shown.contains("● explorer-1: $ make build"), "{shown}");
+        app.open_thread(id(CHILD));
+        let (_, units) = app.thread_parts().unwrap();
+        let thread: Vec<String> = units.concat().iter().map(crate::row::Row::text).collect();
+        assert!(
+            thread.iter().any(|line| line == "● $ make build"),
+            "{thread:?}"
+        );
+    }
+
     #[test]
     fn a_resumed_session_counts_its_agents_spending() {
         let mut app = app();
@@ -2652,7 +2819,7 @@ mod delegation {
         );
         assert_eq!(
             finished(&mut app),
-            ["● delegate explorer: Find the retries.", "In src/net.rs."]
+            ["● delegate explorer: Find the retries."]
         );
     }
 

@@ -501,6 +501,8 @@ impl App {
                 _ => {}
             }
             self.transcript.set_price(self.status.session_price());
+            self.transcript
+                .set_agents_working(self.agents_running() > 0);
             self.transcript.history(record);
             self.status.record(&record.body);
         }
@@ -546,6 +548,8 @@ impl App {
             return;
         }
         self.transcript.set_price(self.status.session_price());
+        self.transcript
+            .set_agents_working(self.agents_running() > 0);
         self.transcript.apply(event);
         let previous_mode = self.status.mode();
         self.status.apply(event);
@@ -596,7 +600,8 @@ impl App {
                     self.ask(
                         Prompt::new(op, kind)
                             .for_call(requested.call)
-                            .showing(&requested.display),
+                            .showing(&requested.display)
+                            .because(&requested.reason),
                     );
                 }
                 RecordBody::ApprovalAnswered(answered) => {

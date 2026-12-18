@@ -84,8 +84,8 @@ fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
         "{list}"
     );
     assert!(list.contains("❯ src/client.rs  +48 -21"), "{list}");
-    assert!(list.contains("  src/retry.rs  new  +96 -0"), "{list}");
-    assert!(list.contains("  logo.png  new  binary"), "{list}");
+    assert!(list.contains("  src/retry.rs   new  +96 -0"), "{list}");
+    assert!(list.contains("  logo.png       new  binary"), "{list}");
     assert_eq!(
         asking(app.key(key(KeyCode::Enter))),
         Some(files()[0].clone())
@@ -174,7 +174,7 @@ fn a_file_read_from_another_shows_nothing_of_the_old_one_and_esc_goes_back() {
     assert!(!screen(&app).contains("+old file"), "{}", screen(&app));
     assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::StopReading));
     assert!(
-        screen(&app).contains("❯ src/retry.rs  new"),
+        screen(&app).contains("❯ src/retry.rs   new"),
         "{}",
         screen(&app)
     );
@@ -257,4 +257,27 @@ fn a_name_holding_a_key_is_drawn_redacted_and_read_as_it_is() {
     read(&mut app, ChangesRead::Listed(vec![secret.clone()]));
     assert!(!screen(&app).contains("abcdefgh-1234"), "{}", screen(&app));
     assert_eq!(asking(app.key(key(KeyCode::Enter))), Some(secret));
+}
+
+#[test]
+fn a_file_opens_at_its_first_hunk_past_gits_lines_naming_it() {
+    let mut app = app();
+    submit(&mut app, "/diff");
+    listed(&mut app);
+    app.key(key(KeyCode::Enter));
+    let text = "diff --git a/src/client.rs b/src/client.rs\nindex 03342a7..c35c001 100644\n--- a/src/client.rs\n+++ b/src/client.rs\n@@ -1 +1 @@\n-old\n+new\n";
+    read(
+        &mut app,
+        ChangesRead::Shown(Shown::Diff {
+            text: text.to_owned(),
+            cut: false,
+        }),
+    );
+    let opened = screen(&app);
+    for line in ["@@ -1 +1 @@", "-old", "+new"] {
+        assert!(opened.contains(line), "{opened}");
+    }
+    for header in ["diff --git", "index 03342a7", "--- a/", "+++ b/"] {
+        assert!(!opened.contains(header), "{opened}");
+    }
 }

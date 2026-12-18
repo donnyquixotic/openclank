@@ -15,6 +15,7 @@ use ratatui::style::{Modifier, Style};
 use super::{App, Open};
 use crate::mark;
 use crate::row::Row;
+use crate::screen;
 use crate::transcript::diff_row;
 
 /// How many rows Page Up and Page Down scroll a file in scrollback.
@@ -179,8 +180,18 @@ impl Changes {
         if self.reading {
             rows.push(Row::plain("Reading changes…"));
         }
+        let paths: Vec<_> = self
+            .files
+            .iter()
+            .map(|file| redactor.redact(&file.path))
+            .collect();
+        let widest = paths
+            .iter()
+            .map(|path| screen::width(path))
+            .max()
+            .unwrap_or(0);
         let mut selected = None;
-        for (at, file) in self.files.iter().enumerate() {
+        for (at, (file, path)) in self.files.iter().zip(&paths).enumerate() {
             let (selector, style) = if at == self.selected && !self.reading {
                 selected = Some(rows.len());
                 (mark::selector(), Style::new().add_modifier(Modifier::BOLD))
@@ -188,8 +199,11 @@ impl Changes {
                 ("  ", Style::new())
             };
             let mut row = Row::default();
-            let path = redactor.redact(&file.path);
-            row.push(&format!("{selector}{path}  {}", described(file)), style);
+            let pad = " ".repeat(usize::from(widest - screen::width(path)));
+            row.push(
+                &format!("{selector}{path}{pad}  {}", described(file)),
+                style,
+            );
             rows.push(row);
         }
         let arrows = format!("{} move", mark::arrows());
@@ -215,7 +229,7 @@ impl Changes {
         );
         let rows: Vec<Row> = match shown {
             Shown::Diff { text, cut } => {
-                let mut rows: Vec<Row> = text.lines().map(diff_row).collect();
+                let mut rows: Vec<Row> = from_first_hunk(text).lines().map(diff_row).collect();
                 if *cut {
                     rows.push(Row::plain(&format!(
                         "Cut at {} MB; read the rest elsewhere.",
@@ -258,6 +272,12 @@ impl App {
             Keyed::Send(command) => Some(command),
         }
     }
+}
+
+/// `diff` from its first hunk, past Git's lines naming the file, which the
+/// heading names; whole when it has no hunk.
+fn from_first_hunk(diff: &str) -> &str {
+    diff.find("\n@@").map_or(diff, |at| &diff[at + 1..])
 }
 
 /// What the list says of `file`'s change.

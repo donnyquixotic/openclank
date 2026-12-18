@@ -421,6 +421,7 @@ fn an_approval_is_whole_and_answers_while_scrolled_up_and_across_a_resize() {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        reason: String::new(),
         call: 0,
     })));
     screen.terminal.backend_mut().inner_mut().resize(50, 14);
@@ -876,6 +877,7 @@ fn a_thread_opened_from_another_opens_at_its_own_newest_row() {
             for_session: None,
             always: Vec::new(),
             outside_sandbox: false,
+            reason: String::new(),
             call: 0,
         }),
     ));
@@ -977,17 +979,22 @@ fn a_files_change_scrolls_in_the_conversations_place() {
     screen.draw(&mut app, *START).unwrap();
     let rows = shown(&screen);
     assert!(rows[0].contains("long.txt · 1 of 1"), "{rows:#?}");
-    assert!(
-        rows.iter().any(|row| row.starts_with("+line 3000")),
-        "{rows:#?}"
-    );
+    assert_eq!(rows[1], "+line 1", "opens at its start: {rows:#?}");
     for _ in 0..300 {
-        press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+        press(&mut app, &mut screen, KeyCode::PageDown, KeyModifiers::NONE);
     }
     assert!(
         shown(&screen)
             .iter()
-            .any(|row| row.starts_with("+line 1495")),
+            .any(|row| row.starts_with("+line 1506")),
+        "{:#?}",
+        shown(&screen)
+    );
+    press(&mut app, &mut screen, KeyCode::End, KeyModifiers::CONTROL);
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.starts_with("+line 3000")),
         "{:#?}",
         shown(&screen)
     );
@@ -1037,6 +1044,7 @@ fn an_approval_shows_its_request_in_front_of_an_open_file() {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        reason: String::new(),
         call: 0,
     })));
     screen.draw(&mut app, *START).unwrap();
@@ -1185,6 +1193,7 @@ fn new_output_adds_to_the_count_without_moving_the_match_and_keys_never_answer()
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        reason: String::new(),
         call: 0,
     })));
     screen.draw(&mut app, *START).unwrap();
