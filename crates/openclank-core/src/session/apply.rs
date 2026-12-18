@@ -13,9 +13,9 @@ use std::io;
 use std::path::Path;
 
 use super::commands::{Ending, Refusal};
-use super::fork::since_fork;
 use super::{Session, SessionError};
 use crate::hash::ContentHash;
+use crate::record::since_fork;
 use crate::record::{
     Applied, AppliedFile, ApplyFailed, ApplyStarted, Checkout, Discarded, FileAtEnd, FileBefore,
     RecordBody, SessionId, Spending, TurnEnd, TurnFiles, TurnFinished, TurnStarted, Usage,

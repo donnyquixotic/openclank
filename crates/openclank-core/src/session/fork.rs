@@ -6,7 +6,7 @@
 use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::frontend::EventKind;
-use crate::record::{self, Record, RecordBody, Seq};
+use crate::record::{self, Seq};
 
 impl Session {
     /// Writes a fork of this session up to before the record `at`, or of
@@ -28,17 +28,4 @@ impl Session {
             }
         }
     }
-}
-
-/// The records after a fork's point, or all of them in a session that is
-/// no fork: what this session's cost, `/undo`, agents and checkouts come
-/// from.
-pub(super) fn since_fork(records: &[Record]) -> &[Record] {
-    let at = match records.first().map(|record| &record.body) {
-        Some(RecordBody::Header(header)) => header.forked.map(|forked| forked.at),
-        _ => None,
-    };
-    at.map_or(records, |at| {
-        &records[records.partition_point(|record| record.seq <= at)..]
-    })
 }

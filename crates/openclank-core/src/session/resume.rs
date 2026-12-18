@@ -9,9 +9,9 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use super::fork::since_fork;
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
+use crate::record::since_fork;
 use crate::record::{
     AgentEnding, AgentReport, BackgroundCommandEnded, CommandEnding, CommandRan, InputReturned,
     ModeSet, ModelSet, Op, OpenCall, Opened, Record, RecordBody, Seq, SessionId, Spending,

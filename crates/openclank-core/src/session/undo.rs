@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::fork::since_fork;
 use super::{Refusal, Session, SessionError};
 use crate::frontend::EventKind;
 use crate::hash::ContentHash;
+use crate::record::since_fork;
 use crate::record::{
     ApplyStarted, FileAtEnd, FileBefore, Op, Record, RecordBody, Seq, ToolStatus, Undone,
 };
