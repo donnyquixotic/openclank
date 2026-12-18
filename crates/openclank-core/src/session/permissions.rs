@@ -2,7 +2,7 @@
 //! "yes for this session" change from the next decision on, and the rules,
 //! reloaded from their files as each turn starts.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use super::commands::Refusal;
 use super::{Session, SessionError};
@@ -40,7 +40,7 @@ impl Session {
         if mode == self.mode() {
             return Ok(());
         }
-        *self.mode.lock().unwrap_or_else(PoisonError::into_inner) = mode;
+        self.mode = mode;
         self.append(RecordBody::Mode(ModeSet { mode }))?;
         Ok(())
     }

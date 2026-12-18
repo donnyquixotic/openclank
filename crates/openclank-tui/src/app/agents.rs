@@ -1,9 +1,8 @@
 //! The delegated agents' events. An agent's requests count with the
 //! session's, its approvals open as the session's do, one at a time in the
-//! order asked, and its errors show, each naming it; the rest shows only as
-//! progress under its `delegate` call: what it did last, how many requests
-//! it made and what it spent. A background agent goes by its label, and a
-//! line says when it ends.
+//! order asked, and its errors show, each naming it; the rest shows in its
+//! thread and its `/tasks` row: what it did last, how many requests it made
+//! and what it spent. It goes by its label, and a line says when it ends.
 
 use std::collections::HashMap;
 use std::mem;
@@ -27,7 +26,8 @@ use crate::transcript::Transcript;
 
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
-    /// Its label in the background, and otherwise its name.
+    /// Its label, or its name for an agent an older build ran with its
+    /// call waiting.
     name: String,
     /// Its model requests so far.
     steps: u32,
@@ -56,7 +56,8 @@ pub(super) struct Agent {
 }
 
 impl Agent {
-    /// Its label in the background, and otherwise its name.
+    /// Its label, or its name for an agent an older build ran with its
+    /// call waiting.
     pub(super) fn name(&self) -> &str {
         &self.name
     }

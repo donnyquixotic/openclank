@@ -177,6 +177,25 @@ fn a_call_cut_after_its_intent_is_interrupted_and_the_model_is_told() {
 }
 
 #[test]
+fn a_delegation_cut_after_its_intent_may_have_changed_files_and_does_not_run_again() {
+    let store = Store::new();
+    crashed_calling(&store, "delegate", &["d1"], vec![call(5, "d1"), intent(5)]);
+    let h = resume(&store, Vec::new());
+    let [outcome] = &outcomes(&h)[..] else {
+        panic!("expected one outcome");
+    };
+    assert_eq!(outcome.status, ToolStatus::Interrupted);
+    assert!(
+        outcome
+            .result
+            .contains("may have completed and changed files"),
+        "{}",
+        outcome.result
+    );
+    assert_eq!(h.provider.requests().len(), 0, "nothing reruns");
+}
+
+#[test]
 fn calls_that_never_reached_their_intent_are_answered_as_not_run() {
     let store = Store::new();
     // The first call waited on its prompt; the second never reached the
@@ -407,4 +426,92 @@ fn an_image_from_before_goes_to_a_model_that_takes_none_as_a_note() {
         block,
         ContentBlock::Text { text } if text.contains("this model takes no images")
     )));
+}
+
+#[test]
+fn an_older_builds_agent_cut_with_its_call_names_the_commands_it_left_running() {
+    use crate::record::Delegated;
+    let store = Store::new();
+    // The agent's own session, with a background command it started.
+    let mut child = writer(&store);
+    let child_id = child.session();
+    child
+        .append(RecordBody::Header(Header {
+            schema: SCHEMA,
+            workspace: "/work/proj".to_owned(),
+            model: binding("fake"),
+            openclank: "0.0.0".to_owned(),
+            forked: None,
+        }))
+        .unwrap();
+    let mut args = JsonObject::new();
+    args.insert("command".to_owned(), json!("npm run dev"));
+    args.insert("background".to_owned(), json!(true));
+    child
+        .append(RecordBody::ToolIntent(ToolIntent {
+            op: Seq(2),
+            tool: "shell".to_owned(),
+            args,
+            sandbox: None,
+        }))
+        .unwrap();
+    drop(child);
+    // The session, cut while its call waited on the agent, as an older
+    // build ran one.
+    let mut parent = writer(&store);
+    let id = parent.session();
+    let mut append = |body| parent.append(body).unwrap();
+    append(RecordBody::Header(Header {
+        schema: SCHEMA,
+        workspace: "/work/proj".to_owned(),
+        model: binding("fake"),
+        openclank: "0.0.0".to_owned(),
+        forked: None,
+    }));
+    append(input("Serve it.", InputState::Immediate));
+    append(RecordBody::TurnStarted(TurnStarted {
+        turn: 1,
+        inputs: vec![Seq(2)],
+        mode: PermissionMode::Ask,
+        model: binding("fake"),
+    }));
+    append(RecordBody::ModelOutput(ModelOutput {
+        op: Seq(4),
+        attempt: 1,
+        content: vec![tool_use("delegate", "d1")],
+        partial: false,
+        truncated_output: false,
+    }));
+    append(call(5, "d1"));
+    append(intent(5));
+    append(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child: child_id,
+        agent: "worker".to_owned(),
+        label: None,
+        checkout: None,
+    }));
+    drop(parent);
+    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
+    let provider = Arc::new(FakeProvider::new(Vec::new()));
+    Session::resume(opened, setup(provider, &PLAIN), Box::new(|_| {})).unwrap();
+    let outcome = crate::record::read(&store.0, id)
+        .unwrap()
+        .into_iter()
+        .find_map(|record| match record.body {
+            RecordBody::ToolOutcome(outcome) => Some(outcome),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(outcome.status, ToolStatus::Interrupted);
+    assert!(
+        outcome
+            .result
+            .contains("may have completed and changed files")
+            && outcome
+                .result
+                .contains("may still be running: command-2 `npm run dev`"),
+        "{}",
+        outcome.result
+    );
 }
