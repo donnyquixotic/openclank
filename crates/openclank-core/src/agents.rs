@@ -59,7 +59,7 @@ const BUILT_IN: [(&str, &str, &str, bool); 3] = [
     ),
     (
         "worker",
-        "Implements a task in its own checkout: changes the files, builds and tests, and reports what it changed.",
+        "Implements a task: changes the files, builds and tests, and reports what it changed.",
         include_str!("agents/worker.md"),
         true,
     ),
@@ -96,17 +96,6 @@ pub struct Agent {
     pub prompt: String,
     /// Its file; `None` for a built-in agent.
     pub path: Option<PathBuf>,
-}
-
-impl Agent {
-    /// Whether it may change files: its tools aren't named, or `edit` or
-    /// `write` is among them.
-    #[must_use]
-    pub fn writes(&self) -> bool {
-        self.tools
-            .as_ref()
-            .is_none_or(|tools| tools.iter().any(|tool| WRITING.contains(tool)))
-    }
 }
 
 /// The agents a session offers, sorted by name.

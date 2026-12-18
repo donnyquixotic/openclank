@@ -245,18 +245,6 @@ impl Rules {
         &self.exclusions
     }
 
-    /// The rules for a checkout at `to` of the repository at `from`: the
-    /// secret exclusions cover the same paths there.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of a pattern that is not a valid glob.
-    pub fn for_checkout(&self, from: &Path, to: &Path) -> Result<Self, ignore::Error> {
-        let mut rules = self.clone();
-        rules.exclusions.also_under(from, to)?;
-        Ok(rules)
-    }
-
     /// What is wrong with a file that could not be read, each naming its
     /// file; while there is any, every command asks.
     #[must_use]

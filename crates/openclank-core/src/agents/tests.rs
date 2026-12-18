@@ -40,7 +40,6 @@ fn the_built_in_readers_lack_the_edit_tools_the_worker_has_every_one_and_all_run
     assert_eq!(agents.names(), "explorer, reviewer, worker");
     let worker = agents.get("worker").unwrap();
     assert_eq!(worker.tools, None, "every tool but delegate");
-    assert!(worker.writes());
     assert_eq!(worker.model, AgentModel::Unset);
     for name in ["explorer", "reviewer"] {
         let agent = agents.get(name).unwrap();
@@ -88,7 +87,7 @@ fn agents_come_from_both_directories_and_the_project_wins_a_shared_name() {
     );
     assert_eq!(
         agents.listing(),
-        "- docs: Writes docs.\n- explorer: Searches and reads the repository to answer a question about it, without changing files.\n- fixer: The project's.\n- reviewer: Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n- worker: Implements a task in its own checkout: changes the files, builds and tests, and reports what it changed.\n"
+        "- docs: Writes docs.\n- explorer: Searches and reads the repository to answer a question about it, without changing files.\n- fixer: The project's.\n- reviewer: Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n- worker: Implements a task: changes the files, builds and tests, and reports what it changed.\n"
     );
 }
 

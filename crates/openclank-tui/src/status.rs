@@ -82,8 +82,6 @@ pub(crate) struct Status {
     requesting: Option<String>,
     /// A turn is open.
     turn: bool,
-    /// The number of the last turn that started, from 1.
-    last_turn: u32,
     /// A `!command` or a compaction's summary is running outside a turn.
     working: bool,
     /// When the turn, `!command` or summary under way began.
@@ -103,11 +101,6 @@ pub(crate) struct Status {
 }
 
 impl Status {
-    /// The number of the last turn that started, from 1; 0 before one.
-    pub(crate) const fn last_turn(&self) -> u32 {
-        self.last_turn
-    }
-
     /// Takes in one event.
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
@@ -162,7 +155,6 @@ impl Status {
             }
             RecordBody::TurnStarted(started) => {
                 self.turn = true;
-                self.last_turn = started.turn;
                 self.running = Some(started.model.to_string());
                 if let Some(goal) = &mut self.goal {
                     goal.turns += 1;

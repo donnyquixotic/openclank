@@ -51,12 +51,6 @@ pub enum Command {
     /// Stops the background command the `shell` call `op` started in the
     /// session `session`: a delegated agent's, or `None` for this one.
     StopCommand { session: Option<SessionId>, op: Op },
-    /// Applies the work of the writer whose session this is, which has
-    /// ended, to the session's folder, once no turn runs.
-    ApplyAgent(SessionId),
-    /// Removes the checkout and branch of the writer whose session this
-    /// is, which has ended.
-    DiscardAgent(SessionId),
     /// Binds the session model from the next turn on.
     SetModel(Binding),
     /// Sets the session model's effort from the next turn on; `None` for
@@ -71,14 +65,12 @@ pub enum Command {
     /// Turns an autonomy switch on or off in your global `rules.toml`, then
     /// shows the rules again.
     SetAutonomy { switch: Autonomy, on: bool },
-    /// Reads changes off the turn, as `/diff` and `v` in `/tasks` ask: the
-    /// list of a writer's checkout, or of your folder for `None`, or the
-    /// change to `file` in it. A new read stops the one before.
+    /// Reads your folder's changes off the turn, as `/diff` asks: the list,
+    /// or the change to `file`. A new read stops the one before.
     ReadChanges {
         /// Comes back with what was read, so a late answer to a read
         /// stopped or replaced is told apart.
         request: u64,
-        checkout: Option<SessionId>,
         file: Option<Change>,
     },
     /// Stops the reading `ReadChanges` started, if it still runs.

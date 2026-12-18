@@ -199,22 +199,6 @@ impl CommandBackend for Backend {
             sandbox.share_network(network);
         }
     }
-
-    fn in_workspace(&self, workspace: &mut Workspace) -> io::Result<Arc<dyn CommandBackend>> {
-        let temp = TempDir::create()?;
-        workspace.add_temp(temp.path())?;
-        Ok(Arc::new(Self {
-            shell: self.shell.clone(),
-            runs_in: self.runs_in,
-            workspace: workspace.root().to_owned(),
-            environment: self.environment.clone(),
-            unsandboxed: self.unsandboxed,
-            network: self.network.load(Ordering::Relaxed).into(),
-            own: self.own.clone(),
-            temp,
-            full_auto: OnceLock::new(),
-        }))
-    }
 }
 
 #[cfg(test)]

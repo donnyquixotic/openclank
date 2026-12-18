@@ -154,20 +154,15 @@ impl FileTools {
 }
 
 impl FileTools {
-    /// Writes `bytes` to `path` with `permissions` as a saved change is
-    /// written, for `/undo` and for putting back a failed apply; `None`
-    /// keeps the file's own. What the session has read stays as it was, so
-    /// the model reads the file again before it edits it.
+    /// Writes `bytes` to `path` as a saved change is written, for `/undo`,
+    /// keeping the file's permissions. What the session has read stays as
+    /// it was, so the model reads the file again before it edits it.
     ///
     /// # Errors
     ///
     /// As [`FileTools::save`].
-    pub fn restore(
-        path: &Path,
-        bytes: &[u8],
-        permissions: Option<fs::Permissions>,
-    ) -> io::Result<()> {
-        staged::replace(path, bytes, permissions)
+    pub fn restore(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        staged::replace(path, bytes, None)
     }
 }
 

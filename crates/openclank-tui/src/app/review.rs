@@ -1,6 +1,5 @@
-//! The review view `/diff` and `v` in `/tasks` open: the files changed in
-//! your folder or a writer's checkout, then one file's change, each read
-//! by the engine off the turn. In the full-screen view a file takes the
+//! The review view `/diff` opens: the files changed in your folder, then
+//! one file's change, each read by the engine off the turn. In the full-screen view a file takes the
 //! conversation's place and scrolls as a thread does; in scrollback it
 //! scrolls in the live area.
 
@@ -8,7 +7,6 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use openclank_core::frontend::{ChangesRead, Command};
-use openclank_core::record::SessionId;
 use openclank_core::redact::Redactor;
 use openclank_core::workspace::changes::{Change, Content, MAX_SHOWN, Shown, Status};
 use ratatui::crossterm::event::KeyCode;
@@ -25,9 +23,6 @@ const PAGE: usize = 10;
 /// The view: the list of files, or one of them open.
 #[derive(Default)]
 pub(crate) struct Changes {
-    /// The writer whose checkout it shows, and its name; `None` for your
-    /// folder.
-    writer: Option<(SessionId, String)>,
     files: Vec<Change>,
     /// From 0.
     pub(crate) selected: usize,
@@ -51,16 +46,13 @@ pub(crate) enum Keyed {
     Close,
     /// The engine reads or stops reading.
     Send(Command),
-    Apply(SessionId),
-    Discard(SessionId),
 }
 
 impl Changes {
-    /// The view of the writer `writer`'s checkout, or of your folder, while
-    /// its list is read; with the command that reads it.
-    pub(crate) fn opened(writer: Option<(SessionId, String)>) -> (Self, Command) {
+    /// The view of your folder while its list is read, with the command
+    /// that reads it.
+    pub(crate) fn opened() -> (Self, Command) {
         let mut view = Self {
-            writer,
             reading: true,
             ..Self::default()
         };
@@ -86,7 +78,6 @@ impl Changes {
         self.asked = REQUESTS.fetch_add(1, Ordering::Relaxed);
         Command::ReadChanges {
             request: self.asked,
-            checkout: self.writer.as_ref().map(|(child, _)| *child),
             file: at.and_then(|at| self.files.get(at)).cloned(),
         }
     }
@@ -115,13 +106,12 @@ impl Changes {
         }
     }
 
-    /// What `code` does: the list moves, opens a file, applies or discards
-    /// a writer's work, and closes; an open file scrolls, goes to the file
-    /// before or after it, and goes back to the list; Esc stops a read.
+    /// What `code` does: the list moves, opens a file and closes; an open
+    /// file scrolls, goes to the file before or after it, and goes back to
+    /// the list; Esc stops a read.
     pub(crate) fn key(&mut self, code: KeyCode) -> Keyed {
         let last = self.files.len().saturating_sub(1);
-        let writer = self.writer.as_ref().map(|(child, _)| *child);
-        match (code, self.reading, self.open.is_some(), writer) {
+        match (code, self.reading, self.open.is_some()) {
             // A list being read closes; a file being read goes back to it.
             (KeyCode::Esc, true, ..) if self.files.is_empty() => return Keyed::Close,
             (KeyCode::Esc, true, ..) => {
@@ -129,13 +119,13 @@ impl Changes {
                 return Keyed::Send(Command::StopReading);
             }
             (_, true, ..) => {}
-            (KeyCode::Esc, _, true, _) => self.open = None,
+            (KeyCode::Esc, _, true) => self.open = None,
             (KeyCode::Esc, ..) => return Keyed::Close,
-            (KeyCode::Up | KeyCode::PageUp, _, true, _) => {
+            (KeyCode::Up | KeyCode::PageUp, _, true) => {
                 let by = if code == KeyCode::Up { 1 } else { PAGE };
                 self.up = (self.up + by).min(self.rows.get().saturating_sub(1));
             }
-            (KeyCode::Down | KeyCode::PageDown, _, true, _) => {
+            (KeyCode::Down | KeyCode::PageDown, _, true) => {
                 // Within the rows drawn last, which a wider screen makes fewer.
                 let by = if code == KeyCode::Down { 1 } else { PAGE };
                 self.up = self
@@ -143,7 +133,7 @@ impl Changes {
                     .min(self.rows.get().saturating_sub(1))
                     .saturating_sub(by);
             }
-            (KeyCode::Left | KeyCode::Right, _, true, _) => {
+            (KeyCode::Left | KeyCode::Right, _, true) => {
                 let to = if code == KeyCode::Left {
                     self.selected.checked_sub(1)
                 } else {
@@ -162,8 +152,6 @@ impl Changes {
                 self.reading = true;
                 return Keyed::Send(self.read(Some(self.selected)));
             }
-            (KeyCode::Char('a'), _, _, Some(child)) => return Keyed::Apply(child),
-            (KeyCode::Char('d'), _, _, Some(child)) => return Keyed::Discard(child),
             _ => {}
         }
         Keyed::Stay
@@ -183,10 +171,7 @@ impl Changes {
                 Content::Text { added, removed } => (a + added, r + removed),
                 _ => (a, r),
             });
-        let what = self.writer.as_ref().map_or_else(
-            || "Changes since the last commit".to_owned(),
-            |(_, name)| format!("{name}, not in your folder yet"),
-        );
+        let what = "Changes since the last commit";
         let count = self.files.len();
         let files = if count == 1 { "file" } else { "files" };
         let heading = format!("{what}{sep}{count} {files}{sep}+{added} -{removed}");
@@ -207,12 +192,10 @@ impl Changes {
             row.push(&format!("{selector}{path}  {}", described(file)), style);
             rows.push(row);
         }
-        let mut keys = vec![format!("{} move", mark::arrows()), "Enter open".to_owned()];
-        if self.writer.is_some() {
-            keys.extend(["a apply".to_owned(), "d discard".to_owned()]);
-        }
-        keys.push("Esc close".to_owned());
-        rows.push(Row::plain(&keys.join(sep)));
+        let arrows = format!("{} move", mark::arrows());
+        rows.push(Row::plain(
+            &[arrows.as_str(), "Enter open", "Esc close"].join(sep),
+        ));
         Some((rows, selected))
     }
 
@@ -254,10 +237,9 @@ impl Changes {
 }
 
 impl App {
-    /// Opens the view of the writer `writer`'s checkout, or of your folder,
-    /// and asks for its list.
-    pub(super) fn open_changes(&mut self, writer: Option<(SessionId, String)>) -> Command {
-        let (view, read) = Changes::opened(writer);
+    /// Opens the view of your folder and asks for its list.
+    pub(super) fn open_changes(&mut self) -> Command {
+        let (view, read) = Changes::opened();
         self.picker = Some(Open::Changes(view));
         read
     }
@@ -274,14 +256,6 @@ impl App {
                 Some(Command::StopReading)
             }
             Keyed::Send(command) => Some(command),
-            Keyed::Apply(child) => {
-                self.picker = None;
-                Some(Command::ApplyAgent(child))
-            }
-            Keyed::Discard(child) => {
-                self.ask_discard(child);
-                None
-            }
         }
     }
 }

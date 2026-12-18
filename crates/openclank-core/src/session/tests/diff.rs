@@ -8,7 +8,6 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::frontend::{ChangesRead, Command};
-use crate::record::SessionId;
 use crate::redact::MARKER;
 use crate::scratch::Scratch;
 use crate::tools::FileTools;
@@ -31,18 +30,12 @@ fn git(dir: &Path, args: &[&str]) {
 /// Asks to read `file`'s change in the folder `dir`, or its list, and
 /// returns what came back, the records and the provider.
 fn read_in(dir: &Path, file: Option<Change>) -> (ChangesRead, Vec<RecordBody>, Arc<FakeProvider>) {
-    read_from(
-        crate::workspace::Workspace::open(dir, &[]).unwrap(),
-        None,
-        file,
-    )
+    read_from(crate::workspace::Workspace::open(dir, &[]).unwrap(), file)
 }
 
-/// As [`read_in`], in `workspace`, opened before, of the writer
-/// `checkout`'s checkout or of the folder.
+/// As [`read_in`], in `workspace`, opened before.
 fn read_from(
     workspace: crate::workspace::Workspace,
-    checkout: Option<SessionId>,
     file: Option<Change>,
 ) -> (ChangesRead, Vec<RecordBody>, Arc<FakeProvider>) {
     let provider = Arc::new(FakeProvider::new(Vec::new()));
@@ -56,11 +49,7 @@ fn read_from(
     )));
     let (sender, commands) = mpsc::channel(8);
     sender
-        .try_send(Command::ReadChanges {
-            request: 1,
-            checkout,
-            file,
-        })
+        .try_send(Command::ReadChanges { request: 1, file })
         .unwrap();
     let (send, read) = std::sync::mpsc::channel();
     let send = Mutex::new(send);
@@ -128,20 +117,10 @@ fn outside_a_repository_it_says_so_and_a_repository_made_since_counts() {
     let opened = crate::workspace::Workspace::open(&scratch, &[]).unwrap();
     git(&scratch, &["init", "-q"]);
     scratch.file("a.txt", "a\n");
-    let (ChangesRead::Listed(listed), ..) = read_from(opened, None, None) else {
+    let (ChangesRead::Listed(listed), ..) = read_from(opened, None) else {
         panic!("no list");
     };
     assert_eq!(listed[0].path, "a.txt");
-}
-
-#[test]
-fn an_agent_without_a_checkout_has_none_to_show() {
-    let scratch = Scratch::new();
-    let opened = crate::workspace::Workspace::open(&scratch, &[]).unwrap();
-    assert_eq!(
-        read_from(opened, Some(SessionId::generate()), None).0,
-        ChangesRead::Failed("That agent has no checkout to show.".to_owned())
-    );
 }
 
 #[test]
@@ -165,7 +144,6 @@ fn a_read_still_running_keeps_nothing_waiting_once_the_session_ends() {
     let (sender, commands) = mpsc::channel(8);
     let read = Command::ReadChanges {
         request: 1,
-        checkout: None,
         file: None,
     };
     sender.try_send(read).unwrap();

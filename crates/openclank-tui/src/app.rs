@@ -252,8 +252,6 @@ enum Picking {
     Autonomy([(Autonomy, bool); 3]),
     /// `/permissions`' panel where no switch can be kept.
     Permissions,
-    /// The confirmation before discarding this writer's checkout.
-    Discard(SessionId),
     /// The choices for one of the panel's settings.
     Setting(Setting),
     /// `/fork`'s points: from here, then your messages, newest first.
@@ -497,9 +495,9 @@ impl App {
                     self.delegated(delegated, record.millis(), None);
                 }
                 RecordBody::AgentReport(report) => self.reported(report, record.millis()),
-                RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
-                RecordBody::Discarded(discarded) => self.discarded(discarded.child),
-                RecordBody::Undone(undone) => self.undone_apply(undone),
+                body @ (RecordBody::Applied(_) | RecordBody::Discarded(_)) => {
+                    self.older_apply(body);
+                }
                 _ => {}
             }
             self.transcript.set_price(self.status.session_price());
@@ -607,9 +605,6 @@ impl App {
                 RecordBody::AgentReport(report) => {
                     self.reported(report, appended.record.millis());
                 }
-                RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
-                RecordBody::Discarded(discarded) => self.discarded(discarded.child),
-                RecordBody::Undone(undone) => self.undone_apply(undone),
                 RecordBody::TurnFinished(finished) => {
                     self.close_prompt(None, None);
                     if self.planning && finished.reason == TurnEnd::Completed {
@@ -972,7 +967,6 @@ impl App {
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
             Picking::Plan | Picking::Status | Picking::Mcp | Picking::Permissions => None,
-            Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
             Picking::Fork => self.fork_from(index),
             Picking::Effort => Some(Command::SetEffort(
                 index
@@ -1252,7 +1246,7 @@ impl App {
             }
             Typed::Compact(focus) => Some(Command::Compact(focus)),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
-            Typed::Diff => Some(self.open_changes(None)),
+            Typed::Diff => Some(self.open_changes()),
             Typed::Find(words) => self.find_asked(words),
             Typed::Fork => self.open_fork(),
             Typed::Effort => {
@@ -1513,8 +1507,7 @@ impl App {
             status: if self.again == Some(Again::Exit) {
                 Line::styled(EXIT_AGAIN, theme::style(Role::Dim))
             } else {
-                // The status line says "needs you" for a question open; work
-                // waiting to be applied shows on the activity line.
+                // The status line says "needs you" for a question open.
                 self.status.line(width, self.prompt.is_some(), now)
             },
         }

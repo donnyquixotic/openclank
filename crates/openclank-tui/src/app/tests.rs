@@ -2009,10 +2009,10 @@ mod plan {
 mod delegation {
     use openclank_core::frontend::{Event, EventKind, PromptAnswer};
     use openclank_core::record::{
-        AgentEnding, AgentReport, Appended, AppliedFile, ApplyFailed, ApplyStarted,
-        ApprovalRequested, BackgroundCommandEnded, CommandEnding, Delegated, Exit, JsonObject,
-        Money, RequestOutcome, RequestStarted, RequestStatus, Spending, ToolCall, ToolIntent,
-        ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
+        AgentEnding, AgentReport, Appended, ApprovalRequested, BackgroundCommandEnded,
+        CommandEnding, Delegated, Exit, JsonObject, Money, RequestOutcome, RequestStarted,
+        RequestStatus, Spending, ToolCall, ToolIntent, ToolOutcome, ToolStatus, TurnEnd,
+        TurnFinished, Usage,
     };
     use serde_json::json;
 
@@ -2398,144 +2398,6 @@ mod delegation {
         assert!(
             menu.contains("explorer-1 wants to run this command"),
             "{menu}"
-        );
-    }
-
-    #[test]
-    fn a_writers_finish_line_counts_the_files_it_changed_in_its_checkout() {
-        let mut app = app();
-        app.apply(&in_background(CHILD, "worker-1"));
-        app.apply(&in_session(
-            PARENT,
-            RecordBody::AgentReport(AgentReport {
-                child: id(CHILD),
-                label: "worker-1".to_owned(),
-                ending: AgentEnding::Finished,
-                text: "Done.".to_owned(),
-                files: vec!["a.txt".to_owned(), "b.txt".to_owned()],
-            }),
-        ));
-        let text = finished(&mut app).join("\n");
-        assert!(
-            text.contains("worker-1 finished · 0 steps · $0 · 2 files changed · /tasks to apply"),
-            "{text}"
-        );
-    }
-
-    /// `child`'s writer report, with `files` changed in its checkout.
-    pub(super) fn writer_report(child: &str, label: &str, files: &[&str]) -> Event {
-        in_session(
-            PARENT,
-            RecordBody::AgentReport(AgentReport {
-                child: id(child),
-                label: label.to_owned(),
-                ending: AgentEnding::Finished,
-                text: "Done.".to_owned(),
-                files: files.iter().map(|&file| file.to_owned()).collect(),
-            }),
-        )
-    }
-
-    /// The start of an apply of `child`'s work, which no outcome followed.
-    fn apply_started(child: &str) -> Event {
-        in_session(
-            PARENT,
-            RecordBody::ApplyStarted(ApplyStarted {
-                child: id(child),
-                label: "worker-1".to_owned(),
-                files: vec![AppliedFile {
-                    op: Seq(30),
-                    path: "a.txt".to_owned(),
-                }],
-            }),
-        )
-    }
-
-    #[test]
-    fn a_failed_apply_put_back_can_be_applied_again_live_and_after_a_resume() {
-        let failed = in_session(
-            PARENT,
-            RecordBody::ApplyFailed(ApplyFailed {
-                child: id(CHILD),
-                unrestored: Vec::new(),
-            }),
-        );
-        let events = [
-            in_background(CHILD, "worker-1"),
-            writer_report(CHILD, "worker-1", &["a.txt"]),
-            apply_started(CHILD),
-            failed,
-            turn_finished(TurnEnd::Completed),
-        ];
-        let mut live = app();
-        for event in &events {
-            live.apply(event);
-        }
-        let text = finished(&mut live).join("\n");
-        assert!(!text.contains("Applied worker-1's changes"), "{text}");
-        live.submitted("/tasks".to_owned());
-        assert_eq!(
-            live.key(key(KeyCode::Char('a'))),
-            Some(Command::ApplyAgent(id(CHILD)))
-        );
-        let records: Vec<Record> = events
-            .into_iter()
-            .map(|event| match event.kind {
-                EventKind::Record(appended) => appended.record,
-                _ => unreachable!(),
-            })
-            .collect();
-        let mut resumed = app();
-        resumed.history(&records);
-        resumed.submitted("/tasks".to_owned());
-        assert_eq!(
-            resumed.key(key(KeyCode::Char('a'))),
-            Some(Command::ApplyAgent(id(CHILD)))
-        );
-    }
-
-    #[test]
-    fn an_apply_cut_short_leaves_the_writers_work_to_apply_after_a_resume() {
-        let events = [
-            in_background(CHILD, "worker-1"),
-            writer_report(CHILD, "worker-1", &["a.txt"]),
-            apply_started(CHILD),
-            turn_finished(TurnEnd::Interrupted),
-        ];
-        let records: Vec<Record> = events
-            .into_iter()
-            .map(|event| match event.kind {
-                EventKind::Record(appended) => appended.record,
-                _ => unreachable!(),
-            })
-            .collect();
-        let mut resumed = app();
-        resumed.history(&records);
-        let text = finished(&mut resumed).join("\n");
-        assert!(!text.contains("Applied worker-1's changes"), "{text}");
-        resumed.submitted("/tasks".to_owned());
-        assert_eq!(
-            resumed.key(key(KeyCode::Char('a'))),
-            Some(Command::ApplyAgent(id(CHILD)))
-        );
-    }
-
-    #[test]
-    fn d_in_tasks_asks_once_before_discarding_a_writers_work() {
-        let mut app = app();
-        app.apply(&in_background(CHILD, "worker-1"));
-        app.apply(&writer_report(CHILD, "worker-1", &["a.txt"]));
-        app.submitted("/tasks".to_owned());
-        assert_eq!(app.key(key(KeyCode::Char('d'))), None);
-        assert!(screen(&app).contains("Discard worker-1's checkout and its changes?"));
-        // No is chosen first: Enter keeps the work.
-        assert_eq!(app.key(key(KeyCode::Enter)), None);
-        app.submitted("/tasks".to_owned());
-        app.key(key(KeyCode::Char('d')));
-        app.key(key(KeyCode::Up));
-        assert_eq!(
-            app.key(key(KeyCode::Enter)),
-            Some(Command::DiscardAgent(id(CHILD)))
         );
     }
 
