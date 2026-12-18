@@ -266,8 +266,8 @@ fn setup_offers_a_local_server_a_tool_says_whether_it_was_called_and_saves() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        // The last answer declines Context7.
-        let answers = format!("4\nhttp://127.0.0.1:{port}/v1\n\n1\nn\n");
+        // 13 is a local server; the last answer declines Context7.
+        let answers = format!("13\nhttp://127.0.0.1:{port}/v1\n\n1\nn\n");
         child
             .stdin
             .take()

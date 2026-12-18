@@ -161,6 +161,16 @@ fn run_with(answers: &[&str], keychain: &FakeKeychain) -> Run {
     run_in(scratch(), answers, keychain, &Ok(Answer::Called))
 }
 
+/// The number setup's list gives the endpoint `id`, as typed.
+fn numbered(id: &str) -> String {
+    let catalog = Catalog::seed().unwrap();
+    let at = catalog
+        .presets()
+        .iter()
+        .position(|preset| preset.id.as_str() == id);
+    (at.unwrap() + 1).to_string()
+}
+
 fn id(name: &str) -> EndpointId {
     name.parse::<EndpointId>().unwrap()
 }
@@ -268,7 +278,7 @@ fn a_keychain_that_cannot_take_the_key_leaves_it_in_a_private_file() {
 #[test]
 fn a_local_server_takes_a_model_by_name_without_a_price_or_a_key() {
     let keychain = FakeKeychain::default();
-    let run = run_with(&["4", "", "", "", "qwen3-coder"], &keychain);
+    let run = run_with(&[&numbered("local"), "", "", "", "qwen3-coder"], &keychain);
     run.result.as_ref().unwrap();
     let config = run.config();
     let endpoint = &config.endpoints[&id("local")];
@@ -284,7 +294,7 @@ fn a_local_server_takes_a_model_by_name_without_a_price_or_a_key() {
 #[test]
 fn a_local_servers_models_are_offered_by_number_and_a_name_still_works() {
     let run = run_with(
-        &["4", "http://127.0.0.1:9999/v1", "", "2"],
+        &[&numbered("local"), "http://127.0.0.1:9999/v1", "", "2"],
         &FakeKeychain::default(),
     );
     run.result.as_ref().unwrap();
@@ -299,7 +309,12 @@ fn a_local_servers_models_are_offered_by_number_and_a_name_still_works() {
     assert_eq!(config.model.unwrap().to_string(), "local/gemma-4");
     assert_eq!(config.models[0].context, 32_768);
     let typed = run_with(
-        &["4", "http://127.0.0.1:9999/v1", "", "llama-4"],
+        &[
+            &numbered("local"),
+            "http://127.0.0.1:9999/v1",
+            "",
+            "llama-4",
+        ],
         &FakeKeychain::default(),
     );
     assert_eq!(typed.config().model.unwrap().to_string(), "local/llama-4");
@@ -307,7 +322,7 @@ fn a_local_servers_models_are_offered_by_number_and_a_name_still_works() {
     // question.
     for address in ["http://127.0.0.1:9998/v1", ""] {
         let plain = run_with(
-            &["4", "", address, "", "qwen3-coder"],
+            &[&numbered("local"), "", address, "", "qwen3-coder"],
             &FakeKeychain::default(),
         );
         assert!(
@@ -328,9 +343,10 @@ fn a_local_servers_models_are_offered_by_number_and_a_name_still_works() {
 #[test]
 fn ollama_is_offered_at_its_default_address_with_its_reasoning_field() {
     let keychain = FakeKeychain::default();
-    let run = run_with(&["5", "", "", "", "qwen3-coder"], &keychain);
+    let run = run_with(&[&numbered("ollama"), "", "", "", "qwen3-coder"], &keychain);
     run.result.as_ref().unwrap();
-    assert!(run.script.said.iter().any(|line| line == "  5. Ollama"));
+    let listed = format!("  {}. Ollama", numbered("ollama"));
+    assert!(run.script.said.contains(&listed));
     let config = run.config();
     let endpoint = &config.endpoints[&id("ollama")];
     assert_eq!(endpoint.key, None);
@@ -347,14 +363,14 @@ fn ollama_is_offered_at_its_default_address_with_its_reasoning_field() {
 fn gemini_and_deepseek_are_offered_with_their_models_and_reasoning() {
     for (choice, endpoint, address, model, field) in [
         (
-            "7",
+            &numbered("google"),
             "google",
             "https://generativelanguage.googleapis.com/v1beta/openai",
             "google/gemini-4-carbon",
             ReasoningField::default(),
         ),
         (
-            "8",
+            &numbered("deepseek"),
             "deepseek",
             "https://api.deepseek.com",
             "deepseek/deepseek-flash",
@@ -381,25 +397,25 @@ fn gemini_and_deepseek_are_offered_with_their_models_and_reasoning() {
 fn four_hosts_of_open_models_ask_for_the_models_name_with_their_reasoning() {
     for (choice, endpoint, address, field) in [
         (
-            "9",
+            &numbered("huggingface"),
             "huggingface",
             "https://router.huggingface.co/v1",
             ReasoningField::None,
         ),
         (
-            "10",
+            &numbered("together"),
             "together",
             "https://api.together.ai/v1",
             ReasoningField::ReasoningContent,
         ),
         (
-            "11",
+            &numbered("fireworks"),
             "fireworks",
             "https://api.fireworks.ai/inference/v1",
             ReasoningField::ReasoningContent,
         ),
         (
-            "12",
+            &numbered("groq"),
             "groq",
             "https://api.groq.com/openai/v1",
             ReasoningField::Reasoning,
@@ -429,10 +445,37 @@ fn four_hosts_of_open_models_ask_for_the_models_name_with_their_reasoning() {
 }
 
 #[test]
-fn lm_studio_is_offered_at_its_default_address() {
-    let run = run_with(&["6", "", "", "", "qwen3-coder"], &FakeKeychain::default());
+fn xai_is_offered_over_its_responses_api_and_asks_for_the_models_name() {
+    let run = run_with(
+        &[&numbered("xai"), KEY, "grok-4.7"],
+        &FakeKeychain::default(),
+    );
     run.result.as_ref().unwrap();
-    assert!(run.script.said.iter().any(|line| line == "  6. LM Studio"));
+    let config = run.config();
+    let configured = &config.endpoints[&id("xai")];
+    assert_eq!(
+        configured.protocol,
+        openclank_core::provider::Protocol::OpenAiResponses
+    );
+    assert_eq!(configured.base_url, "https://api.grok.com/v1");
+    assert_eq!(config.model.unwrap().to_string(), "xai/grok-4.7");
+    assert!(run.script.secret[0].contains("[$XAI_API_KEY]"));
+    let said = run.script.said.join("\n");
+    assert!(
+        said.contains("OpenClank does not know its price or limits"),
+        "{said}"
+    );
+}
+
+#[test]
+fn lm_studio_is_offered_at_its_default_address() {
+    let run = run_with(
+        &[&numbered("lmstudio"), "", "", "", "qwen3-coder"],
+        &FakeKeychain::default(),
+    );
+    run.result.as_ref().unwrap();
+    let listed = format!("  {}. LM Studio", numbered("lmstudio"));
+    assert!(run.script.said.contains(&listed));
     let config = run.config();
     let endpoint = &config.endpoints[&id("lmstudio")];
     assert_eq!(endpoint.base_url, "http://127.0.0.1:1234/v1");
@@ -445,7 +488,7 @@ fn another_anthropic_compatible_endpoint_speaks_anthropics_protocol() {
     let keychain = FakeKeychain::default();
     let run = run_with(
         &[
-            "14",
+            &numbered("custom-anthropic"),
             "MiniMax",
             "minimax",
             "",
@@ -471,7 +514,10 @@ fn another_anthropic_compatible_endpoint_speaks_anthropics_protocol() {
 fn a_model_name_past_the_bound_is_asked_for_again() {
     let keychain = FakeKeychain::default();
     let long = "m".repeat(MAX_MODEL_ID_BYTES + 1);
-    let run = run_with(&["4", "", "", "", &long, "qwen3-coder"], &keychain);
+    let run = run_with(
+        &[&numbered("local"), "", "", "", &long, "qwen3-coder"],
+        &keychain,
+    );
     run.result.as_ref().unwrap();
     assert_eq!(
         run.config().models[0].model.to_string(),
@@ -489,7 +535,7 @@ fn another_endpoint_is_named_and_its_url_checked() {
     let keychain = FakeKeychain::default();
     let run = run_with(
         &[
-            "13",
+            &numbered("custom"),
             "Corp/LLM",
             "echo",
             "corp",
@@ -522,7 +568,10 @@ fn another_endpoint_is_named_and_its_url_checked() {
 
 #[test]
 fn a_model_is_taken_by_its_name_with_the_catalogs_entry_or_assumed_limits() {
-    let known = run_with(&["2", KEY, "gpt-5.5"], &FakeKeychain::default());
+    let known = run_with(
+        &[&numbered("openai"), KEY, "gpt-5.5"],
+        &FakeKeychain::default(),
+    );
     known.result.as_ref().unwrap();
     assert!(
         known
@@ -533,7 +582,10 @@ fn a_model_is_taken_by_its_name_with_the_catalogs_entry_or_assumed_limits() {
     );
     assert_eq!(known.config().model.unwrap().to_string(), "openai/gpt-5.5");
     assert_eq!(known.config().models, []);
-    let unknown = run_with(&["2", KEY, "gpt-next"], &FakeKeychain::default());
+    let unknown = run_with(
+        &[&numbered("openai"), KEY, "gpt-next"],
+        &FakeKeychain::default(),
+    );
     unknown.result.as_ref().unwrap();
     let config = unknown.config();
     assert_eq!(config.model.unwrap().to_string(), "openai/gpt-next");
@@ -550,15 +602,43 @@ fn a_model_is_taken_by_its_name_with_the_catalogs_entry_or_assumed_limits() {
 }
 
 #[test]
+fn the_endpoints_are_listed_openrouter_first_then_by_kind() {
+    let run = run_with(&["1", KEY, ""], &FakeKeychain::default());
+    run.result.as_ref().unwrap();
+    let said = &run.script.said;
+    let at = said.iter().position(|line| line == "Endpoints:").unwrap();
+    assert_eq!(
+        said[at + 1..=at + 15],
+        [
+            "  1. OpenRouter",
+            "  2. Anthropic",
+            "  3. DeepSeek",
+            "  4. Google Gemini",
+            "  5. OpenAI",
+            "  6. xAI",
+            "  7. Fireworks AI",
+            "  8. Groq",
+            "  9. Hugging Face",
+            "  10. Together AI",
+            "  11. LM Studio",
+            "  12. Ollama",
+            "  13. A local server",
+            "  14. Another OpenAI-compatible endpoint",
+            "  15. Another Anthropic-compatible endpoint",
+        ]
+    );
+}
+
+#[test]
 fn numbers_out_of_range_are_asked_again() {
     let run = run_with(
-        &["15", "x", "0", "2", KEY, "7", "3"],
+        &["16", "x", "0", &numbered("openai"), KEY, "7", "3"],
         &FakeKeychain::default(),
     );
     run.result.as_ref().unwrap();
     let said = run.script.said.join("\n");
     assert_eq!(
-        said.matches("Answer with a number from 1 to 14.").count(),
+        said.matches("Answer with a number from 1 to 15.").count(),
         3
     );
     assert_eq!(
@@ -622,7 +702,7 @@ fn a_rerun_keeps_what_else_the_file_holds() {
     .unwrap();
     let run = run_in(
         dir,
-        &["2", "$MY_KEY", ""],
+        &[&numbered("openai"), "$MY_KEY", ""],
         &FakeKeychain::default(),
         &Ok(Answer::Called),
     );
@@ -680,7 +760,10 @@ fn a_pasted_key_is_taken_as_typed_but_for_its_line_ending() {
 fn a_pasted_answer_of_whitespace_is_refused() {
     let spaces = " ".repeat(8);
     let model = format!("a{spaces}b");
-    let run = run_with(&["4", "", &spaces, "", &model], &FakeKeychain::default());
+    let run = run_with(
+        &[&numbered("local"), "", &spaces, "", &model],
+        &FakeKeychain::default(),
+    );
     run.result.as_ref().unwrap();
     let said = run.script.said.join("\n");
     assert!(
@@ -703,6 +786,16 @@ mod commit;
 /// What [`offer_context7`] says and leaves in `dir` on `answers`, with
 /// Context7's key variable set when `keyed`.
 fn offered(dir: &Scratch, answers: &[&str], keyed: bool) -> (Result<(), SetupError>, Script) {
+    offered_by(offer_context7, dir, answers, keyed)
+}
+
+/// As [`offered`], `then` run in place of [`offer_context7`].
+fn offered_by(
+    then: fn(&mut Context<'_>) -> Result<(), SetupError>,
+    dir: &Scratch,
+    answers: &[&str],
+    keyed: bool,
+) -> (Result<(), SetupError>, Script) {
     let catalog = Catalog::seed().unwrap();
     let variable =
         |name: &str| (keyed && name == CONTEXT7_KEY).then(|| OsString::from("ctx7sk-test"));
@@ -718,7 +811,7 @@ fn offered(dir: &Scratch, answers: &[&str], keyed: bool) -> (Result<(), SetupErr
         served: &|_: &str, _: Option<&Key>| None,
         redactor: Redactor::new(),
     };
-    let result = offer_context7(&mut context);
+    let result = then(&mut context);
     (result, script)
 }
 
@@ -749,10 +842,22 @@ fn setup_offers_context7_once_says_where_questions_go_and_adds_it_with_its_tools
         "{}",
         script.transcript()
     );
-    // Configured, it isn't offered again.
-    let (result, script) = offered(&dir, &[], false);
+}
+
+#[test]
+fn context7_is_offered_only_by_a_setup_that_started_with_no_configuration() {
+    let dir = scratch();
+    let (result, script) = offered_by(set_up, &dir, &["1", KEY, "", "n"], false);
     result.unwrap();
-    assert_eq!(script.asked, Vec::<String>::new());
+    assert!(script.asked.last().unwrap().starts_with("Add Context7"));
+    // Run again, setup adds an endpoint and asks nothing more.
+    let (result, script) = offered_by(set_up, &dir, &["1", KEY, ""], false);
+    result.unwrap();
+    assert!(
+        !script.asked.iter().any(|asked| asked.contains("Context7")),
+        "{:?}",
+        script.asked
+    );
 }
 
 #[test]
