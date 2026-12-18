@@ -1275,14 +1275,7 @@ impl App {
                 self.remote_command(&line);
                 None
             }
-            Typed::Plan(task) if task.is_empty() => {
-                self.transcript.notice(&[command::PLAN_USAGE]);
-                None
-            }
-            Typed::Plan(task) => {
-                self.planning = true;
-                Some(Command::Plan(command::plan_prompt(&task)))
-            }
+            Typed::Plan(task) => self.plan_command(&task),
             Typed::Init(extra) => Some(Command::Submit(Submission {
                 text: command::init_prompt(&extra),
                 source: InputSource::Tui,
@@ -1315,6 +1308,16 @@ impl App {
                 None
             }
         }
+    }
+
+    /// `/plan`: plans `task`, or says how to use it without one.
+    fn plan_command(&mut self, task: &str) -> Option<Command> {
+        if task.is_empty() {
+            self.transcript.notice(&[command::PLAN_USAGE]);
+            return None;
+        }
+        self.planning = true;
+        Some(Command::Plan(command::plan_prompt(task)))
     }
 
     /// Keeps `text`, just sent, for later sessions, redacted, or says why
