@@ -4,6 +4,8 @@
 //! conversation's place and scrolls as a thread does; in scrollback it
 //! scrolls in the live area.
 
+use std::cell::Cell;
+
 use openclank_core::frontend::{ChangesRead, Command};
 use openclank_core::record::SessionId;
 use openclank_core::redact::Redactor;
@@ -35,6 +37,9 @@ pub(crate) struct Changes {
     /// How many screen rows an open file is scrolled up from its end, in
     /// scrollback.
     pub(crate) up: usize,
+    /// How many screen rows the open file took when last drawn in
+    /// scrollback, which bounds `up`.
+    pub(crate) rows: Cell<usize>,
 }
 
 /// What a key did to the view.
@@ -82,9 +87,14 @@ impl Changes {
                 self.files.clone_from(files);
                 Ok(())
             }
-            ChangesRead::Shown(shown) => {
+            // Only the file asked for last; a stopped read's may come late.
+            ChangesRead::Shown { file, shown } if self.files.get(self.selected) == Some(file) => {
                 self.open = Some(shown.clone());
                 self.up = 0;
+                Ok(())
+            }
+            ChangesRead::Shown { .. } => {
+                self.reading = true;
                 Ok(())
             }
             ChangesRead::Failed(why) => Err(why.clone()),
@@ -108,7 +118,8 @@ impl Changes {
             (KeyCode::Esc, _, true, _) => self.open = None,
             (KeyCode::Esc, ..) => return Keyed::Close,
             (KeyCode::Up | KeyCode::PageUp, _, true, _) => {
-                self.up += if code == KeyCode::Up { 1 } else { PAGE };
+                let by = if code == KeyCode::Up { 1 } else { PAGE };
+                self.up = (self.up + by).min(self.rows.get().saturating_sub(1));
             }
             (KeyCode::Down | KeyCode::PageDown, _, true, _) => {
                 self.up = self

@@ -45,7 +45,9 @@ impl Session {
             .map(|files| files.workspace().root().to_owned());
         let cancel = CancellationToken::new();
         self.reading = Some(cancel.clone());
-        let events = Arc::clone(&self.events);
+        // Held weakly, so the session's end drops the sink and a read
+        // still running keeps nothing waiting.
+        let events = Arc::downgrade(&self.events);
         let redactor = Arc::clone(&self.redactor);
         let session = self.writer.session();
         thread::spawn(move || {
@@ -63,7 +65,9 @@ impl Session {
                 },
             };
             // A read stopped, or replaced, says nothing.
-            if !cancel.is_cancelled() {
+            if let Some(events) = events.upgrade()
+                && !cancel.is_cancelled()
+            {
                 let kind = EventKind::Changes(redacted(read, &redactor));
                 let mut sink = events.lock().unwrap_or_else(PoisonError::into_inner);
                 sink(Event { session, kind });
@@ -83,7 +87,10 @@ impl Session {
 fn read(compared: &Compared, file: Option<&Change>, stop: &Stop) -> ChangesRead {
     let read = match file {
         None => compared.changes(stop).map(ChangesRead::Listed),
-        Some(file) => compared.shown(file, stop).map(ChangesRead::Shown),
+        Some(file) => compared.shown(file, stop).map(|shown| ChangesRead::Shown {
+            file: file.clone(),
+            shown,
+        }),
     };
     read.unwrap_or_else(|error| ChangesRead::Failed(error.to_string()))
 }
@@ -93,12 +100,18 @@ fn read(compared: &Compared, file: Option<&Change>, stop: &Stop) -> ChangesRead 
 fn redacted(read: ChangesRead, redactor: &Redactor) -> ChangesRead {
     let hide = |text: String| redactor.redact(&text).into_owned();
     match read {
-        ChangesRead::Shown(Shown::Diff { text, cut }) => ChangesRead::Shown(Shown::Diff {
-            text: hide(text),
-            cut,
-        }),
-        ChangesRead::Shown(Shown::Link(target)) => ChangesRead::Shown(Shown::Link(hide(target))),
+        ChangesRead::Shown { file, shown } => {
+            let shown = match shown {
+                Shown::Diff { text, cut } => Shown::Diff {
+                    text: hide(text),
+                    cut,
+                },
+                Shown::Link(target) => Shown::Link(hide(target)),
+                shown => shown,
+            };
+            ChangesRead::Shown { file, shown }
+        }
         ChangesRead::Failed(why) => ChangesRead::Failed(hide(why)),
-        read @ (ChangesRead::Listed(_) | ChangesRead::Shown(_)) => read,
+        read @ ChangesRead::Listed(_) => read,
     }
 }

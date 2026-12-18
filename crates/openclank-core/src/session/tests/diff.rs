@@ -58,8 +58,6 @@ fn read_from(
     sender
         .try_send(Command::ReadChanges { checkout, file })
         .unwrap();
-    // The closed channel ends the session once nothing else is waiting.
-    drop(sender);
     let (send, read) = std::sync::mpsc::channel();
     let send = Mutex::new(send);
     let sink = move |event: Event| {
@@ -67,11 +65,17 @@ fn read_from(
             send.lock().unwrap().send(read).unwrap();
         }
     };
+    // The session runs until what it read arrives, then the closed channel
+    // ends it.
+    let waiting = std::thread::spawn(move || {
+        let read = read.recv_timeout(Duration::from_secs(30));
+        drop(sender);
+        read
+    });
     let session =
         Session::start(writer_knowing(&store, &["sk-typed"]), setup, Box::new(sink)).unwrap();
     block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
-    // The read runs on a thread of its own, which can outlast the session.
-    let read = read.recv_timeout(Duration::from_secs(30)).unwrap();
+    let read = waiting.join().unwrap().unwrap();
     (read, files::bodies_of(&store), provider)
 }
 
@@ -90,7 +94,11 @@ fn changes_are_read_redacted_without_a_model_call_or_a_record() {
     };
     assert_eq!(listed.len(), 1);
     let (read, bodies, provider) = read_in(&repo, listed.into_iter().next());
-    let ChangesRead::Shown(Shown::Diff { text, .. }) = read else {
+    let ChangesRead::Shown {
+        shown: Shown::Diff { text, .. },
+        ..
+    } = read
+    else {
         panic!("{read:?}");
     };
     assert!(
@@ -133,5 +141,47 @@ fn an_agent_without_a_checkout_has_none_to_show() {
     assert_eq!(
         read_from(opened, Some(SessionId::generate()), None).0,
         ChangesRead::Failed("That agent has no checkout to show.".to_owned())
+    );
+}
+
+#[test]
+fn a_read_still_running_keeps_nothing_waiting_once_the_session_ends() {
+    let scratch = Scratch::new();
+    let repo = scratch.join("repo");
+    scratch.file("repo/a.txt", "a\n");
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    git(&repo, &["config", "filter.slow.clean", "sleep 20; cat"]);
+    std::fs::write(repo.join(".gitattributes"), "a.txt filter=slow\n").unwrap();
+    std::fs::write(repo.join("a.txt"), "b\n").unwrap();
+    let mut setup = setup(Arc::new(FakeProvider::new(Vec::new())), &PLAIN);
+    setup.files = Some(Arc::new(FileTools::new(
+        crate::workspace::Workspace::open(&repo, &[]).unwrap(),
+        None,
+        &crate::permissions::Exclusions::default(),
+        Arc::default(),
+    )));
+    let (sender, commands) = mpsc::channel(8);
+    let read = Command::ReadChanges {
+        checkout: None,
+        file: None,
+    };
+    sender.try_send(read).unwrap();
+    sender.try_send(Command::Quit).unwrap();
+    let held = Arc::new(());
+    let in_sink = Arc::clone(&held);
+    let sink = move |_: Event| {
+        let _ = &in_sink;
+    };
+    let session =
+        Session::start(writer_knowing(&Store::new(), &[]), setup, Box::new(sink)).unwrap();
+    let started = std::time::Instant::now();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        Arc::strong_count(&held),
+        1,
+        "the sink went with the session"
     );
 }

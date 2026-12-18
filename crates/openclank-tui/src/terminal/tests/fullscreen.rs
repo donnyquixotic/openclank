@@ -955,10 +955,13 @@ fn a_files_change_scrolls_in_the_conversations_place() {
         },
     };
     let read = |read| crate::testing::event(EventKind::Changes(read));
-    app.apply(&read(ChangesRead::Listed(vec![file])));
+    app.apply(&read(ChangesRead::Listed(vec![file.clone()])));
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
     let text = (1..=3000).fold(String::new(), |text, n| text + &format!("+line {n}\n"));
-    app.apply(&read(ChangesRead::Shown(Shown::Diff { text, cut: false })));
+    app.apply(&read(ChangesRead::Shown {
+        file,
+        shown: Shown::Diff { text, cut: false },
+    }));
     screen.draw(&mut app, *START).unwrap();
     let rows = shown(&screen);
     assert!(rows[0].contains("long.txt · 1 of 1"), "{rows:#?}");
@@ -995,19 +998,23 @@ fn an_approval_shows_its_request_in_front_of_an_open_file() {
     app.paste("/diff");
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
     let read = |read| crate::testing::event(EventKind::Changes(read));
-    app.apply(&read(ChangesRead::Listed(vec![Change {
+    let file = Change {
         path: "a.txt".to_owned(),
         status: Status::Changed,
         content: Content::Text {
             added: 1,
             removed: 0,
         },
-    }])));
+    };
+    app.apply(&read(ChangesRead::Listed(vec![file.clone()])));
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
-    app.apply(&read(ChangesRead::Shown(Shown::Diff {
-        text: "+in the file\n".to_owned(),
-        cut: false,
-    })));
+    app.apply(&read(ChangesRead::Shown {
+        file,
+        shown: Shown::Diff {
+            text: "+in the file\n".to_owned(),
+            cut: false,
+        },
+    }));
     app.apply(&record(RecordBody::ToolCall(ToolCall {
         op: Seq(7),
         call_id: "s".to_owned(),

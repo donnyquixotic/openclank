@@ -38,6 +38,14 @@ fn read(app: &mut App, read: ChangesRead) {
     app.apply(&crate::testing::event(EventKind::Changes(read)));
 }
 
+/// The change to the file at `at` of [`files`], as a read shows it.
+fn of(at: usize, shown: Shown) -> ChangesRead {
+    ChangesRead::Shown {
+        file: files()[at].clone(),
+        shown,
+    }
+}
+
 fn listed(app: &mut App) {
     read(app, ChangesRead::Listed(files()));
 }
@@ -76,10 +84,13 @@ fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
     );
     read(
         &mut app,
-        ChangesRead::Shown(Shown::Diff {
-            text: lines(30),
-            cut: false,
-        }),
+        of(
+            0,
+            Shown::Diff {
+                text: lines(30),
+                cut: false,
+            },
+        ),
     );
     let opened = screen(&app);
     assert!(
@@ -95,7 +106,7 @@ fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
         app.key(key(KeyCode::Right)),
         reading(Some(files()[1].clone()))
     );
-    read(&mut app, ChangesRead::Shown(Shown::Binary(Some(2048))));
+    read(&mut app, of(1, Shown::Binary(Some(2048))));
     assert!(
         screen(&app).contains("Binary file, not shown, 2048 bytes"),
         "{}",
@@ -174,10 +185,13 @@ fn a_file_read_from_another_shows_nothing_of_the_old_one_and_esc_goes_back() {
     app.key(key(KeyCode::Enter));
     read(
         &mut app,
-        ChangesRead::Shown(Shown::Diff {
-            text: "+old file\n".to_owned(),
-            cut: false,
-        }),
+        of(
+            0,
+            Shown::Diff {
+                text: "+old file\n".to_owned(),
+                cut: false,
+            },
+        ),
     );
     app.key(key(KeyCode::Right));
     assert!(!screen(&app).contains("+old file"), "{}", screen(&app));
@@ -196,15 +210,46 @@ fn a_line_longer_than_the_screen_scrolls_to_its_start_in_scrollback() {
     listed(&mut app);
     app.key(key(KeyCode::Enter));
     let text = format!("+START{}END\n", "x".repeat(4000));
-    read(
-        &mut app,
-        ChangesRead::Shown(Shown::Diff { text, cut: false }),
-    );
+    read(&mut app, of(0, Shown::Diff { text, cut: false }));
     assert!(screen(&app).contains("END"), "{}", screen(&app));
     for _ in 0..10 {
         app.key(key(KeyCode::PageUp));
     }
     assert!(screen(&app).contains("+START"), "{}", screen(&app));
+    // Held at its start, the next Page Down moves at once.
+    app.key(key(KeyCode::PageDown));
+    assert!(!screen(&app).contains("+START"), "{}", screen(&app));
+}
+
+#[test]
+fn a_stopped_reads_late_answer_is_not_taken_for_the_next_file() {
+    let mut app = app();
+    submit(&mut app, "/diff");
+    listed(&mut app);
+    app.key(key(KeyCode::Enter));
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::StopReading));
+    app.key(key(KeyCode::Down));
+    app.key(key(KeyCode::Enter));
+    let late = Shown::Diff {
+        text: "+the first file\n".to_owned(),
+        cut: false,
+    };
+    read(&mut app, of(0, late));
+    assert!(
+        !screen(&app).contains("+the first file"),
+        "{}",
+        screen(&app)
+    );
+    let asked = Shown::Diff {
+        text: "+the second file\n".to_owned(),
+        cut: false,
+    };
+    read(&mut app, of(1, asked));
+    assert!(
+        screen(&app).contains("+the second file"),
+        "{}",
+        screen(&app)
+    );
 }
 
 #[test]

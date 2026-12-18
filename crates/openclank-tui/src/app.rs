@@ -1437,6 +1437,7 @@ impl App {
                 // can be read whole; the live area keeps its newest rows, so
                 // the heading goes under the file, where it stays in view.
                 let lines = screen::fit_unit(&body.concat(), width);
+                view.rows.set(lines.len());
                 let shown = lines.len().saturating_sub(view.up).max(1);
                 let mut rows: Vec<Row> = lines
                     .into_iter()

@@ -262,8 +262,8 @@ enum Transient<'a> {
 pub enum ChangesRead {
     /// The files changed, by name; none when nothing changed.
     Listed(Vec<Change>),
-    /// One file's change.
-    Shown(changes::Shown),
+    /// The change to `file`.
+    Shown { file: Change, shown: changes::Shown },
     /// Why nothing could be read.
     Failed(String),
 }
