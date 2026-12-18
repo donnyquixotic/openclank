@@ -452,22 +452,24 @@ impl App {
     pub fn history(&mut self, records: &[Record]) {
         // A fork's records before its point are its conversation only: what
         // ran and was spent then stays with the original.
-        let inherited = records.len() - since_fork(records).len();
-        for (at, record) in records.iter().enumerate() {
-            if at < inherited {
-                self.fork_point(record);
-                self.transcript.history(record);
-                if !matches!(record.body, RecordBody::RequestOutcome(_)) {
-                    self.status.record(&record.body);
-                }
-                continue;
+        let (copied, own) = records.split_at(records.len() - since_fork(records).len());
+        for record in copied {
+            self.earlier_input(record);
+            self.transcript.history(record);
+            if !matches!(record.body, RecordBody::RequestOutcome(_)) {
+                self.status.record(&record.body);
             }
+        }
+        if !copied.is_empty() {
+            self.transcript.notice(&[FORKED]);
+        }
+        for record in own {
             self.command_record(record.session, record, None);
             if self.agents.contains_key(&record.session) {
                 self.agent_record(record.session, &record.body);
                 continue;
             }
-            self.fork_point(record);
+            self.earlier_input(record);
             self.sent |= matches!(record.body, RecordBody::UserInput(_));
             match &record.body {
                 RecordBody::Delegated(delegated) => {
@@ -477,13 +479,6 @@ impl App {
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
                 RecordBody::Undone(undone) => self.undone_apply(undone),
-                // Up and Ctrl+R reach what you sent before the session ended.
-                RecordBody::UserInput(input)
-                    if input.source == InputSource::Tui
-                        && !command::written_for_you(&input.text) =>
-                {
-                    self.input.remember(input.text.clone());
-                }
                 _ => {}
             }
             self.transcript.set_price(self.status.session_price());
@@ -491,8 +486,17 @@ impl App {
             self.status.record(&record.body);
         }
         self.commands_interrupted();
-        if inherited > 0 {
-            self.transcript.notice(&[FORKED]);
+    }
+
+    /// Takes in what you sent before the session was opened: Up and Ctrl+R
+    /// reach it, and `/fork` can go back to it.
+    fn earlier_input(&mut self, record: &Record) {
+        self.fork_point(record);
+        if let RecordBody::UserInput(input) = &record.body
+            && input.source == InputSource::Tui
+            && !command::written_for_you(&input.text)
+        {
+            self.input.remember(input.text.clone());
         }
     }
 

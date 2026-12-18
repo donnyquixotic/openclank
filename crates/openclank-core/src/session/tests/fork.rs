@@ -2,6 +2,8 @@
 //! it, which starts fresh on cost and is told of the fork with its first
 //! turn; the original keeps all it had.
 
+use super::compact::first_text;
+use super::fake::with_state;
 use super::*;
 use crate::record::{Forked, SessionId, read};
 
@@ -158,4 +160,59 @@ fn a_fork_that_cant_be_written_says_why_and_the_session_goes_on() {
     assert!(!h.session.quitting);
     assert!(h.bodies().iter().any(|body| matches!(body,
         RecordBody::Error(error) if error.class == "fork" && error.message.starts_with("The fork couldn't be written"))));
+}
+
+#[test]
+fn a_forks_first_request_is_what_a_resume_there_would_send_with_the_note() {
+    for (point, summarized) in [("c", false), ("d", true)] {
+        let mut h = harness(vec![
+            with_state(calls(&[("r", "read", r#"{"path":"a.txt"}"#)])),
+            with_state(reply("One.")),
+            reply("Two."),
+            reply("Three."),
+            reply("The summary."),
+            reply("Four."),
+        ]);
+        for input in ["a", "b", "c"] {
+            h.say(input);
+        }
+        block_on(h.session.compact("", &CancellationToken::new())).unwrap();
+        h.say("d");
+        let records = h.records();
+        let at = records
+            .iter()
+            .find(|record| matches!(&record.body, RecordBody::UserInput(input) if input.text == point))
+            .unwrap()
+            .seq;
+        let before: Vec<Record> = records
+            .into_iter()
+            .filter(|record| record.seq < at)
+            .collect();
+        let resumed = Conversation::of(&before).unwrap().messages;
+        h.session.fork(Some(at)).unwrap();
+        let (mut session, provider, _) = opened(&h.store, forked(&h.events), vec![reply("Again.")]);
+        session.submit("e".to_owned(), InputSource::Tui).unwrap();
+        block_on(session.run_turn(&CancellationToken::new())).unwrap();
+        let request = &provider.requests()[0];
+        assert_eq!(
+            request.messages[..resumed.len()],
+            resumed[..],
+            "from before {point}"
+        );
+        let note = &request.messages[resumed.len()];
+        assert!(
+            matches!(&note.content[0], ContentBlock::Text { text } if text.starts_with("This conversation was forked"))
+        );
+        assert_eq!(
+            first_text(&request.messages[0]).starts_with("Turns 1 to"),
+            summarized
+        );
+        let called = request.messages.iter().any(|message| {
+            message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
+        });
+        assert_eq!(called, !summarized, "the tool call, unless summarized");
+    }
 }

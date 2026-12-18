@@ -627,11 +627,11 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
     let mut problems = Vec::new();
     // A fork's agents are its own, after its point; the original's stay
     // with it.
-    let own = records.len() - openclank_core::record::since_fork(records).len();
+    let copied = records.len() - openclank_core::record::since_fork(records).len();
     for (at, record) in records.iter().enumerate() {
         history.push(record.clone());
         if let RecordBody::Delegated(delegated) = &record.body
-            && at >= own
+            && at >= copied
         {
             match openclank_core::record::read(sessions, delegated.child) {
                 Ok(agent) => history.extend(agent),

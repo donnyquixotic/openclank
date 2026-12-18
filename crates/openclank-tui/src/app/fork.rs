@@ -18,25 +18,26 @@ const WAIT: &str = "Wait until no turn, agent or background command runs and no 
 impl App {
     /// Notes a message of `record` that began a turn, which `/fork` can go
     /// back to, with what goes into the input then: the message as typed,
-    /// or `/goal` and its condition for one that set a goal, whose fork
-    /// also leaves out the goal set just before it.
+    /// or `/goal` and its condition for the input that follows a goal set,
+    /// whose fork also leaves out the goal.
     pub(super) fn fork_point(&mut self, record: &Record) {
         match &record.body {
             RecordBody::Goal(Goal::Set { .. }) => self.goal_set = Some(record.seq),
-            RecordBody::UserInput(input)
-                if input.state == InputState::Immediate
+            RecordBody::UserInput(input) => {
+                let goal_set = self.goal_set.take();
+                let began_turn = input.state == InputState::Immediate
                     && matches!(
                         input.source,
                         InputSource::Tui | InputSource::Stdin | InputSource::ExecArg
                     )
                     && input.command().is_none()
-                    && input.text != IMPLEMENT =>
-            {
-                let point = match self.goal_set.take() {
-                    Some(set) => (set, format!("/goal {}", input.text)),
-                    None => (record.seq, command::as_typed(&input.text).into_owned()),
-                };
-                self.fork_points.push(point);
+                    && input.text != IMPLEMENT;
+                if began_turn {
+                    self.fork_points.push(match goal_set {
+                        Some(set) => (set, format!("/goal {}", input.text)),
+                        None => (record.seq, command::as_typed(&input.text).into_owned()),
+                    });
+                }
             }
             _ => {}
         }

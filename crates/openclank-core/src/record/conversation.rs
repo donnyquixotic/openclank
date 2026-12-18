@@ -709,8 +709,9 @@ fn applied_note(applied: &Applied) -> String {
 /// What the model is told with the first turn after a fork.
 const FORKED: &str = "This conversation was forked from an earlier one at this point, so files may have changed since: check them before relying on what was said. The earlier agents and background commands aren't available here.";
 
-/// The records after a fork's point, or all of them in a session that is
-/// no fork: what its cost, `/undo`, agents and checkouts come from.
+/// The records from the first one after a fork's point, or all of them in
+/// a session that is no fork: what its cost, `/undo`, agents and checkouts
+/// come from. Its agents' records, numbered from 1, may follow.
 #[must_use]
 pub fn since_fork(records: &[Record]) -> &[Record] {
     let at = match records.first().map(|record| &record.body) {
@@ -718,7 +719,8 @@ pub fn since_fork(records: &[Record]) -> &[Record] {
         _ => None,
     };
     at.map_or(records, |at| {
-        &records[records.partition_point(|record| record.seq <= at)..]
+        let first = records.iter().position(|record| record.seq > at);
+        &records[first.unwrap_or(records.len())..]
     })
 }
 

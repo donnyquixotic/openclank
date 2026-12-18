@@ -1,5 +1,5 @@
 use openclank_core::frontend::{Event, EventKind};
-use openclank_core::record::{Goal, Record};
+use openclank_core::record::{Goal, Record, Spending};
 
 use super::*;
 
@@ -63,7 +63,23 @@ fn fork_waits_for_what_runs() {
         screen(&app).contains("Wait until no turn"),
         "{}",
         screen(&app)
-    ); // Picked once a turn started after the list opened, it waits too.
+    );
+    let mut queued = super::app();
+    queued.apply(&at(
+        2,
+        RecordBody::UserInput(UserInput {
+            text: "and the docs".to_owned(),
+            source: InputSource::Tui,
+            state: InputState::Queued,
+        }),
+    ));
+    assert_eq!(submit(&mut queued, "/fork"), None);
+    assert!(
+        !screen(&queued).contains("From here"),
+        "{}",
+        screen(&queued)
+    );
+    // Picked once a turn started after the list opened, it waits too.
     let mut late = super::app();
     late.apply(&at(2, said("fix the parser")));
     assert_eq!(submit(&mut late, "/fork"), None);
@@ -72,10 +88,62 @@ fn fork_waits_for_what_runs() {
 }
 
 #[test]
-fn a_forks_history_before_its_point_starts_nothing_and_says_where_it_forked() {
+fn a_goal_set_during_a_turn_leaves_the_next_message_its_own() {
+    let mut app = app();
+    app.apply(&at(2, said("fix the parser")));
+    app.apply(&at(
+        4,
+        RecordBody::Goal(Goal::Set {
+            condition: "tests pass".to_owned(),
+        }),
+    ));
+    app.apply(&at(
+        5,
+        RecordBody::UserInput(UserInput {
+            text: "tests pass".to_owned(),
+            source: InputSource::Tui,
+            state: InputState::Queued,
+        }),
+    ));
+    let mut delivered = crate::testing::turn_body();
+    if let RecordBody::TurnStarted(started) = &mut delivered {
+        started.inputs = vec![Seq(5)];
+    }
+    app.apply(&at(6, delivered));
+    app.apply(&turn_finished(TurnEnd::Completed));
+    app.apply(&at(9, said("now the docs")));
+    assert_eq!(submit(&mut app, "/fork"), None);
+    assert!(
+        screen(&app).contains("  Your message: now the docs"),
+        "{}",
+        screen(&app)
+    );
+    app.key(key(KeyCode::Down));
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::Fork { at: Some(Seq(9)) })
+    );
+    assert_eq!(app.take_fork_draft().as_deref(), Some("now the docs"));
+}
+
+/// A request in `session` costing `usd`.
+fn spent(usd: &str) -> RecordBody {
+    use openclank_core::record::{Money, RequestOutcome, RequestStatus, Usage};
+    RecordBody::RequestOutcome(RequestOutcome {
+        op: Seq(1),
+        attempt: 1,
+        status: RequestStatus::Completed,
+        error: None,
+        usage: Usage::default(),
+        cost_usd: Some(usd.parse::<Money>().unwrap()),
+        stop_reason: None,
+    })
+}
+
+#[test]
+fn a_resumed_fork_has_only_its_own_agents_and_cost_and_shows_where_it_forked() {
+    use super::delegation::{CHILD, PARENT, SECOND, id};
     use openclank_core::record::{Delegated, Forked, Header, SCHEMA};
-    let parent: SessionId = "019a6d0e-7c00-7000-8000-0000000000a1".parse().unwrap();
-    let child: SessionId = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
     let header = RecordBody::Header(Header {
         schema: SCHEMA,
         workspace: "/work".to_owned(),
@@ -86,33 +154,75 @@ fn a_forks_history_before_its_point_starts_nothing_and_says_where_it_forked() {
         },
         openclank: "0.0.0".to_owned(),
         forked: Some(Forked {
-            from: parent,
-            at: Seq(3),
+            from: id(CHILD),
+            at: Seq(4),
         }),
     });
-    let delegated = RecordBody::Delegated(Delegated {
-        op: Seq(2),
-        child,
-        agent: "explorer".to_owned(),
-        label: Some("explorer-1".to_owned()),
-        checkout: None,
-    });
-    let records: Vec<Record> = [(1, header), (2, delegated), (3, said("go on"))]
-        .into_iter()
-        .map(|(seq, body)| Record {
-            seq: Seq(seq),
-            session: parent,
-            at: String::new(),
-            body,
+    let delegated = |child, label: &str| {
+        RecordBody::Delegated(Delegated {
+            op: Seq(2),
+            child: id(child),
+            agent: "explorer".to_owned(),
+            label: Some(label.to_owned()),
+            checkout: None,
         })
-        .collect();
+    };
+    let tasked = RecordBody::UserInput(UserInput {
+        text: "list who calls fetch".to_owned(),
+        source: InputSource::Delegate,
+        state: InputState::Immediate,
+    });
+    // As a resume reads them: each agent's records, numbered from 1, after
+    // the record that started it, enough of them that a search by number
+    // lands among them.
+    let records: Vec<Record> = [
+        (1, PARENT, header),
+        (2, PARENT, delegated(CHILD, "explorer-1")),
+        (3, PARENT, spent("5")),
+        (4, PARENT, said("go on")),
+        (5, PARENT, said("and then")),
+        (6, PARENT, delegated(SECOND, "explorer-2")),
+        (1, SECOND, tasked.clone()),
+        (2, SECOND, tasked.clone()),
+        (3, SECOND, tasked.clone()),
+        (4, SECOND, tasked),
+        (5, SECOND, spent("0.25")),
+        (7, PARENT, spent("0.5")),
+    ]
+    .into_iter()
+    .map(|(seq, session, body)| Record {
+        seq: Seq(seq),
+        session: id(session),
+        at: String::new(),
+        body,
+    })
+    .collect();
     let mut app = app();
     app.history(&records);
-    let shown = finished(&mut app).join(
-        "
-",
+    let shown = finished(&mut app);
+    let row = |text: &str| shown.iter().position(|row| row.contains(text)).unwrap();
+    assert!(
+        row("go on") < row("Forked here") && row("Forked here") < row("and then"),
+        "{shown:?}"
     );
-    assert!(shown.contains("Forked here"), "{shown}");
+    // The engine's meter counts only what the fork spent.
+    let meter = Spending {
+        usd: "0.5".parse().unwrap(),
+        ..Spending::default()
+    };
+    app.apply(&crate::testing::event(EventKind::Meter(meter)));
+    assert_eq!(submit(&mut app, "/cost"), None);
+    let cost = finished(&mut app);
+    assert!(
+        cost.iter()
+            .any(|row| row.contains("spent this session: $0.75"))
+            && cost.contains(&"requests: 2".to_owned()),
+        "{cost:?}"
+    );
     app.submitted("/tasks".to_owned());
-    assert!(!screen(&app).contains("explorer-1"), "{}", screen(&app));
+    let tasks = screen(&app);
+    assert!(
+        tasks.contains("explorer-2") && !tasks.contains("explorer-1"),
+        "{tasks}"
+    );
 }
