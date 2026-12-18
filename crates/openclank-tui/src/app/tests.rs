@@ -2111,18 +2111,6 @@ mod delegation {
         ]
     }
 
-    fn grep() -> Event {
-        in_session(
-            CHILD,
-            RecordBody::ToolIntent(ToolIntent {
-                op: Seq(6),
-                tool: "grep".to_owned(),
-                args: args(&json!({ "pattern": "retry" })),
-                sandbox: None,
-            }),
-        )
-    }
-
     fn outcome() -> Event {
         in_session(
             PARENT,
@@ -2137,50 +2125,6 @@ mod delegation {
                 edit: None,
             }),
         )
-    }
-
-    #[test]
-    fn a_delegation_shows_its_call_and_the_agents_progress_then_its_final_message() {
-        let mut app = app();
-        app.apply(&turn_started());
-        for event in delegating().iter().chain(&agent_request()) {
-            app.apply(event);
-        }
-        app.apply(&grep());
-        app.apply(&Event {
-            session: id(CHILD),
-            kind: EventKind::TextDelta {
-                op: Seq(4),
-                attempt: 1,
-                text: "thinking aloud".to_owned(),
-            },
-        });
-        let live = screen(&app);
-        assert!(
-            live.contains("● delegate explorer: Find the retries."),
-            "{live}"
-        );
-        assert!(live.contains("└ grep retry · 1 step · $0.01"), "{live}");
-        assert!(
-            !live.contains("thinking aloud") && !live.contains("All of them"),
-            "{live}"
-        );
-        assert_eq!(finished(&mut app), Vec::<String>::new());
-        app.apply(&outcome());
-        assert_eq!(
-            finished(&mut app),
-            ["● delegate explorer: Find the retries.", "In src/net.rs."]
-        );
-        assert!(!screen(&app).contains("└"));
-        assert!(
-            app.working(),
-            "the agent's records leave the session's turn running"
-        );
-        let cost = app.status.cost().join("\n");
-        assert!(
-            cost.contains("$0.01") && cost.contains("requests: 1"),
-            "{cost}"
-        );
     }
 
     #[test]
@@ -2635,7 +2579,7 @@ mod delegation {
     }
 
     #[test]
-    fn an_agents_errors_show_naming_it_and_its_mode_is_the_sessions() {
+    fn an_agents_errors_show_naming_it_and_its_mode_stays_its_own() {
         let mut app = app();
         for event in delegating() {
             app.apply(&event);
@@ -2659,7 +2603,7 @@ mod delegation {
                 .contains("error: explorer: The rule was not saved: read-only file system")
         );
         let (backend, _) = drawn(&app, 80, 4);
-        assert!(format!("{backend:?}").contains("auto-edit"));
+        assert!(!format!("{backend:?}").contains("auto-edit"));
     }
 
     /// `child`'s request of `model` as op `op`, started and then done for

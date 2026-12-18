@@ -216,9 +216,8 @@ impl Agents {
                     .chars()
                     .take(MAX_DESCRIPTION_CHARS)
                     .collect();
-                let background = if agent.writes() { "" } else { " (background)" };
                 // Writing to a `String` cannot fail.
-                writeln!(listing, "- {}{background}: {description}", agent.name).ok();
+                writeln!(listing, "- {}: {description}", agent.name).ok();
                 listing
             })
     }

@@ -238,10 +238,9 @@ pub struct Session {
     /// The most background agents that run at once.
     max_agents: NonZeroUsize,
     pause: Arc<dyn Pause>,
-    /// The mode that decides from now on, shared with the sessions of the
-    /// agents it delegates to, so a switch or an answer in either holds
-    /// for both, in the order they happen.
-    mode: Arc<Mutex<PermissionMode>>,
+    /// The mode that decides from now on; an agent's session starts with
+    /// this session's and keeps its own.
+    mode: PermissionMode,
     /// Shared with the read workers, which skip what the exclusions name.
     rules: Arc<Rules>,
     rule_files: Option<RuleFiles>,
@@ -365,9 +364,8 @@ impl Session {
     }
 
     /// The mode that decides now.
-    fn mode(&self) -> PermissionMode {
-        // A copy is written whole, so a panicking holder left it valid.
-        *self.mode.lock().unwrap_or_else(PoisonError::into_inner)
+    const fn mode(&self) -> PermissionMode {
+        self.mode
     }
 
     /// The session on `writer` and its `records`, writing nothing yet.
@@ -424,7 +422,7 @@ impl Session {
             outside_reads: Vec::new(),
             pause: setup.pause,
             max_agents: setup.max_agents,
-            mode: Arc::new(Mutex::new(setup.mode)),
+            mode: setup.mode,
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
             changed_this_turn: BTreeMap::new(),
