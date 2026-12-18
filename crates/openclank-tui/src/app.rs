@@ -44,6 +44,7 @@ use crate::transcript::Transcript;
 mod agents;
 mod attention;
 mod background_commands;
+mod review;
 pub(crate) use background_commands::Task;
 mod config;
 mod permissions;
@@ -198,6 +199,7 @@ pub(crate) enum Question {
 enum Open {
     Picker(Picker, Picking),
     Resume(ResumeList),
+    Changes(review::Changes),
 }
 
 /// Which command's list is open.
@@ -497,6 +499,13 @@ impl App {
         self.status.apply(event);
         if let EventKind::Permissions(permissions) = &event.kind {
             self.open_permissions(permissions);
+        }
+        if let EventKind::Changes { request, read } = &event.kind
+            && let Some(Open::Changes(view)) = &mut self.picker
+            && let Err(said) = view.arrived(*request, read)
+        {
+            self.picker = None;
+            self.transcript.notice(&[said]);
         }
         if let EventKind::UndoAsks { turn, .. } = &event.kind {
             let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
@@ -1069,6 +1078,7 @@ impl App {
         let picked = match self.picker.as_mut()? {
             Open::Picker(picker, picking) => (picker.key(code), Some(*picking)),
             Open::Resume(list) => (list.key(code), None),
+            Open::Changes(_) => return self.changes_key(code),
         };
         match picked {
             (Picked::Open, _) => None,
@@ -1136,7 +1146,7 @@ impl App {
             }
             Typed::Compact(focus) => Some(Command::Compact(focus)),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
-            Typed::Diff => Some(Command::ShowDiff),
+            Typed::Diff => Some(self.open_changes(None)),
             Typed::Effort => {
                 self.pick_effort();
                 None
@@ -1263,9 +1273,18 @@ impl App {
 
     /// The thread or command output open: which it is, its heading cut to
     /// `width`, and the rest wrapped to it; `None` when none is open.
-    pub(crate) fn thread(&self, width: u16) -> Option<(Task, Line<'static>, Vec<Vec<Fitted>>)> {
-        let task = self.viewing()?;
-        let (head, body) = self.thread_parts()?;
+    pub(crate) fn thread(&self, width: u16) -> Option<(String, Line<'static>, Vec<Vec<Fitted>>)> {
+        let open = match &self.picker {
+            // An approval's request shows in the conversation, in front.
+            Some(Open::Changes(view)) if self.prompt.is_none() => view
+                .file(&self.redactor)
+                .map(|parts| (view.selected, parts)),
+            _ => None,
+        };
+        let (task, (head, body)) = match open {
+            Some((at, parts)) => (format!("file {at}"), parts),
+            None => (format!("{:?}", self.viewing()?), self.thread_parts()?),
+        };
         let rest = fit_units(body.iter().map(Vec::as_slice), width);
         Some((task, Line::from(screen::cut(&head, width)), rest))
     }
@@ -1395,7 +1414,7 @@ impl App {
                     .filter(|_| self.question().is_some())
                     .and_then(|open| match open {
                         Open::Picker(picker, _) => Some(picker.rows()),
-                        Open::Resume(_) => None,
+                        Open::Resume(_) | Open::Changes(_) => None,
                     })
             })
     }
@@ -1409,6 +1428,31 @@ impl App {
         match &self.picker {
             Some(Open::Picker(picker, _)) => Some((picker.rows(), picker.selected_row())),
             Some(Open::Resume(list)) => Some(list.rows(width, SystemTime::now(), &self.redactor)),
+            // The full-screen view shows an open file in the conversation's
+            // place.
+            Some(Open::Changes(view)) => view.list_rows(&self.redactor).or_else(|| {
+                let scrollback = self.screen == Screen::Scrollback;
+                let (head, body) = scrollback.then(|| view.file(&self.redactor)).flatten()?;
+                // Scrolled by screen rows, so a line longer than the screen
+                // can be read whole; the live area keeps its newest rows, so
+                // the heading goes under the file, where it stays in view.
+                let lines = screen::fit_unit(&body.concat(), width);
+                view.rows.set(lines.len());
+                let shown = lines.len().saturating_sub(view.up).max(1);
+                let mut rows: Vec<Row> = lines
+                    .into_iter()
+                    .take(shown)
+                    .map(|line| {
+                        let mut row = Row::default();
+                        for span in &line.spans {
+                            row.push(&span.content, span.style);
+                        }
+                        row
+                    })
+                    .collect();
+                rows.push(Row::plain(&head));
+                Some((rows, None))
+            }),
             None => self.menu_typed().map(|typed| self.menu.rows(typed, width)),
         }
     }

@@ -282,9 +282,8 @@ pub struct Session {
     /// Set by accepting a plan, with whether to clear the context first:
     /// the work starts once no turn runs.
     plan_accepted: Option<bool>,
-    /// Set by `/diff`: the working tree's changes are shown once no turn
-    /// runs.
-    diff_asked: bool,
+    /// Stops the read of changes running for `/diff` or `v`, if any.
+    reading: Option<CancellationToken>,
     /// The automatic compactions since a request last left enough room.
     compactions_in_a_row: u32,
     /// The background agents running now, in the order they started.
@@ -441,7 +440,7 @@ impl Session {
             idle_turns: 0,
             agent_type: None,
 
-            diff_asked: false,
+            reading: None,
             compactions_in_a_row: 0,
             background: Vec::new(),
             ended: Vec::new(),

@@ -131,7 +131,6 @@ impl Session {
             // run before the next turn or wait.
             self.compact_if_asked(&quit).await?;
             self.accept_plan_if_asked()?;
-            self.show_diff_if_asked(&quit).await?;
             self.run_user_commands(&quit).await?;
             while !self.quitting && self.turn_waiting()? {
                 let end = self.run_turn(&quit.child_token()).await?.reason;
@@ -147,7 +146,6 @@ impl Session {
                 self.apply_if_asked()?;
                 self.compact_if_asked(&quit).await?;
                 self.accept_plan_if_asked()?;
-                self.show_diff_if_asked(&quit).await?;
                 self.run_user_commands(&quit).await?;
             }
             // With no input to come, a paused goal or the spending limit ends
@@ -338,8 +336,8 @@ impl Session {
                 Ok(())
             }
             Command::TakeBack => self.take_back(turn.is_some()),
-            Command::ShowDiff => {
-                self.diff_asked = true;
+            command @ (Command::ReadChanges { .. } | Command::StopReading) => {
+                self.reading_asked(command);
                 Ok(())
             }
         }

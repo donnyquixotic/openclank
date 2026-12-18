@@ -77,7 +77,7 @@ impl Text {
             | EventKind::Context(_)
             | EventKind::Permissions(_)
             | EventKind::UndoAsks { .. }
-            | EventKind::Diff(_)
+            | EventKind::Changes { .. }
             | EventKind::CommandOutput { .. }
             | EventKind::Retrying { .. } => Ok(()),
         }

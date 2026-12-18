@@ -1,5 +1,6 @@
 //! What changed in a Git working tree since a commit, file by file, and
-//! one file's change: what `/diff` shows of your folder. OpenClank runs
+//! one file's change: what `/diff` shows of your folder, and `v` of a
+//! writer's checkout. OpenClank runs
 //! `git` itself, as for a writer's worktree, with no hook, filesystem
 //! monitor, external diff or text conversion, and it writes nothing, not
 //! even Git's index. A file's change is read up to [`MAX_SHOWN`].
@@ -12,7 +13,9 @@ use std::process::{Child, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::worktree::{git, names, restricted, run, text};
+use serde::Serialize;
+
+use super::worktree::{Worktree, git, names, restricted, run, text};
 use crate::tools::Stop;
 
 /// The most of one file's change that is read.
@@ -26,10 +29,13 @@ const BINARY_WITHIN: usize = 8000;
 pub struct Compared {
     top: PathBuf,
     base: String,
+    /// What Git looks for in a submodule: only its commit in your folder,
+    /// nothing in a writer's checkout.
+    submodules: &'static str,
 }
 
 /// A changed file, its name from the working tree's top.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Change {
     pub path: String,
     pub status: Status,
@@ -37,7 +43,8 @@ pub struct Change {
 }
 
 /// Whether a file is new, deleted or changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Changed,
     New,
@@ -45,7 +52,8 @@ pub enum Status {
 }
 
 /// What kind of change a file holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Content {
     /// Lines added and removed.
     Text {
@@ -63,7 +71,8 @@ pub enum Content {
 }
 
 /// One file's change, as it can be shown.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Shown {
     /// The diff, or a new file's lines each marked added, up to
     /// [`MAX_SHOWN`]; `cut` when there was more.
@@ -100,7 +109,19 @@ impl Compared {
         Ok(Some(Self {
             base: text(&base).trim().to_owned(),
             top,
+            submodules: "--ignore-submodules=dirty",
         }))
+    }
+
+    /// A writer's checkout against the commit it started from, so its
+    /// commits and its uncommitted work both count.
+    #[must_use]
+    pub fn checkout(tree: &Worktree) -> Self {
+        Self {
+            top: tree.path.clone(),
+            base: tree.base.clone(),
+            submodules: "--ignore-submodules=all",
+        }
     }
 
     /// The files changed since the commit, new ones Git doesn't ignore
@@ -220,7 +241,7 @@ impl Compared {
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
-            "--ignore-submodules=dirty",
+            self.submodules,
             &self.base,
         ];
         all.extend(args);

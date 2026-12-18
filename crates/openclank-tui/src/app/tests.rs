@@ -1443,7 +1443,7 @@ mod menu {
     #[test]
     fn up_walks_the_history_past_a_command() {
         let mut app = app();
-        for line in ["first message", "/diff", "last message"] {
+        for line in ["first message", "/cost", "last message"] {
             submit(&mut app, line);
         }
         for _ in 0..3 {
@@ -1466,11 +1466,11 @@ mod menu {
     #[test]
     fn an_edit_to_a_recalled_command_opens_the_menu() {
         let mut app = app();
-        submit(&mut app, "/diff");
+        submit(&mut app, "/cost");
         app.key(key(KeyCode::Up));
         assert!(app.menu_typed().is_none(), "recalled, not typed");
         app.key(key(KeyCode::Backspace));
-        assert_eq!(app.menu_typed(), Some("/dif"));
+        assert_eq!(app.menu_typed(), Some("/cos"));
     }
 
     #[test]
@@ -2004,21 +2004,6 @@ mod plan {
         assert_eq!(submit(&mut app, "/plan "), None);
         assert!(finished(&mut app).join("\n").contains("/plan <task>"));
     }
-}
-
-#[test]
-fn diff_asks_the_engine_and_shows_what_it_sends() {
-    let mut app = app();
-    assert_eq!(submit(&mut app, "/diff"), Some(Command::ShowDiff));
-    app.apply(&crate::testing::event(
-        openclank_core::frontend::EventKind::Diff(
-            "diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+new\n".to_owned(),
-        ),
-    ));
-    assert_eq!(
-        finished(&mut app),
-        ["diff --git a/x b/x", "@@ -1 +1 @@", "-old", "+new"]
-    );
 }
 
 mod delegation {
@@ -2975,6 +2960,7 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
 
 mod remote;
 mod resume;
+mod review;
 mod tasks;
 
 #[test]

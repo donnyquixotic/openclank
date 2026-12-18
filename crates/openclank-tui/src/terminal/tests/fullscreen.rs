@@ -938,3 +938,114 @@ fn output_arriving_during_a_drag_keeps_a_selection_of_rows_that_stay() {
     );
     assert_eq!(clipboard(), "explorer-1 line 1");
 }
+
+/// Enter pressed, and the number of the read of changes it asks for.
+fn read_asked(app: &mut App, screen: &mut Screen<TestBackend>) -> u64 {
+    let enter = TerminalEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let asked = input(app, screen, enter, false);
+    screen.draw(app, *START).unwrap();
+    match asked {
+        Some(Command::ReadChanges { request, .. }) => request,
+        other => panic!("not a read: {other:?}"),
+    }
+}
+
+#[test]
+fn a_files_change_scrolls_in_the_conversations_place() {
+    use openclank_core::frontend::{ChangesRead, EventKind};
+    use openclank_core::workspace::changes::{Change, Content, Shown, Status};
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    app.paste("/diff");
+    let list = read_asked(&mut app, &mut screen);
+    let file = Change {
+        path: "long.txt".to_owned(),
+        status: Status::New,
+        content: Content::Text {
+            added: 3000,
+            removed: 0,
+        },
+    };
+    let read = |request, read| crate::testing::event(EventKind::Changes { request, read });
+    app.apply(&read(list, ChangesRead::Listed(vec![file])));
+    let opened = read_asked(&mut app, &mut screen);
+    let text = (1..=3000).fold(String::new(), |text, n| text + &format!("+line {n}\n"));
+    app.apply(&read(
+        opened,
+        ChangesRead::Shown(Shown::Diff { text, cut: false }),
+    ));
+    screen.draw(&mut app, *START).unwrap();
+    let rows = shown(&screen);
+    assert!(rows[0].contains("long.txt · 1 of 1"), "{rows:#?}");
+    assert!(
+        rows.iter().any(|row| row.starts_with("+line 3000")),
+        "{rows:#?}"
+    );
+    for _ in 0..300 {
+        press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    }
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.starts_with("+line 1495")),
+        "{:#?}",
+        shown(&screen)
+    );
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.contains("long.txt  new")),
+        "back to the list: {:#?}",
+        shown(&screen)
+    );
+}
+
+#[test]
+fn an_approval_shows_its_request_in_front_of_an_open_file() {
+    use openclank_core::frontend::{ChangesRead, EventKind};
+    use openclank_core::record::{ApprovalRequested, ToolCall};
+    use openclank_core::workspace::changes::{Change, Content, Shown, Status};
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(3));
+    app.paste("/diff");
+    let list = read_asked(&mut app, &mut screen);
+    let read = |request, read| crate::testing::event(EventKind::Changes { request, read });
+    let file = Change {
+        path: "a.txt".to_owned(),
+        status: Status::Changed,
+        content: Content::Text {
+            added: 1,
+            removed: 0,
+        },
+    };
+    app.apply(&read(list, ChangesRead::Listed(vec![file])));
+    let opened = read_asked(&mut app, &mut screen);
+    let in_file = Shown::Diff {
+        text: "+in the file\n".to_owned(),
+        cut: false,
+    };
+    app.apply(&read(opened, ChangesRead::Shown(in_file)));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(7),
+        call_id: "s".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(7),
+        display: "$ make deploy".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        call: 0,
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    let rows = shown(&screen);
+    assert!(
+        rows.iter().any(|row| row.contains("$ make deploy")),
+        "{rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("+in the file")),
+        "{rows:#?}"
+    );
+}
