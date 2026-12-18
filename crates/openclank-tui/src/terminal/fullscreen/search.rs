@@ -18,11 +18,14 @@ use crate::screen::Fitted;
 /// One search, open in one view.
 pub(super) struct Search {
     typed: String,
-    /// Each match's first cell and last, oldest first.
-    matches: Vec<(Point, Point)>,
-    /// The match the view is on, by its place among `matches`; `None` until
-    /// one is picked again after an edit.
+    /// Oldest first.
+    matches: Vec<Match>,
+    /// The match the view is on, by its place among `matches`, found again
+    /// each frame from `chosen`.
     current: Option<usize>,
+    /// Where the match the view is on is in the output; `None` until one is
+    /// picked again after an edit.
+    chosen: Option<Place>,
     /// The row at the foot of what you were looking at when search opened,
     /// nearest which each edit picks its match.
     from_row: usize,
@@ -38,6 +41,7 @@ impl Conversation {
             typed,
             matches: Vec::new(),
             current: None,
+            chosen: None,
             from_row: self.top_row(reply) + usize::from(self.area.height),
             from_top: self.top,
         });
@@ -62,14 +66,23 @@ impl Conversation {
         match key.code {
             KeyCode::Char(typed) => {
                 search.typed.push(typed);
-                search.current = None;
+                search.chosen = None;
             }
             KeyCode::Backspace => {
                 search.typed.pop();
-                search.current = None;
+                search.chosen = None;
             }
-            KeyCode::Up => search.current = search.current.map(|at| at.saturating_sub(1)),
-            KeyCode::Down => search.current = search.current.map(|at| (at + 1).min(last)),
+            KeyCode::Up | KeyCode::Down => {
+                let up = key.code == KeyCode::Up;
+                search.current = search.current.map(|at| {
+                    if up {
+                        at.saturating_sub(1)
+                    } else {
+                        (at + 1).min(last)
+                    }
+                });
+                search.chosen = search.current.map(|at| search.matches[at].place);
+            }
             KeyCode::Enter => {
                 self.search = None;
                 return Used::Searched { kept: true };
@@ -86,57 +99,44 @@ impl Conversation {
     }
 
     /// Finds the matches among the rows, `reply` after the finished ones,
-    /// and keeps the view on the current one; after an edit, the match
-    /// nearest the foot of what you were looking at is picked, and when
-    /// output that went drops the current one, the oldest left is.
+    /// and holds the view on the current one: the match chosen if it is
+    /// still there, or the one after where it was, which is the oldest left
+    /// when output dropped it; after an edit, the match nearest the foot of
+    /// what you were looking at.
     pub(super) fn search_again(&mut self, reply: &[Fitted]) {
         let Some(search) = &mut self.search else {
             return;
         };
-        search.matches = matches(self.units.iter().flatten().chain(reply), &search.typed);
-        let count = search.matches.len();
-        let picked = match search.current {
-            Some(at) if at < count => return,
-            Some(_) => 0,
-            None => {
-                let before = search
-                    .matches
-                    .iter()
-                    .filter(|(start, _)| start.row < search.from_row);
-                before.count().saturating_sub(1)
-            }
+        let rows = self.units.iter().flatten().chain(reply);
+        search.matches = matches(rows, &search.typed, self.first_line);
+        let current = if let Some(chosen) = search.chosen {
+            search.matches.iter().position(|m| m.place >= chosen)
+        } else {
+            let before = search
+                .matches
+                .iter()
+                .filter(|m| m.start.row < search.from_row);
+            before.count().checked_sub(1)
         };
-        search.current = (count > 0).then_some(picked);
+        search.current = current.or_else(|| search.matches.len().checked_sub(1));
+        search.chosen = search.current.map(|at| search.matches[at].place);
         self.show_match(reply.len());
     }
 
     /// Holds the view on the current match, with `reply` rows after the
-    /// finished ones: where it is when the match is in view, and otherwise
-    /// with the match in its middle, so new output doesn't move it.
+    /// finished ones: where it is when the match is in view above the
+    /// search's row, and otherwise with the match in its middle, so new
+    /// output doesn't move it.
     fn show_match(&mut self, reply: usize) {
-        let Some((start, _)) = self.search.as_ref().and_then(Search::current_match) else {
+        let Some(start) = self.search.as_ref().and_then(Search::current_start) else {
             return;
         };
-        let height = usize::from(self.area.height);
+        let room = self.room();
         let mut top = self.top_row(reply);
-        if start.row < top || start.row >= top + height.saturating_sub(1) {
-            top = start.row.saturating_sub(height / 2);
+        if start.row < top || start.row >= top + room {
+            top = start.row.saturating_sub(room / 2);
         }
         self.scroll_to(self.unit_at(top));
-    }
-
-    /// Takes off the current match's number the matches in the first
-    /// `rows`, which a command's output dropped from its front; when the
-    /// current one went with them, the oldest left is current.
-    pub(super) fn search_dropped(&mut self, rows: usize) {
-        if let Some(search) = &mut self.search {
-            let gone = search
-                .matches
-                .iter()
-                .filter(|(start, _)| start.row < rows)
-                .count();
-            search.current = search.current.map(|at| at.saturating_sub(gone));
-        }
     }
 
     /// The search's row, in place of the foot row: what is typed, the
@@ -160,7 +160,7 @@ impl Conversation {
             return;
         };
         let bottom = top + usize::from(area.height);
-        for (at, &(start, end)) in search.matches.iter().enumerate() {
+        for (at, &Match { start, end, .. }) in search.matches.iter().enumerate() {
             if end.row < top || start.row >= bottom {
                 continue;
             }
@@ -186,24 +186,46 @@ impl Conversation {
 }
 
 impl Search {
-    fn current_match(&self) -> Option<(Point, Point)> {
-        self.matches.get(self.current?).copied()
+    fn current_start(&self) -> Option<Point> {
+        self.matches.get(self.current?).map(|m| m.start)
     }
 }
 
+/// Where a match is in the output: its line, counted from the first the
+/// output ever had, and its place in that line. Lines a command's output
+/// dropped from its front still count, so a match keeps its place.
+type Place = (usize, usize);
+
+/// A match: its first cell and last, and its place.
+#[derive(Clone, Copy)]
+struct Match {
+    start: Point,
+    end: Point,
+    place: Place,
+}
+
 /// Every place `typed` is found in `rows`, ignoring case, each line taken
-/// whole across the rows it was wrapped into.
-fn matches<'a>(rows: impl Iterator<Item = &'a Fitted>, typed: &str) -> Vec<(Point, Point)> {
+/// whole across the rows it was wrapped into, the first line numbered
+/// `first_line`.
+fn matches<'a>(
+    rows: impl Iterator<Item = &'a Fitted>,
+    typed: &str,
+    first_line: usize,
+) -> Vec<Match> {
     let wanted: Vec<String> = typed.graphemes(true).map(str::to_lowercase).collect();
     let mut found = Vec::new();
     if wanted.is_empty() {
         return found;
     }
     let mut line: Vec<(String, Point)> = Vec::new();
+    let mut number = first_line;
     for (row, (text, join)) in rows.enumerate() {
         let indent = match *join {
             Join::New => {
-                found_in(&line, &wanted, &mut found);
+                if row > 0 {
+                    found_in(&line, &wanted, number, &mut found);
+                    number += 1;
+                }
                 line.clear();
                 0
             }
@@ -226,19 +248,24 @@ fn matches<'a>(rows: impl Iterator<Item = &'a Fitted>, typed: &str) -> Vec<(Poin
             column = column.saturating_add(grapheme.cell_width());
         }
     }
-    found_in(&line, &wanted, &mut found);
+    found_in(&line, &wanted, number, &mut found);
     found
 }
 
-/// Adds where `wanted` is found in `line` to `found`.
-fn found_in(line: &[(String, Point)], wanted: &[String], found: &mut Vec<(Point, Point)>) {
-    for window in line.windows(wanted.len()) {
+/// Adds where `wanted` is found in `line`, the line numbered `number`, to
+/// `found`.
+fn found_in(line: &[(String, Point)], wanted: &[String], number: usize, found: &mut Vec<Match>) {
+    for (at, window) in line.windows(wanted.len()).enumerate() {
         if window
             .iter()
             .zip(wanted)
             .all(|((have, _), want)| have == want)
         {
-            found.push((window[0].1, window[window.len() - 1].1));
+            found.push(Match {
+                start: window[0].1,
+                end: window[window.len() - 1].1,
+                place: (number, at),
+            });
         }
     }
 }

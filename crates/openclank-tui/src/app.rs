@@ -1317,15 +1317,20 @@ impl App {
     }
 
     /// The thread or command output open: which it is, its heading cut to
-    /// `width`, and the rest wrapped to it; `None` when none is open.
-    pub(crate) fn thread(&self, width: u16) -> Option<(String, Line<'static>, Vec<Vec<Fitted>>)> {
+    /// `width`, the rest wrapped to it, and how many lines of it are gone;
+    /// `None` when none is open.
+    pub(crate) fn thread(
+        &self,
+        width: u16,
+    ) -> Option<(String, Line<'static>, Vec<Vec<Fitted>>, usize)> {
         let task = self.thread_key()?;
         let (head, body) = match &self.picker {
             Some(Open::Changes(view)) if task.starts_with("file") => view.file(&self.redactor)?,
             _ => self.thread_parts()?,
         };
         let rest = fit_units(body.iter().map(Vec::as_slice), width);
-        Some((task, Line::from(screen::cut(&head, width)), rest))
+        let head = Line::from(screen::cut(&head, width));
+        Some((task, head, rest, self.dropped_lines()))
     }
 
     /// What [`Self::thread`] shows, named: an open file of the review view,

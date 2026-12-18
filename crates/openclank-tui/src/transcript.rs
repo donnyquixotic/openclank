@@ -29,7 +29,6 @@ use crate::row::{self, Row};
 use crate::status::{self, Price};
 use crate::theme::{self, Role};
 
-/// The transcript of one session, fed its events in order.
 /// Whether collapsed units are shown whole: as Ctrl+O sets, and while a
 /// search is open, whatever Ctrl+O set.
 #[derive(Clone, Copy, Default)]
@@ -38,6 +37,7 @@ struct Expanded {
     searched: bool,
 }
 
+/// The transcript of one session, fed its events in order.
 #[derive(Default)]
 pub(crate) struct Transcript {
     /// Units finished, oldest first: each entry, or each piece of a reply,

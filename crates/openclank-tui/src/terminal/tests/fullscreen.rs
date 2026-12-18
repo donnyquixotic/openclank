@@ -1171,7 +1171,7 @@ fn new_output_adds_to_the_count_without_moving_the_match_and_keys_never_answer()
         "{after}"
     );
     assert!(after.contains(" of 12"), "{after}");
-    assert_eq!(shown(&screen)[..10], rows[..10], "the view stays");
+    assert_eq!(shown(&screen)[..9], rows[..9], "the view stays");
     app.apply(&record(RecordBody::ToolCall(ToolCall {
         op: Seq(7),
         call_id: "s".to_owned(),
@@ -1284,12 +1284,18 @@ fn output_dropped_from_the_front_keeps_the_match_or_moves_to_the_oldest_left() {
         found.last().unwrap().starts_with("Find: hit · 4 of 4"),
         "{found:#?}"
     );
+    assert!(
+        found.iter().any(|row| row == "line 12 hit"),
+        "the last row shows"
+    );
+    view.first_line = 4;
     view.replace(numbered(5));
     let kept = view_rows(&mut view);
     assert!(
         kept.last().unwrap().starts_with("Find: hit · 3 of 3"),
         "{kept:#?}"
     );
+    assert!(kept.iter().any(|row| row == "line 12 hit"), "{kept:#?}");
     let mut oldest = crate::terminal::Conversation::new(numbered(1), 40);
     view_rows(&mut oldest);
     oldest.find("hit".to_owned(), 0);
@@ -1304,6 +1310,7 @@ fn output_dropped_from_the_front_keeps_the_match_or_moves_to_the_oldest_left() {
             .unwrap()
             .starts_with("Find: hit · 1 of 4")
     );
+    oldest.first_line = 4;
     oldest.replace(numbered(5));
     let moved = view_rows(&mut oldest);
     assert!(
@@ -1426,4 +1433,41 @@ fn a_threads_own_ctrl_o_setting_survives_a_search_and_enter_keeps_its_thread_who
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
     assert!(!collapsed(&screen), "Enter keeps the thread whole");
     assert!(!app.expanded(), "and leaves the conversation as it was");
+}
+
+/// A view of `lines`, each a row of its own, 40 columns wide.
+fn lines_view(lines: &[&str]) -> Vec<Vec<crate::screen::Fitted>> {
+    let rows: Vec<crate::row::Row> = lines
+        .iter()
+        .map(|line| crate::row::Row::plain(line))
+        .collect();
+    vec![crate::screen::fit_unit_joined(&rows, 40)]
+}
+
+#[test]
+fn a_growing_last_line_leaves_the_match_on_where_it_is() {
+    let mut view = crate::terminal::Conversation::new(
+        lines_view(&["first hit", "second hit", "streaming wor"]),
+        40,
+    );
+    view_rows(&mut view);
+    view.find("hit".to_owned(), 0);
+    view_rows(&mut view);
+    view.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &[], false);
+    assert!(
+        view_rows(&mut view)
+            .last()
+            .unwrap()
+            .starts_with("Find: hit · 1 of 2")
+    );
+    view.replace(lines_view(&[
+        "first hit",
+        "second hit",
+        "streaming word hit",
+    ]));
+    let rows = view_rows(&mut view);
+    assert!(
+        rows.last().unwrap().starts_with("Find: hit · 1 of 3"),
+        "{rows:#?}"
+    );
 }

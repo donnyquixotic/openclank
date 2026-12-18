@@ -54,6 +54,9 @@ pub(super) struct Conversation {
     /// such as how a copy went.
     notice: Option<String>,
     search: Option<search::Search>,
+    /// The number of the first line, counted from the first the output ever
+    /// had: a command's output drops its oldest lines.
+    pub(super) first_line: usize,
 }
 
 /// Text marked by a drag, from where it began to where it is now.
@@ -99,6 +102,7 @@ impl Conversation {
             selection: None,
             notice: None,
             search: None,
+            first_line: 0,
         }
     }
 
@@ -137,9 +141,6 @@ impl Conversation {
             let count = to.row - from.row + 1;
             lines(&self.units, from.row, count).eq(lines(&units, from.row, count))
         });
-        if self.search.is_some() {
-            self.search_dropped(dropped(&self.units, &units));
-        }
         self.rewrap(units, self.width);
         self.selection = selection;
     }
@@ -347,11 +348,15 @@ impl Conversation {
         text
     }
 
+    /// How many rows of output the view shows: all of its rows but the
+    /// search's, while one is open.
+    fn room(&self) -> usize {
+        usize::from(self.area.height).saturating_sub(usize::from(self.search.is_some()))
+    }
+
     /// The first row in view, with `reply` rows after the finished ones.
     fn top_row(&self, reply: usize) -> usize {
-        let last = self
-            .rows(reply)
-            .saturating_sub(usize::from(self.area.height));
+        let last = self.rows(reply).saturating_sub(self.room());
         self.top.map_or(last, |(unit, row)| {
             let start: usize = self.units.iter().take(unit).map(Vec::len).sum();
             (start + row).min(last)
@@ -365,9 +370,7 @@ impl Conversation {
     /// Moves the view `by` rows, stopping at both ends; at the bottom it
     /// follows again.
     fn scroll(&mut self, by: isize, reply: usize) {
-        let last = self
-            .rows(reply)
-            .saturating_sub(usize::from(self.area.height));
+        let last = self.rows(reply).saturating_sub(self.room());
         let row = self.top_row(reply).saturating_add_signed(by);
         if row < last {
             self.scroll_to(self.unit_at(row));
@@ -515,10 +518,11 @@ impl<B: Surface> Screen<B> {
         if self.thread.as_ref().map(|(task, _)| task) != opened.as_ref().map(|(task, ..)| task) {
             self.thread = None;
         }
-        let thread = opened.map(|(task, head, units)| {
+        let thread = opened.map(|(task, head, units, first_line)| {
             let (_, view) = self
                 .thread
                 .get_or_insert_with(|| (task, Conversation::new(Vec::new(), size.width)));
+            view.first_line = first_line;
             if view.width != size.width {
                 view.rewrap(units, size.width);
             } else if view.units != units {
@@ -549,21 +553,6 @@ impl<B: Surface> Screen<B> {
         })?;
         Ok(question_shown)
     }
-}
-
-/// How many rows went from the front of `old` for `new` to follow on from
-/// what is left, as a command's output drops its oldest lines; all of them
-/// when nothing is left.
-fn dropped(old: &[Vec<Fitted>], new: &[Vec<Fitted>]) -> usize {
-    let old: Vec<&Fitted> = old.iter().flatten().collect();
-    (0..old.len())
-        .find(|&from| {
-            old[from..]
-                .iter()
-                .zip(new.iter().flatten())
-                .all(|(was, now)| *was == now)
-        })
-        .unwrap_or(old.len())
 }
 
 /// The `count` lines of `units` from the line `from` on.
