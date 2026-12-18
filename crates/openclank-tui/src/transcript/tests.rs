@@ -485,7 +485,7 @@ fn a_queued_message_waits_dim_and_reads_as_sent_once_delivered() {
 }
 
 #[test]
-fn a_failed_step_adds_a_red_failed_line_below_it() {
+fn a_failed_step_ends_with_a_red_line_naming_it() {
     use openclank_core::record::{Exit, Seq, ToolOutcome, ToolStatus};
     let mut transcript = transcript();
     transcript.apply(&tool_call(1, "shell"));
@@ -501,7 +501,10 @@ fn a_failed_step_adds_a_red_failed_line_below_it() {
         edit: None,
     })));
     let (shown, buffer) = finished_drawn(&mut transcript);
-    assert_eq!(shown, ["● $ false", "", "error: exit 1", "● failed"]);
+    assert_eq!(
+        shown,
+        ["● $ false", "", "error: exit 1", "● $ false failed"]
+    );
     let color = Color::Red;
     assert_eq!(buffer[(0, 3)].fg, color);
     assert_eq!(buffer[(2, 3)].fg, color);
@@ -585,4 +588,178 @@ fn plans_and_inits_prompts_show_as_you_typed_them() {
     );
     assert!(shown.contains("/init mention the tests"), "{shown}");
     assert!(!shown.contains("Plan this task"), "{shown}");
+}
+
+#[test]
+fn a_turn_that_only_took_in_a_report_ends_quietly_while_an_agent_is_at_work() {
+    let ended = |working: bool, called: bool, reason: TurnEnd| {
+        let mut transcript = transcript();
+        transcript.set_agents_working(working);
+        transcript.apply(&turn_started());
+        if called {
+            transcript.apply(&tool_call(1, "shell"));
+        }
+        transcript.apply(&turn_finished(reason));
+        finished(&mut transcript)
+    };
+    assert_eq!(ended(true, false, TurnEnd::Completed), NONE);
+    assert_eq!(ended(false, false, TurnEnd::Completed), ["● done · $0"]);
+    assert_eq!(ended(true, true, TurnEnd::Completed), ["● done · $0"]);
+    assert_eq!(ended(true, false, TurnEnd::Error), ["● failed · $0"]);
+    assert_eq!(ended(true, false, TurnEnd::Cancelled), ["● cancelled · $0"]);
+}
+
+#[test]
+fn a_turn_you_started_keeps_its_line_while_an_agent_is_at_work() {
+    let mut transcript = transcript();
+    transcript.set_agents_working(true);
+    transcript.apply(&record(RecordBody::TurnStarted(
+        openclank_core::record::TurnStarted {
+            turn: 1,
+            inputs: vec![Seq(3)],
+            mode: openclank_core::record::PermissionMode::Ask,
+            model: openclank_core::record::Binding {
+                endpoint: "openrouter".to_owned(),
+                model: "vendor/model".to_owned(),
+                effort: None,
+            },
+        },
+    )));
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(finished(&mut transcript), ["● done · $0"]);
+}
+
+/// A `delegate` call's intent for `agent` with `task`.
+fn delegate(op: u64, task: &str) -> Event {
+    let args = serde_json::json!({"agent": "worker", "task": task});
+    record(RecordBody::ToolIntent(openclank_core::record::ToolIntent {
+        op: Seq(op),
+        tool: "delegate".to_owned(),
+        args: args.as_object().cloned().unwrap_or_default(),
+        sandbox: None,
+    }))
+}
+
+/// What `view` shows of a delegation of a 500-character brief that started
+/// as `worker-2`, and how many rows it takes at 80 columns.
+fn delegation_shown(view: openclank_core::frontend::View) -> (Vec<String>, usize) {
+    use openclank_core::record::{Delegated, SessionId};
+    let mut transcript = Transcript::new(view);
+    let brief = "In the repo, add a GET /health route. ".repeat(14);
+    transcript.apply(&tool_call(1, "delegate"));
+    transcript.apply(&delegate(1, &brief));
+    transcript.apply(&record(RecordBody::Delegated(Delegated {
+        op: Seq(1),
+        child: SessionId::generate(),
+        agent: "worker".to_owned(),
+        label: Some("worker-2".to_owned()),
+        checkout: None,
+    })));
+    transcript.apply(&tool_outcome(
+        1,
+        None,
+        "Started worker-2 in the background. Its report comes as a message when it finishes; go on meanwhile, without waiting or checking for it.",
+    ));
+    let rows: Vec<Row> = transcript.take_finished().flatten().cloned().collect();
+    let lines = crate::screen::fit_unit(&rows, 80).len();
+    (texts(&rows, 80), lines)
+}
+
+#[test]
+fn a_delegation_is_one_named_row_until_verbose_shows_it_whole_with_its_note() {
+    use openclank_core::frontend::View;
+    for view in [View::Minimal, View::Normal] {
+        let (shown, lines) = delegation_shown(view);
+        assert_eq!(lines, 1, "{shown:?}");
+        assert!(
+            shown[0].starts_with("● delegate worker-2: In the repo, add a GET /health route.")
+                && shown[0].ends_with('…'),
+            "{shown:?}"
+        );
+    }
+    let (shown, lines) = delegation_shown(View::Verbose);
+    assert!(lines > 6, "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.starts_with("Started worker-2")),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn a_commands_short_output_shows_whole_without_how_it_ended() {
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ python3 -m unittest -q"));
+    transcript.apply(&tool_outcome(
+        1,
+        Some(0),
+        "Exit code 0.\n------\nRan 8 tests in 0.000s\n\nOK\n",
+    ));
+    assert_eq!(
+        finished(&mut transcript),
+        [
+            "● $ python3 -m unittest -q",
+            "",
+            "------",
+            "Ran 8 tests in 0.000s",
+            "",
+            "OK"
+        ]
+    );
+}
+
+#[test]
+fn a_wrapped_diff_line_hangs_under_its_text() {
+    let row = super::diff_row("+abcdefghij");
+    assert_eq!(texts(&[row], 6), ["+abcde", " fghij"]);
+}
+
+/// What `view` shows of a command whose approval was answered, which then
+/// exited 2.
+fn approved_failing(view: openclank_core::frontend::View, command: &str) -> Vec<String> {
+    use openclank_core::record::{ApprovalRequested, Exit, ToolOutcome, ToolStatus};
+    let mut transcript = Transcript::new(view);
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(1),
+        display: format!("$ {command}"),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        reason: String::new(),
+        call: 0,
+    })));
+    transcript.approval(&format!("$ {command}"));
+    transcript.apply(&record(RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(1),
+        status: ToolStatus::Error,
+        reason: None,
+        error: None,
+        exit: Some(Exit::Code(2)),
+        duration_ms: 1,
+        result: "Exit code 2.\nno rule".to_owned(),
+        edit: None,
+    })));
+    finished(&mut transcript)
+}
+
+#[test]
+fn an_approved_command_that_fails_at_minimal_ends_with_its_named_failure() {
+    use openclank_core::frontend::View;
+    assert_eq!(
+        approved_failing(View::Minimal, "make"),
+        ["● $ make", "", "error: exit 2", "● $ make failed"]
+    );
+}
+
+#[test]
+fn a_failure_line_is_one_row_whatever_the_command() {
+    use openclank_core::frontend::View;
+    let command = "cargo test --workspace ".repeat(8);
+    let shown = approved_failing(View::Normal, command.trim_end());
+    let last = shown.last().unwrap();
+    assert!(last.ends_with("… failed"), "{shown:?}");
+    assert!(crate::screen::width(last) <= 80, "{last}");
 }

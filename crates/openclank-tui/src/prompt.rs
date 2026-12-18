@@ -51,6 +51,8 @@ pub(crate) struct Prompt {
     agent: Option<(SessionId, String)>,
     /// What the call will do, as the approval shows it above the question.
     display: String,
+    /// Why it asks, shown with the question; empty when nothing says why.
+    reason: String,
     /// The engine's digest of the call, equal for the same call.
     call: u64,
     /// Choices in the order shown, each with its key and label.
@@ -96,6 +98,7 @@ impl Prompt {
             choices,
             selected: 0,
             display: String::new(),
+            reason: String::new(),
             call: 0,
         }
     }
@@ -126,14 +129,30 @@ impl Prompt {
         }
     }
 
+    /// The prompt saying `reason`, why it asks, above its question.
+    pub(crate) fn because(self, reason: &str) -> Self {
+        Self {
+            reason: reason.to_owned(),
+            ..self
+        }
+    }
+
     /// What the call will do, as the approval shows it.
     pub(crate) fn display(&self) -> &str {
         &self.display
     }
 
+    /// The delegated agent that asks, with its session and name; `None`
+    /// for the session's own prompt.
+    pub(crate) fn asker(&self) -> Option<(SessionId, &str)> {
+        self.agent
+            .as_ref()
+            .map(|(session, name)| (*session, name.as_str()))
+    }
+
     /// The session of the agent that asks; `None` for the session's own.
     pub(crate) fn agent_session(&self) -> Option<SessionId> {
-        self.agent.as_ref().map(|(session, _)| *session)
+        self.asker().map(|(session, _)| session)
     }
 
     /// The prompt for the call the engine's digest `call` names.
@@ -204,8 +223,8 @@ impl Prompt {
         }
     }
 
-    /// The question, naming who asks, cut to `width` cells, then the
-    /// answers with the selected one marked.
+    /// After a blank row, why it asks, then the question, naming who asks,
+    /// cut to `width` cells, then the answers with the selected one marked.
     pub(crate) fn rows(&self, width: u16) -> Vec<Row> {
         let (heading, wants) = match self.kind {
             Kind::Edit | Kind::Outside { read: false } => ("Make this change?", "make this change"),
@@ -224,7 +243,15 @@ impl Prompt {
             Some((_, name)) => format!("{name} wants to {wants}"),
             None => heading.to_owned(),
         };
-        let mut rows = vec![Row::plain(&screen::cut(&question, width))];
+        let mut rows = vec![Row::default()];
+        // At most two rows' worth, so the question always fits a screen.
+        if !self.reason.is_empty() {
+            rows.push(Row::plain(&screen::cut(
+                &self.reason,
+                width.saturating_mul(2),
+            )));
+        }
+        rows.push(Row::plain(&screen::cut(&question, width)));
         if let Some((_, name)) = &self.agent {
             rows.push(Row::plain(&format!("o opens {name}'s thread")));
         }
@@ -295,12 +322,21 @@ mod tests {
     #[test]
     fn the_question_names_who_asks_cut_to_the_width_without_the_request() {
         let prompt = command_prompt(&[], "$ make");
-        assert_eq!(labels(&prompt)[0], "Run this command?");
+        assert_eq!(labels(&prompt)[1], "Run this command?");
         let agent = command_prompt(&[], "$ make").asked_by(SessionId::generate(), "字".repeat(30));
-        let question = agent.rows(40)[0].text();
+        let question = agent.rows(40)[1].text();
         assert!(question.ends_with('…'), "{question}");
         assert_eq!(screen::fitting_prefix(&question, 40), question);
         assert!(!question.contains("make"), "{question}");
+    }
+
+    #[test]
+    fn the_question_follows_a_blank_row_and_why_it_asks() {
+        let why =
+            "`cargo clippy` needs approval; the rest of the command would run without asking.";
+        let prompt = command_prompt(&[], "$ cargo test && cargo clippy").because(why);
+        assert_eq!(labels(&prompt)[..3], ["", why, "Run this command?"]);
+        assert_eq!(prompt.display(), "$ cargo test && cargo clippy");
     }
 
     #[test]
@@ -328,7 +364,7 @@ mod tests {
         let mut prompt = Prompt::new(Seq(7), Kind::Edit);
         assert_eq!(answer(&mut prompt, KeyCode::Up), None);
         assert_eq!(answer(&mut prompt, KeyCode::Down), None);
-        assert!(labels(&prompt)[2].starts_with("❯ Yes, and allow edits"));
+        assert!(labels(&prompt)[3].starts_with("❯ Yes, and allow edits"));
         assert_eq!(answer(&mut prompt, KeyCode::Down), None);
         assert_eq!(answer(&mut prompt, KeyCode::Down), None);
         assert_eq!(answer(&mut prompt, KeyCode::Enter), Some(PromptAnswer::No));
@@ -338,9 +374,9 @@ mod tests {
     fn outside_reads_offer_the_directory_for_the_session_and_outside_edits_do_not() {
         let mut read = Prompt::new(Seq(7), Kind::Outside { read: true }).showing("read /etc/hosts");
         let rows = labels(&read);
-        assert_eq!(rows[0], "Read outside the workspace?");
+        assert_eq!(rows[1], "Read outside the workspace?");
         assert!(
-            rows[2].contains("allow reads in this directory"),
+            rows[3].contains("allow reads in this directory"),
             "{rows:?}"
         );
         assert_eq!(
@@ -348,7 +384,7 @@ mod tests {
             Some(PromptAnswer::ForSession)
         );
         let mut edit = Prompt::new(Seq(7), Kind::Outside { read: false });
-        assert_eq!(labels(&edit).len(), 3);
+        assert_eq!(labels(&edit).len(), 4);
         assert_eq!(answer(&mut edit, KeyCode::Char('a')), None);
     }
 
@@ -361,6 +397,7 @@ mod tests {
         assert_eq!(
             labels(&prompt),
             [
+                "",
                 "Run this command?",
                 "❯ Yes (y)",
                 "  Yes, and don't ask again for `openclank doctor`, `echo 'exit=$?'` (a)",
@@ -376,9 +413,9 @@ mod tests {
             })
         );
         let same = command_prompt(&["npm test"], "$ npm test");
-        assert_eq!(labels(&same)[2], "  Yes, and don't ask again (a)");
+        assert_eq!(labels(&same)[3], "  Yes, and don't ask again (a)");
         let mut plain = command_prompt(&[], "$ rm -rf build");
-        assert_eq!(labels(&plain).len(), 3);
+        assert_eq!(labels(&plain).len(), 4);
         assert_eq!(answer(&mut plain, KeyCode::Char('a')), None);
     }
 
@@ -390,6 +427,7 @@ mod tests {
         assert_eq!(
             labels(&prompt),
             [
+                "",
                 "Fetch this page?",
                 "❯ Yes (y)",
                 "  Yes, and don't ask again for example.com (a)",
@@ -405,7 +443,7 @@ mod tests {
             })
         );
         let plain = Prompt::new(Seq(7), Kind::Fetch { host: None });
-        assert_eq!(labels(&plain).len(), 3);
+        assert_eq!(labels(&plain).len(), 4);
     }
 
     #[test]
@@ -418,10 +456,10 @@ mod tests {
             },
         )
         .showing("$ git push");
-        assert_eq!(labels(&prompt)[0], "Run outside the sandbox?");
+        assert_eq!(labels(&prompt)[1], "Run outside the sandbox?");
         let agent = prompt.asked_by(SessionId::generate(), "explorer".to_owned());
         assert_eq!(
-            labels(&agent)[0],
+            labels(&agent)[1],
             "explorer wants to run this outside the sandbox"
         );
     }

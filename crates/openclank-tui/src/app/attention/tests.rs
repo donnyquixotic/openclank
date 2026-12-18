@@ -16,6 +16,7 @@ fn asking() -> openclank_core::frontend::Event {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        reason: String::new(),
         call: 0,
     }))
 }

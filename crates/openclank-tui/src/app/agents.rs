@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use openclank_core::frontend::{Command, Event, EventKind, PromptAnswer};
 use openclank_core::record::{
-    AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent,
+    AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent, Usage,
 };
 use openclank_core::tools::WebFetchArgs;
 use serde_json::Value;
@@ -21,7 +21,7 @@ use super::{App, kind};
 use crate::mark::{self, Mark};
 use crate::prompt::Prompt;
 use crate::row::Row;
-use crate::status;
+use crate::status::{self, Price};
 use crate::transcript::Transcript;
 
 /// A delegated agent, as its session's records show it so far.
@@ -32,6 +32,10 @@ pub(super) struct Agent {
     /// Its model requests so far.
     steps: u32,
     spent: Spending,
+    /// The tokens of its requests.
+    used: Usage,
+    /// What its model costs, as its latest request named it.
+    price: Price,
     /// What its last call does.
     latest: Option<String>,
     /// The tool each of its calls names, which decides a prompt's kind.
@@ -62,14 +66,20 @@ impl Agent {
         &self.name
     }
 
-    /// What the `delegate` call shows of it.
-    fn progress(&self) -> String {
+    /// What it did last, if `latest`, then its steps and what it spent.
+    fn progress(&self, latest: bool) -> String {
         self.latest
             .iter()
+            .filter(|_| latest)
             .cloned()
-            .chain([steps(self.steps), status::spent(self.spent)])
+            .chain([steps(self.steps), self.spending()])
             .collect::<Vec<_>>()
             .join(mark::separator())
+    }
+
+    /// What it spent: its tokens on this computer.
+    fn spending(&self) -> String {
+        status::amount(self.price, self.spent, self.used)
     }
 }
 
@@ -91,6 +101,8 @@ impl App {
                     .unwrap_or_else(|| delegated.agent.clone()),
                 steps: 0,
                 spent: Spending::default(),
+                used: Usage::default(),
+                price: Price::Known,
                 latest: None,
                 tools: HashMap::new(),
                 task: String::new(),
@@ -142,7 +154,8 @@ impl App {
                     Prompt::new(requested.op, kind)
                         .for_call(requested.call)
                         .asked_by(event.session, agent.name.clone())
-                        .showing(&requested.display),
+                        .showing(&requested.display)
+                        .because(&requested.reason),
                 );
             }
             RecordBody::ApprovalAnswered(done) => answered = Some(Some(done.op)),
@@ -170,13 +183,17 @@ impl App {
                 if started.attempt == 1 {
                     agent.steps += 1;
                 }
-                agent.requesting = Some(format!("{}/{}", started.endpoint, started.model));
+                let model = format!("{}/{}", started.endpoint, started.model);
+                agent.price = self.status.price(&model);
+                agent.thread.set_price(agent.price);
+                agent.requesting = Some(model);
             }
             RecordBody::RequestOutcome(outcome) => {
                 agent.spent = agent
                     .spent
                     .checked_add(outcome.cost_usd)
                     .unwrap_or(agent.spent);
+                agent.used = agent.used.saturating_add(outcome.usage);
                 self.status.agent_request(agent.requesting.clone(), outcome);
             }
             RecordBody::ToolCall(call) => {
@@ -210,7 +227,8 @@ impl App {
                 agent.ending = Some(report.ending);
                 agent.took = status::between(agent.began, written)
                     .filter(|_| report.ending != AgentEnding::Interrupted);
-                format!("{} {how}{sep}{}{changed}", report.label, agent.progress())
+                let progress = agent.progress(false);
+                format!("{} {how}{sep}{progress}{changed}", report.label)
             }
             None => format!("{} {how}{changed}", report.label),
         };
@@ -231,28 +249,17 @@ impl App {
             Some(_) => agent.took,
         }
         .map(status::elapsed);
-        let counts = [
-            Some(steps(agent.steps)),
-            time,
-            Some(status::spent(agent.spent)),
-        ];
-        // What it does or how it ended, then its steps, time and cost.
-        let after = |first: Option<String>| {
-            first
-                .into_iter()
-                .chain(counts.iter().flatten().cloned())
-                .collect::<Vec<_>>()
-                .join(sep)
-        };
+        let counts = [Some(steps(agent.steps)), time, Some(agent.spending())];
         let (mark, state) = match agent.ending {
-            None => (Mark::Working, after(agent.latest.clone())),
-            Some(ending) => (ending_mark(ending), after(Some(ended(ending).to_owned()))),
+            None => (Mark::Working, agent.latest.clone().unwrap_or_default()),
+            Some(ending) => (ending_mark(ending), ended(ending).to_owned()),
         };
         Some(TaskRow {
             mark,
             name: agent.name.clone(),
             work: agent.task.clone(),
             state,
+            counts: counts.into_iter().flatten().collect::<Vec<_>>().join(sep),
         })
     }
 
@@ -326,9 +333,19 @@ impl App {
         }
     }
 
-    /// Shows what `prompt`'s call will do, then its question.
+    /// Shows what `prompt`'s call will do, then its question; an agent's
+    /// request shows in its thread too, and in the session after its name.
     fn open(&mut self, prompt: Prompt) {
-        self.transcript.approval(prompt.display());
+        let display = prompt.display();
+        match prompt.asker() {
+            Some((child, name)) => {
+                if let Some(agent) = self.agents.get_mut(&child) {
+                    agent.thread.approval(display);
+                }
+                self.transcript.approval(&format!("{name}: {display}"));
+            }
+            None => self.transcript.approval(display),
+        }
         self.prompt = Some(prompt);
     }
 
@@ -403,13 +420,19 @@ impl App {
 
     /// The heading of the thread or the command's output open, and the rest.
     pub(super) fn thread_parts(&self) -> Option<(String, Vec<Vec<Row>>)> {
-        let (name, state, about, body) = match self.viewing? {
+        let task = self.viewing?;
+        let (name, state, about, body) = match task {
             Task::Agent(child) => self.agent_thread(child)?,
             Task::Command(session, op) => self.command_view((session, op))?,
         };
         let sep = mark::separator();
+        let keys = if self.task_runs(task) {
+            "Esc returns, Ctrl-C stops it"
+        } else {
+            "Esc returns"
+        };
         // The keys first, so a narrow line cuts what can run long instead.
-        let head = format!("Esc returns, Ctrl-C stops it{sep}{name}{sep}{state}{sep}{about}");
+        let head = format!("{keys}{sep}{name}{sep}{state}{sep}{about}");
         Some((head, body))
     }
 
@@ -418,9 +441,10 @@ impl App {
     fn agent_thread(&self, child: SessionId) -> Option<(String, String, String, Vec<Vec<Row>>)> {
         let sep = mark::separator();
         let agent = self.agents.get(&child)?;
+        let progress = agent.progress(true);
         let state = match agent.ending {
-            None => agent.progress(),
-            Some(ending) => format!("{}{sep}{}", ended(ending), agent.progress()),
+            None => progress,
+            Some(ending) => format!("{}{sep}{progress}", ended(ending)),
         };
         let units = agent.thread.units();
         Some((agent.name.clone(), state, agent.task.clone(), units))

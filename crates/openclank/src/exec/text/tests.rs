@@ -52,7 +52,7 @@ fn printed(view: View) -> (String, String) {
             error: None,
             exit: Some(Exit::Code(0)),
             duration_ms: 1,
-            result: "Cargo.toml\nsrc".to_owned(),
+            result: "Exit code 0.\nCargo.toml\nsrc".to_owned(),
             edit: None,
         })),
         event(EventKind::TextDelta {
@@ -236,5 +236,92 @@ fn a_retry_that_fails_the_same_way_is_printed_once() {
     assert_eq!(
         String::from_utf8(err).unwrap(),
         "openclank: couldn't connect to 127.0.0.1:9: connection refused\n"
+    );
+}
+
+/// What `view` prints of a delegation of a long brief that started as
+/// `worker-2`, then of one refused at the limit: standard error.
+fn delegations(view: View) -> String {
+    use openclank_core::record::{Delegated, ToolIntent};
+    let brief = "In the repo, add a GET /health route. ".repeat(14);
+    let args = serde_json::json!({"agent": "worker", "task": brief});
+    let outcome = |op, status, result: &str| {
+        record(RecordBody::ToolOutcome(ToolOutcome {
+            op: Seq(op),
+            status,
+            reason: None,
+            error: None,
+            exit: None,
+            duration_ms: 1,
+            result: result.to_owned(),
+            edit: None,
+        }))
+    };
+    let call = |op| {
+        record(RecordBody::ToolCall(ToolCall {
+            op: Seq(op),
+            call_id: format!("call-{op}"),
+            tool: "delegate".to_owned(),
+            args_display: String::new(),
+        }))
+    };
+    let events = [
+        call(3),
+        record(RecordBody::ToolIntent(ToolIntent {
+            op: Seq(3),
+            tool: "delegate".to_owned(),
+            args: args.as_object().cloned().unwrap_or_default(),
+            sandbox: None,
+        })),
+        record(RecordBody::Delegated(Delegated {
+            op: Seq(3),
+            child: SessionId::generate(),
+            agent: "worker".to_owned(),
+            label: Some("worker-2".to_owned()),
+            checkout: None,
+        })),
+        outcome(3, ToolStatus::Ok, "Started worker-2 in the background."),
+        call(4),
+        outcome(
+            4,
+            ToolStatus::Error,
+            "6 agents are running, the most at once.",
+        ),
+    ];
+    let mut text = Text::new(
+        view,
+        Terminals {
+            out: false,
+            err: false,
+        },
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    for event in &events {
+        text.print(event, &Redactor::new(), &mut out, &mut err)
+            .unwrap();
+    }
+    String::from_utf8(err).unwrap()
+}
+
+#[test]
+fn a_delegation_prints_one_line_until_verbose_prints_it_whole_with_its_note() {
+    for view in [View::Minimal, View::Normal] {
+        let printed = delegations(view);
+        let lines: Vec<&str> = printed.lines().collect();
+        assert_eq!(lines.len(), 2, "{printed}");
+        assert!(
+            lines[0].starts_with("delegate worker: In the repo, add a GET /health route.")
+                && lines[0].ends_with('…')
+                && lines[0].chars().count() == 80,
+            "{printed}"
+        );
+        assert_eq!(lines[1], "6 agents are running, the most at once.");
+    }
+    let whole = delegations(View::Verbose);
+    let brief = "In the repo, add a GET /health route. ".repeat(14);
+    assert!(whole.contains(brief.trim_end()), "{whole}");
+    assert!(
+        whole.contains("\nStarted worker-2 in the background.\n"),
+        "{whole}"
     );
 }

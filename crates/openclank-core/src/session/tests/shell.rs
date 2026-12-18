@@ -428,12 +428,14 @@ fn a_chained_command_names_the_part_that_asks_and_headless_tells_the_model() {
     );
     let why = "`cargo clippy --all-targets` needs approval; the rest of the command would run without asking.";
     let shown = ran.bodies.iter().find_map(|body| match body {
-        RecordBody::ApprovalRequested(requested) => Some(requested.display.clone()),
+        RecordBody::ApprovalRequested(requested) => {
+            Some((requested.display.as_str(), requested.reason.as_str()))
+        }
         _ => None,
     });
     assert_eq!(
-        shown.as_deref(),
-        Some(format!("$ cargo test && cargo clippy --all-targets\n{why}").as_str())
+        shown,
+        Some(("$ cargo test && cargo clippy --all-targets", why))
     );
     let refused = ran.outcomes()[0];
     assert_eq!(refused.reason, Some(DenyReason::User));

@@ -7,10 +7,13 @@ use std::borrow::Cow;
 use std::io::{self, Write};
 
 use openclank_core::frontend::{
-    Activity, Event, EventKind, Shown, View, delegation_line, hook_line,
+    Activity, Event, EventKind, Shown, View, delegation, delegation_line, hook_line,
 };
 use openclank_core::record::{Goal, Op, RecordBody};
 use openclank_core::redact::Redactor;
+
+/// The columns a delegation's line fits in outside the verbose view.
+const DELEGATION_COLUMNS: usize = 80;
 
 /// Which streams are terminals, where control characters are shown as
 /// placeholders, as the interface shows them; text piped or redirected
@@ -130,8 +133,22 @@ impl Text {
             }
             RecordBody::ToolIntent(intent) => {
                 self.activity.record(body);
-                match delegation_line(intent) {
-                    Some(line) => self.line(out, err, &line),
+                match delegation(intent) {
+                    Some((agent, task)) => {
+                        let line = delegation_line(agent, task);
+                        // Cut on a character, so what is printed stays as written.
+                        let line = if self.activity.view() != View::Verbose
+                            && line.chars().count() > DELEGATION_COLUMNS
+                        {
+                            line.chars()
+                                .take(DELEGATION_COLUMNS - 1)
+                                .chain(['…'])
+                                .collect()
+                        } else {
+                            line
+                        };
+                        self.line(out, err, &line)
+                    }
                     None => Ok(()),
                 }
             }
@@ -183,9 +200,12 @@ impl Text {
         err: &mut impl Write,
     ) -> io::Result<()> {
         match shown {
-            Some(Shown::Display(text) | Shown::Line(text) | Shown::Result { text, .. }) => {
-                self.line(out, err, &text)
-            }
+            Some(
+                Shown::Display(text)
+                | Shown::Line(text)
+                | Shown::Result(text)
+                | Shown::Failed { text, .. },
+            ) => self.line(out, err, &text),
             None => Ok(()),
         }
     }

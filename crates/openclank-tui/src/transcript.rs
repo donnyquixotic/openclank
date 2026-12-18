@@ -12,11 +12,11 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use std::{iter, mem};
 
-use openclank_core::frontend::{Activity, Event, EventKind, View, hook_line};
+use openclank_core::frontend::{Activity, Event, EventKind, View, command_output, hook_line};
 use openclank_core::provider::ContentBlock;
 use openclank_core::record::{
-    Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op, Record, RecordBody, TurnEnd,
-    TurnFinished, Undone, UserInput, Verdict,
+    CommandRan, Exit, Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op, Record,
+    RecordBody, TurnEnd, TurnFinished, Undone, UserInput, Verdict,
 };
 use openclank_core::tools::TodoArgs;
 use ratatui::style::{Modifier, Style};
@@ -69,17 +69,27 @@ pub(crate) struct Transcript {
     /// The model's todo list, as the latest `todo` call the tool accepted
     /// set it; `None` for an empty one.
     todo: Option<TodoArgs>,
-    /// When the turn running started, in milliseconds since 1970, as its
-    /// record says.
-    turn_began: Option<u64>,
-    /// How many files the turn ending changed with `edit` or `write`.
-    turn_files: usize,
+    turn: Turn,
+    /// Whether a background agent is at work, as the session says.
+    agents_working: bool,
     /// What the session's model costs: on this computer, a turn's line
     /// shows its tokens rather than a cost, as the status line does.
     price: Price,
     /// The request failure shown last, so a retry that fails the same way
     /// isn't shown again.
     failed: Option<(Op, String)>,
+}
+
+/// The turn running, as its records say.
+#[derive(Default)]
+struct Turn {
+    /// When it started, in milliseconds since 1970.
+    began: Option<u64>,
+    /// How many files it changed with `edit` or `write`.
+    files: usize,
+    /// Whether it only took in agents' reports and called no tool, so it
+    /// ends without its line while another agent is at work.
+    reports_only: bool,
 }
 
 /// The reasoning summary of one attempt, as it streams.
@@ -103,6 +113,11 @@ impl Transcript {
     /// Says what the session's model costs, which a turn's line follows.
     pub(crate) const fn set_price(&mut self, price: Price) {
         self.price = price;
+    }
+
+    /// Says whether a background agent is at work.
+    pub(crate) const fn set_agents_working(&mut self, working: bool) {
+        self.agents_working = working;
     }
 
     /// The transcript as `view` shows it.
@@ -237,7 +252,7 @@ impl Transcript {
         let delegations: Vec<Vec<Row>> = self
             .delegations
             .values()
-            .map(changes::Delegation::rows)
+            .map(|delegation| delegation.rows(self.activity.view()))
             .collect();
         for entry in iter::once(&reasoning)
             .chain(iter::once(&tail))
@@ -374,18 +389,7 @@ impl Transcript {
                 Some(path) => self.note(&format!("skill {} loaded from {path}", loaded.name)),
                 None => self.note(&format!("built-in skill {} loaded", loaded.name)),
             },
-            RecordBody::CommandRan(ran) => {
-                self.running = false;
-                let ok = ran.exit == Some(openclank_core::record::Exit::Code(0));
-                let rows = ran
-                    .text
-                    .split('\n')
-                    .map(|line| if ok { note_row(line) } else { error_row(line) })
-                    .collect();
-                self.end_reply();
-                self.finish(rows);
-                self.release_held();
-            }
+            RecordBody::CommandRan(ran) => self.command_ran(ran),
             RecordBody::Repair(_) => self.note("a torn last record was cut off"),
             RecordBody::Compacted(compacted) => self.note(&format!(
                 "compacted: turns 1 to {} are now a summary",
@@ -395,7 +399,11 @@ impl Transcript {
                 self.note("compacted: this turn's earlier steps are now a summary");
             }
             RecordBody::Undone(undone) => self.notice(&undone_lines(undone)),
-            RecordBody::ToolCall(_) | RecordBody::ApprovalRequested(_) => self.show_activity(body),
+            RecordBody::ToolCall(_) => {
+                self.turn.reports_only = false;
+                self.show_activity(body);
+            }
+            RecordBody::ApprovalRequested(_) => self.show_activity(body),
             RecordBody::ToolIntent(intent) => {
                 self.show_activity(body);
                 self.delegation(intent);
@@ -409,12 +417,16 @@ impl Transcript {
             RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome.op, body),
             // A command holds what is queued behind it, as a turn does.
             RecordBody::CommandStarted(_) => self.running = true,
-            RecordBody::TurnStarted(_) => {
+            RecordBody::TurnStarted(started) => {
                 self.running = true;
-                self.turn_began = record.millis();
-                self.turn_files = 0;
+                self.turn = Turn {
+                    began: record.millis(),
+                    files: 0,
+                    reports_only: started.inputs.is_empty(),
+                };
             }
-            RecordBody::TurnFiles(files) => self.turn_files = files.files.len(),
+            RecordBody::Delegated(delegated) => self.delegated(delegated),
+            RecordBody::TurnFiles(files) => self.turn.files = files.files.len(),
             RecordBody::TurnFinished(finished) => self.turn_finished(finished, record.millis()),
             RecordBody::Header(_)
             | RecordBody::Shutdown(_)
@@ -422,7 +434,6 @@ impl Transcript {
             | RecordBody::RequestStarted(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::FileBefore(_)
-            | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
             | RecordBody::BackgroundCommandEnded(_)
             | RecordBody::Applied(_)
@@ -512,19 +523,41 @@ impl Transcript {
     }
 
     /// Ends the turn `finished`, written at `written`, with its line, and
-    /// shows what waited for it.
+    /// shows what waited for it. A turn that only took in a report, while
+    /// another agent is at work, ends without its line.
     fn turn_finished(&mut self, finished: &TurnFinished, written: Option<u64>) {
         self.running = false;
         self.end_reply();
-        let took = status::between(self.turn_began.take(), written);
-        let row = turn_end(finished, took, self.turn_files, self.price);
-        self.finish(vec![row]);
+        let turn = mem::take(&mut self.turn);
+        let quiet =
+            turn.reports_only && self.agents_working && finished.reason == TurnEnd::Completed;
+        if !quiet {
+            let took = status::between(turn.began, written);
+            let row = turn_end(finished, took, turn.files, self.price);
+            self.finish(vec![row]);
+        }
         self.release_held();
     }
 
     fn note(&mut self, note: &str) {
         let rows = vec![note_row(note)];
         self.finish(rows);
+    }
+
+    /// Shows how a command you ran ended: its output, and how it ended
+    /// only when it failed.
+    fn command_ran(&mut self, ran: &CommandRan) {
+        self.running = false;
+        let rows = if ran.exit == Some(Exit::Code(0)) {
+            changes::result_lines(command_output(&ran.text))
+                .map(note_row)
+                .collect()
+        } else {
+            changes::result_lines(&ran.text).map(error_row).collect()
+        };
+        self.end_reply();
+        self.finish(rows);
+        self.release_held();
     }
 
     /// Whether input waits for the running turn.
@@ -744,11 +777,7 @@ fn turn_end(finished: &TurnFinished, took: Option<Duration>, files: usize, price
         Some(how.to_owned()),
         took.map(status::elapsed),
         (files > 0).then(|| status::files_changed(files)),
-        Some(if price == Price::Local {
-            status::tokens(status::all_tokens(finished.usage))
-        } else {
-            status::spent(finished.cost_usd)
-        }),
+        Some(status::amount(price, finished.cost_usd, finished.usage)),
     ];
     let text = parts
         .into_iter()

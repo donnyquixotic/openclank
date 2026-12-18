@@ -75,9 +75,9 @@ pub(crate) struct Status {
     /// agents' included.
     used: Usage,
     requests: u64,
-    /// What each model spent, the agents' included, and on how many
-    /// requests, in the order first used.
-    by_model: Vec<(String, Spending, u64)>,
+    /// What each model spent, the agents' included, its tokens, and on how
+    /// many requests, in the order first used.
+    by_model: Vec<(String, Spending, Usage, u64)>,
     /// The model of the session's request in flight.
     requesting: Option<String>,
     /// A turn is open.
@@ -151,7 +151,7 @@ impl Status {
                 self.used = self.used.saturating_add(outcome.usage);
                 self.requests = self.requests.saturating_add(1);
                 let model = self.requesting.clone();
-                self.count(model, outcome.cost_usd);
+                self.count(model, outcome);
             }
             RecordBody::TurnStarted(started) => {
                 self.turn = true;
@@ -238,20 +238,22 @@ impl Status {
             .agents
             .checked_add(outcome.cost_usd)
             .unwrap_or(self.agents);
-        self.count(model, outcome.cost_usd);
+        self.count(model, outcome);
     }
 
-    /// Counts one request of `model` that cost `cost`.
-    fn count(&mut self, model: Option<String>, cost: Option<Money>) {
+    /// Counts one request of `model` that ended as `outcome`.
+    fn count(&mut self, model: Option<String>, outcome: &RequestOutcome) {
         let Some(model) = model else { return };
-        if let Some((_, spent, requests)) =
+        let cost = outcome.cost_usd;
+        if let Some((_, spent, used, requests)) =
             self.by_model.iter_mut().find(|(held, ..)| *held == model)
         {
             *spent = spent.checked_add(cost).unwrap_or(*spent);
+            *used = used.saturating_add(outcome.usage);
             *requests = requests.saturating_add(1);
         } else {
             let spent = Spending::default().checked_add(cost).unwrap_or_default();
-            self.by_model.push((model, spent, 1));
+            self.by_model.push((model, spent, outcome.usage, 1));
         }
     }
 
@@ -448,7 +450,7 @@ impl Status {
 
     /// What `model`, an `endpoint/model`, costs; known when `prices` can't
     /// say.
-    fn price(&self, model: &str) -> Price {
+    pub(crate) fn price(&self, model: &str) -> Price {
         match (&self.prices, model.parse::<ModelRef>()) {
             (Some(prices), Ok(model)) => prices(&model),
             _ => Price::Known,
@@ -711,17 +713,13 @@ impl Status {
             cache_read,
             cache_write,
         } = self.used;
-        let amount = if self.session_price() == Price::Local {
-            tokens(all_tokens(self.used))
-        } else {
-            spent(self.total())
-        };
-        let mut lines = vec![format!("spent this session: {amount}")];
+        let total = amount(self.session_price(), self.total(), self.used);
+        let mut lines = vec![format!("spent this session: {total}")];
         if self.by_model.len() > 1 {
             let amounts: Vec<String> = self
                 .by_model
                 .iter()
-                .map(|(_, cost, _)| spent(*cost))
+                .map(|(model, cost, used, _)| amount(self.price(model), *cost, *used))
                 .collect();
             let model_width = self
                 .by_model
@@ -731,7 +729,7 @@ impl Status {
                 .unwrap_or(0);
             let amount_width = amounts.iter().map(String::len).max().unwrap_or(0);
             let rows = self.by_model.iter().zip(&amounts);
-            lines.extend(rows.map(|((model, _, requests), amount)| {
+            lines.extend(rows.map(|((model, .., requests), amount)| {
                 let noun = if *requests == 1 {
                     "request"
                 } else {
@@ -789,6 +787,16 @@ pub(crate) fn files_changed(count: usize) -> String {
     match count {
         1 => "1 file changed".to_owned(),
         count => format!("{count} files changed"),
+    }
+}
+
+/// What a model at `price` spent: its tokens when it is on this computer,
+/// which spends nothing, and otherwise the amount `spending` says.
+pub(crate) fn amount(price: Price, spending: Spending, used: Usage) -> String {
+    if price == Price::Local {
+        tokens(all_tokens(used))
+    } else {
+        spent(spending)
     }
 }
 

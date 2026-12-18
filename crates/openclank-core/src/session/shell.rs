@@ -55,12 +55,7 @@ impl Session {
         let sandbox = inside
             .filter(|_| !call.outside_sandbox() && verdict.decision == Decision::Allow)
             .unwrap_or(Sandbox::Outside);
-        let display = if verdict.decision == Decision::Ask && !verdict.reason.is_empty() {
-            format!("$ {}\n{}", call.command(), verdict.reason)
-        } else {
-            format!("$ {}", call.command())
-        };
-        let display = change_display(&self.redactor, &display);
+        let display = change_display(&self.redactor, &format!("$ {}", call.command()));
         match verdict.decision {
             Decision::Deny => {
                 let reason = Some(DenyReason::Rule);
@@ -237,7 +232,7 @@ fn ending(
             ToolStatus::Ok,
             Some(Exit::Code(0)),
             None,
-            "Exit code 0.".into(),
+            crate::frontend::SUCCEEDED.into(),
         ),
         Ok(exit @ Exit::Code(code)) => (
             ToolStatus::Error,

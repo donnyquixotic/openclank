@@ -220,6 +220,11 @@ fn approving(seen: &Rc<RefCell<Seen>>) -> App {
 
 /// A command's approval opening in `app`.
 fn ask(app: &mut App) {
+    ask_because(app, "");
+}
+
+/// A command's approval opening in `app`, saying `reason`.
+fn ask_because(app: &mut App, reason: &str) {
     app.apply(&record(RecordBody::ToolCall(ToolCall {
         op: Seq(5),
         call_id: "c".to_owned(),
@@ -232,6 +237,7 @@ fn ask(app: &mut App) {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        reason: reason.to_owned(),
         call: 0,
     })));
 }
@@ -732,4 +738,38 @@ fn find_from_the_phone_does_nothing_over_a_list() {
         !on_phone.iter().any(|row| row.starts_with("Find:")),
         "{on_phone:?}"
     );
+}
+
+#[test]
+fn a_question_with_a_long_reason_still_fits_and_is_answered_from_a_phone() {
+    let reason = "`cargo test` needs approval; ".repeat(40);
+    let seen = Rc::default();
+    let mut session = app(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 40, 16);
+    session.apply(&turn_started());
+    draw(&mut session, &mut phone, false).unwrap();
+    ask_because(&mut session, &reason);
+    draw(&mut session, &mut phone, true).unwrap();
+    let showing = sent(&seen, 1).last().unwrap().number;
+
+    let answered = send(&mut session, &mut phone, &seen, 1, key('y', showing));
+
+    assert!(
+        matches!(
+            &answered[..],
+            [Command::Answer {
+                answer: PromptAnswer::Yes,
+                ..
+            }]
+        ),
+        "{answered:?}"
+    );
+    let mut desk_app = app(&Rc::default());
+    desk_app.apply(&turn_started());
+    ask_because(&mut desk_app, &reason);
+    let shown = desk_rows(&desk(&mut desk_app, 80, 24));
+    for line in ["Make this change?", "❯ Yes (y)", "  No (n)"] {
+        assert!(shown.iter().any(|row| row == line), "{shown:#?}");
+    }
 }

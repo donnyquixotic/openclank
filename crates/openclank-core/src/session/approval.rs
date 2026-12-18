@@ -97,6 +97,7 @@ impl Session {
             for_session: for_session.clone(),
             always: proposed,
             outside_sandbox,
+            reason: why.to_owned(),
             call: self.call,
         }))?;
         let can_ask = self.can_ask();

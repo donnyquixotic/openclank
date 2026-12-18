@@ -206,6 +206,7 @@ fn calls_that_never_reached_their_intent_are_answered_as_not_run() {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        reason: String::new(),
         call: 0,
     });
     crashed(&store, &["c1", "c2"], vec![call(5, "c1"), asked]);

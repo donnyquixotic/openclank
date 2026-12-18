@@ -225,12 +225,13 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
     assert_eq!(
         a5_tasks(80),
         [
-            "In the background, what needs you first:",
-            "❯ • reviewer-1  review the curre…  npm test · 6 steps · 4m 50s · $0.04",
-            "  • explorer-1  find where retri…  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
-            "  • command-3   npm run dev        running 4m 10s · ready on :3000",
-            "  ● worker-1    write tests/stat…  finished · 0 steps · 1m 20s · $0",
-            "  ● explorer-2  list who calls f…  finished · 9 steps · 48s · $0.02",
+            "",
+            "In the background:",
+            "❯ • reviewer-1  review the current …  npm test · 6 steps · 4m 50s · $0.04",
+            "  • explorer-1  find where retries …  grep \"retry\" … · 12 steps · 1m 02s · $0.03",
+            "  • command-3   npm run dev           running 4m 10s · ready on :3000",
+            "  ● worker-1    write tests/status_…  finished · 0 steps · 1m 20s · $0",
+            "  ● explorer-2  list who calls fetch  finished · 9 steps · 48s · $0.02",
             "Todo 2/5",
             "  ● parse the flag",
             "  ● serialize the struct",
@@ -241,7 +242,7 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
         ]
     );
     assert_eq!(
-        a5_tasks(120)[1..6],
+        a5_tasks(120)[2..7],
         [
             "❯ • reviewer-1  review the current changes         npm test · 6 steps · 4m 50s · $0.04",
             "  • explorer-1  find where retries are configured  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
@@ -257,17 +258,27 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
 }
 
 #[test]
+fn a_row_too_narrow_for_what_an_agent_does_keeps_its_steps_time_and_cost() {
+    let rows = a5_tasks(55);
+    assert!(
+        rows.contains(&"  • explorer-1  find where …  12 steps · 1m 02s · $0.03".to_owned()),
+        "{rows:#?}"
+    );
+}
+
+#[test]
 fn tasks_in_its_plain_forms_is_ascii_as_d92_draws_it() {
     crate::mark::use_plain_forms();
     assert_eq!(
-        a5_tasks(80),
+        a5_tasks(81),
         [
-            "In the background, what needs you first:",
-            "> o reviewer-1  review the cur...  npm test | 6 steps | 4m 50s | $0.04",
-            "  o explorer-1  find where ret...  grep \"retry\" src/ | 12 steps | 1m 02s | $0.03",
-            "  o command-3   npm run dev        running 4m 10s | ready on :3000",
-            "  * worker-1    write tests/st...  finished | 0 steps | 1m 20s | $0",
-            "  * explorer-2  list who calls...  finished | 9 steps | 48s | $0.02",
+            "",
+            "In the background:",
+            "> o reviewer-1  review the current...  npm test | 6 steps | 4m 50s | $0.04",
+            "  o explorer-1  find where retries...  grep \"retry... | 12 steps | 1m 02s | $0.03",
+            "  o command-3   npm run dev            running 4m 10s | ready on :3000",
+            "  * worker-1    write tests/status...  finished | 0 steps | 1m 20s | $0",
+            "  * explorer-2  list who calls fetch   finished | 9 steps | 48s | $0.02",
             "Todo 2/5",
             "  * parse the flag",
             "  * serialize the struct",
@@ -288,7 +299,7 @@ fn each_row_of_tasks_has_its_states_mark_and_the_running_ones_move_each_second()
             .tasks_rows(80, start + Duration::from_secs(seconds))
             .unwrap();
         let buffer = crate::testing::draw(&rows, 80);
-        (1..=5)
+        (2..=6)
             .map(|y| (buffer[(2, y)].fg, buffer[(2, y)].modifier))
             .collect::<Vec<_>>()
     };
@@ -345,21 +356,21 @@ fn activity(app: &App, width: u16) -> Option<String> {
 }
 
 #[test]
-fn the_activity_line_counts_what_runs_and_the_todo_list_as_a2_draws_it() {
+fn the_activity_line_leads_with_working_and_counts_what_runs_and_the_todo_list() {
     let app = a2();
     assert_eq!(
         activity(&app, 80).unwrap(),
-        "• todo 2/5 · 2 agents · 1 command                                   ctrl+t tasks"
+        "• working · todo 2/5 · 2 agents · 1 command                         ctrl+t tasks"
     );
     assert_eq!(
         activity(&app, 120).unwrap(),
         format!(
-            "• todo 2/5 · 2 agents · 1 command{}ctrl+t tasks",
-            " ".repeat(75)
+            "• working · todo 2/5 · 2 agents · 1 command{}ctrl+t tasks",
+            " ".repeat(65)
         )
     );
     let screen = screen(&app);
-    let line = screen.find("• todo 2/5").unwrap();
+    let line = screen.find("• working · todo 2/5").unwrap();
     assert!(line < screen.find('─').unwrap(), "{screen}");
 }
 
@@ -411,11 +422,15 @@ fn the_activity_line_leads_with_what_needs_you_and_never_leaves_it_out_as_a3_dra
 fn the_activity_line_shows_only_while_something_needs_you_runs_or_is_left_to_do() {
     let mut app = app();
     app.apply(&turn_started());
-    assert_eq!(activity(&app, 80), None, "the status line shows a turn");
+    assert_eq!(
+        activity(&app, 80).as_deref().map(str::trim_end),
+        Some("• working"),
+        "with nothing to list, no key for the list"
+    );
     app.apply(&todo(40, &[("one", "done"), ("two", "pending")]));
     assert_eq!(
         activity(&app, 80).unwrap().split("  ").next(),
-        Some("• todo 1/2")
+        Some("• working · todo 1/2")
     );
     app.apply(&turn_finished(TurnEnd::Completed));
     // Waiting, with nothing running.
@@ -443,7 +458,7 @@ fn ctrl_t_opens_tasks_and_with_only_a_todo_list_tasks_shows_it() {
     let rows = texts(&app.tasks_rows(80, Instant::now()).unwrap(), 80);
     assert_eq!(
         rows,
-        ["Todo 1/2", "  ● one", "  • two · working", "Esc close"]
+        ["", "Todo 1/2", "  ● one", "  • two · working", "Esc close"]
     );
     assert_eq!(app.key(key(KeyCode::Char('x'))), None);
     app.key(key(KeyCode::Esc));
@@ -488,7 +503,7 @@ fn a_rejected_todo_call_keeps_the_last_list_and_an_empty_one_is_no_list() {
 fn task_lines(app: &App) -> Vec<String> {
     let rows = texts(&app.tasks_rows(120, Instant::now()).unwrap(), 120);
     rows.into_iter()
-        .skip(1)
+        .skip(2)
         .take_while(|row| {
             ["❯ ", "  ●", "  •"]
                 .iter()
@@ -557,8 +572,8 @@ fn an_open_tasks_list_advances_a_background_commands_time_and_mark_each_second()
     let row = |app: &App, seconds| {
         let now = start + Duration::from_secs(seconds);
         let rows = app.tasks_rows(80, now).unwrap();
-        let mark = crate::testing::draw(&rows, 80)[(2, 1)].modifier;
-        (texts(&rows, 80)[1].clone(), mark)
+        let mark = crate::testing::draw(&rows, 80)[(2, 2)].modifier;
+        (texts(&rows, 80)[2].clone(), mark)
     };
     let (one, odd) = row(&app, 1);
     let (three, _) = row(&app, 3);
@@ -634,7 +649,7 @@ fn an_open_tasks_list_shows_the_agents_as_they_are_now() {
     app.open_tasks();
     let row = |app: &App| {
         let rows = app.tasks_rows(80, start + Duration::from_secs(9)).unwrap();
-        texts(&rows, 80)[1].clone()
+        texts(&rows, 80)[2].clone()
     };
     assert_eq!(
         row(&app),
@@ -679,7 +694,7 @@ fn enter_in_tasks_opens_an_agents_thread_with_its_text_and_esc_returns() {
     app.key(key(KeyCode::Esc));
     let main = screen(&app);
     assert!(!main.contains("Looking under src/net."), "{main}");
-    assert!(main.contains("• 1 agent"), "{main}");
+    assert!(main.contains("• working · 1 agent"), "{main}");
 }
 
 #[test]
@@ -846,7 +861,7 @@ fn a_commands_end_shows_a_line_and_a_resume_shows_one_without_an_end_interrupted
     );
     let rows = resumed.tasks_rows(120, Instant::now()).unwrap();
     let buffer = crate::testing::draw(&rows, 120);
-    assert!(buffer[(2, 1)].modifier.contains(Modifier::DIM));
+    assert!(buffer[(2, 2)].modifier.contains(Modifier::DIM));
 }
 
 #[test]
