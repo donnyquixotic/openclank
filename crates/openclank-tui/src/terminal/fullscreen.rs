@@ -249,6 +249,10 @@ impl Conversation {
         self.area = area;
         self.search_again(reply);
         let room = usize::from(area.height);
+        // Rows that all fit leave nothing below to jump to.
+        if self.rows(reply.len()) <= room {
+            self.follow();
+        }
         let top = self.top_row(reply.len());
         let mut shown: Vec<Line<'static>> = self
             .units

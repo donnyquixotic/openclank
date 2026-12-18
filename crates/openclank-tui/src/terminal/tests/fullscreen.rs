@@ -980,6 +980,10 @@ fn a_files_change_scrolls_in_the_conversations_place() {
     let rows = shown(&screen);
     assert!(rows[0].contains("long.txt · 1 of 1"), "{rows:#?}");
     assert_eq!(rows[1], "+line 1", "opens at its start: {rows:#?}");
+    assert!(
+        rows.iter().any(|row| row.contains("Jump to bottom")),
+        "{rows:#?}"
+    );
     for _ in 0..300 {
         press(&mut app, &mut screen, KeyCode::PageDown, KeyModifiers::NONE);
     }
@@ -1032,6 +1036,13 @@ fn an_approval_shows_its_request_in_front_of_an_open_file() {
         cut: false,
     };
     app.apply(&read(opened, ChangesRead::Shown(in_file)));
+    screen.draw(&mut app, *START).unwrap();
+    let short = shown(&screen);
+    assert_eq!(short[1], "+in the file", "{short:#?}");
+    assert!(
+        !short.iter().any(|row| row.contains("Jump to bottom")),
+        "a file that fits has nothing below: {short:#?}"
+    );
     app.apply(&record(RecordBody::ToolCall(ToolCall {
         op: Seq(7),
         call_id: "s".to_owned(),

@@ -304,13 +304,13 @@ fn delegations(view: View) -> String {
 }
 
 #[test]
-fn a_delegation_prints_one_named_line_until_verbose_prints_it_whole_with_its_note() {
+fn a_delegation_prints_one_line_until_verbose_prints_it_whole_with_its_note() {
     for view in [View::Minimal, View::Normal] {
         let printed = delegations(view);
         let lines: Vec<&str> = printed.lines().collect();
         assert_eq!(lines.len(), 2, "{printed}");
         assert!(
-            lines[0].starts_with("delegate worker-2: In the repo, add a GET /health route.")
+            lines[0].starts_with("delegate worker: In the repo, add a GET /health route.")
                 && lines[0].ends_with('…')
                 && lines[0].chars().count() == 80,
             "{printed}"
