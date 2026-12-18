@@ -29,6 +29,14 @@ use crate::row::{self, Row};
 use crate::status::{self, Price};
 use crate::theme::{self, Role};
 
+/// Whether collapsed units are shown whole: as Ctrl+O sets, and while a
+/// search is open, whatever Ctrl+O set.
+#[derive(Clone, Copy, Default)]
+struct Expanded {
+    by_key: bool,
+    searched: bool,
+}
+
 /// The transcript of one session, fed its events in order.
 #[derive(Default)]
 pub(crate) struct Transcript {
@@ -41,8 +49,7 @@ pub(crate) struct Transcript {
     /// The whole rows of each unit `finished` holds collapsed, by its index
     /// there.
     whole: BTreeMap<usize, Vec<Row>>,
-    /// Whether collapsed units are shown whole.
-    expanded: bool,
+    expanded: Expanded,
     /// Whether any row was finished, so the next entry starts after a blank
     /// row.
     started: bool,
@@ -111,9 +118,12 @@ impl Transcript {
         self.activity.set_view(view);
     }
 
-    /// An empty transcript showing as much as this one does.
+    /// An empty transcript showing as much as this one does, long output
+    /// whole while a search shows this one's so.
     pub(crate) fn alike(&self) -> Self {
-        Self::new(self.activity.view())
+        let mut alike = Self::new(self.activity.view());
+        alike.expanded.searched = self.expanded.searched;
+        alike
     }
 
     /// The model's todo list, once a `todo` call has set one.
@@ -131,18 +141,25 @@ impl Transcript {
 
     /// Shows collapsed units whole, or collapsed again.
     pub(crate) const fn toggle_expanded(&mut self) {
-        self.expanded = !self.expanded;
+        self.expanded.by_key = !self.expanded.by_key;
+    }
+
+    /// Shows collapsed units whole while `searched`, and as Ctrl+O set
+    /// once not; a search Enter closed keeps them whole.
+    pub(crate) const fn set_searched(&mut self, searched: bool, kept: bool) {
+        self.expanded.searched = searched;
+        self.expanded.by_key |= kept;
     }
 
     /// Whether collapsed units are shown whole.
     pub(crate) const fn expanded(&self) -> bool {
-        self.expanded
+        self.expanded.by_key || self.expanded.searched
     }
 
     /// The finished unit at `index`, as shown now.
     fn unit(&self, index: usize) -> &[Row] {
         match self.whole.get(&index) {
-            Some(whole) if self.expanded => whole,
+            Some(whole) if self.expanded() => whole,
             _ => &self.finished[index],
         }
     }

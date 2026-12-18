@@ -3006,3 +3006,13 @@ fn exit_and_quit_quit_and_an_unknown_command_says_so_instead_of_going_to_the_mod
         assert!(sent(submit(&mut app, text)).is_some(), "{text}");
     }
 }
+
+#[test]
+fn find_in_scrollback_points_to_the_terminals_own_search() {
+    let mut app = app();
+    assert_eq!(submit(&mut app, "/find retry"), None);
+    assert_eq!(
+        finished(&mut app).last().unwrap(),
+        "In scrollback, find with your terminal's own search."
+    );
+}
