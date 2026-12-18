@@ -201,6 +201,31 @@ fn a_word_longer_than_the_line_still_breaks_inside_it() {
 }
 
 #[test]
+fn a_space_past_the_edge_leaves_the_word_that_filled_the_line() {
+    let input = typed("hello world ");
+    assert_eq!(lines(&input, 13), ["❯ hello world", "   "]);
+    assert_eq!(
+        input.layout(13, &Redactor::new()).1,
+        Some(Position::new(3, 1))
+    );
+}
+
+#[test]
+fn wide_words_wrap_whole_and_the_cursor_moves_with_them() {
+    let mut input = typed("日本 語の文");
+    assert_eq!(lines(&input, 10), ["❯ 日本 ", "  語の文"]);
+    assert_eq!(
+        input.layout(10, &Redactor::new()).1,
+        Some(Position::new(8, 1))
+    );
+    input.key(key(KeyCode::Left));
+    assert_eq!(
+        input.layout(10, &Redactor::new()).1,
+        Some(Position::new(6, 1))
+    );
+}
+
+#[test]
 fn wide_characters_wrap_whole() {
     let input = typed("日本語");
     assert_eq!(lines(&input, 6), ["❯ 日本", "  語"]);

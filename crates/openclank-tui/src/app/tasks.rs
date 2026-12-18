@@ -292,13 +292,11 @@ fn task_line(row: &TaskRow, chosen: bool, widths: (u16, u16, u16), working: Styl
     ];
     let mut line = Row::new(lead, vec![Span::raw("    ")]);
     let sep = mark::separator();
+    let room = state.saturating_sub(screen::width(&row.counts) + screen::width(sep));
     let shown = match (row.state.as_str(), row.counts.as_str()) {
         (doing, "") => screen::cut(doing, state),
-        ("", counts) => counts.to_owned(),
-        (doing, counts) => {
-            let room = state.saturating_sub(screen::width(counts) + screen::width(sep));
-            format!("{}{sep}{counts}", screen::cut(doing, room))
-        }
+        (doing, counts) if doing.is_empty() || room == 0 => counts.to_owned(),
+        (doing, counts) => format!("{}{sep}{counts}", screen::cut(doing, room)),
     };
     let text = format!(
         "{}{GAP}{}{GAP}{shown}",

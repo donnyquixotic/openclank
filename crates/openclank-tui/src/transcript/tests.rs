@@ -420,6 +420,8 @@ fn minimal_shows_a_line_per_edit_and_command_and_normal_their_diff_and_output() 
             " a",
             "+b",
             "",
+            "Wrote src/lib.rs (4 bytes).",
+            "",
             "● $ ls",
             "",
             "lib.rs",
@@ -712,4 +714,52 @@ fn a_commands_short_output_shows_whole_without_how_it_ended() {
 fn a_wrapped_diff_line_hangs_under_its_text() {
     let row = super::diff_row("+abcdefghij");
     assert_eq!(texts(&[row], 6), ["+abcde", " fghij"]);
+}
+
+/// What `view` shows of a command whose approval was answered, which then
+/// exited 2.
+fn approved_failing(view: openclank_core::frontend::View, command: &str) -> Vec<String> {
+    use openclank_core::record::{ApprovalRequested, Exit, ToolOutcome, ToolStatus};
+    let mut transcript = Transcript::new(view);
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(1),
+        display: format!("$ {command}"),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        reason: String::new(),
+        call: 0,
+    })));
+    transcript.approval(&format!("$ {command}"));
+    transcript.apply(&record(RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(1),
+        status: ToolStatus::Error,
+        reason: None,
+        error: None,
+        exit: Some(Exit::Code(2)),
+        duration_ms: 1,
+        result: "Exit code 2.\nno rule".to_owned(),
+        edit: None,
+    })));
+    finished(&mut transcript)
+}
+
+#[test]
+fn an_approved_command_that_fails_at_minimal_ends_with_its_named_failure() {
+    use openclank_core::frontend::View;
+    assert_eq!(
+        approved_failing(View::Minimal, "make"),
+        ["● $ make", "", "error: exit 2", "● $ make failed"]
+    );
+}
+
+#[test]
+fn a_failure_line_is_one_row_whatever_the_command() {
+    use openclank_core::frontend::View;
+    let command = "cargo test --workspace ".repeat(8);
+    let shown = approved_failing(View::Normal, command.trim_end());
+    let last = shown.last().unwrap();
+    assert!(last.ends_with("… failed"), "{shown:?}");
+    assert!(crate::screen::width(last) <= 80, "{last}");
 }

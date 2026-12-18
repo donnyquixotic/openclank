@@ -3,7 +3,7 @@
 
 use std::iter;
 
-use openclank_core::frontend::{Shown, View, delegation_line};
+use openclank_core::frontend::{Shown, View, delegation, delegation_line};
 use openclank_core::record::{Delegated, Op, RecordBody, ToolIntent};
 use openclank_core::tools::{TodoArgs, TodoStatus};
 use ratatui::style::{Modifier, Style};
@@ -18,26 +18,26 @@ use crate::theme::{self, Role};
 /// How many rows of a result show until it's expanded.
 const COLLAPSED: usize = 3;
 
-/// The cells a delegation's line fits in outside the verbose view: one row
-/// of 80 columns, after its mark.
-const DELEGATION_CELLS: u16 = 78;
+/// The cells a call's line fits in, one row of 80 columns after its mark:
+/// a delegation's outside the verbose view, and a failed call's.
+const CALL_CELLS: u16 = 78;
 
-/// A `delegate` call until its outcome, with its agent's label once it
-/// started.
+/// A `delegate` call until its outcome.
 pub(super) struct Delegation {
-    intent: ToolIntent,
-    label: Option<String>,
+    /// The agent, by its label once it started.
+    agent: String,
+    /// The first line of its task.
+    task: String,
 }
 
 impl Delegation {
-    /// Its line: `delegate`, the agent and the first line of the task, cut
-    /// to one row unless `view` is verbose.
+    /// Its line, cut to one row unless `view` is verbose.
     fn call(&self, view: View) -> String {
-        let line = delegation_line(&self.intent, self.label.as_deref()).unwrap_or_default();
+        let line = delegation_line(&self.agent, &self.task);
         if view == View::Verbose {
             line
         } else {
-            screen::cut(&line, DELEGATION_CELLS)
+            screen::cut(&line, CALL_CELLS)
         }
     }
 
@@ -52,10 +52,10 @@ impl Delegation {
 impl Transcript {
     /// Shows a `delegate` call live until its outcome, from its intent.
     pub(super) fn delegation(&mut self, intent: &ToolIntent) {
-        if delegation_line(intent, None).is_some() {
+        if let Some((agent, task)) = delegation(intent) {
             let delegation = Delegation {
-                intent: intent.clone(),
-                label: None,
+                agent: agent.to_owned(),
+                task: task.to_owned(),
             };
             self.delegations.insert(intent.op, delegation);
         }
@@ -63,8 +63,10 @@ impl Transcript {
 
     /// Names a delegation's agent by its label once it started.
     pub(super) fn delegated(&mut self, delegated: &Delegated) {
-        if let Some(delegation) = self.delegations.get_mut(&delegated.op) {
-            delegation.label.clone_from(&delegated.label);
+        if let Some(delegation) = self.delegations.get_mut(&delegated.op)
+            && let Some(label) = &delegated.label
+        {
+            label.clone_into(&mut delegation.agent);
         }
     }
 
@@ -140,10 +142,17 @@ impl Transcript {
             Some(Shown::Display(display)) => rows.extend(change_rows(&display)),
             Some(Shown::Line(line)) => rows.push(step_row(&line, note_style())),
             Some(Shown::Result(text)) => rows.extend(result_lines(&text).map(note_row)),
-            Some(Shown::Failed { text, ended }) => {
+            Some(Shown::Failed {
+                text,
+                call,
+                refused,
+            }) => {
                 rows.extend(result_lines(&text).map(error_row));
                 // Scrollback can't be redrawn, so a step that failed says so
                 // below it.
+                let how = if refused { " refused" } else { " failed" };
+                let room = CALL_CELLS.saturating_sub(screen::width(how));
+                let ended = format!("{}{how}", screen::cut(&call, room));
                 rows.push(marked(Mark::Failed, &ended, Mark::Failed.style()));
             }
             None => {}

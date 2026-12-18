@@ -258,6 +258,15 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
 }
 
 #[test]
+fn a_row_too_narrow_for_what_an_agent_does_keeps_its_steps_time_and_cost() {
+    let rows = a5_tasks(55);
+    assert!(
+        rows.contains(&"  • explorer-1  find where …  12 steps · 1m 02s · $0.03".to_owned()),
+        "{rows:#?}"
+    );
+}
+
+#[test]
 fn tasks_in_its_plain_forms_is_ascii_as_d92_draws_it() {
     crate::mark::use_plain_forms();
     assert_eq!(

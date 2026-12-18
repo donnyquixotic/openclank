@@ -69,25 +69,17 @@ fn minimal_shows_one_line_per_edit_and_command_and_normal_their_diff_and_output(
     );
     let failed = Shown::Failed {
         text: "test failed".to_owned(),
-        ended: "$ cargo test failed".to_owned(),
+        call: "$ cargo test".to_owned(),
+        refused: false,
     };
-    assert_eq!(
-        edit_and_command(View::Normal),
-        [
-            Shown::Display(EDIT.to_owned()),
-            Shown::Display("$ cargo test".to_owned()),
-            failed.clone(),
-        ]
-    );
-    assert_eq!(
-        edit_and_command(View::Verbose),
-        [
-            Shown::Display(EDIT.to_owned()),
-            Shown::Result("Wrote src/lib.rs.".to_owned()),
-            Shown::Display("$ cargo test".to_owned()),
-            failed,
-        ]
-    );
+    let normal = [
+        Shown::Display(EDIT.to_owned()),
+        Shown::Result("Wrote src/lib.rs.".to_owned()),
+        Shown::Display("$ cargo test".to_owned()),
+        failed,
+    ];
+    assert_eq!(edit_and_command(View::Normal), normal);
+    assert_eq!(edit_and_command(View::Verbose), normal);
 }
 
 #[test]
@@ -104,13 +96,22 @@ fn a_command_that_succeeded_shows_its_output_without_how_it_ended() {
     );
     assert_eq!(
         ran("Exit code 0. No output.", ToolStatus::Ok, Exit::Code(0)),
-        Some(Shown::Result("Exit code 0. No output.".to_owned()))
+        Some(Shown::Result("No output.".to_owned()))
+    );
+    let saved = "Exit code 0. The first 8 MB of the output is saved; read_output with id 1 reads any part of it.\nOK\n";
+    assert_eq!(
+        ran(saved, ToolStatus::Ok, Exit::Code(0)),
+        Some(Shown::Result(
+            "The first 8 MB of the output is saved; read_output with id 1 reads any part of it.\nOK\n"
+                .to_owned()
+        ))
     );
     assert_eq!(
         ran("Exit code 1.\nFAILED\n", ToolStatus::Error, Exit::Code(1)),
         Some(Shown::Failed {
             text: "Exit code 1.\nFAILED\n".to_owned(),
-            ended: "$ python3 -m unittest failed".to_owned(),
+            call: "$ python3 -m unittest".to_owned(),
+            refused: false,
         })
     );
 }
@@ -125,7 +126,8 @@ fn a_call_that_fails_before_its_display_is_named_by_its_tool() {
         activity.record(&outcome(1, ToolStatus::Error, None, stale)),
         Some(Shown::Failed {
             text: stale.to_owned(),
-            ended: "edit failed".to_owned(),
+            call: "edit".to_owned(),
+            refused: false,
         })
     );
     activity.record(&call(2, "shell"));
@@ -133,7 +135,8 @@ fn a_call_that_fails_before_its_display_is_named_by_its_tool() {
         activity.record(&outcome(2, ToolStatus::Denied, None, "A rule denies it.")),
         Some(Shown::Failed {
             text: "A rule denies it.".to_owned(),
-            ended: "shell refused".to_owned(),
+            call: "shell".to_owned(),
+            refused: true,
         })
     );
 }
@@ -152,17 +155,33 @@ fn an_answered_approval_is_the_calls_one_record() {
         })
     };
     let answered = |view, tool, display: &str, exit, result: &str| {
+        let status = match exit {
+            Some(Exit::Code(0)) | None => ToolStatus::Ok,
+            Some(_) => ToolStatus::Error,
+        };
         let mut activity = Activity::new(view);
         activity.record(&call(1, tool));
         activity.record(&requested(display));
-        activity.record(&outcome(1, ToolStatus::Ok, exit, result))
+        activity.record(&outcome(1, status, exit, result))
     };
-    for view in [View::Minimal, View::Normal] {
-        assert_eq!(
-            answered(view, "edit", EDIT, None, "Wrote src/lib.rs."),
-            None
-        );
-    }
+    assert_eq!(
+        answered(View::Minimal, "edit", EDIT, None, "Wrote src/lib.rs."),
+        None
+    );
+    assert_eq!(
+        answered(
+            View::Minimal,
+            "shell",
+            "$ make",
+            Some(Exit::Code(2)),
+            "Exit code 2.\nno rule"
+        ),
+        Some(Shown::Failed {
+            text: "exit 2".to_owned(),
+            call: "$ make".to_owned(),
+            refused: false,
+        })
+    );
     assert_eq!(
         answered(
             View::Minimal,
@@ -197,7 +216,8 @@ fn an_approval_shows_its_diff_in_every_view_and_a_failed_edit_its_error() {
         activity.record(&outcome(1, ToolStatus::Error, None, "disk full")),
         Some(Shown::Failed {
             text: "disk full".to_owned(),
-            ended: "edit src/lib.rs (+1 -1) failed".to_owned(),
+            call: "edit src/lib.rs (+1 -1)".to_owned(),
+            refused: false,
         })
     );
 }
@@ -237,7 +257,8 @@ fn only_verbose_shows_what_a_delegation_returned_and_every_view_its_failure() {
             returned(view, ToolStatus::Error),
             Some(Shown::Failed {
                 text: "the answer".to_owned(),
-                ended: "delegate failed".to_owned(),
+                call: "delegate".to_owned(),
+                refused: false,
             })
         );
     }
@@ -247,12 +268,12 @@ fn only_verbose_shows_what_a_delegation_returned_and_every_view_its_failure() {
         &json!({"agent": "reviewer", "task": "Check it.\nThoroughly."}),
     );
     assert_eq!(
-        super::delegation_line(&delegated, None).as_deref(),
-        Some("delegate reviewer: Check it.")
+        super::delegation(&delegated),
+        Some(("reviewer", "Check it."))
     );
     assert_eq!(
-        super::delegation_line(&delegated, Some("reviewer-2")).as_deref(),
-        Some("delegate reviewer-2: Check it.")
+        super::delegation_line("reviewer-2", "Check it."),
+        "delegate reviewer-2: Check it."
     );
 }
 
@@ -297,7 +318,8 @@ fn verbose_names_what_each_lookup_covered_and_how_much_came_back() {
         activity.record(&outcome(1, ToolStatus::Error, None, "not found")),
         Some(Shown::Failed {
             text: "read gone.rs: not found".to_owned(),
-            ended: "read gone.rs failed".to_owned(),
+            call: "read gone.rs".to_owned(),
+            refused: false,
         })
     );
 }
@@ -368,7 +390,8 @@ fn every_view_says_which_lookup_or_fetch_was_refused() {
                 activity.record(&outcome(1, ToolStatus::Denied, None, "Approval required.")),
                 Some(Shown::Failed {
                     text: format!("{display}: Approval required."),
-                    ended: format!("{display} refused"),
+                    call: (*display).to_owned(),
+                    refused: true,
                 }),
                 "{tool} in {view:?}"
             );
@@ -406,5 +429,17 @@ fn a_hook_shows_when_it_refuses_and_every_run_in_verbose() {
     assert_eq!(
         super::hook_line(&added, View::Verbose).as_deref(),
         Some("PostToolUse hook `fmt.sh` added: formatted")
+    );
+}
+
+#[test]
+fn an_edits_result_says_when_the_file_had_other_changes() {
+    let changed = "Wrote src/lib.rs (9 bytes). The file had other changes since it was last read; the edit applied because old_string still matched once.";
+    let mut activity = Activity::new(View::Normal);
+    activity.record(&call(1, "edit"));
+    activity.change(Seq(1), EDIT);
+    assert_eq!(
+        activity.record(&outcome(1, ToolStatus::Ok, None, changed)),
+        Some(Shown::Result(changed.to_owned()))
     );
 }

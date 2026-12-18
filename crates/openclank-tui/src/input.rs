@@ -454,7 +454,14 @@ impl Laid {
                     (grapheme, wide)
                 };
                 if wide > 0 && used + wide > room {
-                    used = laid.wrap();
+                    // A space past the edge carries no word down: the line
+                    // ends where the word did.
+                    used = if grapheme == " " {
+                        laid.lines.push(Vec::new());
+                        0
+                    } else {
+                        laid.wrap()
+                    };
                 }
                 let count = grapheme.chars().count();
                 if (at..at + count).contains(&cursor) {

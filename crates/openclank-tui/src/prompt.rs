@@ -152,7 +152,7 @@ impl Prompt {
 
     /// The session of the agent that asks; `None` for the session's own.
     pub(crate) fn agent_session(&self) -> Option<SessionId> {
-        self.agent.as_ref().map(|(session, _)| *session)
+        self.asker().map(|(session, _)| session)
     }
 
     /// The prompt for the call the engine's digest `call` names.
@@ -244,8 +244,12 @@ impl Prompt {
             None => heading.to_owned(),
         };
         let mut rows = vec![Row::default()];
+        // At most two rows' worth, so the question always fits a screen.
         if !self.reason.is_empty() {
-            rows.push(Row::plain(&self.reason));
+            rows.push(Row::plain(&screen::cut(
+                &self.reason,
+                width.saturating_mul(2),
+            )));
         }
         rows.push(Row::plain(&screen::cut(&question, width)));
         if let Some((_, name)) = &self.agent {

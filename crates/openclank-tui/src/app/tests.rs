@@ -1174,7 +1174,7 @@ mod prompt {
             error: None,
             exit: Some(Exit::Code(0)),
             duration_ms: 1,
-            result: "Command exited with code 0.\nstdout:\nfirst\nsecond\nstderr:\nwarning".into(),
+            result: "Exit code 0.\nstdout:\nfirst\nsecond\nstderr:\nwarning".into(),
             edit: None,
         })));
         let shown = finished_text(&mut app);
@@ -1184,7 +1184,7 @@ mod prompt {
         );
         assert!(shown.contains("… +2 lines (ctrl+o to expand)"), "{shown}");
         assert!(!shown.contains("warning"), "{shown}");
-        assert!(!shown.contains("Command exited"), "{shown}");
+        assert!(!shown.contains("Exit code"), "{shown}");
         app.key(ctrl('o'));
         let whole = text_of(&app.take_all_finished(80));
         assert!(
@@ -1280,7 +1280,7 @@ mod prompt {
     }
 
     #[test]
-    fn an_allowed_change_is_shown_once_and_its_diff_stands_for_its_result() {
+    fn an_allowed_change_is_shown_once_then_its_result() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("edit")));
@@ -1304,7 +1304,7 @@ mod prompt {
         })));
         let shown = finished_text(&mut app);
         assert_eq!(shown.matches("edit src/lib.rs").count(), 1, "{shown}");
-        assert!(!shown.contains("Applied edit to src/lib.rs"), "{shown}");
+        assert!(shown.contains("Applied edit to src/lib.rs"), "{shown}");
         assert!(!screen(&app).contains("Make this change?"));
     }
 
@@ -2795,6 +2795,63 @@ mod delegation {
         let thread: Vec<String> = units.concat().iter().map(crate::row::Row::text).collect();
         assert!(
             thread.iter().any(|line| line == "● $ make build"),
+            "{thread:?}"
+        );
+    }
+
+    #[test]
+    fn an_agents_request_answered_no_ends_refused_in_its_thread() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        for event in asking(CHILD, "make build") {
+            app.apply(&event);
+        }
+        assert_eq!(
+            app.key(key(KeyCode::Char('n'))),
+            Some(Command::Answer {
+                session: Some(id(CHILD)),
+                op: Seq(7),
+                answer: PromptAnswer::No,
+            })
+        );
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::ApprovalAnswered(openclank_core::record::ApprovalAnswered {
+                op: Seq(7),
+                answer: openclank_core::record::Answer::No,
+                always: Vec::new(),
+            }),
+        ));
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::ToolOutcome(ToolOutcome {
+                op: Seq(7),
+                status: ToolStatus::Denied,
+                reason: None,
+                error: None,
+                exit: None,
+                duration_ms: 0,
+                result: "The user declined.".to_owned(),
+                edit: None,
+            }),
+        ));
+        assert!(!screen(&app).contains("wants to run"), "{}", screen(&app));
+        let session = finished(&mut app).join("\n");
+        assert!(
+            session.contains("● explorer-1: $ make build") && !session.contains("declined"),
+            "{session}"
+        );
+        app.open_thread(id(CHILD));
+        let (_, units) = app.thread_parts().unwrap();
+        let thread: Vec<String> = units.concat().iter().map(crate::row::Row::text).collect();
+        assert!(
+            thread.ends_with(&[
+                "● $ make build".to_owned(),
+                String::new(),
+                "error: The user declined.".to_owned(),
+                "● $ make build refused".to_owned(),
+            ]),
             "{thread:?}"
         );
     }

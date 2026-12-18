@@ -229,7 +229,7 @@ impl Changes {
         );
         let rows: Vec<Row> = match shown {
             Shown::Diff { text, cut } => {
-                let mut rows: Vec<Row> = from_first_hunk(text).lines().map(diff_row).collect();
+                let mut rows: Vec<Row> = without_names(text).map(diff_row).collect();
                 if *cut {
                     rows.push(Row::plain(&format!(
                         "Cut at {} MB; read the rest elsewhere.",
@@ -274,10 +274,17 @@ impl App {
     }
 }
 
-/// `diff` from its first hunk, past Git's lines naming the file, which the
-/// heading names; whole when it has no hunk.
-fn from_first_hunk(diff: &str) -> &str {
-    diff.find("\n@@").map_or(diff, |at| &diff[at + 1..])
+/// `diff`'s lines without the ones before its first hunk that name the
+/// file, which the heading names; a rename's and a mode's lines stay.
+fn without_names(diff: &str) -> impl Iterator<Item = &str> {
+    let mut hunks = false;
+    diff.lines().filter(move |line| {
+        hunks |= line.starts_with("@@");
+        hunks
+            || !["diff --git ", "index ", "--- ", "+++ "]
+                .iter()
+                .any(|name| line.starts_with(name))
+    })
 }
 
 /// What the list says of `file`'s change.

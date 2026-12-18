@@ -281,3 +281,32 @@ fn a_file_opens_at_its_first_hunk_past_gits_lines_naming_it() {
         assert!(!opened.contains(header), "{opened}");
     }
 }
+
+#[test]
+fn a_renamed_file_keeps_its_rename_and_mode_lines() {
+    let mut app = app();
+    submit(&mut app, "/diff");
+    listed(&mut app);
+    app.key(key(KeyCode::Enter));
+    let text = "diff --git a/src/old.rs b/src/client.rs\nold mode 100644\nnew mode 100755\nsimilarity index 90%\nrename from src/old.rs\nrename to src/client.rs\nindex 03342a7..c35c001\n--- a/src/old.rs\n+++ b/src/client.rs\n@@ -1 +1 @@\n-old\n+new\n";
+    read(
+        &mut app,
+        ChangesRead::Shown(Shown::Diff {
+            text: text.to_owned(),
+            cut: false,
+        }),
+    );
+    let opened = screen(&app);
+    for line in [
+        "old mode 100644",
+        "new mode 100755",
+        "rename from src/old.rs",
+        "rename to src/client.rs",
+        "+new",
+    ] {
+        assert!(opened.contains(line), "{opened}");
+    }
+    for name in ["diff --git", "index 03342a7", "--- a/", "+++ b/"] {
+        assert!(!opened.contains(name), "{opened}");
+    }
+}

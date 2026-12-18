@@ -232,7 +232,7 @@ fn ending(
             ToolStatus::Ok,
             Some(Exit::Code(0)),
             None,
-            "Exit code 0.".into(),
+            crate::frontend::SUCCEEDED.into(),
         ),
         Ok(exit @ Exit::Code(code)) => (
             ToolStatus::Error,

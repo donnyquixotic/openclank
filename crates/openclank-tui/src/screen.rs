@@ -47,8 +47,7 @@ pub(crate) fn fitting_prefix(text: &str, cells: u16) -> &str {
 
 /// `text` as drawn, in at most `width` cells, ending in an ellipsis when
 /// cut.
-#[must_use]
-pub fn cut(text: &str, width: u16) -> String {
+pub(crate) fn cut(text: &str, width: u16) -> String {
     let text = crate::row::sanitize(text);
     let whole = fitting_prefix(&text, width);
     if whole.len() == text.len() {

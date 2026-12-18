@@ -21,8 +21,8 @@ pub enum View {
     /// Replies, approvals, errors and the todo list, with one line per
     /// edit, write, command and delegation.
     Minimal,
-    /// Minimal's, with edit and write diffs, command output and what a
-    /// delegation returned in place of their lines.
+    /// Minimal's, with edit and write diffs and command output in place of
+    /// their lines.
     #[default]
     Normal,
     /// Normal's, plus a line per lookup, the reasoning summaries and each
@@ -40,10 +40,17 @@ pub enum Shown {
     Line(String),
     /// What a call returned.
     Result(String),
-    /// Why a call failed, and the line that says it ended so, naming the
-    /// call by its own line or else by its tool.
-    Failed { text: String, ended: String },
+    /// Why a call failed or was refused, and the call, by its own line or
+    /// else by its tool, for the line that says it ended so.
+    Failed {
+        text: String,
+        call: String,
+        refused: bool,
+    },
 }
+
+/// What a command's result starts with when it exited with 0.
+pub(crate) const SUCCEEDED: &str = "Exit code 0.";
 
 /// The tool calls under way, and what the view shows of each as its
 /// records and changes come.
@@ -209,22 +216,21 @@ impl Activity {
         match (call.tool, self.view, &call.line, outcome.exit) {
             // How a command exited follows its line, or the approval's
             // request, which stays as the call's record.
-            (Tool::Command, View::Minimal, Some(_), Some(exit)) if call.asked => {
-                Some(Shown::Result(exited(exit)))
-            }
-            (Tool::Command, View::Minimal, Some(line), Some(exit)) => {
+            (Tool::Command, View::Minimal, Some(line), Some(exit)) if !call.asked => {
                 Some(Shown::Line(format!("{line} ({})", exited(exit))))
             }
             _ if outcome.status != ToolStatus::Ok => self.failed(call, outcome),
+            (Tool::Command, View::Minimal, Some(_), Some(exit)) => {
+                Some(Shown::Result(exited(exit)))
+            }
             (Tool::Lookup | Tool::Fetch, View::Verbose, Some(covered), _) => Some(Shown::Line(
                 format!("{covered} · {}", lines(&outcome.result)),
             )),
-            // The display already showed the list or the change, a lookup
-            // shows only in the verbose view, and a delegation's result only
-            // tells the model to go on.
+            // The display already showed the list, a lookup shows only in
+            // the verbose view, and a delegation's result only tells the
+            // model to go on.
             (Tool::Todo | Tool::Lookup | Tool::Fetch, ..)
-            | (Tool::Delegate, View::Minimal | View::Normal, ..)
-            | (Tool::Change, View::Normal, Some(_), _) => None,
+            | (Tool::Delegate, View::Minimal | View::Normal, ..) => None,
             (Tool::Change | Tool::Mcp, View::Minimal, Some(line), _) => {
                 (!call.asked).then(|| Shown::Line(line.clone()))
             }
@@ -246,32 +252,41 @@ impl Activity {
             }
             (Tool::Lookup | Tool::Fetch, Some(covered)) => format!("{covered}: {}", outcome.result),
             (Tool::Lookup | Tool::Fetch, None) => return None,
+            (Tool::Command, _) if self.view == View::Minimal => {
+                outcome.exit.map_or_else(|| outcome.result.clone(), exited)
+            }
             _ => outcome.result.clone(),
         };
-        let how = if denied { "refused" } else { "failed" };
-        let ended = format!("{} {how}", call.line.unwrap_or(call.name));
-        Some(Shown::Failed { text, ended })
+        Some(Shown::Failed {
+            text,
+            call: call.line.unwrap_or(call.name),
+            refused: denied,
+        })
     }
 }
 
-/// What a command that succeeded printed: its output without the sentence
-/// before it that says how it ended, or that sentence when it printed
-/// nothing.
+/// A command's result that succeeded, without the "Exit code 0." it starts
+/// with; what follows it, such as where long output was saved, stays.
 #[must_use]
 pub fn command_output(result: &str) -> &str {
-    result.split_once('\n').map_or(result, |(_, output)| output)
+    let rest = result.strip_prefix(SUCCEEDED).unwrap_or(result);
+    rest.strip_prefix(['\n', ' ']).unwrap_or(rest)
 }
 
-/// A `delegate` call's line: the agent, by its `label` once it started,
-/// and the first line of its task; `None` for another tool's intent.
+/// A `delegate` call's agent and the first line of its task; `None` for
+/// another tool's intent.
 #[must_use]
-pub fn delegation_line(intent: &ToolIntent, label: Option<&str>) -> Option<String> {
-    if intent.tool != DelegateArgs::NAME {
-        return None;
-    }
-    let task = argument(intent, "task").lines().next().unwrap_or_default();
-    let agent = label.unwrap_or_else(|| argument(intent, "agent"));
-    Some(format!("delegate {agent}: {task}"))
+pub fn delegation(intent: &ToolIntent) -> Option<(&str, &str)> {
+    (intent.tool == DelegateArgs::NAME).then(|| {
+        let task = argument(intent, "task").lines().next().unwrap_or_default();
+        (argument(intent, "agent"), task)
+    })
+}
+
+/// A delegation's line: `delegate`, the agent and its task's first line.
+#[must_use]
+pub fn delegation_line(agent: &str, task: &str) -> String {
+    format!("delegate {agent}: {task}")
 }
 
 /// A hook run's line: a refusal, a failure, a continuation or an end, and
