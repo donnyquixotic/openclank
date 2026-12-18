@@ -666,3 +666,275 @@ fn resumes_list_fits_80_by_24_and_44_by_14() {
         );
     }
 }
+
+#[test]
+fn an_agents_thread_scrolls_in_the_conversations_place_under_its_name_and_esc_goes_back() {
+    use openclank_core::record::{Delegated, SessionId};
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(20));
+    let child: SessionId = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    app.apply(&record(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child,
+        agent: "explorer".to_owned(),
+        label: Some("explorer-1".to_owned()),
+        checkout: None,
+    })));
+    let lines: Vec<String> = (1..=40).map(|n| format!("thread line {n}")).collect();
+    let mut said = delta(1, &lines.join("\n\n"));
+    said.session = child;
+    app.apply(&said);
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    let place = shown(&screen);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let thread = shown(&screen);
+    assert!(
+        thread[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        "{thread:#?}"
+    );
+    assert!(
+        thread.iter().any(|row| row.starts_with("thread line 40")),
+        "it opens at its newest row: {thread:#?}"
+    );
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    let top = shown(&screen);
+    assert!(
+        top[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        "{top:#?}"
+    );
+    assert!(
+        top.iter().any(|row| row.starts_with("thread line 1")),
+        "{top:#?}"
+    );
+    press(&mut app, &mut screen, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(shown(&screen), place, "the conversation is where it was");
+}
+
+#[test]
+fn ctrl_o_expands_and_collapses_a_long_result_in_a_thread() {
+    use openclank_core::record::{Delegated, SessionId, ToolOutcome, ToolStatus};
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
+    let child: SessionId = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    let in_child = |body| {
+        let mut event = record(body);
+        event.session = child;
+        if let openclank_core::frontend::EventKind::Record(appended) = &mut event.kind {
+            appended.record.session = child;
+        }
+        event
+    };
+    app.apply(&record(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child,
+        agent: "explorer".to_owned(),
+        label: Some("explorer-1".to_owned()),
+        checkout: None,
+    })));
+    app.apply(&in_child(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&in_child(RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(5),
+        status: ToolStatus::Ok,
+        reason: None,
+        error: None,
+        exit: None,
+        duration_ms: 1,
+        result: "one\ntwo\nthree\nfour\nfive".into(),
+        edit: None,
+    })));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let collapsed = "… +2 lines (ctrl+o to expand)".to_owned();
+    assert!(shown(&screen).contains(&collapsed), "{:#?}", shown(&screen));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(
+        !shown(&screen).contains(&collapsed),
+        "{:#?}",
+        shown(&screen)
+    );
+    assert!(shown(&screen).iter().any(|row| row.contains("five")));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(shown(&screen).contains(&collapsed));
+}
+
+/// The event of a record holding `body` in the session `session`.
+fn in_session(session: SessionIdOf, body: RecordBody) -> openclank_core::frontend::Event {
+    let mut event = record(body);
+    event.session = session;
+    if let openclank_core::frontend::EventKind::Record(appended) = &mut event.kind {
+        appended.record.session = session;
+    }
+    event
+}
+
+type SessionIdOf = openclank_core::record::SessionId;
+
+/// `name`, a background agent of `child`'s session, with `count` lines.
+fn agent(app: &mut App, child: SessionIdOf, name: &str, count: usize) {
+    use openclank_core::record::{Delegated, InputSource, InputState, UserInput};
+    app.apply(&record(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child,
+        agent: "explorer".to_owned(),
+        label: Some(name.to_owned()),
+        checkout: None,
+    })));
+    app.apply(&in_session(
+        child,
+        RecordBody::UserInput(UserInput {
+            text: "Read every file under src and list each retry loop it holds, with the \
+                   function it sits in, how many times it tries, and how long it waits"
+                .to_owned(),
+            source: InputSource::Delegate,
+            state: InputState::Immediate,
+        }),
+    ));
+    let lines: Vec<String> = (1..=count).map(|n| format!("{name} line {n}")).collect();
+    let mut said = delta(1, &lines.join("\n\n"));
+    said.session = child;
+    app.apply(&said);
+}
+
+#[test]
+fn a_long_task_keeps_its_threads_heading_to_one_row() {
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    let child = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    agent(&mut app, child, "explorer-1", 40);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let rows = shown(&screen);
+    assert!(
+        rows[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        "{rows:#?}"
+    );
+    assert!(
+        !rows[1..].iter().any(|row| row.contains("retry")),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn a_thread_opened_from_another_opens_at_its_own_newest_row() {
+    use openclank_core::record::{ApprovalRequested, ToolCall};
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    let first = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    let second = "019a6d0e-7c00-7000-8000-0000000000c2".parse().unwrap();
+    agent(&mut app, first, "explorer-1", 40);
+    agent(&mut app, second, "explorer-2", 40);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    app.apply(&in_session(
+        second,
+        RecordBody::ToolCall(ToolCall {
+            op: Seq(7),
+            call_id: "s".to_owned(),
+            tool: "shell".to_owned(),
+            args_display: String::new(),
+        }),
+    ));
+    app.apply(&in_session(
+        second,
+        RecordBody::ApprovalRequested(ApprovalRequested {
+            op: Seq(7),
+            display: "$ make".to_owned(),
+            for_session: None,
+            always: Vec::new(),
+            outside_sandbox: false,
+            call: 0,
+        }),
+    ));
+    screen.draw(&mut app, *START).unwrap();
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::NONE,
+    );
+    let rows = shown(&screen);
+    assert!(
+        rows[0].starts_with("Esc returns, Ctrl-C stops it · explorer-2"),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.starts_with("explorer-2 line 40")),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn output_arriving_during_a_drag_keeps_a_selection_of_rows_that_stay() {
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    let child = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    agent(&mut app, child, "explorer-1", 3);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    );
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let rows = shown(&screen);
+    let at = rows
+        .iter()
+        .position(|row| row.starts_with("explorer-1 line 1"))
+        .unwrap();
+    let row = u16::try_from(at).unwrap();
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Down(MouseButton::Left),
+        (0, row),
+    );
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Drag(MouseButton::Left),
+        (16, row),
+    );
+    let mut more = delta(1, "\n\nexplorer-1 line 4");
+    more.session = child;
+    app.apply(&more);
+    screen.draw(&mut app, *START).unwrap();
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Up(MouseButton::Left),
+        (16, row),
+    );
+    assert_eq!(clipboard(), "explorer-1 line 1");
+}

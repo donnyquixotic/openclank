@@ -791,7 +791,9 @@ fn enter_in_tasks_opens_an_agents_thread_with_its_text_and_esc_returns() {
     });
     let thread = screen(&app);
     assert!(
-        thread.contains("explorer-1 · Find the retries. · 0 steps"),
+        thread.contains(
+            "Esc returns, Ctrl-C stops it · explorer-1 · 0 steps · $0 · Find the retries."
+        ),
         "{thread}"
     );
     assert!(thread.contains("Looking under src/net."), "{thread}");
@@ -831,9 +833,18 @@ fn tasks_lists_a_command_beside_the_agents_enter_shows_its_output_and_x_stops_it
     app.key(key(KeyCode::Down));
     app.key(key(KeyCode::Enter));
     let view = screen(&app);
-    assert!(view.contains("command-9 · npm run dev · running"), "{view}");
+    assert!(
+        view.contains("Esc returns, Ctrl-C stops it · command-9 · running · npm run dev"),
+        "{view}"
+    );
     assert!(view.contains("compiling"), "{view}");
     assert_eq!(app.key(ctrl(KeyCode::Char('c'))), Some(stop));
+    // The view holds all the output kept, not only its last lines.
+    let lines = (1..=300).fold(String::new(), |all, n| all + &format!("line {n}\n"));
+    app.apply(&output(9, &lines));
+    let units = app.thread_units().unwrap();
+    assert_eq!(units[1][0].text(), "compiling");
+    assert_eq!(units[1].len(), 302);
 }
 
 #[test]

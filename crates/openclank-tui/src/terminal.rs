@@ -38,7 +38,7 @@ use ratatui::layout::{Position, Size};
 use ratatui::text::Line;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use crate::app::{App, Question};
+use crate::app::{App, Question, Task};
 use crate::settings;
 
 mod activity;
@@ -345,11 +345,19 @@ fn input<B: Surface>(
     event: TerminalEvent,
     blocked: bool,
 ) -> Option<Command> {
-    if let Some(view) = screen.conversation.as_mut() {
-        let reply = app.reply(view.width());
+    // A thread open takes the view's keys, and Esc goes back from it.
+    let (view, reply, overlay) = match (screen.thread.as_mut(), screen.conversation.as_mut()) {
+        (Some((_, thread)), _) => (Some(thread), Vec::new(), true),
+        (None, Some(view)) => {
+            let reply = app.reply(view.width());
+            (Some(view), reply, app.overlay_open())
+        }
+        (None, None) => (None, Vec::new(), false),
+    };
+    if let Some(view) = view {
         let used = match event {
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                view.key(key, &reply, app.overlay_open())
+                view.key(key, &reply, overlay)
             }
             TerminalEvent::Mouse(mouse) => view.mouse(mouse, &reply),
             _ => Used::Not,
@@ -502,6 +510,9 @@ struct Screen<B: Surface> {
     resized: Option<Instant>,
     /// The conversation, while the fullscreen view is shown.
     conversation: Option<Conversation>,
+    /// The thread or command output drawn in the conversation's place,
+    /// while one is open there.
+    thread: Option<(Task, Conversation)>,
     /// Whether collapsed output was written whole.
     expanded: bool,
 }
@@ -554,6 +565,7 @@ impl<B: Surface> Screen<B> {
             written: size.width,
             resized: None,
             conversation: None,
+            thread: None,
             expanded: false,
         }
     }
@@ -719,6 +731,7 @@ impl<B: Surface> Screen<B> {
     /// and shows the cursor, returning a failure to show it, which ratatui
     /// never sees.
     fn leave(&mut self, line: Option<&str>) -> Result<(), B::Error> {
+        self.thread = None;
         if self.conversation.take().is_some() {
             let backend = self.terminal.backend_mut().inner_mut();
             backend.leave_fullscreen(line)?;

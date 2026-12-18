@@ -17,17 +17,14 @@ use crate::mark::{self, Mark};
 use crate::row::Row;
 use crate::status;
 
-/// At most this many of a command's last lines show in its view.
-const SHOWN_LINES: usize = 200;
-
-/// About this much of a command's last output is kept, which holds more
-/// than its view shows.
+/// About this much of a command's last output is kept, all of which its
+/// view shows.
 const KEPT_BYTES: usize = 64 * 1024;
 
 /// A row of `/tasks`: a background agent, or a background command by the
 /// session that started it and its `shell` call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Task {
+pub(crate) enum Task {
     Agent(SessionId),
     Command(SessionId, Op),
 }
@@ -257,23 +254,22 @@ impl App {
             .count()
     }
 
-    /// The command `key`'s view: a line naming it and the keys, then its
-    /// last lines of output.
-    pub(super) fn command_units(&self, key: (SessionId, Op)) -> Option<Vec<Vec<Row>>> {
-        let sep = mark::separator();
+    /// The command `key`'s view: its name, state and command line, then the
+    /// output it keeps.
+    pub(super) fn command_view(
+        &self,
+        key: (SessionId, Op),
+    ) -> Option<(String, String, String, Vec<Vec<Row>>)> {
         let command = self.commands.get(&key)?;
         let state = command
             .ending
             .map_or_else(|| "running".to_owned(), Ended::how);
-        let head = Row::plain(&format!(
-            "{}{sep}{}{sep}{state}{sep}Esc returns, Ctrl-C stops it",
-            command.name, command.command
-        ));
-        let lines: Vec<&str> = command.output.lines().collect();
-        let shown = lines[lines.len().saturating_sub(SHOWN_LINES)..]
-            .iter()
-            .map(|line| Row::plain(line))
-            .collect();
-        Some(vec![vec![head], shown])
+        let shown = command.output.lines().map(Row::plain).collect();
+        Some((
+            command.name.clone(),
+            state,
+            command.command.clone(),
+            vec![shown],
+        ))
     }
 }

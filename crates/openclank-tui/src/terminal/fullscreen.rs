@@ -123,6 +123,18 @@ impl Conversation {
         }
     }
 
+    /// Replaces the units with `units`, wrapped to the same width, keeping a
+    /// selection whose rows didn't change.
+    pub(super) fn replace(&mut self, units: Vec<Vec<Fitted>>) {
+        let selection = self.selection.filter(|selection| {
+            let (from, to) = selection.ends();
+            let count = to.row - from.row + 1;
+            lines(&self.units, from.row, count).eq(lines(&units, from.row, count))
+        });
+        self.rewrap(units, self.width);
+        self.selection = selection;
+    }
+
     /// Says `notice` in place of the foot row until the next key or mouse
     /// event.
     pub(super) fn notify(&mut self, notice: String) {
@@ -438,6 +450,7 @@ impl<B: Surface> Screen<B> {
             .inner_mut()
             .leave_fullscreen(None)?;
         self.conversation = None;
+        self.thread = None;
         self.resized = None;
         self.purge(size)?;
         let all = app.take_all_finished(size.width);
@@ -478,6 +491,23 @@ impl<B: Surface> Screen<B> {
         } else {
             conversation.rewrap(app.finished_units(0, size.width), size.width);
         }
+        // A thread opens following its newest row, and keeps its place while
+        // it stays open.
+        let opened = app.thread(size.width);
+        if self.thread.as_ref().map(|(task, _)| *task) != opened.as_ref().map(|(task, ..)| *task) {
+            self.thread = None;
+        }
+        let thread = opened.map(|(task, head, units)| {
+            let (_, view) = self
+                .thread
+                .get_or_insert_with(|| (task, Conversation::new(Vec::new(), size.width)));
+            if view.width != size.width {
+                view.rewrap(units, size.width);
+            } else if view.units != units {
+                view.replace(units);
+            }
+            (head, view)
+        });
         let reply = app.reply(size.width);
         let listed = app.listed(size.width);
         let input = Constraint::Length(fitted(
@@ -487,12 +517,30 @@ impl<B: Surface> Screen<B> {
         let mut question_shown = false;
         self.terminal.draw(|frame| {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
-            conversation.draw(frame, above, &reply);
+            match thread {
+                Some((head, view)) => {
+                    let [head_area, rest] =
+                        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(above);
+                    frame.render_widget(Paragraph::new(head), head_area);
+                    view.draw(frame, rest, &[]);
+                }
+                None => conversation.draw(frame, above, &reply),
+            }
             draw_over(frame, above, listed);
             question_shown = app.draw(frame, below, settings::Screen::Fullscreen);
         })?;
         Ok(question_shown)
     }
+}
+
+/// The `count` lines of `units` from the line `from` on.
+fn lines(units: &[Vec<Fitted>], from: usize, count: usize) -> impl Iterator<Item = &Line<'static>> {
+    units
+        .iter()
+        .flatten()
+        .skip(from)
+        .take(count)
+        .map(|(line, _)| line)
 }
 
 /// Draws the list's `lines` over the foot of `area` with a blank row above

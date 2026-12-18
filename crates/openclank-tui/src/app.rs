@@ -44,6 +44,7 @@ use crate::transcript::Transcript;
 mod agents;
 mod attention;
 mod background_commands;
+pub(crate) use background_commands::Task;
 mod config;
 mod permissions;
 mod remote;
@@ -138,12 +139,12 @@ pub struct App {
     /// The agents the session delegated to, by their sessions.
     agents: HashMap<SessionId, agents::Agent>,
     /// The background agents and commands, in the order they started.
-    background: Vec<background_commands::Task>,
+    background: Vec<Task>,
     /// The background commands that started, by session and call.
     commands: HashMap<(SessionId, Op), background_commands::BackgroundCommand>,
     /// The background agent whose thread, or the command whose output, the
     /// live area shows, read-only.
-    viewing: Option<background_commands::Task>,
+    viewing: Option<Task>,
     /// `/tasks`, while it's open; an approval or another list open shows
     /// in its place and takes the keys.
     tasks: Option<tasks::Tasks>,
@@ -705,6 +706,10 @@ impl App {
                     None
                 }
                 KeyCode::Char('c') if ctrl => Some(task.stop()),
+                KeyCode::Char('o') if ctrl => {
+                    self.toggle_thread_expanded();
+                    None
+                }
                 _ => None,
             };
         }
@@ -1256,6 +1261,15 @@ impl App {
         fit_units(self.transcript.finished_after(from), width)
     }
 
+    /// The thread or command output open: which it is, its heading cut to
+    /// `width`, and the rest wrapped to it; `None` when none is open.
+    pub(crate) fn thread(&self, width: u16) -> Option<(Task, Line<'static>, Vec<Vec<Fitted>>)> {
+        let task = self.viewing()?;
+        let (head, body) = self.thread_parts()?;
+        let rest = fit_units(body.iter().map(Vec::as_slice), width);
+        Some((task, Line::from(screen::cut(&head, width)), rest))
+    }
+
     /// The reply still arriving and the input queued behind it, wrapped to
     /// `width`, which the fullscreen view shows below the finished units.
     pub(crate) fn reply(&self, width: u16) -> Vec<Fitted> {
@@ -1331,10 +1345,11 @@ impl App {
             (_, None, None) => (self.tasks_rows(width, now), None),
             (Screen::Fullscreen, None, Some(_)) => (None, None),
         };
+        // The fullscreen view draws a thread in the conversation's place.
         let reply = match (self.thread_units(), screen) {
-            (Some(thread), _) => thread,
+            (Some(thread), Screen::Scrollback) => thread,
             (None, Screen::Scrollback) => self.transcript.live(),
-            (None, Screen::Fullscreen) => Vec::new(),
+            (_, Screen::Fullscreen) => Vec::new(),
         };
         let activity = (self.viewing().is_none() && self.tasks.is_none())
             .then(|| self.activity_line(width, now))
