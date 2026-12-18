@@ -40,7 +40,6 @@ fn the_built_in_readers_lack_the_edit_tools_the_worker_has_every_one_and_all_run
     assert_eq!(agents.names(), "explorer, reviewer, worker");
     let worker = agents.get("worker").unwrap();
     assert_eq!(worker.tools, None, "every tool but delegate");
-    assert!(worker.writes());
     assert_eq!(worker.model, AgentModel::Unset);
     for name in ["explorer", "reviewer"] {
         let agent = agents.get(name).unwrap();

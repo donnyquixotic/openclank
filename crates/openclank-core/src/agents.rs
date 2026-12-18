@@ -98,17 +98,6 @@ pub struct Agent {
     pub path: Option<PathBuf>,
 }
 
-impl Agent {
-    /// Whether it may change files: its tools aren't named, or `edit` or
-    /// `write` is among them.
-    #[must_use]
-    pub fn writes(&self) -> bool {
-        self.tools
-            .as_ref()
-            .is_none_or(|tools| tools.iter().any(|tool| WRITING.contains(tool)))
-    }
-}
-
 /// The agents a session offers, sorted by name.
 #[derive(Clone, Debug, Default)]
 pub struct Agents {
