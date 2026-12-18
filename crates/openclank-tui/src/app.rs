@@ -1275,7 +1275,10 @@ impl App {
     /// `width`, and the rest wrapped to it; `None` when none is open.
     pub(crate) fn thread(&self, width: u16) -> Option<(String, Line<'static>, Vec<Vec<Fitted>>)> {
         let open = match &self.picker {
-            Some(Open::Changes(view)) => view.file(false).map(|parts| (view.selected, parts)),
+            // An approval's request shows in the conversation, in front.
+            Some(Open::Changes(view)) if self.prompt.is_none() => view
+                .file(&self.redactor)
+                .map(|parts| (view.selected, parts)),
             _ => None,
         };
         let (task, (head, body)) = match open {
@@ -1427,18 +1430,27 @@ impl App {
             Some(Open::Resume(list)) => Some(list.rows(width, SystemTime::now(), &self.redactor)),
             // The full-screen view shows an open file in the conversation's
             // place.
-            Some(Open::Changes(view)) => view.list_rows().or_else(|| {
+            Some(Open::Changes(view)) => view.list_rows(&self.redactor).or_else(|| {
                 let scrollback = self.screen == Screen::Scrollback;
-                scrollback
-                    .then(|| view.file(true))
-                    .flatten()
-                    // The live area keeps its newest rows, so the heading
-                    // goes under the file, where it stays in view.
-                    .map(|(head, body)| {
-                        let mut rows: Vec<Row> = body.into_iter().flatten().collect();
-                        rows.push(Row::plain(&head));
-                        (rows, None)
+                let (head, body) = scrollback.then(|| view.file(&self.redactor)).flatten()?;
+                // Scrolled by screen rows, so a line longer than the screen
+                // can be read whole; the live area keeps its newest rows, so
+                // the heading goes under the file, where it stays in view.
+                let lines = screen::fit_unit(&body.concat(), width);
+                let shown = lines.len().saturating_sub(view.up).max(1);
+                let mut rows: Vec<Row> = lines
+                    .into_iter()
+                    .take(shown)
+                    .map(|line| {
+                        let mut row = Row::default();
+                        for span in &line.spans {
+                            row.push(&span.content, span.style);
+                        }
+                        row
                     })
+                    .collect();
+                rows.push(Row::plain(&head));
+                Some((rows, None))
             }),
             None => self.menu_typed().map(|typed| self.menu.rows(typed, width)),
         }

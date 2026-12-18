@@ -160,7 +160,7 @@ impl App {
         }
         if matches!(
             code,
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('x' | 'X' | 'a' | 'd' | 'v')
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('x' | 'X' | 'a' | 'd')
         ) {
             self.tasks = None;
         }
@@ -180,6 +180,7 @@ impl App {
             }
             (KeyCode::Char('v'), Task::Agent(child)) => {
                 let name = self.with_work(child)?.name().to_owned();
+                self.tasks = None;
                 Some(self.open_changes(Some((child, name))))
             }
             _ => None,

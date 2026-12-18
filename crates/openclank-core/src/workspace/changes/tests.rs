@@ -382,3 +382,32 @@ fn a_tracked_link_replaced_or_deleted_shows_as_git_compares_it() {
         Shown::Link("/etc/hostname".to_owned())
     );
 }
+
+#[test]
+fn a_writers_checkout_shows_its_commits_and_its_uncommitted_work() {
+    let (_scratch, repo) = repository();
+    let tree = Worktree::make(&repo, "worker-1-3f9a").unwrap().unwrap();
+    fs::write(tree.path.join("committed.txt"), "c\n").unwrap();
+    run(&tree.path, &["add", "-A"]);
+    run(&tree.path, &["commit", "-q", "-m", "work"]);
+    fs::write(tree.path.join("README.md"), "one\nand more\n").unwrap();
+    fs::write(tree.path.join("loose.txt"), "l\n").unwrap();
+    let index = fs::read(repo.join(".git/index")).unwrap();
+    let compared = Compared::checkout(&tree);
+    let paths: Vec<String> = compared
+        .changes(&stop())
+        .unwrap()
+        .into_iter()
+        .map(|change| change.path)
+        .collect();
+    assert_eq!(paths, ["README.md", "committed.txt", "loose.txt"]);
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        Compared::last_commit(&repo)
+            .unwrap()
+            .unwrap()
+            .changes(&stop())
+            .unwrap(),
+        []
+    );
+}

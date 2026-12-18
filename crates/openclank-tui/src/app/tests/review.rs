@@ -165,3 +165,78 @@ fn the_list_fits_80_by_24_and_44_by_14() {
         assert_snapshot!(format!("changes_{width}x{height}"), backend);
     }
 }
+
+#[test]
+fn a_file_read_from_another_shows_nothing_of_the_old_one_and_esc_goes_back() {
+    let mut app = app();
+    submit(&mut app, "/diff");
+    listed(&mut app);
+    app.key(key(KeyCode::Enter));
+    read(
+        &mut app,
+        ChangesRead::Shown(Shown::Diff {
+            text: "+old file\n".to_owned(),
+            cut: false,
+        }),
+    );
+    app.key(key(KeyCode::Right));
+    assert!(!screen(&app).contains("+old file"), "{}", screen(&app));
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::StopReading));
+    assert!(
+        screen(&app).contains("❯ src/retry.rs  new"),
+        "{}",
+        screen(&app)
+    );
+}
+
+#[test]
+fn a_line_longer_than_the_screen_scrolls_to_its_start_in_scrollback() {
+    let mut app = app();
+    submit(&mut app, "/diff");
+    listed(&mut app);
+    app.key(key(KeyCode::Enter));
+    let text = format!("+START{}END\n", "x".repeat(4000));
+    read(
+        &mut app,
+        ChangesRead::Shown(Shown::Diff { text, cut: false }),
+    );
+    assert!(screen(&app).contains("END"), "{}", screen(&app));
+    for _ in 0..10 {
+        app.key(key(KeyCode::PageUp));
+    }
+    assert!(screen(&app).contains("+START"), "{}", screen(&app));
+}
+
+#[test]
+fn a_name_holding_a_key_is_drawn_redacted_and_read_as_it_is() {
+    let mut redactor = openclank_core::redact::Redactor::new();
+    redactor.add_key("abcdefgh-1234").unwrap();
+    let mut app = App::new(Arc::new(redactor)).with_screen(crate::settings::Screen::Scrollback);
+    submit(&mut app, "/diff");
+    let secret = file(
+        "abcdefgh-1234.txt",
+        Status::New,
+        Content::Text {
+            added: 1,
+            removed: 0,
+        },
+    );
+    read(&mut app, ChangesRead::Listed(vec![secret.clone()]));
+    assert!(!screen(&app).contains("abcdefgh-1234"), "{}", screen(&app));
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::ReadChanges {
+            checkout: None,
+            file: Some(secret)
+        })
+    );
+}
+
+#[test]
+fn v_does_nothing_on_a_task_with_no_work_to_review() {
+    let mut app = app();
+    app.apply(&in_background(SECOND, "explorer-2"));
+    app.submitted("/tasks".to_owned());
+    assert_eq!(app.key(key(KeyCode::Char('v'))), None);
+    assert!(screen(&app).contains("explorer-2"), "{}", screen(&app));
+}

@@ -6,6 +6,7 @@
 
 use openclank_core::frontend::{ChangesRead, Command};
 use openclank_core::record::SessionId;
+use openclank_core::redact::Redactor;
 use openclank_core::workspace::changes::{Change, Content, MAX_SHOWN, Shown, Status};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
@@ -31,8 +32,9 @@ pub(crate) struct Changes {
     reading: bool,
     /// The selected file's change, while it's open.
     open: Option<Shown>,
-    /// How far an open file is scrolled up from its end, in scrollback.
-    up: usize,
+    /// How many screen rows an open file is scrolled up from its end, in
+    /// scrollback.
+    pub(crate) up: usize,
 }
 
 /// What a key did to the view.
@@ -121,6 +123,7 @@ impl Changes {
                 };
                 if let Some(to) = to {
                     self.selected = to;
+                    self.open = None;
                     self.reading = true;
                     return Keyed::Send(self.read(self.files.get(to)));
                 }
@@ -140,7 +143,7 @@ impl Changes {
 
     /// The list, or what says it's being read, with where the selection is;
     /// `None` while a file is open.
-    pub(crate) fn list_rows(&self) -> Option<(Vec<Row>, Option<usize>)> {
+    pub(crate) fn list_rows(&self, redactor: &Redactor) -> Option<(Vec<Row>, Option<usize>)> {
         if self.open.is_some() {
             return None;
         }
@@ -172,10 +175,8 @@ impl Changes {
                 ("  ", Style::new())
             };
             let mut row = Row::default();
-            row.push(
-                &format!("{selector}{}  {}", file.path, described(file)),
-                style,
-            );
+            let path = redactor.redact(&file.path);
+            row.push(&format!("{selector}{path}  {}", described(file)), style);
             rows.push(row);
         }
         let mut keys = vec![format!("{} move", mark::arrows()), "Enter open".to_owned()];
@@ -187,21 +188,21 @@ impl Changes {
         Some((rows, selected))
     }
 
-    /// The open file: its heading, and its change scrolled up by `up`
-    /// rows when `scrolled`; `None` while none is open.
-    pub(crate) fn file(&self, scrolled: bool) -> Option<(String, Vec<Vec<Row>>)> {
+    /// The open file: its heading, and its change; `None` while none is
+    /// open.
+    pub(crate) fn file(&self, redactor: &Redactor) -> Option<(String, Vec<Vec<Row>>)> {
         let shown = self.open.as_ref()?;
         let file = self.files.get(self.selected)?;
         let sep = mark::separator();
         let heading = format!(
             "Esc files, {} file{sep}{}{sep}{} of {}{sep}{}",
             mark::arrows_sideways(),
-            file.path,
+            redactor.redact(&file.path),
             self.selected + 1,
             self.files.len(),
             described(file)
         );
-        let mut rows: Vec<Row> = match shown {
+        let rows: Vec<Row> = match shown {
             Shown::Diff { text, cut } => {
                 let mut rows: Vec<Row> = text.lines().map(diff_row).collect();
                 if *cut {
@@ -220,10 +221,6 @@ impl Changes {
             Shown::Gone => vec![Row::plain("Gone since the list was read")],
             Shown::Listed => vec![Row::plain("A repository inside yours, not looked into")],
         };
-        if scrolled {
-            let end = rows.len().saturating_sub(self.up).max(1).min(rows.len());
-            rows.truncate(end);
-        }
         Some((heading, vec![rows]))
     }
 }

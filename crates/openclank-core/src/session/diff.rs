@@ -88,25 +88,17 @@ fn read(compared: &Compared, file: Option<&Change>, stop: &Stop) -> ChangesRead 
     read.unwrap_or_else(|error| ChangesRead::Failed(error.to_string()))
 }
 
-/// `read` with configured keys redacted, in names and text alike.
+/// `read` with configured keys redacted from what it shows; file names stay
+/// as they are, to read them by, and the interface draws them redacted.
 fn redacted(read: ChangesRead, redactor: &Redactor) -> ChangesRead {
     let hide = |text: String| redactor.redact(&text).into_owned();
     match read {
-        ChangesRead::Listed(changes) => ChangesRead::Listed(
-            changes
-                .into_iter()
-                .map(|change| Change {
-                    path: hide(change.path),
-                    ..change
-                })
-                .collect(),
-        ),
         ChangesRead::Shown(Shown::Diff { text, cut }) => ChangesRead::Shown(Shown::Diff {
             text: hide(text),
             cut,
         }),
         ChangesRead::Shown(Shown::Link(target)) => ChangesRead::Shown(Shown::Link(hide(target))),
         ChangesRead::Failed(why) => ChangesRead::Failed(hide(why)),
-        shown @ ChangesRead::Shown(_) => shown,
+        read @ (ChangesRead::Listed(_) | ChangesRead::Shown(_)) => read,
     }
 }
