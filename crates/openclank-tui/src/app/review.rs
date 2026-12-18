@@ -74,6 +74,11 @@ impl Changes {
         self.asked
     }
 
+    /// Whether a file is open.
+    pub(crate) const fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// The read of the file at `at`, or of the list, numbered anew: the
     /// view takes only the answer to the read it asked for last.
     fn read(&mut self, at: Option<usize>) -> Command {

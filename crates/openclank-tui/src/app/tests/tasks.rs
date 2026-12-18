@@ -843,12 +843,22 @@ fn tasks_lists_a_command_beside_the_agents_enter_shows_its_output_and_x_stops_it
     );
     assert!(view.contains("compiling"), "{view}");
     assert_eq!(app.key(ctrl(KeyCode::Char('c'))), Some(stop));
+    // Output past what is kept goes in whole lines, never part of one.
+    let filler = (0..5000).fold(String::new(), |all, n| {
+        all + &format!("filler line {n:05}\n")
+    });
+    app.apply(&output(9, &filler));
+    let units = app.thread_units().unwrap();
+    let first = units[1][0].text();
+    assert!(
+        first.starts_with("filler line ") && first.len() == 17,
+        "{first:?}"
+    );
     // The view holds all the output kept, not only its last lines.
     let lines = (1..=300).fold(String::new(), |all, n| all + &format!("line {n}\n"));
     app.apply(&output(9, &lines));
     let units = app.thread_units().unwrap();
-    assert_eq!(units[1][0].text(), "compiling");
-    assert_eq!(units[1].len(), 302);
+    assert!(units[1].len() > 300, "{}", units[1].len());
 }
 
 #[test]

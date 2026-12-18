@@ -45,6 +45,8 @@ pub(crate) enum Typed {
     Undo,
     /// `/diff`: the working tree's changes.
     Diff,
+    /// `/find`: search the full-screen view for these words.
+    Find(String),
     /// `/tasks`: what needs you, the background agents and commands, and
     /// the todo list.
     Tasks,
@@ -97,7 +99,7 @@ const UNDO_KEEPS: &str =
     "(a command's or an agent's changes stay, except to a file the turn's edits changed)";
 
 /// What `/help` shows after the menu's entries.
-const HELP_REST: [&str; 16] = [
+const HELP_REST: [&str; 17] = [
     "  /<skill> [text]      run a skill with your text",
     "  !command             run a command yourself",
     "  @path                attach a file to your message",
@@ -110,6 +112,7 @@ const HELP_REST: [&str; 16] = [
     "  Ctrl+D               quit when the input is empty",
     "  Ctrl+O               show long output whole, or collapse it again",
     "  Ctrl+R               search what you sent earlier",
+    "  Ctrl+F               search the full-screen view; /find does too",
     "  Ctrl+T               /tasks",
     "  Shift+Tab            switch to ask, auto-edit or read-only in turn",
     "  /                    the commands and skills; Tab completes, Enter runs",
@@ -160,7 +163,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 21] = [
+pub const COMMANDS: [&str; 22] = [
     "clear",
     "compact",
     "config",
@@ -168,6 +171,7 @@ pub const COMMANDS: [&str; 21] = [
     "diff",
     "effort",
     "exit",
+    "find",
     "goal",
     "help",
     "init",
@@ -208,6 +212,8 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("compact", rest)) => Typed::Compact(rest.trim().to_owned()),
         Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,
+        Some(("find", rest)) => Typed::Find(rest.trim().to_owned()),
+
         Some(("tasks", _)) => Typed::Tasks,
         Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
         Some(("plan", rest)) => Typed::Plan(rest.trim().to_owned()),

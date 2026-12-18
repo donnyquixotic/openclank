@@ -50,6 +50,8 @@ pub(super) struct BackgroundCommand {
     command: String,
     /// The last part of what it printed so far.
     output: String,
+    /// How many lines of what it printed went before `output`.
+    dropped_lines: usize,
     /// How it ended, once its end came.
     ending: Option<Ended>,
     /// When it started, as the interface saw it; `None` from a resumed
@@ -123,6 +125,7 @@ impl App {
                     name,
                     command: first.unwrap_or_default().to_owned(),
                     output: String::new(),
+                    dropped_lines: 0,
                     ending: None,
                     started: at,
                     began: record.millis(),
@@ -172,8 +175,15 @@ impl App {
         if let Some(command) = self.commands.get_mut(&(event.session, *op)) {
             command.output.push_str(text);
             let excess = command.output.len().saturating_sub(KEPT_BYTES);
-            let cut = command.output.ceil_char_boundary(excess);
-            command.output.drain(..cut);
+            // Whole lines only, so the lines kept keep their places.
+            let from = command.output.ceil_char_boundary(excess);
+            let line_end = command.output[from..].find('\n').map(|at| from + at + 1);
+            let cut = if excess == 0 {
+                0
+            } else {
+                line_end.unwrap_or(command.output.len())
+            };
+            command.dropped_lines += command.output.drain(..cut).filter(|&c| c == '\n').count();
         }
         true
     }
@@ -252,6 +262,18 @@ impl App {
             .values()
             .filter(|command| command.ending.is_none())
             .count()
+    }
+
+    /// How many lines the command output open has dropped from its front;
+    /// none for anything else.
+    pub(super) fn dropped_lines(&self) -> usize {
+        match self.viewing {
+            Some(Task::Command(session, op)) => self
+                .commands
+                .get(&(session, op))
+                .map_or(0, |command| command.dropped_lines),
+            _ => 0,
+        }
     }
 
     /// The command `key`'s view: its name, state and command line, then the

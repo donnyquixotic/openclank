@@ -669,3 +669,67 @@ fn a_question_the_input_crowds_off_a_small_phone_screen_isnt_answered() {
     assert!(!screen.contains("cargo test"), "{screen}");
     assert_eq!(commands, Vec::new());
 }
+
+#[test]
+fn find_from_the_phone_moves_the_phones_view_and_esc_at_the_desk_keeps_it_whole() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let text: Vec<String> = (1..=30).map(|n| format!("paragraph {n}")).collect();
+    app.apply(&turn_started());
+    app.apply(&delta(1, &format!("{}\n\nnext", text.join("\n\n"))));
+    let mut phone = None;
+    attach(&seen, 1, 40, 12);
+    let mut screen = desk(&mut app, 40, 12);
+    draw(&mut app, &mut phone, false).unwrap();
+    let find = Event::Prompt {
+        number: 7,
+        text: "/find paragraph 3".to_owned(),
+    };
+    assert_eq!(send(&mut app, &mut phone, &seen, 1, find), Vec::new());
+    draw(&mut app, &mut phone, true).unwrap();
+    screen.draw(&mut app, Instant::now()).unwrap();
+    let on_phone = painted(&sent(&seen, 1).iter().collect::<Vec<_>>());
+    assert!(
+        on_phone
+            .iter()
+            .any(|row| row.starts_with("Find: paragraph 3")),
+        "{on_phone:?}"
+    );
+    assert!(
+        !desk_rows(&screen)
+            .iter()
+            .any(|row| row.starts_with("Find:")),
+        "{:?}",
+        desk_rows(&screen)
+    );
+    assert!(app.expanded());
+    // A search at the desk opened and closed leaves the phone's.
+    app.searching(false, true);
+    app.searching(false, false);
+    assert!(app.expanded(), "the phone still searches");
+    // The phone gone, its search goes too, and output collapses again.
+    seen.borrow_mut().phone = None;
+    draw(&mut app, &mut phone, true).unwrap();
+    assert!(!app.expanded());
+}
+
+#[test]
+fn find_from_the_phone_does_nothing_over_a_list() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 40, 12);
+    draw(&mut app, &mut phone, false).unwrap();
+    app.submit("/theme".to_owned());
+    let find = Event::Prompt {
+        number: 7,
+        text: "/find anything".to_owned(),
+    };
+    send(&mut app, &mut phone, &seen, 1, find);
+    draw(&mut app, &mut phone, true).unwrap();
+    let on_phone = painted(&sent(&seen, 1).iter().collect::<Vec<_>>());
+    assert!(
+        !on_phone.iter().any(|row| row.starts_with("Find:")),
+        "{on_phone:?}"
+    );
+}
