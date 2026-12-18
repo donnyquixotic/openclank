@@ -74,6 +74,9 @@ pub enum Command {
     /// list of a writer's checkout, or of your folder for `None`, or the
     /// change to `file` in it. A new read stops the one before.
     ReadChanges {
+        /// Comes back with what was read, so a late answer to a read
+        /// stopped or replaced is told apart.
+        request: u64,
         checkout: Option<SessionId>,
         file: Option<Change>,
     },
@@ -153,8 +156,9 @@ pub enum EventKind {
     /// What `/undo` asks before it puts back files that changed after
     /// `turn` ended; yes sends the undo again, confirming that turn.
     UndoAsks { turn: u32, text: String },
-    /// What `ReadChanges` read, redacted. Never sent to the model.
-    Changes(ChangesRead),
+    /// What the `ReadChanges` numbered `request` read, redacted. Never
+    /// sent to the model.
+    Changes { request: u64, read: ChangesRead },
     /// What the background command the `shell` call `op` started printed
     /// since its last such event, redacted; nothing after its first 8 MB.
     CommandOutput { op: Op, text: String },
@@ -243,6 +247,7 @@ enum Transient<'a> {
     },
     Changes {
         session: SessionId,
+        request: u64,
         read: &'a ChangesRead,
     },
     Retrying {
@@ -262,8 +267,8 @@ enum Transient<'a> {
 pub enum ChangesRead {
     /// The files changed, by name; none when nothing changed.
     Listed(Vec<Change>),
-    /// The change to `file`.
-    Shown { file: Change, shown: changes::Shown },
+    /// One file's change.
+    Shown(changes::Shown),
     /// Why nothing could be read.
     Failed(String),
 }
@@ -321,7 +326,11 @@ impl Event {
                 turn: *turn,
                 text,
             },
-            EventKind::Changes(read) => Transient::Changes { session, read },
+            EventKind::Changes { request, read } => Transient::Changes {
+                session,
+                request: *request,
+                read,
+            },
             EventKind::CommandOutput { op, text } => Transient::CommandOutput {
                 session,
                 op: *op,

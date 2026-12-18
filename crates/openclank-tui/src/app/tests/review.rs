@@ -34,16 +34,31 @@ fn files() -> Vec<Change> {
     ]
 }
 
-fn read(app: &mut App, read: ChangesRead) {
-    app.apply(&crate::testing::event(EventKind::Changes(read)));
+/// What a read asks for, whatever its number.
+fn asking(command: Option<Command>) -> Option<(Option<SessionId>, Option<Change>)> {
+    match command? {
+        Command::ReadChanges { checkout, file, .. } => Some((checkout, file)),
+        other => panic!("not a read: {other:?}"),
+    }
 }
 
-/// The change to the file at `at` of [`files`], as a read shows it.
-fn of(at: usize, shown: Shown) -> ChangesRead {
-    ChangesRead::Shown {
-        file: files()[at].clone(),
-        shown,
+/// The number of the read the open view asked for last.
+fn asked(app: &App) -> u64 {
+    match &app.picker {
+        Some(super::super::Open::Changes(view)) => view.asked(),
+        _ => panic!("no review open"),
     }
+}
+
+/// `read` as the answer to the read numbered `request`.
+fn answer(app: &mut App, request: u64, read: ChangesRead) {
+    app.apply(&crate::testing::event(EventKind::Changes { request, read }));
+}
+
+/// `read` as the answer to the read the open view asked for last.
+fn read(app: &mut App, read: ChangesRead) {
+    let request = asked(app);
+    answer(app, request, read);
 }
 
 fn listed(app: &mut App) {
@@ -57,13 +72,8 @@ fn lines(count: usize) -> String {
 #[test]
 fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
     let mut app = app();
-    let reading = |file: Option<Change>| {
-        Some(Command::ReadChanges {
-            checkout: None,
-            file,
-        })
-    };
-    assert_eq!(submit(&mut app, "/diff"), reading(None));
+    let reading = |file: Option<Change>| Some((None, file));
+    assert_eq!(asking(submit(&mut app, "/diff")), reading(None));
     assert!(
         screen(&app).contains("Reading changes…"),
         "{}",
@@ -79,18 +89,15 @@ fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
     assert!(list.contains("  src/retry.rs  new  +96 -0"), "{list}");
     assert!(list.contains("  logo.png  new  binary"), "{list}");
     assert_eq!(
-        app.key(key(KeyCode::Enter)),
+        asking(app.key(key(KeyCode::Enter))),
         reading(Some(files()[0].clone()))
     );
     read(
         &mut app,
-        of(
-            0,
-            Shown::Diff {
-                text: lines(30),
-                cut: false,
-            },
-        ),
+        ChangesRead::Shown(Shown::Diff {
+            text: lines(30),
+            cut: false,
+        }),
     );
     let opened = screen(&app);
     assert!(
@@ -103,10 +110,10 @@ fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
     assert!(scrolled.contains("+line 20"), "{scrolled}");
     assert!(!scrolled.contains("+line 30"), "{scrolled}");
     assert_eq!(
-        app.key(key(KeyCode::Right)),
+        asking(app.key(key(KeyCode::Right))),
         reading(Some(files()[1].clone()))
     );
-    read(&mut app, of(1, Shown::Binary(Some(2048))));
+    read(&mut app, ChangesRead::Shown(Shown::Binary(Some(2048))));
     assert!(
         screen(&app).contains("Binary file, not shown, 2048 bytes"),
         "{}",
@@ -126,8 +133,9 @@ fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
 fn esc_while_the_list_is_read_stops_it_and_it_never_opens() {
     let mut app = app();
     submit(&mut app, "/diff");
+    let stopped = asked(&app);
     assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::StopReading));
-    listed(&mut app);
+    answer(&mut app, stopped, ChangesRead::Listed(files()));
     assert!(!screen(&app).contains("src/client.rs"), "{}", screen(&app));
     submit(&mut app, "/diff");
     read(&mut app, ChangesRead::Listed(Vec::new()));
@@ -147,11 +155,8 @@ fn v_in_tasks_reviews_a_writers_work_and_a_applies_it() {
     app.apply(&writer_report(SECOND, "worker-1", &["a.txt"]));
     app.submitted("/tasks".to_owned());
     assert_eq!(
-        app.key(key(KeyCode::Char('v'))),
-        Some(Command::ReadChanges {
-            checkout: Some(id(SECOND)),
-            file: None
-        })
+        asking(app.key(key(KeyCode::Char('v')))),
+        Some((Some(id(SECOND)), None))
     );
     listed(&mut app);
     let list = screen(&app);
@@ -185,13 +190,10 @@ fn a_file_read_from_another_shows_nothing_of_the_old_one_and_esc_goes_back() {
     app.key(key(KeyCode::Enter));
     read(
         &mut app,
-        of(
-            0,
-            Shown::Diff {
-                text: "+old file\n".to_owned(),
-                cut: false,
-            },
-        ),
+        ChangesRead::Shown(Shown::Diff {
+            text: "+old file\n".to_owned(),
+            cut: false,
+        }),
     );
     app.key(key(KeyCode::Right));
     assert!(!screen(&app).contains("+old file"), "{}", screen(&app));
@@ -210,43 +212,54 @@ fn a_line_longer_than_the_screen_scrolls_to_its_start_in_scrollback() {
     listed(&mut app);
     app.key(key(KeyCode::Enter));
     let text = format!("+START{}END\n", "x".repeat(4000));
-    read(&mut app, of(0, Shown::Diff { text, cut: false }));
-    assert!(screen(&app).contains("END"), "{}", screen(&app));
-    for _ in 0..10 {
+    read(
+        &mut app,
+        ChangesRead::Shown(Shown::Diff { text, cut: false }),
+    );
+    let narrow = |app: &App| format!("{:?}", drawn(app, 44, 14).0);
+    assert!(narrow(&app).contains("END"), "{}", narrow(&app));
+    for _ in 0..30 {
         app.key(key(KeyCode::PageUp));
     }
+    assert!(narrow(&app).contains("+START"), "{}", narrow(&app));
+    // Wider, the line takes fewer rows; held at its start, the next Page
+    // Down moves at once.
     assert!(screen(&app).contains("+START"), "{}", screen(&app));
-    // Held at its start, the next Page Down moves at once.
     app.key(key(KeyCode::PageDown));
     assert!(!screen(&app).contains("+START"), "{}", screen(&app));
 }
 
 #[test]
-fn a_stopped_reads_late_answer_is_not_taken_for_the_next_file() {
+fn a_stopped_reads_late_answer_is_never_taken_for_a_later_read() {
     let mut app = app();
     submit(&mut app, "/diff");
-    listed(&mut app);
-    app.key(key(KeyCode::Enter));
-    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::StopReading));
-    app.key(key(KeyCode::Down));
-    app.key(key(KeyCode::Enter));
-    let late = Shown::Diff {
-        text: "+the first file\n".to_owned(),
-        cut: false,
-    };
-    read(&mut app, of(0, late));
+    let first_list = asked(&app);
+    app.key(key(KeyCode::Esc));
+    submit(&mut app, "/diff");
+    answer(&mut app, first_list, ChangesRead::Failed("late".to_owned()));
     assert!(
-        !screen(&app).contains("+the first file"),
+        screen(&app).contains("Reading changes…"),
         "{}",
         screen(&app)
     );
-    let asked = Shown::Diff {
-        text: "+the second file\n".to_owned(),
+    listed(&mut app);
+    app.key(key(KeyCode::Enter));
+    let first_read = asked(&app);
+    app.key(key(KeyCode::Esc));
+    app.key(key(KeyCode::Enter));
+    let late = Shown::Diff {
+        text: "+an old read\n".to_owned(),
         cut: false,
     };
-    read(&mut app, of(1, asked));
+    answer(&mut app, first_read, ChangesRead::Shown(late));
+    assert!(!screen(&app).contains("+an old read"), "{}", screen(&app));
+    let asked_now = Shown::Diff {
+        text: "+the read asked for\n".to_owned(),
+        cut: false,
+    };
+    read(&mut app, ChangesRead::Shown(asked_now));
     assert!(
-        screen(&app).contains("+the second file"),
+        screen(&app).contains("+the read asked for"),
         "{}",
         screen(&app)
     );
@@ -269,11 +282,8 @@ fn a_name_holding_a_key_is_drawn_redacted_and_read_as_it_is() {
     read(&mut app, ChangesRead::Listed(vec![secret.clone()]));
     assert!(!screen(&app).contains("abcdefgh-1234"), "{}", screen(&app));
     assert_eq!(
-        app.key(key(KeyCode::Enter)),
-        Some(Command::ReadChanges {
-            checkout: None,
-            file: Some(secret)
-        })
+        asking(app.key(key(KeyCode::Enter))),
+        Some((None, Some(secret)))
     );
 }
 

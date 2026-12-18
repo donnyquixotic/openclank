@@ -500,9 +500,9 @@ impl App {
         if let EventKind::Permissions(permissions) = &event.kind {
             self.open_permissions(permissions);
         }
-        if let EventKind::Changes(read) = &event.kind
+        if let EventKind::Changes { request, read } = &event.kind
             && let Some(Open::Changes(view)) = &mut self.picker
-            && let Err(said) = view.arrived(read)
+            && let Err(said) = view.arrived(*request, read)
         {
             self.picker = None;
             self.transcript.notice(&[said]);

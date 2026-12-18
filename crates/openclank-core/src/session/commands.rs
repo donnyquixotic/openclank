@@ -336,12 +336,8 @@ impl Session {
                 Ok(())
             }
             Command::TakeBack => self.take_back(turn.is_some()),
-            Command::ReadChanges { checkout, file } => {
-                self.read_changes(checkout, file);
-                Ok(())
-            }
-            Command::StopReading => {
-                self.stop_reading();
+            command @ (Command::ReadChanges { .. } | Command::StopReading) => {
+                self.reading_asked(command);
                 Ok(())
             }
         }

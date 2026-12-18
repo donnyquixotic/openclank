@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::Session;
-use crate::frontend::{ChangesRead, Event, EventKind};
+use crate::frontend::{ChangesRead, Command, Event, EventKind};
 use crate::record::SessionId;
 use crate::redact::Redactor;
 use crate::tools::{DEFAULT_TIMEOUT_S, Stop};
@@ -24,9 +24,21 @@ const NO_REPOSITORY: &str =
     "This folder isn't in a Git repository, so /diff has nothing to compare with.";
 
 impl Session {
+    /// Starts the read `ReadChanges` asks for, or stops the one running.
+    pub(super) fn reading_asked(&mut self, command: Command) {
+        match command {
+            Command::ReadChanges {
+                request,
+                checkout,
+                file,
+            } => self.read_changes(request, checkout, file),
+            _ => self.stop_reading(),
+        }
+    }
+
     /// Starts reading the changes `ReadChanges` asked for: of the writer
     /// `checkout`'s checkout, or of your folder, the list or `file`'s.
-    pub(super) fn read_changes(&mut self, checkout: Option<SessionId>, file: Option<Change>) {
+    fn read_changes(&mut self, request: u64, checkout: Option<SessionId>, file: Option<Change>) {
         self.stop_reading();
         let compared = match checkout {
             Some(child) => match self.ended_checkout(child) {
@@ -68,7 +80,8 @@ impl Session {
             if let Some(events) = events.upgrade()
                 && !cancel.is_cancelled()
             {
-                let kind = EventKind::Changes(redacted(read, &redactor));
+                let read = redacted(read, &redactor);
+                let kind = EventKind::Changes { request, read };
                 let mut sink = events.lock().unwrap_or_else(PoisonError::into_inner);
                 sink(Event { session, kind });
             }
@@ -76,7 +89,7 @@ impl Session {
     }
 
     /// Stops the read of changes still running, if any.
-    pub(super) fn stop_reading(&mut self) {
+    fn stop_reading(&mut self) {
         if let Some(reading) = self.reading.take() {
             reading.cancel();
         }
@@ -87,10 +100,7 @@ impl Session {
 fn read(compared: &Compared, file: Option<&Change>, stop: &Stop) -> ChangesRead {
     let read = match file {
         None => compared.changes(stop).map(ChangesRead::Listed),
-        Some(file) => compared.shown(file, stop).map(|shown| ChangesRead::Shown {
-            file: file.clone(),
-            shown,
-        }),
+        Some(file) => compared.shown(file, stop).map(ChangesRead::Shown),
     };
     read.unwrap_or_else(|error| ChangesRead::Failed(error.to_string()))
 }
@@ -100,18 +110,12 @@ fn read(compared: &Compared, file: Option<&Change>, stop: &Stop) -> ChangesRead 
 fn redacted(read: ChangesRead, redactor: &Redactor) -> ChangesRead {
     let hide = |text: String| redactor.redact(&text).into_owned();
     match read {
-        ChangesRead::Shown { file, shown } => {
-            let shown = match shown {
-                Shown::Diff { text, cut } => Shown::Diff {
-                    text: hide(text),
-                    cut,
-                },
-                Shown::Link(target) => Shown::Link(hide(target)),
-                shown => shown,
-            };
-            ChangesRead::Shown { file, shown }
-        }
+        ChangesRead::Shown(Shown::Diff { text, cut }) => ChangesRead::Shown(Shown::Diff {
+            text: hide(text),
+            cut,
+        }),
+        ChangesRead::Shown(Shown::Link(target)) => ChangesRead::Shown(Shown::Link(hide(target))),
         ChangesRead::Failed(why) => ChangesRead::Failed(hide(why)),
-        read @ ChangesRead::Listed(_) => read,
+        read @ (ChangesRead::Listed(_) | ChangesRead::Shown(_)) => read,
     }
 }

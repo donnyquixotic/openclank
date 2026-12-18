@@ -5,6 +5,7 @@
 //! scrolls in the live area.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use openclank_core::frontend::{ChangesRead, Command};
 use openclank_core::record::SessionId;
@@ -32,6 +33,8 @@ pub(crate) struct Changes {
     pub(crate) selected: usize,
     /// Whether a read is running, whose result replaces what shows.
     reading: bool,
+    /// The number of the read asked for last.
+    asked: u64,
     /// The selected file's change, while it's open.
     open: Option<Shown>,
     /// How many screen rows an open file is scrolled up from its end, in
@@ -56,7 +59,7 @@ impl Changes {
     /// The view of the writer `writer`'s checkout, or of your folder, while
     /// its list is read; with the command that reads it.
     pub(crate) fn opened(writer: Option<(SessionId, String)>) -> (Self, Command) {
-        let view = Self {
+        let mut view = Self {
             writer,
             reading: true,
             ..Self::default()
@@ -65,17 +68,28 @@ impl Changes {
         (view, read)
     }
 
-    fn read(&self, file: Option<&Change>) -> Command {
+    /// The number of the read asked for last.
+    #[cfg(test)]
+    pub(crate) const fn asked(&self) -> u64 {
+        self.asked
+    }
+
+    /// The read of the file at `at`, or of the list, numbered anew: the
+    /// view takes only the answer to the read it asked for last.
+    fn read(&mut self, at: Option<usize>) -> Command {
+        static REQUESTS: AtomicU64 = AtomicU64::new(0);
+        self.asked = REQUESTS.fetch_add(1, Ordering::Relaxed);
         Command::ReadChanges {
+            request: self.asked,
             checkout: self.writer.as_ref().map(|(child, _)| *child),
-            file: file.cloned(),
+            file: at.and_then(|at| self.files.get(at)).cloned(),
         }
     }
 
     /// Takes in what a read found; `Err` with what to say when the view
     /// closes instead.
-    pub(crate) fn arrived(&mut self, read: &ChangesRead) -> Result<(), String> {
-        if !self.reading {
+    pub(crate) fn arrived(&mut self, request: u64, read: &ChangesRead) -> Result<(), String> {
+        if !self.reading || request != self.asked {
             return Ok(());
         }
         self.reading = false;
@@ -87,14 +101,9 @@ impl Changes {
                 self.files.clone_from(files);
                 Ok(())
             }
-            // Only the file asked for last; a stopped read's may come late.
-            ChangesRead::Shown { file, shown } if self.files.get(self.selected) == Some(file) => {
+            ChangesRead::Shown(shown) => {
                 self.open = Some(shown.clone());
                 self.up = 0;
-                Ok(())
-            }
-            ChangesRead::Shown { .. } => {
-                self.reading = true;
                 Ok(())
             }
             ChangesRead::Failed(why) => Err(why.clone()),
@@ -122,9 +131,12 @@ impl Changes {
                 self.up = (self.up + by).min(self.rows.get().saturating_sub(1));
             }
             (KeyCode::Down | KeyCode::PageDown, _, true, _) => {
+                // Within the rows drawn last, which a wider screen makes fewer.
+                let by = if code == KeyCode::Down { 1 } else { PAGE };
                 self.up = self
                     .up
-                    .saturating_sub(if code == KeyCode::Down { 1 } else { PAGE });
+                    .min(self.rows.get().saturating_sub(1))
+                    .saturating_sub(by);
             }
             (KeyCode::Left | KeyCode::Right, _, true, _) => {
                 let to = if code == KeyCode::Left {
@@ -136,14 +148,14 @@ impl Changes {
                     self.selected = to;
                     self.open = None;
                     self.reading = true;
-                    return Keyed::Send(self.read(self.files.get(to)));
+                    return Keyed::Send(self.read(Some(to)));
                 }
             }
             (KeyCode::Up, ..) => self.selected = self.selected.saturating_sub(1),
             (KeyCode::Down, ..) => self.selected = (self.selected + 1).min(last),
             (KeyCode::Enter, ..) => {
                 self.reading = true;
-                return Keyed::Send(self.read(self.files.get(self.selected)));
+                return Keyed::Send(self.read(Some(self.selected)));
             }
             (KeyCode::Char('a'), _, _, Some(child)) => return Keyed::Apply(child),
             (KeyCode::Char('d'), _, _, Some(child)) => return Keyed::Discard(child),

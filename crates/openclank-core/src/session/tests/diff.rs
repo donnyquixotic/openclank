@@ -56,12 +56,16 @@ fn read_from(
     )));
     let (sender, commands) = mpsc::channel(8);
     sender
-        .try_send(Command::ReadChanges { checkout, file })
+        .try_send(Command::ReadChanges {
+            request: 1,
+            checkout,
+            file,
+        })
         .unwrap();
     let (send, read) = std::sync::mpsc::channel();
     let send = Mutex::new(send);
     let sink = move |event: Event| {
-        if let EventKind::Changes(read) = event.kind {
+        if let EventKind::Changes { read, .. } = event.kind {
             send.lock().unwrap().send(read).unwrap();
         }
     };
@@ -94,11 +98,7 @@ fn changes_are_read_redacted_without_a_model_call_or_a_record() {
     };
     assert_eq!(listed.len(), 1);
     let (read, bodies, provider) = read_in(&repo, listed.into_iter().next());
-    let ChangesRead::Shown {
-        shown: Shown::Diff { text, .. },
-        ..
-    } = read
-    else {
+    let ChangesRead::Shown(Shown::Diff { text, .. }) = read else {
         panic!("{read:?}");
     };
     assert!(
@@ -164,6 +164,7 @@ fn a_read_still_running_keeps_nothing_waiting_once_the_session_ends() {
     )));
     let (sender, commands) = mpsc::channel(8);
     let read = Command::ReadChanges {
+        request: 1,
         checkout: None,
         file: None,
     };

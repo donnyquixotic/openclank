@@ -168,7 +168,7 @@ impl Transcript {
             // `/permissions`' panel and changes read in their lists.
             EventKind::Meter(_)
             | EventKind::Permissions(_)
-            | EventKind::Changes(_)
+            | EventKind::Changes { .. }
             | EventKind::Context(_)
             | EventKind::CommandOutput { .. }
             | EventKind::Retrying { .. } => {}
