@@ -106,19 +106,6 @@ fn start_rows(start: &Start) -> Vec<Row> {
         None => start.model.to_string(),
     };
     let found = Style::new();
-    let sandbox = match start.sandbox {
-        SandboxCheck::NotChecked => {
-            let dim = theme::style(Role::Dim);
-            check(Mark::Waiting, "sandbox", SANDBOX_UNCHECKED, dim)
-        }
-        SandboxCheck::Ready => check(Mark::Finished, "sandbox", "ready", found),
-        SandboxCheck::Off => check(
-            Mark::NeedsYou,
-            "sandbox",
-            "no sandbox",
-            Mark::NeedsYou.style(),
-        ),
-    };
     let mut first = Row::default();
     for (text, style) in mark::wordmark() {
         first.push(text, style);
@@ -128,8 +115,26 @@ fn start_rows(start: &Start) -> Vec<Row> {
         first,
         check(Mark::Finished, "model", &model, found),
         check(Mark::Finished, "project", &project, found),
-        sandbox,
+        sandbox_row(start.sandbox),
     ]
+}
+
+/// The sandbox's check with its mark, as the start and a switch to
+/// full-auto show it.
+pub(super) fn sandbox_row(sandbox: SandboxCheck) -> Row {
+    match sandbox {
+        SandboxCheck::NotChecked => {
+            let dim = theme::style(Role::Dim);
+            check(Mark::Waiting, "sandbox", SANDBOX_UNCHECKED, dim)
+        }
+        SandboxCheck::Ready => check(Mark::Finished, "sandbox", "ready", Style::new()),
+        SandboxCheck::Off => check(
+            Mark::NeedsYou,
+            "sandbox",
+            "no sandbox",
+            Mark::NeedsYou.style(),
+        ),
+    }
 }
 
 /// The check `name` with `mark`, saying `text` in `style`.

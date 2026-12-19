@@ -1,6 +1,7 @@
 //! Tool previews and outcomes, each shown once per operation: an edit's
 //! change or a command, then how it ended.
 
+use std::borrow::Cow;
 use std::iter;
 
 use openclank_core::frontend::{Shown, View, delegation, delegation_line};
@@ -11,7 +12,7 @@ use ratatui::text::Span;
 
 use super::{Transcript, error_row, note_row, note_style};
 use crate::mark::{self, Mark};
-use crate::row::Row;
+use crate::row::{self, Row};
 use crate::screen;
 use crate::theme::{self, Role};
 
@@ -140,7 +141,7 @@ impl Transcript {
         let lead = rows.len();
         match shown {
             Some(Shown::Display(display)) => rows.extend(change_rows(&display)),
-            Some(Shown::Line(line)) => rows.push(step_row(&line, note_style())),
+            Some(Shown::Line(line)) => rows.push(heading_row(&line, note_style())),
             Some(Shown::Result(text)) => rows.extend(result_lines(&text).map(note_row)),
             Some(Shown::Failed {
                 text,
@@ -178,21 +179,96 @@ pub(super) fn result_lines(text: &str) -> impl Iterator<Item = &str> {
     text.strip_suffix('\n').unwrap_or(text).split('\n')
 }
 
-/// A line of a diff, drawn as [`diff_style`] says, wrapped lines hung one
-/// cell in, under the text rather than its `+` or `-`.
-pub(crate) fn diff_row(line: &str) -> Row {
-    let mut row = Row::new(Vec::new(), vec![Span::raw(" ")]);
-    row.push(line, diff_style(line));
-    row
+/// A diff's lines as rows, drawn as [`diff_style`] says, each hunk as
+/// [`hunk_rows`] lays it out.
+pub(crate) fn diff_rows<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Row> {
+    let lines: Vec<Cow<'a, str>> = lines.map(row::sanitize).collect();
+    lines
+        .chunk_by(|_, next| !next.starts_with("@@"))
+        .flat_map(hunk_rows)
+        .collect()
 }
 
-/// A change's display as rows: its header bold, as a step, then its diff.
+/// A hunk's rows as a code editor shows a change: a gutter holding only
+/// `+`, `-` or nothing, a space, then the code without the indentation all
+/// its lines share, wrapped lines hung under the code.
+fn hunk_rows(hunk: &[Cow<'_, str>]) -> Vec<Row> {
+    // Tabs are spaces by now, so a space is a cell.
+    let indent = |code: &str| code.len() - code.trim_start_matches(' ').len();
+    let shared = hunk
+        .iter()
+        .filter_map(|line| line.strip_prefix(['+', '-', ' ']))
+        .filter(|code| !code.trim().is_empty())
+        .map(indent)
+        .min()
+        .unwrap_or(0);
+    hunk.iter()
+        .map(|line| {
+            let style = diff_style(line);
+            // The gutter leads the row, so a wrap never leaves it alone.
+            let (gutter, text) = match line.split_at_checked(1) {
+                Some((sign @ ("+" | "-" | " "), code)) => (
+                    vec![Span::styled(format!("{sign} "), style)],
+                    &code[indent(code).min(shared)..],
+                ),
+                _ => (Vec::new(), &**line),
+            };
+            let mut row = Row::new(gutter, vec![Span::raw("  ")]);
+            row.push(text, style);
+            row
+        })
+        .collect()
+}
+
+/// A call's display as rows: its heading bold, as a step, then an edit's
+/// or a write's diff, or any other call's lines as they are.
 fn change_rows(display: &str) -> Vec<Row> {
     let mut lines = display.lines();
-    let header = lines
-        .next()
-        .map(|header| step_row(header, Style::new().add_modifier(Modifier::BOLD)));
-    header.into_iter().chain(lines.map(diff_row)).collect()
+    let Some(heading) = lines.next() else {
+        return Vec::new();
+    };
+    let heading_row = heading_row(heading, Style::new().add_modifier(Modifier::BOLD));
+    let rest = if is_change(heading) {
+        diff_rows(lines)
+    } else {
+        lines.map(Row::plain).collect()
+    };
+    iter::once(heading_row).chain(rest).collect()
+}
+
+/// `text` in `style` as the pieces it's drawn in: where it ends in a
+/// change's counts, `+N -M` after a space or an opening parenthesis and
+/// before any closing one, `+N` takes the added color and ` -M` the removed
+/// one, over `style`.
+pub(crate) fn counted(text: &str, style: Style) -> [(&str, Style); 4] {
+    let (body, close) = text
+        .strip_suffix(')')
+        .map_or((text, ""), |body| (body, ")"));
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit());
+    let split = body.rsplit_once(" -").and_then(|(rest, removed)| {
+        let (before, added) = rest.rsplit_once('+')?;
+        let opened = before.is_empty() || before.ends_with([' ', '(']);
+        (opened && digits(added) && digits(removed)).then_some((before.len(), rest.len()))
+    });
+    let Some((plus, minus)) = split else {
+        return [(text, style), ("", style), ("", style), ("", style)];
+    };
+    let (rest, removed) = body.split_at(minus);
+    let (before, added) = rest.split_at(plus);
+    [
+        (before, style),
+        (added, style.patch(theme::style(Role::Added))),
+        (removed, style.patch(theme::style(Role::Removed))),
+        (close, style),
+    ]
+}
+
+/// Appends `text` in `style` to `row`, its counts drawn as [`counted`]
+/// draws them.
+pub(crate) fn push_counted(row: &mut Row, text: &str, style: Style) {
+    for (piece, style) in counted(text, style) {
+        row.push(piece, style);
+    }
 }
 
 /// The todo list under its bold heading, each step marked.
@@ -236,6 +312,28 @@ pub(crate) fn todo_step(indent: &str, text: &str, status: TodoStatus, working: S
 /// A step's row: ●, uncolored, then `text` in `style`.
 fn step_row(text: &str, style: Style) -> Row {
     marked(Mark::Step, text, style)
+}
+
+/// Whether `heading` is an edit's or a write's, after the name of the
+/// agent asking, if any, rather than a command's or another call's.
+fn is_change(heading: &str) -> bool {
+    let call = heading
+        .split_once(": ")
+        .filter(|(agent, _)| !agent.contains(' '))
+        .map_or(heading, |(_, call)| call);
+    call.starts_with("edit ") || call.starts_with("write ")
+}
+
+/// A step's row for `text` in `style`, whose counts are drawn as
+/// [`counted`] draws them when it's an edit's or a write's heading; any
+/// other call's text is left as it is.
+fn heading_row(text: &str, style: Style) -> Row {
+    if !is_change(text) {
+        return step_row(text, style);
+    }
+    let mut row = Row::new(Mark::Step.lead(), vec![Span::raw("  ")]);
+    push_counted(&mut row, text, style);
+    row
 }
 
 /// `text` in `style` after `mark`, wrapped lines hung under the text.

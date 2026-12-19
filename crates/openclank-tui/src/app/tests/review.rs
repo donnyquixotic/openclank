@@ -1,5 +1,6 @@
 use openclank_core::frontend::{ChangesRead, EventKind};
 use openclank_core::workspace::changes::{Change, Content, Shown, Status};
+use ratatui::style::Color;
 
 use super::*;
 
@@ -102,11 +103,11 @@ fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
         opened.contains("src/client.rs · 1 of 3 · +48 -21"),
         "{opened}"
     );
-    assert!(opened.contains("+line 30"), "{opened}");
+    assert!(opened.contains("+ line 30"), "{opened}");
     app.key(key(KeyCode::PageUp));
     let scrolled = screen(&app);
-    assert!(scrolled.contains("+line 20"), "{scrolled}");
-    assert!(!scrolled.contains("+line 30"), "{scrolled}");
+    assert!(scrolled.contains("+ line 20"), "{scrolled}");
+    assert!(!scrolled.contains("+ line 30"), "{scrolled}");
     assert_eq!(
         asking(app.key(key(KeyCode::Right))),
         Some(files()[1].clone())
@@ -196,12 +197,12 @@ fn a_line_longer_than_the_screen_scrolls_to_its_start_in_scrollback() {
     for _ in 0..30 {
         app.key(key(KeyCode::PageUp));
     }
-    assert!(narrow(&app).contains("+START"), "{}", narrow(&app));
+    assert!(narrow(&app).contains("+ START"), "{}", narrow(&app));
     // Wider, the line takes fewer rows; held at its start, the next Page
     // Down moves at once.
-    assert!(screen(&app).contains("+START"), "{}", screen(&app));
+    assert!(screen(&app).contains("+ START"), "{}", screen(&app));
     app.key(key(KeyCode::PageDown));
-    assert!(!screen(&app).contains("+START"), "{}", screen(&app));
+    assert!(!screen(&app).contains("+ START"), "{}", screen(&app));
 }
 
 #[test]
@@ -227,14 +228,14 @@ fn a_stopped_reads_late_answer_is_never_taken_for_a_later_read() {
         cut: false,
     };
     answer(&mut app, first_read, ChangesRead::Shown(late));
-    assert!(!screen(&app).contains("+an old read"), "{}", screen(&app));
+    assert!(!screen(&app).contains("+ an old read"), "{}", screen(&app));
     let asked_now = Shown::Diff {
         text: "+the read asked for\n".to_owned(),
         cut: false,
     };
     read(&mut app, ChangesRead::Shown(asked_now));
     assert!(
-        screen(&app).contains("+the read asked for"),
+        screen(&app).contains("+ the read asked for"),
         "{}",
         screen(&app)
     );
@@ -259,6 +260,55 @@ fn a_name_holding_a_key_is_drawn_redacted_and_read_as_it_is() {
     assert_eq!(asking(app.key(key(KeyCode::Enter))), Some(secret));
 }
 
+/// The colors `counts`, `+N -M`, is drawn in where the screen shows it:
+/// its `+` and its `-`.
+fn counts_colors(app: &App, counts: &str) -> (Color, Color) {
+    let (backend, _) = drawn(app, 80, 12);
+    let buffer = backend.buffer();
+    let minus = counts.find('-').unwrap_or_default();
+    (0..12)
+        .find_map(|y| {
+            let cells: Vec<&str> = (0..80).map(|x| buffer[(x, y)].symbol()).collect();
+            let x = cells
+                .windows(counts.len())
+                .position(|w| w.concat() == counts)?;
+            let fg = |at: usize| buffer[(u16::try_from(at).unwrap(), y)].fg;
+            Some((fg(x), fg(x + minus)))
+        })
+        .unwrap_or_else(|| panic!("{counts} not shown: {}", screen(app)))
+}
+
+#[test]
+fn the_list_its_heading_and_an_open_files_heading_color_the_counts() {
+    use crate::theme::{self, Role};
+    let colors = |role| theme::style(role).fg.unwrap_or_default();
+    let colored = (colors(Role::Added), colors(Role::Removed));
+    let mut app = app();
+    submit(&mut app, "/diff");
+    listed(&mut app);
+    for counts in ["+144 -21", "+48 -21", "+96 -0"] {
+        assert_eq!(counts_colors(&app, counts), colored, "{counts}");
+    }
+    app.key(key(KeyCode::Enter));
+    let text = "@@ -1 +1 @@\n-    old\n+    new\n";
+    read(
+        &mut app,
+        ChangesRead::Shown(Shown::Diff {
+            text: text.to_owned(),
+            cut: false,
+        }),
+    );
+    assert_eq!(counts_colors(&app, "+48 -21"), colored, "in scrollback");
+    assert!(screen(&app).contains("\"- old "), "{}", screen(&app));
+    let full = app.with_screen(crate::settings::Screen::Fullscreen);
+    let (_, head, _, _) = full.thread(80).expect("the file open");
+    let fg = |piece: &str| {
+        let span = head.spans.iter().find(|span| span.content == piece);
+        span.and_then(|span| span.style.fg).unwrap_or_default()
+    };
+    assert_eq!((fg("+48"), fg(" -21")), colored, "full-screen: {head}");
+}
+
 #[test]
 fn a_file_opens_at_its_first_hunk_past_gits_lines_naming_it() {
     let mut app = app();
@@ -274,7 +324,7 @@ fn a_file_opens_at_its_first_hunk_past_gits_lines_naming_it() {
         }),
     );
     let opened = screen(&app);
-    for line in ["@@ -1 +1 @@", "-old", "+new"] {
+    for line in ["@@ -1 +1 @@", "- old", "+ new"] {
         assert!(opened.contains(line), "{opened}");
     }
     for header in ["diff --git", "index 03342a7", "--- a/", "+++ b/"] {
@@ -302,7 +352,7 @@ fn a_renamed_file_keeps_its_rename_and_mode_lines() {
         "new mode 100755",
         "rename from src/old.rs",
         "rename to src/client.rs",
-        "+new",
+        "+ new",
     ] {
         assert!(opened.contains(line), "{opened}");
     }

@@ -417,8 +417,8 @@ fn minimal_shows_a_line_per_edit_and_command_and_normal_their_diff_and_output() 
         [
             "● edit src/lib.rs (+1 -0)",
             "@@ -1 +1,2 @@",
-            " a",
-            "+b",
+            "  a",
+            "+ b",
             "",
             "Wrote src/lib.rs (4 bytes).",
             "",
@@ -710,10 +710,256 @@ fn a_commands_short_output_shows_whole_without_how_it_ended() {
     );
 }
 
+/// `diff`'s lines as rows.
+fn diff(diff: &str) -> Vec<Row> {
+    super::diff_rows(diff.lines())
+}
+
 #[test]
-fn a_wrapped_diff_line_hangs_under_its_text() {
-    let row = super::diff_row("+abcdefghij");
-    assert_eq!(texts(&[row], 6), ["+abcde", " fghij"]);
+fn a_hunk_shows_its_signs_in_a_gutter_and_its_code_without_the_indentation_it_shares() {
+    let hunk = diff(concat!(
+        "@@ -23,4 +23,5 @@\n",
+        "         return sum(price_of(sku) for sku in self.lines)\n",
+        " \n",
+        "     def tax(self) -> int:\n",
+        "-        return self.subtotal() * TAX_BPS // 10000\n",
+        "+        # Rounded half up.\n",
+        "+        return (self.subtotal() * TAX_BPS + 5000) // 10000\n",
+        "+\n",
+        "     def total(self) -> int:",
+    ));
+    assert_eq!(
+        texts(&hunk, 80),
+        [
+            "@@ -23,4 +23,5 @@",
+            "      return sum(price_of(sku) for sku in self.lines)",
+            "  ",
+            "  def tax(self) -> int:",
+            "-     return self.subtotal() * TAX_BPS // 10000",
+            "+     # Rounded half up.",
+            "+     return (self.subtotal() * TAX_BPS + 5000) // 10000",
+            "+ ",
+            "  def total(self) -> int:",
+        ]
+    );
+}
+
+#[test]
+fn a_hunk_indented_with_tabs_is_measured_as_drawn() {
+    let hunk = diff("@@ -1,2 +1,2 @@\n \tdef tabbed(self):\n-\t\treturn 1\n+\t\treturn 2");
+    assert_eq!(
+        texts(&hunk, 40),
+        [
+            "@@ -1,2 +1,2 @@",
+            "  def tabbed(self):",
+            "-     return 1",
+            "+     return 2",
+        ]
+    );
+}
+
+#[test]
+fn each_hunk_removes_only_the_indentation_its_own_lines_share() {
+    let hunks = diff(concat!(
+        "@@ -1 +1 @@\n",
+        "-        one\n",
+        "+        two\n",
+        "@@ -9,2 +9,2 @@\n",
+        "-}\n",
+        "+    three",
+    ));
+    assert_eq!(
+        texts(&hunks, 40),
+        [
+            "@@ -1 +1 @@",
+            "- one",
+            "+ two",
+            "@@ -9,2 +9,2 @@",
+            "- }",
+            "+     three",
+        ]
+    );
+}
+
+#[test]
+fn a_context_lines_own_dash_stays_out_of_the_gutter_with_color_and_without() {
+    let yaml = "@@ -1,3 +1,3 @@\n   - name: a\n-  - run: x\n+  - run: y";
+    let shown = ["  - name: a", "- - run: x", "+ - run: y"];
+    assert_eq!(texts(&diff(yaml), 40)[1..], shown);
+    crate::mark::use_no_color();
+    assert_eq!(texts(&diff(yaml), 40)[1..], shown);
+}
+
+#[test]
+fn a_deep_hunk_keeps_the_width_for_its_code() {
+    let deep = format!(
+        "@@ -1,2 +1 @@\n {:28}if ready:\n-{:32}return value + other",
+        "", ""
+    );
+    assert_eq!(
+        texts(&diff(&deep), 40)[1..],
+        ["  if ready:", "-     return value + other"]
+    );
+}
+
+#[test]
+fn a_diffs_other_lines_are_drawn_as_given() {
+    let lines = [
+        "old mode 100644",
+        "new mode 100755",
+        "@@ -1 +1 @@",
+        "-    old",
+        "+    new",
+        "\\ No newline at end of file",
+        "[… 3 more lines not shown]",
+    ];
+    let shown = texts(&diff(&lines.join("\n")), 40);
+    assert_eq!(shown[3..5], ["- old", "+ new"]);
+    for at in [0, 1, 2, 5, 6] {
+        assert_eq!(shown[at], lines[at]);
+    }
+}
+
+#[test]
+fn an_approval_lays_out_an_edits_diff_and_leaves_a_commands_lines_as_they_are() {
+    let mut asked = transcript();
+    asked.approval("worker-1: edit a.rs (+1 -1)\n@@ -1 +1 @@\n-    old\n+    new");
+    let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
+    assert_eq!(texts(&rows, 40)[2..], ["- old", "+ new"]);
+    let heredoc = "$ cat <<EOF\n-    foo\n+    bar\nEOF";
+    let mut asked = transcript();
+    asked.approval(heredoc);
+    let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
+    let as_given: Vec<String> = heredoc.lines().skip(1).map(str::to_owned).collect();
+    assert_eq!(texts(&rows, 40)[1..], as_given);
+    let buffer = draw(&rows, 40);
+    assert!((1..4).all(|y| (0..10).all(|x| buffer[(x, y)].fg == Color::Reset)));
+    let mut ran = Transcript::new(openclank_core::frontend::View::Normal);
+    for event in [tool_call(1, "shell"), change(1, heredoc)] {
+        ran.apply(&event);
+    }
+    let rows: Vec<Row> = ran.take_finished().flatten().cloned().collect();
+    assert_eq!(texts(&rows, 40)[1..], as_given, "in the conversation");
+}
+
+#[test]
+fn a_wrapped_diff_line_hangs_under_its_code() {
+    assert_eq!(texts(&diff("+abcdefghij"), 6), ["+ abcd", "  efgh", "  ij"]);
+    assert_eq!(
+        texts(&diff("@@ -1 +1 @@\n+    return value + other"), 16),
+        ["@@ -1 +1 @@", "+ return value +", "  other"]
+    );
+}
+
+#[test]
+fn a_diff_draws_its_signs_and_lines_in_the_added_and_removed_colors() {
+    use crate::theme::{self, Role};
+    let rows = diff("@@ -1 +1 @@\n-    old\n+    new");
+    let buffer = draw(&rows, 20);
+    let removed = theme::style(Role::Removed).fg;
+    let added = theme::style(Role::Added).fg;
+    assert_eq!(
+        (buffer[(0, 1)].symbol(), Some(buffer[(0, 1)].fg)),
+        ("-", removed)
+    );
+    assert_eq!(Some(buffer[(2, 1)].fg), removed, "the line");
+    assert_eq!(
+        (buffer[(0, 2)].symbol(), Some(buffer[(0, 2)].fg)),
+        ("+", added)
+    );
+    assert_eq!(Some(buffer[(2, 2)].fg), added, "the line");
+}
+
+/// The colors of the cells at `added` and `removed` in `row`'s first line,
+/// and whether both are bold.
+fn counts_drawn(row: &Row, added: u16, removed: u16) -> (Color, Color, bool) {
+    use ratatui::style::Modifier;
+    let buffer = draw(std::slice::from_ref(row), 80);
+    let bold = [added, removed].map(|x| buffer[(x, 0)].modifier.contains(Modifier::BOLD));
+    (
+        buffer[(added, 0)].fg,
+        buffer[(removed, 0)].fg,
+        bold == [true; 2],
+    )
+}
+
+#[test]
+fn an_edits_heading_draws_its_counts_in_the_added_and_removed_colors_in_every_view() {
+    use crate::theme::{self, Role};
+    use openclank_core::frontend::View;
+    let colors = |role| theme::style(role).fg.unwrap_or_default();
+    let (added, removed) = (colors(Role::Added), colors(Role::Removed));
+    let edit = "edit src/lib.rs (+12 -3)\n@@ -1 +1,2 @@\n a\n+b";
+    for view in [View::Normal, View::Minimal] {
+        let mut transcript = Transcript::new(view);
+        for event in [
+            tool_call(1, "edit"),
+            change(1, edit),
+            tool_outcome(1, None, "Wrote."),
+        ] {
+            transcript.apply(&event);
+        }
+        let rows: Vec<Row> = transcript.take_finished().flatten().cloned().collect();
+        assert_eq!(rows[0].text(), "● edit src/lib.rs (+12 -3)", "{view:?}");
+        let (plus, minus, bold) = counts_drawn(&rows[0], 19, 23);
+        assert_eq!((plus, minus), (added, removed), "{view:?}");
+        assert_eq!(bold, view == View::Normal, "the heading's own style stays");
+        let paren = draw(&rows[0..1], 80)[(18, 0)].fg;
+        assert_eq!(paren, Color::Reset, "only the counts are colored");
+    }
+    let mut asked = transcript();
+    asked.approval(&format!("worker-1: {edit}"));
+    let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
+    assert_eq!(counts_drawn(&rows[0], 29, 33), (added, removed, true));
+}
+
+#[test]
+fn a_commands_approval_or_line_ending_like_counts_stays_uncolored() {
+    use openclank_core::frontend::View;
+    let uncolored = |row: &Row| {
+        let buffer = draw(std::slice::from_ref(row), 80);
+        (0..40).all(|x| buffer[(x, 0)].fg == Color::Reset)
+    };
+    for display in ["$ seq +1 -2", "worker-1: $ seq +1 -2"] {
+        let mut asked = transcript();
+        asked.approval(display);
+        let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
+        assert!(rows[0].text().ends_with("seq +1 -2"), "{display}");
+        assert!(uncolored(&rows[0]), "{display}");
+    }
+    let mut ran = Transcript::new(View::Minimal);
+    for event in [
+        tool_call(1, "shell"),
+        change(1, "$ seq +1 -2"),
+        tool_outcome(1, Some(0), "1"),
+    ] {
+        ran.apply(&event);
+    }
+    let rows: Vec<Row> = ran.take_finished().flatten().cloned().collect();
+    assert_eq!(rows[0].text(), "● $ seq +1 -2 (exit 0)");
+    assert!(uncolored(&rows[0]));
+}
+
+#[test]
+fn only_counts_ending_the_text_are_colored() {
+    use ratatui::style::Style;
+    let plain = |text| {
+        let pieces = super::counted(text, Style::new());
+        pieces
+            .iter()
+            .all(|(piece, style)| piece.is_empty() || style.fg.is_none())
+    };
+    assert!(!plain("edit a.rs (+1 -0)"));
+    assert!(!plain("src/a.rs  new  +3 -0"));
+    for text in [
+        "$ ls (exit 0)",
+        "write a.rs (new file, 3 lines)",
+        "edit a+1 -2.rs (+x -0) failed",
+        "a+1 -2",
+        "(+1 -)",
+    ] {
+        assert!(plain(text), "{text}");
+    }
 }
 
 /// What `view` shows of a command whose approval was answered, which then

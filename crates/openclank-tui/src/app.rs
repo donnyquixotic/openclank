@@ -21,7 +21,8 @@ use openclank_core::tools::command::FullAuto;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::text::Line;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::command::{
@@ -39,7 +40,7 @@ use crate::screen::{self, Fitted};
 use crate::settings::{Personal, Prompts, Screen, Setting, UsageShown, Values};
 use crate::status::{self, Price, Status};
 use crate::theme::{self, Role};
-use crate::transcript::Transcript;
+use crate::transcript::{Transcript, counted, note_row, push_counted};
 
 mod agents;
 mod attention;
@@ -626,9 +627,10 @@ impl App {
     }
 
     /// Takes in `mode`, recorded live after `before`: a change other than
-    /// Shift+Tab's leaves one line naming it, which for a sandboxed full-auto also says the
-    /// sandbox is ready, since the switch checked it. Full-auto without
-    /// the sandbox warns each time it's recorded.
+    /// Shift+Tab's leaves one line naming it, and a switch to a sandboxed
+    /// full-auto adds the sandbox's check as the start shows it, since the
+    /// switch ran it. Full-auto without the sandbox warns each time it's
+    /// recorded.
     fn mode_set(&mut self, mode: PermissionMode, before: Option<PermissionMode>) {
         // Switching the mode leaves planning.
         if mode != PermissionMode::ReadOnly {
@@ -638,21 +640,19 @@ impl App {
             mode == PermissionMode::FullAuto && self.status.full_auto == FullAuto::Unsandboxed;
         // The status line shows a mode Shift+Tab switched to.
         let cycled = self.cycled_to.take() == Some(mode);
-        let mut lines = Vec::new();
+        let mut rows = Vec::new();
         if !cycled && before.is_some_and(|before| before != mode) {
-            let mut line = format!("Mode: {}", status::mode_name(mode));
+            rows.push(note_row(&format!("Mode: {}", status::mode_name(mode))));
             if mode == PermissionMode::FullAuto && !unsandboxed {
                 self.sandbox = SandboxCheck::Ready;
-                line.push_str(crate::mark::separator());
-                line.push_str("sandbox ready");
+                rows.push(start::sandbox_row(self.sandbox));
             }
-            lines.push(line);
         }
         if unsandboxed {
-            lines.push(SANDBOX_OFF.to_owned());
+            rows.push(note_row(SANDBOX_OFF));
         }
-        if !lines.is_empty() {
-            self.transcript.notice(&lines);
+        if !rows.is_empty() {
+            self.transcript.show(rows);
         }
     }
 
@@ -1390,11 +1390,19 @@ impl App {
     ) -> Option<(String, Line<'static>, Vec<Vec<Fitted>>, usize)> {
         let task = self.thread_key()?;
         let (head, body) = match &self.picker {
-            Some(Open::Changes(view)) if task.starts_with("file") => view.file(&self.redactor)?,
-            _ => self.thread_parts()?,
+            Some(Open::Changes(view)) if task.starts_with("file") => {
+                let (head, body) = view.file(&self.redactor)?;
+                let head = screen::cut(&head, width);
+                let pieces = counted(&head, Style::new()).into_iter();
+                let line = pieces.map(|(piece, style)| Span::styled(piece.to_owned(), style));
+                (line.collect(), body)
+            }
+            _ => {
+                let (head, body) = self.thread_parts()?;
+                (Line::from(screen::cut(&head, width)), body)
+            }
         };
         let rest = fit_units(body.iter().map(Vec::as_slice), width);
-        let head = Line::from(screen::cut(&head, width));
         Some((task, head, rest, self.dropped_lines()))
     }
 
@@ -1570,7 +1578,9 @@ impl App {
                         row
                     })
                     .collect();
-                rows.push(Row::plain(&head));
+                let mut heading = Row::default();
+                push_counted(&mut heading, &head, Style::new());
+                rows.push(heading);
                 Some((rows, None))
             }),
             None => self.menu_typed().map(|typed| self.menu.rows(typed, width)),
