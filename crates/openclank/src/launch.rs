@@ -15,7 +15,7 @@ use openclank_core::hooks::HookRunner;
 use openclank_core::permissions::{RuleFiles, Rules};
 use openclank_core::provider::{Limits, ModelRefError};
 use openclank_core::record::{
-    Conversation, InputSource, OpenError, PermissionMode, Record, RecordBody, SessionId,
+    Conversation, InputSource, OpenError, Opened, PermissionMode, Record, RecordBody, SessionId,
     StoreError, Writer,
 };
 use openclank_core::redact::Redactor;
@@ -364,10 +364,6 @@ impl openclank_tui::Sessions for FolderSessions {
         here.sort_by_key(|session| std::cmp::Reverse((session.used, session.id)));
         Ok(here)
     }
-
-    fn open_elsewhere(&self, id: SessionId) -> bool {
-        openclank_core::record::in_use(&self.sessions, id)
-    }
 }
 
 /// The workspace as session headers name it.
@@ -537,7 +533,7 @@ pub(crate) fn start(
         rules.exclusions(),
         Arc::clone(&connection.redactor),
     ));
-    let start = openclank_tui::Start {
+    let mut start = openclank_tui::Start {
         folder: shown_folder(files.workspace().root()),
         model: connection.binding.clone(),
         model_note: connection.assumed.then(connect::assumed_limits),
@@ -545,6 +541,7 @@ pub(crate) fn start(
         skills: menu_skills(&skills),
         mcp: mcp_found,
         sandbox: sandbox_check(mode, sandboxing),
+        copied: None,
     };
     let project_guidance = files.project_guidance().to_vec();
     let sessions = data.join("sessions");
@@ -560,7 +557,8 @@ pub(crate) fn start(
     setup.mcp = mcp.map(|servers| Arc::new(servers) as Arc<dyn McpServers>);
     setup.skills = skills;
     setup.agents = agents;
-    let (session, history) = open_session(&sessions, resume, setup, events, &redactor)?;
+    let (session, history, copied) = open_session(&sessions, resume, setup, events, &redactor)?;
+    start.copied = copied;
     let others = FolderSessions {
         sessions,
         workspace: root,
@@ -575,23 +573,49 @@ pub(crate) fn start(
     })
 }
 
-/// The session `resume` names under `sessions`, with the records it holds,
-/// or a new one under `setup`.
+/// The session `resume` names under `sessions`, with the records it holds
+/// and, when it opened as a copy, what the copy says, or a new one under
+/// `setup`.
 fn open_session(
     sessions: &Path,
     resume: Option<SessionId>,
     setup: Setup,
     events: EventSink,
     redactor: &Arc<Redactor>,
-) -> Result<(Session, Vec<Record>), LaunchError> {
+) -> Result<(Session, Vec<Record>, Option<String>), LaunchError> {
     let Some(id) = resume else {
         let writer = Writer::create(sessions, Arc::clone(redactor))?;
-        return Ok((Session::start(writer, setup, events)?, Vec::new()));
+        return Ok((Session::start(writer, setup, events)?, Vec::new(), None));
     };
-    let opened = openclank_core::record::open(sessions, id, Arc::clone(redactor))?;
+    let (opened, copied) = open_or_copy(sessions, id, redactor)?;
     let (history, problems) = with_agents(sessions, &opened.records);
     interaction::left_out(&problems, redactor).map_err(LaunchError::Output)?;
-    Ok((Session::resume(opened, setup, events)?, history))
+    Ok((Session::resume(opened, setup, events)?, history, copied))
+}
+
+/// The session `id` under `sessions` opened, or, while another process
+/// holds it, a copy of it as `/fork` makes one, with what the copy says of
+/// that. The copy only reads the session's file.
+fn open_or_copy(
+    sessions: &Path,
+    id: SessionId,
+    redactor: &Arc<Redactor>,
+) -> Result<(Opened, Option<String>), LaunchError> {
+    match openclank_core::record::open(sessions, id, Arc::clone(redactor)) {
+        Err(OpenError::InUse { pid, .. }) => {
+            let records = openclank_core::record::read(sessions, id)?;
+            let copy = openclank_core::record::fork(sessions, &records)?;
+            let opened = openclank_core::record::open(sessions, copy, Arc::clone(redactor))?;
+            let pid = pid.map_or_else(String::new, |pid| format!(" (pid {pid})"));
+            let copied = format!(
+                "That session is open in another OpenClank process{pid}, so this is a copy of \
+                 it. The original keeps its cost, /undo, agents and background commands; if you \
+                 suspended it, `fg` in its terminal brings it back."
+            );
+            Ok((opened, Some(copied)))
+        }
+        opened => Ok((opened?, None)),
+    }
 }
 
 /// Each of `skills` as the `/` menu lists it: its name, and the first line
@@ -839,6 +863,49 @@ mod tests {
                 (newer, "fix the parser", Some("fix the parser")),
             ]
         );
+    }
+
+    #[test]
+    fn a_session_another_process_holds_opens_as_a_copy_that_names_the_process() {
+        let sessions = crate::fixture::Scratch::created("sessions");
+        let mut writer = Writer::create(&sessions, Arc::default()).unwrap();
+        writer
+            .append(RecordBody::Header(Header {
+                schema: SCHEMA,
+                workspace: "/work".to_owned(),
+                model: Binding {
+                    endpoint: "local".to_owned(),
+                    model: "qwen".to_owned(),
+                    effort: None,
+                },
+                openclank: "0.0.0".to_owned(),
+                forked: None,
+            }))
+            .unwrap();
+        let input = UserInput {
+            text: "fix the parser".to_owned(),
+            source: InputSource::Tui,
+            state: InputState::Immediate,
+        };
+        writer.append(RecordBody::UserInput(input)).unwrap();
+        let id = writer.session();
+        let file = sessions.join(id.to_string()).join("session.jsonl");
+        let written = std::fs::read(&file).unwrap();
+        let (copy, copied) = open_or_copy(&sessions, id, &Arc::default()).unwrap();
+        let copied = copied.unwrap();
+        assert!(copied.starts_with("That session is open in another OpenClank process"));
+        // Windows keeps a held lock from being read.
+        let pid = format!("process (pid {}), so this is a copy", std::process::id());
+        assert_eq!(copied.contains(&pid), cfg!(unix), "{copied}");
+        assert_ne!(copy.writer.session(), id);
+        assert!(copy.records.iter().any(|record| matches!(
+            &record.body,
+            RecordBody::UserInput(input) if input.text == "fix the parser"
+        )));
+        assert_eq!(std::fs::read(&file).unwrap(), written);
+        drop(writer);
+        let (opened, copied) = open_or_copy(&sessions, id, &Arc::default()).unwrap();
+        assert_eq!((opened.writer.session(), copied), (id, None));
     }
 
     #[test]

@@ -3,22 +3,14 @@ use std::time::{Duration, SystemTime};
 use super::*;
 use crate::resume::{Resumable, Sessions};
 
-/// Sessions read from a list, with those numbered in `elsewhere` open in
-/// another terminal.
+/// Sessions read from a list.
 struct Folder {
     listed: Vec<Resumable>,
-    elsewhere: Vec<usize>,
 }
 
 impl Sessions for Folder {
     fn list(&self) -> std::io::Result<Vec<Resumable>> {
         Ok(self.listed.clone())
-    }
-
-    fn open_elsewhere(&self, id: SessionId) -> bool {
-        self.elsewhere
-            .iter()
-            .any(|&number| id == session_id(number))
     }
 }
 
@@ -69,11 +61,8 @@ fn sessions() -> Vec<Resumable> {
         .collect()
 }
 
-fn folder(elsewhere: Vec<usize>) -> App {
-    app().with_sessions(Box::new(Folder {
-        listed: sessions(),
-        elsewhere,
-    }))
+fn folder() -> App {
+    app().with_sessions(Box::new(Folder { listed: sessions() }))
 }
 
 fn typed(app: &mut App, text: &str) {
@@ -84,7 +73,7 @@ fn typed(app: &mut App, text: &str) {
 
 #[test]
 fn typing_narrows_the_list_by_first_or_last_message_whatever_the_case() {
-    let mut app = folder(Vec::new());
+    let mut app = folder();
     assert_eq!(submit(&mut app, "/resume"), None);
     let all = screen(&app);
     assert!(
@@ -130,7 +119,7 @@ fn typing_narrows_the_list_by_first_or_last_message_whatever_the_case() {
 
 #[test]
 fn esc_closes_the_list_and_keeps_the_draft() {
-    let mut app = folder(Vec::new());
+    let mut app = folder();
     app.paste("half a thought");
     // The phone sends `/resume` past the draft, as Enter would send it.
     assert_eq!(app.submit("/resume".to_owned()), None);
@@ -150,7 +139,7 @@ fn esc_closes_the_list_and_keeps_the_draft() {
 #[test]
 fn the_list_takes_the_keys_over_a_task_list_opened_behind_it() {
     use super::delegation::{CHILD, in_background};
-    let mut app = folder(Vec::new());
+    let mut app = folder();
     app.apply(&in_background(CHILD, "explorer-1"));
     assert_eq!(submit(&mut app, "/resume"), None);
     assert_eq!(app.key(ctrl('t')), None);
@@ -162,7 +151,7 @@ fn the_list_takes_the_keys_over_a_task_list_opened_behind_it() {
 
 #[test]
 fn a_number_picks_from_the_list_last_opened_and_keeps_its_numbers_while_filtering() {
-    let mut app = folder(Vec::new());
+    let mut app = folder();
     assert_eq!(submit(&mut app, "/resume 21"), None);
     assert_eq!(
         finished(&mut app),
@@ -177,39 +166,20 @@ fn a_number_picks_from_the_list_last_opened_and_keeps_its_numbers_while_filterin
 }
 
 #[test]
-fn a_session_open_in_another_terminal_leaves_you_where_you_are() {
-    let mut app = folder(vec![1]);
-    app.paste("half a thought");
-    assert_eq!(app.submit("/resume".to_owned()), None);
-    assert_eq!(app.key(key(KeyCode::Enter)), None);
-    assert_eq!(app.input.text().0, "half a thought");
-    app.input.clear_into_history();
-    assert_eq!(submit(&mut app, "/resume 1"), None);
-    assert_eq!(
-        finished(&mut app),
-        [
-            "That session is open in another terminal.",
-            "",
-            "That session is open in another terminal."
-        ]
-    );
-    assert_eq!(app.next(), None);
+fn a_folder_without_other_sessions_says_so() {
     let mut alone = app_alone();
     assert_eq!(submit(&mut alone, "/resume"), None);
     assert_eq!(finished(&mut alone), ["no other session in this folder"]);
 }
 
 fn app_alone() -> App {
-    app().with_sessions(Box::new(Folder {
-        listed: Vec::new(),
-        elsewhere: Vec::new(),
-    }))
+    app().with_sessions(Box::new(Folder { listed: Vec::new() }))
 }
 
 #[test]
 fn the_list_fits_80_by_24_and_44_by_14() {
     for (width, height) in [(80, 24), (44, 14)] {
-        let mut app = folder(Vec::new());
+        let mut app = folder();
         assert_eq!(submit(&mut app, "/resume"), None);
         typed(&mut app, "retry");
         let (backend, _) = drawn(&app, width, height);
@@ -219,7 +189,7 @@ fn the_list_fits_80_by_24_and_44_by_14() {
 
 #[test]
 fn a_confirmation_that_opens_replaces_the_list_and_takes_the_keys() {
-    let mut app = folder(Vec::new());
+    let mut app = folder();
     assert!(matches!(
         submit(&mut app, "/plan add a flag"),
         Some(Command::Plan(_))
@@ -244,10 +214,7 @@ fn a_configured_key_typed_into_the_filter_is_drawn_redacted() {
     redactor.add_key("abcdefgh-1234").unwrap();
     let mut app = App::new(Arc::new(redactor))
         .with_screen(crate::settings::Screen::Scrollback)
-        .with_sessions(Box::new(Folder {
-            listed: sessions(),
-            elsewhere: Vec::new(),
-        }));
+        .with_sessions(Box::new(Folder { listed: sessions() }));
     assert_eq!(submit(&mut app, "/resume"), None);
     app.paste("abcdefgh-1234");
     let shown = screen(&app);

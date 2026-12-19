@@ -44,9 +44,6 @@ pub trait Sessions {
     ///
     /// Returns why they can't be read.
     fn list(&self) -> io::Result<Vec<Resumable>>;
-
-    /// Whether another terminal has the session `id` open.
-    fn open_elsewhere(&self, id: SessionId) -> bool;
 }
 
 /// The open list. Each session keeps its number, from 1, while the filter

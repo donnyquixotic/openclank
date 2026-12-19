@@ -215,17 +215,17 @@ fn a_session_in_another_schema_is_refused_and_left_out_of_the_list() {
 }
 
 #[test]
-fn a_session_open_in_another_writer_cannot_be_opened() {
+fn a_session_open_in_another_writer_cannot_be_opened_and_names_its_process() {
     let sessions = Scratch::new();
     let id = session(&sessions, Vec::new());
     let held = open(&sessions, id, redactor()).unwrap();
-    assert!(matches!(
-        open(&sessions, id, redactor()),
-        Err(OpenError::InUse(busy)) if busy == id
-    ));
-    assert!(in_use(&sessions, id));
+    let refused = open(&sessions, id, redactor()).err().unwrap();
+    // Windows keeps a held lock from being read.
+    let pid = cfg!(unix).then(std::process::id);
+    assert!(
+        matches!(refused, OpenError::InUse { id: busy, pid: named } if busy == id && named == pid)
+    );
     drop(held);
-    assert!(!in_use(&sessions, id));
     assert!(open(&sessions, id, redactor()).is_ok());
     let missing = SessionId::generate();
     assert!(matches!(

@@ -33,6 +33,9 @@ pub struct Start {
     pub mcp: Vec<(String, McpStart)>,
     /// What the start found of the sandbox.
     pub sandbox: SandboxCheck,
+    /// What a copy of a session another process holds says where the copy
+    /// ends, in place of a fork's line.
+    pub copied: Option<String>,
 }
 
 /// What the start found of an MCP server in your configuration.
@@ -68,6 +71,7 @@ impl App {
     pub fn with_start(mut self, start: &Start) -> Self {
         self.transcript.show(start_rows(start));
         self.sandbox.clone_from(&start.sandbox);
+        self.copied.clone_from(&start.copied);
         self.mcp.clone_from(&start.mcp);
         self.name_folder(&start.folder);
         self.menu = Menu::new(start.skills.clone());
@@ -125,6 +129,7 @@ mod tests {
                 ("github".to_owned(), McpStart::Started(3)),
             ],
             sandbox: SandboxCheck::NotChecked,
+            copied: None,
         }
     }
 

@@ -290,14 +290,23 @@ fn is_suspend(event: &TerminalEvent) -> bool {
 }
 
 /// Suspends to the shell as Ctrl+Z does outside raw mode: leaves the
-/// screen as quitting does, without the line on how to continue, stops the
-/// process group, and once `fg` continues it, sets the terminal up again
-/// and draws the screen anew.
+/// screen as quitting does, with a line on how to come back in place of
+/// the one on how to continue, and stops the process group. Once `fg`
+/// brings it back to the foreground, it sets the terminal up again and
+/// draws the screen anew.
 #[cfg(unix)]
 fn suspend(app: &App, screen: &mut Screen<CrosstermBackend<Stdout>>) -> io::Result<()> {
     screen.leave(None)?;
     restore_terminal();
+    writeln!(io::stdout(), "OpenClank is suspended; `fg` brings it back.")?;
     rustix::process::kill_current_process_group(rustix::process::Signal::TSTP)?;
+    // Continued in the background, by `bg` or by a shell that hung up,
+    // setting the terminal up would stop the process again on SIGTTOU, for
+    // good once that shell is gone. It waits for `fg` instead; a hang-up
+    // ends the process meanwhile.
+    while rustix::termios::tcgetpgrp(io::stdin())? != rustix::process::getpgrp() {
+        std::thread::sleep(TICK);
+    }
     terminal::enable_raw_mode()?;
     execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
     *screen = Screen::new(app)?;
@@ -469,6 +478,10 @@ trait Surface: Backend {
     ///
     /// Returns why no clipboard program gave it.
     fn paste(&mut self) -> Result<String, NoProgram>;
+
+    /// Whether bold text without a colour of its own is drawn in the
+    /// theme's text colour, which keeps a terminal's bold colour from it.
+    const BOLD_IN_TEXT_COLOUR: bool = true;
 }
 
 impl<W: Write> Surface for CrosstermBackend<W> {
@@ -826,7 +839,7 @@ impl Screen<CrosstermBackend<Stdout>> {
 
 /// A terminal drawing an inline viewport of `height` rows under the cursor
 /// of `backend`, at `size`.
-fn viewport<B: Backend>(
+fn viewport<B: Surface>(
     backend: B,
     size: Size,
     height: u16,

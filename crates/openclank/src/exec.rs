@@ -193,6 +193,9 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         )
         .map_err(ExecError::Output)?;
     }
+    if let Some(copied) = &started.start.copied {
+        writeln!(io::stderr().lock(), "openclank: {copied}").map_err(ExecError::Output)?;
+    }
     // The signal listener runs on the worker, so a session that never
     // yields cannot keep Ctrl-C or SIGTERM from being seen.
     let runtime = launch::runtime().map_err(ExecError::Runtime)?;
