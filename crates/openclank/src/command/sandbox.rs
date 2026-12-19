@@ -329,20 +329,19 @@ fn real(path: &Path) -> PathBuf {
 }
 
 /// `doctor`'s line on the sandbox, with the `network` or without, from what
-/// `tried` says of a command run in it in an empty temp directory.
-fn status_line(network: bool, tried: impl FnOnce(&Path) -> Result<String, Unavailable>) -> String {
-    let temp = match TempDir::create() {
-        Ok(temp) => temp,
-        Err(error) => {
-            return format!(
-                "unavailable: no temp directory to try it in: {error}. {ONLY_UNSANDBOXED}"
-            );
-        }
-    };
+/// `tried` says of a command run in it in an empty temp directory: the line
+/// that it works, or the error that it's unavailable and what to do.
+fn status_line(
+    network: bool,
+    tried: impl FnOnce(&Path) -> Result<String, Unavailable>,
+) -> Result<String, String> {
+    let temp = TempDir::create().map_err(|error| {
+        format!("unavailable: no temp directory to try it in: {error}. {ONLY_UNSANDBOXED}")
+    })?;
     match tried(temp.path()) {
-        Ok(works) if network => format!("works: {works}, with network"),
-        Ok(works) => format!("works: {works}"),
-        Err(error) => unavailable(&error),
+        Ok(works) if network => Ok(format!("works: {works}, with network")),
+        Ok(works) => Ok(format!("works: {works}")),
+        Err(error) => Err(unavailable(&error)),
     }
 }
 

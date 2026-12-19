@@ -120,7 +120,7 @@ impl App {
     pub(super) fn open_status(&mut self) {
         let model = self.status.model().unwrap_or("none");
         let sandbox = match self.sandbox {
-            SandboxCheck::NotChecked => super::start::SANDBOX_UNCHECKED,
+            SandboxCheck::NotChecked => "checked when you switch to full-auto",
             SandboxCheck::Ready => "ready",
             SandboxCheck::Off => "off, as --no-sandbox asked",
         };

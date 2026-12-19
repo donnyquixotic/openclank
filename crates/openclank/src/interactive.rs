@@ -278,7 +278,7 @@ fn run(
     runtime: &Runtime,
     signals: &Signals,
 ) -> Result<Option<(Next, Option<PermissionMode>)>, InteractiveError> {
-    let place = launch::place(opening)?;
+    let mut place = launch::place(opening)?;
     let connection = launch::connection_at(&place, flags.model.as_deref(), redactor)?;
     let mode = carried
         .mode
@@ -332,7 +332,7 @@ fn run(
         hung_up.cancelled().await;
         end_hung_up(true);
     });
-    let trusted = launch::trust_folder(&place, &connection.redactor, &signals.quit);
+    let trusted = launch::trust_folder(&mut place, &connection, sandboxing, &signals.quit);
     watcher.abort();
     trusted?;
     let started = launch::start(place, connection, mode, sandboxing, events_sink)?;

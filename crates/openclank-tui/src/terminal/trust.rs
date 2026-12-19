@@ -1,6 +1,7 @@
 //! The question before a session starts in a folder not yet trusted, on a
 //! screen of its own, as Claude Code and Codex ask it: the folder, what
-//! trusting it allows, links to the guides, and two choices at the foot,
+//! trusting it allows, the sandbox when it can't be used, links to the
+//! guides, and two choices at the foot,
 //! which a short terminal keeps in view while Page Up, Page Down and the
 //! wheel scroll what is told above them. Answering leaves nothing of it on the
 //! screen.
@@ -44,14 +45,19 @@ const CHOICES: [&str; 2] = ["1. Trust and continue", "2. No, exit"];
 const TICK: Duration = Duration::from_millis(50);
 
 /// Asks on the terminal whether you trust the files in `folder`, on the
-/// alternate screen, and returns whether the session may start; it may
-/// not once `stopped` says the process was asked to end.
+/// alternate screen, saying `sandbox` when set: why full-auto can't use the
+/// sandbox here, or that it's off. Returns whether the session may start;
+/// it may not once `stopped` says the process was asked to end.
 ///
 /// # Errors
 ///
 /// Returns the failure to set up, draw on or read from the terminal; the
 /// terminal is restored either way.
-pub fn ask_trust(folder: &str, stopped: &dyn Fn() -> bool) -> io::Result<bool> {
+pub fn ask_trust(
+    folder: &str,
+    sandbox: Option<&str>,
+    stopped: &dyn Fn() -> bool,
+) -> io::Result<bool> {
     terminal::enable_raw_mode()?;
     let _restore = Restore;
     let mut backend = CrosstermBackend::new(io::stdout());
@@ -65,7 +71,7 @@ pub fn ask_trust(folder: &str, stopped: &dyn Fn() -> bool) -> io::Result<bool> {
         }
         Ok(None)
     };
-    let answer = answer(&mut screen, folder, next, |backend, row| {
+    let answer = answer(&mut screen, folder, sandbox, next, |backend, row| {
         queue!(backend, cursor::MoveTo(0, row), Print(linked()))?;
         Write::flush(backend)
     });
@@ -81,6 +87,7 @@ pub fn ask_trust(folder: &str, stopped: &dyn Fn() -> bool) -> io::Result<bool> {
 fn answer<B: Backend>(
     screen: &mut Terminal<B>,
     folder: &str,
+    sandbox: Option<&str>,
     mut next: impl FnMut() -> Result<Option<Event>, B::Error>,
     mut links: impl FnMut(&mut B, u16) -> Result<(), B::Error>,
 ) -> Result<bool, B::Error> {
@@ -88,7 +95,7 @@ fn answer<B: Backend>(
     let mut scrolled = 0;
     loop {
         let mut drawn = Drawn::default();
-        screen.draw(|frame| drawn = draw(frame, folder, selected, scrolled))?;
+        screen.draw(|frame| drawn = draw(frame, folder, sandbox, selected, scrolled))?;
         scrolled = scrolled.min(drawn.hidden);
         if let Some(row) = drawn.links {
             links(screen.backend_mut(), row)?;
@@ -139,7 +146,13 @@ struct Drawn {
 /// Draws the question with the choice at `selected` marked: the choices and
 /// the keys at the foot, and what is told above them, `scrolled` rows down
 /// when it doesn't fit.
-fn draw(frame: &mut Frame<'_>, folder: &str, selected: usize, scrolled: u16) -> Drawn {
+fn draw(
+    frame: &mut Frame<'_>,
+    folder: &str,
+    sandbox: Option<&str>,
+    selected: usize,
+    scrolled: u16,
+) -> Drawn {
     let [told, asked] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(frame.area());
     let width = told.width;
@@ -151,6 +164,12 @@ fn draw(frame: &mut Frame<'_>, folder: &str, selected: usize, scrolled: u16) -> 
     ];
     lines.extend(Row::plain(WHAT).wrap(width));
     lines.push(Line::default());
+    if let Some(sandbox) = sandbox {
+        let mut row = Row::default();
+        row.push(sandbox, theme::style(Role::NeedsYou));
+        lines.extend(row.wrap(width));
+        lines.push(Line::default());
+    }
     let names = LINKS.map(|(name, _)| name).join("   ");
     let links_row = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let links_width = screen::width(&names);
@@ -209,17 +228,22 @@ mod tests {
 
     /// The answer the keys `codes` give, and the screen as last drawn.
     fn answered(codes: &[KeyCode]) -> (bool, Vec<String>) {
-        answered_at(16, codes.iter().map(|&code| KeyEvent::from(code)))
+        answered_at(16, None, codes.iter().map(|&code| KeyEvent::from(code)))
     }
 
-    /// The answer `keys` give on a screen of `height` rows, and the screen
-    /// as last drawn.
-    fn answered_at(height: u16, keys: impl IntoIterator<Item = KeyEvent>) -> (bool, Vec<String>) {
+    /// The answer `keys` give on a screen of `height` rows saying `sandbox`,
+    /// and the screen as last drawn.
+    fn answered_at(
+        height: u16,
+        sandbox: Option<&str>,
+        keys: impl IntoIterator<Item = KeyEvent>,
+    ) -> (bool, Vec<String>) {
         let mut screen = Terminal::new(TestBackend::new(60, height)).unwrap();
         let mut keys = keys.into_iter().map(|key| Some(Event::Key(key)));
         let trusted = answer(
             &mut screen,
             "/work/repo",
+            sandbox,
             || Ok(keys.next().unwrap()),
             |backend: &mut TestBackend, row| {
                 let rows = rows(backend);
@@ -258,12 +282,12 @@ mod tests {
         assert!(!answered(&[KeyCode::Char('2')]).0);
         assert!(!answered(&[KeyCode::Char('y'), KeyCode::Esc]).0);
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert!(!answered_at(16, [ctrl_c]).0);
+        assert!(!answered_at(16, None, [ctrl_c]).0);
     }
 
     #[test]
     fn a_short_terminal_scrolls_what_is_told_above_the_choices_it_keeps_in_view() {
-        let (_, rows) = answered_at(8, [KeyEvent::from(KeyCode::Esc)]);
+        let (_, rows) = answered_at(8, None, [KeyEvent::from(KeyCode::Esc)]);
         assert_eq!(rows[0], "Folder access");
         assert!(
             !rows.iter().any(|row| row.starts_with("Permissions")),
@@ -273,7 +297,7 @@ mod tests {
         assert!(rows[7].ends_with("pgup/pgdn to read more"), "{rows:?}");
         let down = [KeyCode::PageDown; 10];
         let keys = down.into_iter().chain([KeyCode::Esc]).map(KeyEvent::from);
-        let (_, scrolled) = answered_at(8, keys);
+        let (_, scrolled) = answered_at(8, None, keys);
         assert!(
             scrolled[..3]
                 .iter()
@@ -285,7 +309,7 @@ mod tests {
             .chain([KeyCode::PageUp; 10])
             .chain([KeyCode::Esc])
             .map(KeyEvent::from);
-        assert_eq!(answered_at(8, keys).1[0], "Folder access");
+        assert_eq!(answered_at(8, None, keys).1[0], "Folder access");
     }
 
     #[test]
@@ -296,6 +320,7 @@ mod tests {
         answer(
             &mut screen,
             "/w",
+            None,
             || Ok(keys.next().unwrap()),
             |_, _| {
                 linked = true;
@@ -309,7 +334,7 @@ mod tests {
     #[test]
     fn the_end_of_the_process_answers_no() {
         let mut screen = Terminal::new(TestBackend::new(60, 16)).unwrap();
-        let trusted = answer(&mut screen, "/work/repo", || Ok(None), |_, _| Ok(())).unwrap();
+        let trusted = answer(&mut screen, "/work/repo", None, || Ok(None), |_, _| Ok(())).unwrap();
         assert!(!trusted);
     }
 
@@ -321,6 +346,61 @@ mod tests {
         assert!(rows.contains(&"  1. Trust and continue".to_owned()));
         assert!(rows.contains(&"❯ 2. No, exit".to_owned()));
         assert!(rows.contains(&"enter to confirm · esc to cancel".to_owned()));
+    }
+
+    /// What the sandbox's check says where bubblewrap is missing.
+    const UNAVAILABLE: &str = "Sandbox unavailable: bubblewrap isn't installed. Install your \
+                               distribution's bubblewrap package, then switch to full-auto \
+                               again; or start with --no-sandbox, which runs commands as you";
+
+    #[test]
+    fn the_sandbox_is_told_only_when_it_cannot_be_used_or_is_off() {
+        let esc = [KeyEvent::from(KeyCode::Esc)];
+        let (_, plain) = answered_at(16, None, esc);
+        assert!(
+            !plain.iter().any(|row| row.starts_with("Sandbox ")),
+            "{plain:?}"
+        );
+        let (_, off) = answered_at(16, Some("Sandbox off, as --no-sandbox asked"), esc);
+        assert_eq!(off[8..10], ["Sandbox off, as --no-sandbox asked", ""]);
+        let (_, unavailable) = answered_at(24, Some(UNAVAILABLE), esc);
+        assert!(unavailable[8].starts_with("Sandbox unavailable: bubblewrap isn't"));
+        assert!(
+            unavailable[8..12]
+                .join(" ")
+                .contains("start with --no-sandbox, which runs"),
+            "{unavailable:?}"
+        );
+        assert!(
+            unavailable[13].starts_with("Permissions"),
+            "{unavailable:?}"
+        );
+        assert!(unavailable.contains(&"❯ 1. Trust and continue".to_owned()));
+        let mut screen = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        screen
+            .draw(|frame| {
+                draw(frame, "/w", Some(UNAVAILABLE), 0, 0);
+            })
+            .unwrap();
+        assert_eq!(
+            Some(screen.backend().buffer()[(0, 8)].fg),
+            theme::style(Role::NeedsYou).fg
+        );
+    }
+
+    #[test]
+    fn a_short_terminal_scrolls_to_the_guides_past_the_sandboxs_row() {
+        let keys = [KeyCode::PageDown; 20]
+            .into_iter()
+            .chain([KeyCode::Esc])
+            .map(KeyEvent::from);
+        let (_, scrolled) = answered_at(8, Some(UNAVAILABLE), keys);
+        assert!(
+            scrolled[..3]
+                .iter()
+                .any(|row| row.starts_with("Permissions")),
+            "{scrolled:?}"
+        );
     }
 
     #[test]
@@ -340,6 +420,7 @@ mod tests {
         answer(
             &mut screen,
             "/work/\u{1b}]0;x",
+            None,
             || Ok(keys.next().unwrap()),
             |_, _| Ok(()),
         )

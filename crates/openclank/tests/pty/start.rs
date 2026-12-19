@@ -1,5 +1,5 @@
-//! The lines a session starts with: an ordinary start leaves the sandbox
-//! unchecked, and a full-auto start without it says so.
+//! The lines a session starts with: the version and the folder alone, with
+//! `--no-sandbox` told on the trust screen before them.
 
 use super::*;
 use crate::endpoint::{fixture_config, serve};
@@ -22,21 +22,23 @@ fn started(name: &str, args: &[&str]) -> Terminal {
 }
 
 #[test]
-fn an_ordinary_start_says_when_the_sandbox_is_checked_and_a_full_auto_one_without_it_says_so() {
+fn a_start_shows_the_version_alone_and_the_trust_screen_tells_of_no_sandbox() {
     let mut terminal = started("start-ask", &[]);
-    let version = format!("OpenClank {}", env!("CARGO_PKG_VERSION"));
-    for shown in [
-        version.as_str(),
-        "AGENTS.md",
-        "checked when you switch to full-auto",
+    terminal.wait_for(&format!("OpenClank v{}", env!("CARGO_PKG_VERSION")));
+    let shown = terminal.shown();
+    for gone in [
+        "● model",
+        "● project",
+        "checked when",
+        "/init",
+        "--no-sandbox",
     ] {
-        terminal.wait_for(shown);
+        assert!(!shown.contains(gone), "{gone}: {shown}");
     }
     assert!(terminal.quit(), "the session ends cleanly");
     let mut terminal = started("start-full-auto", &["--mode", "full-auto", "--no-sandbox"]);
-    terminal.wait_for("sandbox");
     let shown = terminal.shown();
-    assert!(!shown.contains("checked when"), "{shown}");
-    assert!(shown.contains("no sandbox"), "{shown}");
+    assert!(shown.contains("--no-sandbox"), "{shown}");
+    assert!(shown.contains("full-auto (no sandbox)"), "{shown}");
     assert!(terminal.quit(), "the session ends cleanly");
 }

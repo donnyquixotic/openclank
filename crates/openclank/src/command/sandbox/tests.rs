@@ -153,7 +153,7 @@ fn within(time: Duration) -> Stop {
 #[cfg(target_os = "linux")]
 #[test]
 fn doctor_says_the_sandbox_works_with_bubblewraps_version_and_path_and_the_network() {
-    let (off, on) = (status(false), status(true));
+    let (off, on) = (status(false).unwrap(), status(true).unwrap());
     assert!(
         off.starts_with("works: bubblewrap ") && off.contains(" at /"),
         "{off}"
@@ -165,8 +165,8 @@ fn doctor_says_the_sandbox_works_with_bubblewraps_version_and_path_and_the_netwo
 #[cfg(target_os = "macos")]
 #[test]
 fn doctor_says_seatbelt_works_and_whether_with_the_network() {
-    assert_eq!(status(false), "works: Seatbelt");
-    assert_eq!(status(true), "works: Seatbelt, with network");
+    assert_eq!(status(false).unwrap(), "works: Seatbelt");
+    assert_eq!(status(true).unwrap(), "works: Seatbelt, with network");
 }
 
 #[cfg(target_os = "linux")]
@@ -217,7 +217,7 @@ fn doctor_never_runs_a_bubblewrap_in_the_directory_it_starts_in() {
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let installed = Fixture::new().sandbox.launcher;
     let path = std::env::join_paths([&planted, installed.parent().unwrap()]).unwrap();
-    let status = status_in(Some(&path), &here, false);
+    let status = status_in(Some(&path), &here, false).unwrap();
     assert!(
         status.ends_with(&format!(" at {}", installed.display())),
         "{status}"

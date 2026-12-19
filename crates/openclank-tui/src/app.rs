@@ -628,9 +628,8 @@ impl App {
 
     /// Takes in `mode`, recorded live after `before`: a change other than
     /// Shift+Tab's leaves one line naming it, and a switch to a sandboxed
-    /// full-auto adds the sandbox's check as the start shows it, since the
-    /// switch ran it. Full-auto without the sandbox warns each time it's
-    /// recorded.
+    /// full-auto adds the sandbox's check, since the switch ran it.
+    /// Full-auto without the sandbox warns each time it's recorded.
     fn mode_set(&mut self, mode: PermissionMode, before: Option<PermissionMode>) {
         // Switching the mode leaves planning.
         if mode != PermissionMode::ReadOnly {
@@ -645,7 +644,7 @@ impl App {
             rows.push(note_row(&format!("Mode: {}", status::mode_name(mode))));
             if mode == PermissionMode::FullAuto && !unsandboxed {
                 self.sandbox = SandboxCheck::Ready;
-                rows.push(start::sandbox_row(self.sandbox));
+                rows.push(sandbox_ready_row());
             }
         }
         if unsandboxed {
@@ -1658,6 +1657,13 @@ const fn cycled(mode: PermissionMode) -> PermissionMode {
         PermissionMode::AutoEdit => PermissionMode::ReadOnly,
         PermissionMode::ReadOnly | PermissionMode::FullAuto => PermissionMode::Ask,
     }
+}
+
+/// The sandbox's check once a switch to full-auto ran it: `● sandbox  ready`.
+fn sandbox_ready_row() -> Row {
+    let mut row = Row::new(crate::mark::Mark::Finished.lead(), vec![Span::raw("  ")]);
+    row.push("sandbox  ready", Style::new());
+    row
 }
 
 #[cfg(test)]
