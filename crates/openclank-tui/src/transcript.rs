@@ -209,7 +209,8 @@ impl Transcript {
             | EventKind::Forked { .. }
             | EventKind::Context(_)
             | EventKind::CommandOutput { .. }
-            | EventKind::Retrying { .. } => {}
+            | EventKind::Retrying { .. }
+            | EventKind::SandboxOff => {}
         }
     }
 

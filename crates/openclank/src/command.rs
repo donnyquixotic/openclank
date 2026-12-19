@@ -206,7 +206,7 @@ mod tests {
             runs_in: Shell::PowerShell,
             workspace,
             environment: environment::Environment::new([("Path".into(), path)], &[]),
-            unsandboxed: true,
+            unsandboxed: true.into(),
             network: false.into(),
             own: Vec::new(),
             temp: temp::TempDir::create().unwrap(),

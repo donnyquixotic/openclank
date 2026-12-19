@@ -83,7 +83,8 @@ impl Text {
             | EventKind::Changes { .. }
             | EventKind::Forked { .. }
             | EventKind::CommandOutput { .. }
-            | EventKind::Retrying { .. } => Ok(()),
+            | EventKind::Retrying { .. }
+            | EventKind::SandboxOff => Ok(()),
         }
     }
 

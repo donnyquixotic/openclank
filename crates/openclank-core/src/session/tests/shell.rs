@@ -27,6 +27,8 @@ pub(super) struct Backend {
     pub(super) output: Vec<u8>,
     end: fn() -> Result<Exit, CommandError>,
     pub(super) auto: Result<AutoRuns, String>,
+    /// Whether [`CommandBackend::drop_sandbox`] was called.
+    pub(super) dropped: Arc<Mutex<bool>>,
     /// What the last [`CommandBackend::set_network`] asked for.
     network: Mutex<Option<bool>>,
     /// Set for commands that run on, as a server does: once its output is
@@ -45,6 +47,7 @@ impl Default for Backend {
             output: Vec::new(),
             end: || Ok(Exit::Code(0)),
             auto: Ok(AutoRuns::Sandboxed),
+            dropped: Arc::default(),
             network: Mutex::default(),
             runs_on: None,
             shell: Shell::Bash,
@@ -87,12 +90,20 @@ impl CommandBackend for Backend {
     }
 
     fn auto(&self) -> Result<AutoRuns, String> {
+        if *self.dropped.lock().unwrap() {
+            return Ok(AutoRuns::Unsandboxed);
+        }
         let network = *self.network.lock().unwrap();
         self.auto.clone().map(|auto| match (auto, network) {
             (AutoRuns::Unsandboxed, _) | (_, None) => auto,
             (_, Some(true)) => AutoRuns::SandboxedWithNetwork,
             (_, Some(false)) => AutoRuns::Sandboxed,
         })
+    }
+
+    fn drop_sandbox(&self) -> Result<(), String> {
+        *self.dropped.lock().unwrap() = true;
+        Ok(())
     }
 
     fn set_network(&self, network: bool) {
@@ -1051,6 +1062,141 @@ fn a_switch_to_auto_is_refused_with_why_it_cannot_start_and_taken_when_it_can() 
             matches!(body, RecordBody::Error(error) if error.class == "mode" && error.message == "sandbox unavailable: bubblewrap isn't installed")
         });
         assert_eq!(refused, !entered);
+    }
+}
+
+#[test]
+fn the_switch_without_the_sandbox_records_auto_alone_and_runs_every_command_as_you() {
+    let project = Project::new("");
+    let backend = Backend::default();
+    let dropped = Arc::clone(&backend.dropped);
+    let install = outside("npm install");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        Ending::Interactive,
+        &["cargo test", &install],
+        Vec::new(),
+        &[Command::AutoWithoutSandbox],
+        &|| {},
+        backend,
+    );
+    assert!(*dropped.lock().unwrap());
+    assert_eq!(ran.placed, [Sandbox::Outside, Sandbox::Outside]);
+    assert_eq!(ran.outside_prompts(), Vec::<bool>::new());
+    // The interface hears the sandbox is off before the mode it's off in,
+    // and the record holds the mode alone, so nothing resumes it.
+    let off = ran
+        .events
+        .iter()
+        .position(|event| event.kind == EventKind::SandboxOff)
+        .unwrap();
+    let modes: Vec<(usize, serde_json::Value)> = ran
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match &event.kind {
+            EventKind::Record(appended) if matches!(appended.record.body, RecordBody::Mode(_)) => {
+                Some((index, serde_json::from_str(&appended.line).unwrap()))
+            }
+            _ => None,
+        })
+        .collect();
+    let (switched, line) = modes.last().unwrap();
+    assert!(off < *switched);
+    let mut keys: Vec<&str> = line
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["at", "mode", "seq", "session", "type"]);
+    assert_eq!(line["mode"], "auto");
+}
+
+#[test]
+fn text_naming_the_switch_is_input_for_the_model_and_leaves_the_sandbox_on() {
+    let project = Project::new("");
+    let backend = Backend::default();
+    let dropped = Arc::clone(&backend.dropped);
+    let text = "/permissions auto --no-sandbox";
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        Ending::Exec,
+        &[],
+        Vec::new(),
+        &[Command::Submit(crate::frontend::Submission {
+            text: text.to_owned(),
+            source: InputSource::ExecArg,
+        })],
+        &|| {},
+        backend,
+    );
+    assert!(!*dropped.lock().unwrap());
+    assert!(
+        !ran.events
+            .iter()
+            .any(|event| event.kind == EventKind::SandboxOff)
+    );
+    assert!(
+        ran.bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::UserInput(input) if input.text == text))
+    );
+    assert!(
+        !ran.bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::Mode(set) if set.mode == PermissionMode::Auto))
+    );
+}
+
+#[test]
+fn after_the_switch_the_rules_and_the_asks_hold_as_under_the_flag() {
+    let project = Project::new("deny = [\"make deploy\"]\nask = [\"make check\"]\n");
+    let commands = [
+        "make deploy",
+        "rm -rf /",
+        "git push origin main",
+        "make check",
+        "cat .env",
+    ];
+    let flag = turn_with(
+        &project,
+        PermissionMode::Auto,
+        Ending::Interactive,
+        &commands,
+        vec![NO; 3],
+        &[],
+        &|| {},
+        Backend {
+            auto: Ok(AutoRuns::Unsandboxed),
+            ..Backend::default()
+        },
+    );
+    let switched = turn_with(
+        &project,
+        PermissionMode::Ask,
+        Ending::Interactive,
+        &commands,
+        vec![NO; 3],
+        &[Command::AutoWithoutSandbox],
+        &|| {},
+        Backend::default(),
+    );
+    for ran in [&flag, &switched] {
+        assert_eq!(ran.commands, Vec::<String>::new());
+        assert_eq!(ran.prompts().len(), 3);
+        let denied: Vec<_> = ran
+            .outcomes()
+            .iter()
+            .map(|outcome| (outcome.status, outcome.reason))
+            .collect();
+        assert_eq!(
+            denied[..2],
+            [(ToolStatus::Denied, Some(DenyReason::Rule)); 2]
+        );
     }
 }
 

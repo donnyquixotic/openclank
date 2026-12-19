@@ -34,13 +34,22 @@ pub trait CommandBackend: Send + Sync {
     fn locate(&self, program: &str) -> Option<PathBuf>;
 
     /// Whether auto may start here, and how it runs the commands it
-    /// doesn't ask about; the same answer for the whole session but for the
-    /// network, which [`CommandBackend::set_network`] changes.
+    /// doesn't ask about; the same answer for the whole session but for
+    /// what [`CommandBackend::set_network`] and [`CommandBackend::drop_sandbox`] change.
     ///
     /// # Errors
     ///
     /// Returns why auto can't start, in words for the user.
     fn auto(&self) -> Result<AutoRuns, String>;
+
+    /// Turns the sandbox off for the rest of the session: from the next
+    /// command on, auto runs commands as you.
+    ///
+    /// # Errors
+    ///
+    /// Returns why auto can't start here, in words for the user; the
+    /// sandbox stays as it was.
+    fn drop_sandbox(&self) -> Result<(), String>;
 
     /// Whether sandboxed commands share your network, from the next one on;
     /// nothing changes when auto runs commands without the sandbox.

@@ -46,16 +46,19 @@ pub enum McpStart {
     Failed(String),
 }
 
-/// What a start knows of the sandbox.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a start, or a switch to auto since, knows of the sandbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SandboxCheck {
     /// A start outside auto doesn't probe it.
     #[default]
     NotChecked,
-    /// An auto start probed it, and it works.
+    /// It was probed, and it works.
     Ready,
-    /// `--no-sandbox`: auto runs commands as you.
+    /// Off, by `--no-sandbox` or a switch to auto without it: auto runs
+    /// commands as you.
     Off,
+    /// A switch to auto was refused, as this says.
+    Unavailable(String),
 }
 
 impl App {
@@ -64,7 +67,7 @@ impl App {
     #[must_use]
     pub fn with_start(mut self, start: &Start) -> Self {
         self.transcript.show(start_rows(start));
-        self.sandbox = start.sandbox;
+        self.sandbox.clone_from(&start.sandbox);
         self.mcp.clone_from(&start.mcp);
         self.name_folder(&start.folder);
         self.menu = Menu::new(start.skills.clone());

@@ -304,6 +304,10 @@ impl Session {
                 self.planned_from = None;
                 self.set_mode(mode)
             }
+            Command::AutoWithoutSandbox => {
+                self.planned_from = None;
+                self.set_auto_without_sandbox()
+            }
             Command::SetNetwork(network) => {
                 if let Some(shell) = &self.shell {
                     shell.set_network(network);

@@ -1,0 +1,28 @@
+---
+source: crates/openclank-tui/src/app/tests/modes.rs
+expression: "rows(&app, width, height).join(\"\\n\")"
+---
+
+ Modes   Rules
+In full at https://openclank.ai/docs/permissions
+Every mode asks before a push, an unlisted site, an MCP tool without a rule and
+a file outside the workspace. Deny rules always refuse.
+    read   Refuses edits; read-only commands run, others ask
+❯ ● ask    Asks before each edit and each command that isn't read-only
+    allow  Edits the workspace without asking; most commands still ask
+    auto   sandbox unavailable: bubblewrap isn't installed
+    auto (no sandbox)  Edits and runs commands as you, unasked
+↑↓ to move, Enter to pick, Tab switches, Esc to close
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+❯
+○ ask · $0 · ? for help

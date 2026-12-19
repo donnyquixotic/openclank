@@ -59,6 +59,9 @@ pub enum Command {
     SetEffort(Option<Effort>),
     /// Changes the permission mode from the next decision on.
     SetMode(PermissionMode),
+    /// Switches to auto with the sandbox off for the rest of the session:
+    /// commands run as you, without asking.
+    AutoWithoutSandbox,
     /// Whether sandboxed commands share your network, from the next one on.
     SetNetwork(bool),
     /// Asks for the mode and the rules in force.
@@ -170,6 +173,9 @@ pub enum EventKind {
     /// A failed request is retried after `delay`; the next request's
     /// record, or the turn's end, says the wait is over.
     Retrying { delay: Duration },
+    /// The sandbox is off for the rest of the session, just before the
+    /// mode record that switches to auto.
+    SandboxOff,
 }
 
 /// How full a model's context window is.
@@ -268,6 +274,9 @@ enum Transient<'a> {
         session: SessionId,
         fork: SessionId,
     },
+    SandboxOff {
+        session: SessionId,
+    },
 }
 
 /// What a read of changes found.
@@ -353,6 +362,7 @@ impl Event {
                 session,
                 delay_ms: delay.as_millis(),
             },
+            EventKind::SandboxOff => Transient::SandboxOff { session },
         };
         serde_json::to_string(&transient).map(Cow::Owned)
     }

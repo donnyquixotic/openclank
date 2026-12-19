@@ -119,10 +119,11 @@ impl App {
     /// start found of the sandbox, then the files and endpoints in use.
     pub(super) fn open_status(&mut self) {
         let model = self.status.model().unwrap_or("none");
-        let sandbox = match self.sandbox {
+        let sandbox = match &self.sandbox {
             SandboxCheck::NotChecked => "checked when you switch to auto",
             SandboxCheck::Ready => "ready",
-            SandboxCheck::Off => "off, as --no-sandbox asked",
+            SandboxCheck::Off => "off: auto runs commands as you",
+            SandboxCheck::Unavailable(why) => why,
         };
         let network = if self.status.auto == AutoRuns::SandboxedWithNetwork {
             format!("{}network on", mark::separator())

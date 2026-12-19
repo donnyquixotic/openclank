@@ -1533,12 +1533,11 @@ mod permissions {
     use crate::theme::{self, Role};
 
     #[test]
-    fn permissions_asks_for_the_listing_or_switches_the_mode() {
+    fn permissions_opens_the_modes_or_switches_the_mode() {
         let mut app = app();
-        assert_eq!(
-            submit(&mut app, "/permissions"),
-            Some(Command::ShowPermissions)
-        );
+        assert_eq!(submit(&mut app, "/permissions"), None);
+        assert!(app.picker.is_some());
+        app.key(key(KeyCode::Esc));
         assert_eq!(
             submit(&mut app, "/permissions allow"),
             Some(Command::SetMode(PermissionMode::Allow))
@@ -1562,19 +1561,8 @@ mod permissions {
     }
 
     #[test]
-    fn shift_tab_switches_to_ask_allow_and_read_in_turn_and_never_to_auto() {
-        let mut app = app();
-        // Before the records name a mode, there is none to switch from.
-        assert_eq!(app.key(shift_tab()), None);
-        for (from, to) in [
-            (PermissionMode::Ask, PermissionMode::Allow),
-            (PermissionMode::Allow, PermissionMode::Read),
-            (PermissionMode::Read, PermissionMode::Ask),
-            (PermissionMode::Auto, PermissionMode::Ask),
-        ] {
-            in_mode(&mut app, from);
-            assert_eq!(app.key(shift_tab()), Some(Command::SetMode(to)), "{from:?}");
-        }
+    fn shift_tab_has_no_mode_to_switch_from_before_the_records_name_one() {
+        assert_eq!(app().key(shift_tab()), None);
     }
 
     #[test]
@@ -1637,7 +1625,7 @@ mod permissions {
     }
 
     #[test]
-    fn the_panel_shows_the_mode_and_each_rule_with_its_source_and_esc_leaves_nothing() {
+    fn the_rules_tab_shows_each_rule_with_its_source_and_esc_leaves_nothing() {
         let mut app = app();
         app.apply(&event(EventKind::Permissions(Permissions {
             mode: PermissionMode::Ask,
@@ -1660,13 +1648,13 @@ mod permissions {
         })));
         let shown = panel(&app);
         for line in [
-            "Permissions  in full at https://openclank.ai/docs/permissions",
-            "Mode  ask  switch with /permissions read, ask, allow or auto",
+            " Modes   Rules",
+            "In full at https://openclank.ai/docs/permissions",
             "Rules",
             "  ask    git push  built in",
             "  allow  cargo test  /work/config/rules.toml",
             "  ! /repo/.openclank/config.toml, line 2: unknown field `allow`",
-            "Esc to close",
+            "Tab switches, Esc to close",
         ] {
             assert!(shown.iter().any(|row| row == line), "{line}: {shown:#?}");
         }
@@ -1674,13 +1662,13 @@ mod permissions {
             !shown.iter().any(|row| row.contains("Autonomy")),
             "none without a configuration directory"
         );
-        let mode = shown
+        let rule = shown
             .iter()
-            .position(|row| row.starts_with("Mode  ask"))
+            .position(|row| row == "  ask    git push  built in")
             .unwrap();
         let (backend, _) = drawn(&app, 100, 40);
-        let mode_cell = &backend.buffer()[(6, u16::try_from(mode).unwrap())];
-        assert_eq!(mode_cell.style().fg, theme::style(Role::Accent).fg);
+        let rule_cell = &backend.buffer()[(9, u16::try_from(rule).unwrap())];
+        assert_eq!(rule_cell.style().fg, theme::style(Role::Accent).fg);
         assert_eq!(app.key(key(KeyCode::Esc)), None);
         assert!(app.picker.is_none());
         assert_eq!(finished(&mut app), Vec::<String>::new());
@@ -1798,12 +1786,12 @@ mod permissions {
         app.apply(&record(RecordBody::Error(
             openclank_core::record::EngineError {
                 class: "mode".to_owned(),
-                message: "Auto mode needs --no-sandbox here, which runs commands as you".to_owned(),
+                message: "Auto mode runs here only without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions".to_owned(),
             },
         )));
         let shown = finished(&mut app).join("\n");
         assert!(
-            shown.contains("Auto mode needs --no-sandbox here"),
+            shown.contains("Auto mode runs here only without the sandbox"),
             "{shown}"
         );
         assert!(!shown.contains("Mode:"), "{shown}");
@@ -3021,6 +3009,7 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
 }
 
 mod fork;
+mod modes;
 mod remote;
 mod resume;
 mod review;
