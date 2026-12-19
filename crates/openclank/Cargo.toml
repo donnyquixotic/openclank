@@ -56,8 +56,8 @@ url = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-# Killing a command's process group.
-rustix = { workspace = true, features = ["process"] }
+# Killing a command's process group, and watching the terminal hang up.
+rustix = { workspace = true, features = ["event", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 mxc-sdk = { workspace = true }

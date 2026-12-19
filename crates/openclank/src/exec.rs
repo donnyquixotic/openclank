@@ -49,6 +49,11 @@ const CANCELLED: u8 = 130;
 #[cfg(unix)]
 const TERMINATED: u8 = 143;
 
+/// Headless mode's exit code when SIGHUP stopped the run, as a shell
+/// reports one.
+#[cfg(unix)]
+const HUNG_UP: u8 = 129;
+
 /// Runs a prompt without the interface and prints what happens.
 #[derive(Debug, clap::Args)]
 #[expect(
@@ -107,7 +112,7 @@ enum ExecError {
     Runtime(io::Error),
     #[error("reading standard input: {0}")]
     Stdin(io::Error),
-    #[error("listening for Ctrl+C and SIGTERM: {0}")]
+    #[error("listening for Ctrl+C, SIGTERM and SIGHUP: {0}")]
     Signal(io::Error),
     #[error("writing the output: {0}")]
     Output(io::Error),
@@ -178,23 +183,9 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     if mode == PermissionMode::Auto && sandboxing == Sandboxing::Off {
         writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
     }
-    let started = launch::start(
-        place,
-        connection,
-        mode,
-        sandboxing,
-        printer(args, view, output.clone(), lines, unpriced),
-    )?;
-    if let Some(note) = &started.start.model_note {
-        writeln!(
-            io::stderr().lock(),
-            "openclank: `{}` {note}",
-            started.start.model
-        )
-        .map_err(ExecError::Output)?;
-    }
     // The signal listener runs on the worker, so a session that never
-    // yields cannot keep Ctrl-C or SIGTERM from being seen.
+    // yields cannot keep a stop signal from being seen, and listens before
+    // the start, so a stop while MCP servers start still stops them.
     let runtime = launch::runtime().map_err(ExecError::Runtime)?;
     let (sender, commands) = mpsc::channel(1);
     // A fresh channel has room, and its receiver lives until the session
@@ -219,6 +210,21 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         let _ = code.set(stop.await);
         signal.cancel();
     });
+    let started = launch::start(
+        place,
+        connection,
+        mode,
+        sandboxing,
+        printer(args, view, output.clone(), lines, unpriced),
+    )?;
+    if let Some(note) = &started.start.model_note {
+        writeln!(
+            io::stderr().lock(),
+            "openclank: `{}` {note}",
+            started.start.model
+        )
+        .map_err(ExecError::Output)?;
+    }
     let session = started.session.with_spend_limit(args.max_budget_usd);
     let completion = runtime.block_on(session.run(commands, Ending::Exec, quit));
     finish::run(completion, stopped.get().copied(), &output)
@@ -239,20 +245,23 @@ fn prompt(argument: Option<&str>, piped: Option<String>) -> Option<(String, Inpu
     }
 }
 
-/// Resolves to the exit code of the first stop signal: Ctrl-C's, or
-/// SIGTERM's. The handlers are installed before this returns, so no signal
-/// between here and the first poll is lost.
+/// Resolves to the exit code of the first stop signal: Ctrl-C's, SIGTERM's
+/// or SIGHUP's. The handlers are installed before this returns, so no
+/// signal between here and the first poll is lost.
 #[cfg(unix)]
 fn stop() -> io::Result<impl Future<Output = u8> + Send> {
     use std::task::Poll;
     use tokio::signal::unix::{SignalKind, signal};
     let mut interrupts = signal(SignalKind::interrupt())?;
     let mut terminations = signal(SignalKind::terminate())?;
+    let mut hangups = signal(SignalKind::hangup())?;
     Ok(std::future::poll_fn(move |context| {
         if interrupts.poll_recv(context).is_ready() {
             Poll::Ready(CANCELLED)
         } else if terminations.poll_recv(context).is_ready() {
             Poll::Ready(TERMINATED)
+        } else if hangups.poll_recv(context).is_ready() {
+            Poll::Ready(HUNG_UP)
         } else {
             Poll::Pending
         }

@@ -131,6 +131,15 @@ impl Terminal {
         Self::spawned(dir, command)
     }
 
+    /// `openclank` with no arguments, as [`Terminal::bare`] starts it, but
+    /// on a terminal that isn't its controlling one, as some harnesses
+    /// start it: closing that terminal sends it no SIGHUP.
+    fn uncontrolled(dir: &Path) -> Self {
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_openclank"));
+        command.set_controlling_tty(false);
+        Self::spawned(dir, command)
+    }
+
     /// `command` on a new terminal, in `dir`'s working directory, on its
     /// configuration and data directories alone.
     fn spawned(dir: &Path, mut command: CommandBuilder) -> Self {

@@ -1,11 +1,13 @@
-//! A signal that ends the interactive session stops what it started, as
-//! quitting does, and records the stop.
+//! A signal, or a terminal hanging up, that ends the interactive session
+//! stops what it started, as quitting does, and records the stop.
 
+use portable_pty::ExitStatus;
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::*;
 use crate::endpoint::{
     assert_ends_within_a_second, fixture_config, long_command, serve, shell_call, started_group,
+    stubborn_server,
 };
 
 /// The interactive session in auto mode, its model asking for a command
@@ -78,4 +80,66 @@ fn a_closed_terminal_stops_the_running_command_and_the_stop_is_recorded() {
     terminal.hang_up();
     assert_ends_within_a_second(group);
     assert_stopped_and_recorded(&dir, &mut terminal);
+}
+
+/// The echo's session on the terminal `open` starts, trusted and showing,
+/// with an MCP server that outlives its input, and the server's process
+/// group once it has started.
+fn with_a_stubborn_server(name: &str, open: fn(&Path) -> Terminal) -> (PathBuf, Terminal, Pid) {
+    let dir = scratch(name);
+    let pid = dir.join("server.pid");
+    let config = format!("model = \"echo/echo\"\n{}", stubborn_server(&dir, &pid));
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let terminal = open(&dir);
+    terminal.trust();
+    terminal.wait_for("○ ask · echo");
+    let server = started_group(&pid);
+    (dir, terminal, server)
+}
+
+/// How the process ended, once it has, within five seconds.
+fn ended_promptly(terminal: &mut Terminal) -> ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = terminal.child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the session did not end: {}",
+            terminal.shown()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn sigint_ends_the_session_as_sigterm_does_and_stops_its_servers() {
+    let (dir, mut terminal, server) = with_a_stubborn_server("sigint", Terminal::bare);
+    kill_process(process(&terminal), Signal::INT).unwrap();
+    assert!(ended_promptly(&mut terminal).success());
+    assert_ends_within_a_second(server);
+    assert!(has(&records(&dir), "shutdown", "reason", &json!("quit")));
+    assert!(terminal.cooked(), "the terminal is back in its line mode");
+}
+
+#[test]
+fn closing_a_terminal_that_sends_no_sighup_ends_the_session_and_stops_its_servers() {
+    let (dir, mut terminal, server) =
+        with_a_stubborn_server("uncontrolled", Terminal::uncontrolled);
+    terminal.hang_up();
+    assert!(ended_promptly(&mut terminal).success());
+    assert_ends_within_a_second(server);
+    assert!(has(&records(&dir), "shutdown", "reason", &json!("quit")));
+}
+
+#[test]
+fn closing_a_terminal_that_sends_no_sighup_at_the_trust_question_ends_the_process() {
+    let dir = scratch("uncontrolled-trust");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::uncontrolled(&dir);
+    terminal.wait_for("Trust");
+    terminal.hang_up();
+    assert!(!ended_promptly(&mut terminal).success());
+    assert_eq!(records(&dir), Vec::<Value>::new());
 }
