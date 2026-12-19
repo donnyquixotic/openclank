@@ -366,9 +366,9 @@ impl Backend for Phone {
 
 /// The phone's screen is drawn whole on its own page; what a terminal
 /// needs beyond that has nothing to do there, and the clipboard is the
-/// phone's. The page, always dark, draws bold in its own text colour.
+/// phone's. The page, always dark, draws bold in its own text color.
 impl Surface for Phone {
-    const BOLD_IN_TEXT_COLOUR: bool = false;
+    const BOLD_IN_TEXT_COLOR: bool = false;
 
     fn begin_update(&mut self) -> io::Result<()> {
         Ok(())

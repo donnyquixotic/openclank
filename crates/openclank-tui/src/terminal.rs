@@ -293,12 +293,17 @@ fn is_suspend(event: &TerminalEvent) -> bool {
 /// screen as quitting does, with a line on how to come back in place of
 /// the one on how to continue, and stops the process group. Once `fg`
 /// brings it back to the foreground, it sets the terminal up again and
-/// draws the screen anew.
+/// draws the screen anew. A session leader, which isn't stopped, says
+/// nothing.
 #[cfg(unix)]
 fn suspend(app: &App, screen: &mut Screen<CrosstermBackend<Stdout>>) -> io::Result<()> {
     screen.leave(None)?;
     restore_terminal();
-    writeln!(io::stdout(), "OpenClank is suspended; `fg` brings it back.")?;
+    // Run by the terminal itself, with no shell to return to, it isn't
+    // stopped, so it has nothing to say.
+    if rustix::process::getsid(None)? != rustix::process::getpid() {
+        writeln!(io::stdout(), "OpenClank is suspended; `fg` brings it back.")?;
+    }
     rustix::process::kill_current_process_group(rustix::process::Signal::TSTP)?;
     // Continued in the background, by `bg` or by a shell that hung up,
     // setting the terminal up would stop the process again on SIGTTOU, for
@@ -479,9 +484,9 @@ trait Surface: Backend {
     /// Returns why no clipboard program gave it.
     fn paste(&mut self) -> Result<String, NoProgram>;
 
-    /// Whether bold text without a colour of its own is drawn in the
-    /// theme's text colour, which keeps a terminal's bold colour from it.
-    const BOLD_IN_TEXT_COLOUR: bool = true;
+    /// Whether bold text without a color of its own is drawn in the
+    /// theme's text color, which keeps a terminal's bold color from it.
+    const BOLD_IN_TEXT_COLOR: bool = true;
 }
 
 impl<W: Write> Surface for CrosstermBackend<W> {

@@ -76,10 +76,10 @@ impl<B: Surface> Backend for Guarded<B> {
         let cursor = &mut self.cursor;
         let placed = |&(x, y, _): &(u16, u16, &BufferCell)| *cursor = Position::new(x, y);
         let colored = crate::mark::colored();
-        let bold_colour = B::BOLD_IN_TEXT_COLOUR
+        let bold_color = B::BOLD_IN_TEXT_COLOR
             .then(crate::theme::bold_text)
             .flatten();
-        if colored && bold_colour.is_none() {
+        if colored && bold_color.is_none() {
             return self.inner.draw(content.inspect(placed));
         }
         let painted: Vec<(u16, u16, BufferCell)> = content
@@ -87,7 +87,7 @@ impl<B: Surface> Backend for Guarded<B> {
                 let mut cell = cell.clone();
                 if !colored {
                     cell.set_fg(Color::Reset).set_bg(Color::Reset);
-                } else if let Some(text) = bold_colour
+                } else if let Some(text) = bold_color
                     && cell.modifier.contains(Modifier::BOLD)
                     && cell.fg == Color::Reset
                 {

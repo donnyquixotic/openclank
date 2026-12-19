@@ -784,17 +784,20 @@ fn bold_without_a_color_takes_the_themes_text_color_on_the_desk_but_not_on_the_p
     bold.set_symbol("C")
         .set_style(Style::new().add_modifier(Modifier::BOLD));
     let size = Size::new(1, 1);
-    let desk_fg = |theme| {
+    let desk_fg = |theme, cell: &BufferCell| {
         theme::use_theme(theme, Overrides::new());
         let mut desk = Guarded::new(TestBackend::new(1, 1), size);
-        desk.draw(std::iter::once((0, 0, &bold))).unwrap();
+        desk.draw(std::iter::once((0, 0, cell))).unwrap();
         desk.inner().buffer()[(0, 0)].fg
     };
-    assert_eq!(desk_fg(Theme::Terminal), Color::Reset);
+    assert_eq!(desk_fg(Theme::Terminal, &bold), Color::Reset);
     for preset in [Theme::Light, Theme::Dark] {
-        let drawn = desk_fg(preset);
+        let drawn = desk_fg(preset, &bold);
         assert_eq!(Some(drawn), theme::style(Role::Working).fg, "{preset:?}");
     }
+    let mut red = bold.clone();
+    red.set_fg(Color::Red);
+    assert_eq!(desk_fg(Theme::Dark, &red), Color::Red);
     let mut page = Guarded::new(Phone::new(size), size);
     page.draw(std::iter::once((0, 0, &bold))).unwrap();
     page.flush().unwrap();
