@@ -31,6 +31,7 @@ pub use arguments::{
     ReadArgs, ReadCall,
 };
 pub use delegate::DelegateArgs;
+pub(crate) use files::CHANGED;
 pub use files::{Change, FileTools, ReadFailure};
 pub(crate) use output::{CommandOutput, OutputCollector};
 pub use read_output::ReadOutputArgs;

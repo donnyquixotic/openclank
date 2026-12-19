@@ -126,6 +126,12 @@ pub(crate) fn in_force() -> &'static str {
     if plain() { "* " } else { "● " }
 }
 
+/// What starts the first row of a call's result, pointing back up at the
+/// call; a space in the plain forms, which leaves the indent alone.
+pub(crate) fn corner() -> &'static str {
+    if plain() { " " } else { "└" }
+}
+
 /// What marks the row Enter acts on, and starts the user's input.
 pub(crate) fn selector() -> &'static str {
     if plain() { "> " } else { "❯ " }

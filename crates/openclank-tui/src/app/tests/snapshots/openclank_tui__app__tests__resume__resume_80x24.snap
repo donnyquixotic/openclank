@@ -2,6 +2,7 @@
 source: crates/openclank-tui/src/app/tests/resume.rs
 expression: backend
 ---
+"                                                                                "
 "Resume a session, last used first · 3 of 20 match                               "
 "Filter: retry                                                                   "
 "❯  1  2h ago   fix the retry test that fails on Windows                         "
@@ -9,7 +10,6 @@ expression: backend
 "   4  3d ago   add jitter to the retry backoff                                  "
 "Last message: now run the tests on Windows too                                  "
 "↑↓ move · Enter resume · Esc close                                              "
-"                                                                                "
 "                                                                                "
 "                                                                                "
 "                                                                                "

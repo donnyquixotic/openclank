@@ -809,7 +809,7 @@ impl App {
         if self.tasks.is_some() && self.picker.is_none() && !ctrl {
             return self.tasks_key(key.code);
         }
-        // A thread is read-only: Esc returns, and Ctrl-C stops its agent or
+        // A thread is read-only: Esc returns, and Ctrl+C stops its agent or
         // command.
         if let Some(task) = self.viewing()
             && self.picker.is_none()
@@ -1505,6 +1505,8 @@ impl App {
             .map(|line| vec![line]);
         let fit = |unit: &Vec<Row>| screen::fit_unit(unit, width);
         let mut live: Vec<_> = reply.iter().flat_map(fit).collect();
+        // One blank row sets the conversation off from what is below it.
+        live.push(Line::default());
         let question = (self.question().is_some() && !self.answers_blocked).then_some(live.len());
         let selected = prompt
             .as_ref()

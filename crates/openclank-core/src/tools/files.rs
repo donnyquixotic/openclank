@@ -14,6 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+pub(crate) use change::CHANGED;
 pub use change::Change;
 
 use super::{MAX_EDIT_BYTES, ReadArgs, Stop, Stopped};

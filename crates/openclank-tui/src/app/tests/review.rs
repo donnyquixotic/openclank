@@ -78,6 +78,11 @@ fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
         "{}",
         screen(&app)
     );
+    assert!(
+        !screen(&app).contains("0 files"),
+        "no counts before there are any: {}",
+        screen(&app)
+    );
     listed(&mut app);
     let list = screen(&app);
     assert!(

@@ -12,6 +12,7 @@ use crate::record::{
     Exit, HookRan, HookResult, Money, Op, RecordBody, RequestOutcome, ToolIntent, ToolOutcome,
     ToolStatus,
 };
+use crate::tools::CHANGED;
 use crate::tools::DelegateArgs;
 
 /// How much a front-end shows.
@@ -234,6 +235,12 @@ impl Activity {
             (Tool::Change | Tool::Mcp, View::Minimal, Some(line), _) => {
                 (!call.asked).then(|| Shown::Line(line.clone()))
             }
+            // The display said what changed; only the result's word that the
+            // file had changed since it was read is news.
+            (Tool::Change, View::Normal, ..) => outcome
+                .result
+                .ends_with(CHANGED)
+                .then(|| Shown::Result(CHANGED.trim_start().to_owned())),
             (Tool::Command, _, _, Some(Exit::Code(0))) => {
                 Some(Shown::Result(command_output(&outcome.result).to_owned()))
             }

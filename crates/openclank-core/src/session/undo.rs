@@ -24,7 +24,7 @@ use crate::workspace::{Location, Workspace};
 const NOTHING: &str = "Nothing to undo.";
 
 /// What `/undo` says while a turn runs.
-const RUNNING: &str = "Stop the turn first (Ctrl-C), then /undo.";
+const RUNNING: &str = "Stop the turn first (Ctrl+C), then /undo.";
 
 /// What an answer about a turn that is no longer the newest gets.
 const STALE: &str = "That question was about another turn, so nothing was undone; run /undo again.";

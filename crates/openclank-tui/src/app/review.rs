@@ -176,15 +176,15 @@ impl Changes {
         let count = self.files.len();
         let files = if count == 1 { "file" } else { "files" };
         let mut heading = Row::default();
-        push_counted(
-            &mut heading,
-            &format!("{what}{sep}{count} {files}{sep}+{added} -{removed}"),
-            Style::new(),
-        );
-        let mut rows = vec![heading];
-        if self.reading {
-            rows.push(Row::plain("Reading changes…"));
-        }
+        // The counts wait for the changes to be read.
+        let mut rows = if self.reading {
+            heading.push(what, Style::new());
+            vec![heading, Row::plain("Reading changes…")]
+        } else {
+            let counts = format!("{what}{sep}{count} {files}{sep}+{added} -{removed}");
+            push_counted(&mut heading, &counts, Style::new());
+            vec![heading]
+        };
         let paths: Vec<_> = self
             .files
             .iter()
