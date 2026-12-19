@@ -141,7 +141,7 @@ impl Transcript {
         let lead = rows.len();
         match shown {
             Some(Shown::Display(display)) => rows.extend(change_rows(&display)),
-            Some(Shown::Line(line)) => rows.push(step_row(&line, note_style())),
+            Some(Shown::Line(line)) => rows.push(heading_row(&line, note_style())),
             Some(Shown::Result(text)) => rows.extend(result_lines(&text).map(note_row)),
             Some(Shown::Failed {
                 text,
@@ -225,7 +225,7 @@ fn change_rows(display: &str) -> Vec<Row> {
     let mut lines = display.lines();
     let header = lines
         .next()
-        .map(|header| step_row(header, Style::new().add_modifier(Modifier::BOLD)));
+        .map(|header| heading_row(header, Style::new().add_modifier(Modifier::BOLD)));
     header.into_iter().chain(diff_rows(lines)).collect()
 }
 
@@ -307,12 +307,27 @@ fn step_row(text: &str, style: Style) -> Row {
     marked(Mark::Step, text, style)
 }
 
-/// `text` in `style` after `mark`, wrapped lines hung under the text, and
-/// any counts it ends in, as an edit's heading does, drawn as [`counted`]
-/// draws them.
+/// A step's row for `text` in `style`, whose counts are drawn as
+/// [`counted`] draws them when it's an edit's or a write's heading, after
+/// the name of the agent asking, if any; a command's or any other call's
+/// text is left as it is.
+fn heading_row(text: &str, style: Style) -> Row {
+    let call = text
+        .split_once(": ")
+        .filter(|(agent, _)| !agent.contains(' '))
+        .map_or(text, |(_, call)| call);
+    if !(call.starts_with("edit ") || call.starts_with("write ")) {
+        return step_row(text, style);
+    }
+    let mut row = Row::new(Mark::Step.lead(), vec![Span::raw("  ")]);
+    push_counted(&mut row, text, style);
+    row
+}
+
+/// `text` in `style` after `mark`, wrapped lines hung under the text.
 fn marked(mark: Mark, text: &str, style: Style) -> Row {
     let mut row = Row::new(mark.lead(), vec![Span::raw("  ")]);
-    push_counted(&mut row, text, style);
+    row.push(text, style);
     row
 }
 

@@ -857,6 +857,33 @@ fn an_edits_heading_draws_its_counts_in_the_added_and_removed_colors_in_every_vi
 }
 
 #[test]
+fn a_commands_approval_or_line_ending_like_counts_stays_uncolored() {
+    use openclank_core::frontend::View;
+    let uncolored = |row: &Row| {
+        let buffer = draw(std::slice::from_ref(row), 80);
+        (0..40).all(|x| buffer[(x, 0)].fg == Color::Reset)
+    };
+    for display in ["$ seq +1 -2", "worker-1: $ seq +1 -2"] {
+        let mut asked = transcript();
+        asked.approval(display);
+        let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
+        assert!(rows[0].text().ends_with("seq +1 -2"), "{display}");
+        assert!(uncolored(&rows[0]), "{display}");
+    }
+    let mut ran = Transcript::new(View::Minimal);
+    for event in [
+        tool_call(1, "shell"),
+        change(1, "$ seq +1 -2"),
+        tool_outcome(1, Some(0), "1"),
+    ] {
+        ran.apply(&event);
+    }
+    let rows: Vec<Row> = ran.take_finished().flatten().cloned().collect();
+    assert_eq!(rows[0].text(), "● $ seq +1 -2 (exit 0)");
+    assert!(uncolored(&rows[0]));
+}
+
+#[test]
 fn only_counts_ending_the_text_are_colored() {
     use ratatui::style::Style;
     let plain = |text| {
