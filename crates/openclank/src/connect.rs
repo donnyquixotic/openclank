@@ -21,13 +21,12 @@ use openclank_core::session::{ModelUnavailable, Models, Opened, Roles};
 use openclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use openclank_providers::http::EndpointError;
 use openclank_providers::{Echo, Proxy, ProxyError};
-use openclank_tui::Price;
 use openclank_tui::settings::{Screen, UsageShown};
 use openclank_tui::theme::{Overrides, Theme};
+use openclank_tui::{ModelDetails, Price};
 
 use crate::config::{Config, EndpointConfig, McpServer};
 use crate::keys::{Key, KeyError, KeyStore};
-use crate::setup;
 use openclank_core::hooks::Hooks;
 
 /// What a session needs to talk to its model.
@@ -384,14 +383,21 @@ impl Switchable {
         }
     }
 
-    /// What `/models` shows: one line for each model [`Self::names`]
-    /// lists, with its price per million tokens and its context.
-    pub(crate) fn listing(&self) -> Vec<String> {
-        self.usable().map_or_else(Vec::new, |entries| {
-            entries
-                .map(|entry| format!("{}  {}", entry.model, setup::describe(entry)))
-                .collect()
-        })
+    /// What `/model`'s list shows beside a model, as the catalog says;
+    /// `None` for one it doesn't describe.
+    pub(crate) fn details(&self) -> impl Fn(&ModelRef) -> Option<ModelDetails> + use<> {
+        let catalog = self.catalog.clone();
+        move |model| {
+            let entry = catalog.as_ref()?.entry(model)?;
+            Some(ModelDetails {
+                prices: entry
+                    .prices
+                    .as_ref()
+                    .map(|prices| (prices.input, prices.output)),
+                context: entry.context,
+                recommended: entry.recommended,
+            })
+        }
     }
 
     /// The catalog's entries for the session's endpoint, then for the other
