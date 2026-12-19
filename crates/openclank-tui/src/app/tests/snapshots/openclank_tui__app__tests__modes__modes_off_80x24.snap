@@ -10,7 +10,7 @@ a file outside the workspace. Deny rules always refuse.
     read   Refuses edits; read-only commands run, others ask
 ❯ ● ask    Asks before each edit and each command that isn't read-only
     allow  Edits the workspace without asking; most commands still ask
-    auto   Edits and runs commands as you, unasked
+    auto   Edits the workspace and runs commands as you, unasked
 ↑↓ to move, Enter to pick, Tab switches, Esc to close
 
 

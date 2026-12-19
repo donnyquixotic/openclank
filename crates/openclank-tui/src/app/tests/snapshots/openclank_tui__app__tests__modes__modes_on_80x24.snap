@@ -11,7 +11,7 @@ a file outside the workspace. Deny rules always refuse.
 ❯ ● ask    Asks before each edit and each command that isn't read-only
     allow  Edits the workspace without asking; most commands still ask
     auto   Edits and runs commands in the sandbox unasked; asks to leave it
-    auto (no sandbox)  Edits and runs commands as you, unasked
+    auto (no sandbox)  Edits the workspace and runs commands as you, unasked
 ↑↓ to move, Enter to pick, Tab switches, Esc to close
 
 

@@ -2,7 +2,6 @@
 source: crates/openclank-tui/src/app/tests/modes.rs
 expression: "rows(&app, width, height).join(\"\\n\")"
 ---
-Deny rules always refuse.
     read   Refuses edits; read-only
 commands run, others ask
 ❯ ● ask    Asks before each edit and
@@ -11,8 +10,9 @@ each command that isn't read-only
 asking; most commands still ask
     auto   sandbox unavailable:
 bubblewrap isn't installed
-    auto (no sandbox)  Edits and runs
-commands as you, unasked
+    auto (no sandbox)  Edits the
+workspace and runs commands as you,
+unasked
 ↑↓ to move, Enter to pick, Tab switches,
 Esc to close
 ────────────────────────────────────────

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
+use openclank_core::frontend::{Command, Event, EventKind, MODE_REFUSED, SANDBOX_OFF, Submission};
 use openclank_core::provider::{EndpointId, ModelRef};
 use std::collections::{HashMap, VecDeque};
 
@@ -632,7 +632,7 @@ impl App {
                 RecordBody::Mode(set) => self.mode_set(set.mode, previous_mode),
                 // A refused switch to auto leaves auto out of the panel
                 // and Shift+Tab until a switch to it is taken.
-                RecordBody::Error(error) if error.class == "mode" => {
+                RecordBody::Error(error) if error.class == MODE_REFUSED => {
                     self.cycled_to = None;
                     self.sandbox = SandboxCheck::Unavailable(error.message.clone());
                 }
@@ -653,11 +653,15 @@ impl App {
         let unsandboxed = mode == PermissionMode::Auto && self.status.auto == AutoRuns::Unsandboxed;
         // The status line shows a mode Shift+Tab switched to.
         let cycled = self.cycled_to.take() == Some(mode);
+        let switched = before.is_some_and(|before| before != mode);
+        let checked = switched && mode == PermissionMode::Auto && !unsandboxed;
+        if checked {
+            self.sandbox = SandboxCheck::Ready;
+        }
         let mut rows = Vec::new();
-        if !cycled && before.is_some_and(|before| before != mode) {
+        if !cycled && switched {
             rows.push(note_row(&format!("Mode: {}", status::mode_name(mode))));
-            if mode == PermissionMode::Auto && !unsandboxed {
-                self.sandbox = SandboxCheck::Ready;
+            if checked {
                 rows.push(sandbox_ready_row());
             }
         }

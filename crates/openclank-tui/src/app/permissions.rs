@@ -32,7 +32,7 @@ const TABS: [&str; 2] = ["Modes", "Rules"];
 const EVERY_MODE: &str = "Every mode asks before a push, an unlisted site, an MCP tool without a rule and a file outside the workspace. Deny rules always refuse.";
 
 /// What auto does without the sandbox.
-const AS_YOU: &str = "Edits and runs commands as you, unasked";
+const AS_YOU: &str = "Edits the workspace and runs commands as you, unasked";
 
 /// What `mode` does; auto's line is for auto in the sandbox.
 const fn does(mode: PermissionMode) -> &'static str {

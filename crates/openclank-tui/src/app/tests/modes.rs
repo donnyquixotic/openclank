@@ -209,6 +209,25 @@ fn shift_tab_reaches_auto_last_and_only_while_the_sandbox_can_be_had() {
 }
 
 #[test]
+fn shift_tab_into_auto_says_nothing_and_leaves_the_sandbox_checked() {
+    let mut app = sandbox(Sandbox::On, PermissionMode::Read);
+    assert_eq!(
+        app.key(shift_tab()),
+        Some(Command::SetMode(PermissionMode::Auto))
+    );
+    in_mode(&mut app, PermissionMode::Auto);
+    assert_eq!(finished(&mut app), Vec::<String>::new());
+    app.open_status();
+    assert!(
+        rows(&app, 80, 24)
+            .iter()
+            .any(|row| row == "  Sandbox  ready"),
+        "{:#?}",
+        rows(&app, 80, 24)
+    );
+}
+
+#[test]
 fn the_switch_shows_auto_without_the_sandbox_and_hands_on_that_it_is_off() {
     let mut app = sandbox(Sandbox::On, PermissionMode::Ask);
     assert!(!app.sandbox_off());
@@ -315,7 +334,7 @@ fn without_the_sandbox_auto_is_one_row_that_says_it_runs_as_you() {
     assert!(
         shown
             .iter()
-            .any(|row| row == "    auto   Edits and runs commands as you, unasked"),
+            .any(|row| row == "    auto   Edits the workspace and runs commands as you, unasked"),
         "{shown:#?}"
     );
     assert!(!shown.iter().any(|row| row.contains("auto (no sandbox)  ")));

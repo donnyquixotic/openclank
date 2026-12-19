@@ -321,3 +321,91 @@ fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() 
     assert_eq!(modes, ["read"; 3], "{}", terminal.shown());
     assert!(terminal.quit());
 }
+
+/// Starts a session on the echo model in `dir`, turns the sandbox off,
+/// submits `then`, and clears: the mode the next session records first,
+/// and what was drawn after the clear.
+fn cleared_after_the_sandbox_went_off(dir: &Path, then: Option<&str>) -> (Value, String) {
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::arguments(dir, &[]);
+    terminal.trust();
+    terminal.wait_for("○ ask · echo");
+    terminal.submit("/permissions auto --no-sandbox");
+    terminal.wait_for("The sandbox is off");
+    if let Some(then) = then {
+        terminal.submit(then);
+        until(
+            || modes(dir).len() == 3,
+            "the switch to be recorded",
+            || terminal.shown(),
+        );
+    }
+    terminal.submit("/clear");
+    let next = || {
+        records(dir)
+            .iter()
+            .filter(|record| record["type"] == "header")
+            .map(|header| header["session"].clone())
+            .max_by(|one, other| one.as_str().cmp(&other.as_str()))
+    };
+    until(
+        || {
+            records(dir)
+                .iter()
+                .filter(|record| record["type"] == "header")
+                .count()
+                == 2
+        },
+        "a second session to start",
+        || terminal.shown(),
+    );
+    let session = next().unwrap();
+    let first_mode = || {
+        records(dir)
+            .into_iter()
+            .find(|record| record["type"] == "mode" && record["session"] == session)
+    };
+    until(|| first_mode().is_some(), "its mode", || terminal.shown());
+    until(
+        || {
+            terminal
+                .shown()
+                .rsplit("/clear")
+                .next()
+                .is_some_and(|after| after.contains(" · echo"))
+        },
+        "the new session to draw",
+        || terminal.shown(),
+    );
+    let after = terminal.shown().rsplit("/clear").next().unwrap().to_owned();
+    assert!(terminal.quit(), "{}", terminal.shown());
+    (first_mode().unwrap()["mode"].clone(), after)
+}
+
+/// Each mode the sessions in `dir` have recorded, in order.
+fn modes(dir: &Path) -> Vec<Value> {
+    records(dir)
+        .into_iter()
+        .filter(|record| record["type"] == "mode")
+        .map(|record| record["mode"].clone())
+        .collect()
+}
+
+#[test]
+fn clear_starts_as_the_program_did_after_the_sandbox_went_off_in_auto() {
+    let dir = scratch("clear-sandbox-off");
+    let (mode, after) = cleared_after_the_sandbox_went_off(&dir, None);
+    assert_eq!(mode, "ask", "{after}");
+    assert!(after.contains("ask · echo"), "{after}");
+    assert!(!after.contains("no sandbox"), "{after}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn clear_keeps_another_mode_picked_after_the_sandbox_went_off() {
+    let dir = scratch("clear-sandbox-off-read");
+    let (mode, after) = cleared_after_the_sandbox_went_off(&dir, Some("/permissions read"));
+    assert_eq!(mode, "read", "{after}");
+    assert!(after.contains("read · echo"), "{after}");
+    fs::remove_dir_all(dir).unwrap();
+}
