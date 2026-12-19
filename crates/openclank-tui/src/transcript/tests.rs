@@ -1378,3 +1378,64 @@ fn at_a_phones_width_a_call_its_result_and_a_diff_start_at_the_edge() {
     );
     assert_eq!(texts(&rows, 50)[6], "  └ a.rs");
 }
+
+#[test]
+fn a_replayed_edit_that_ran_without_asking_still_names_its_file() {
+    use openclank_core::record::{Record, SessionId, ToolStatus};
+    let mut transcript = transcript();
+    for (seq, body) in (1..).zip([
+        RecordBody::ToolCall(openclank_core::record::ToolCall {
+            op: Seq(1),
+            call_id: "call-1".to_owned(),
+            tool: "edit".to_owned(),
+            args_display: String::new(),
+        }),
+        ended(1, ToolStatus::Ok, "Wrote src/lib.rs (9 bytes)."),
+    ]) {
+        transcript.history(&Record {
+            seq: Seq(seq),
+            session: SessionId::generate(),
+            at: String::new(),
+            body,
+        });
+    }
+    assert_eq!(finished(&mut transcript), ["Wrote src/lib.rs (9 bytes)."]);
+}
+
+#[test]
+fn a_result_with_no_text_or_leading_blank_lines_draws_no_lone_corner() {
+    use openclank_core::record::ToolStatus;
+    let shown = |status, result: &str| {
+        let mut transcript = transcript();
+        transcript.apply(&tool_call(1, "shell"));
+        transcript.apply(&change(1, "$ make"));
+        transcript.apply(&record(ended(1, status, result)));
+        finished(&mut transcript)
+    };
+    assert_eq!(
+        shown(ToolStatus::Error, ""),
+        ["● $ make", "● $ make failed"]
+    );
+    assert_eq!(
+        shown(ToolStatus::Error, "\n\nno rule"),
+        ["● $ make", "", "", "  └ no rule", "● $ make failed"]
+    );
+}
+
+#[test]
+fn a_hung_result_stays_hung_as_ctrl_o_expands_and_collapses_it() {
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ seq 6"));
+    transcript.apply(&tool_outcome(1, Some(0), "1\n2\n3\n4\n5\n6\n"));
+    let shown = |transcript: &Transcript| texts(&transcript.units().concat(), 80);
+    let collapsed = shown(&transcript);
+    assert_eq!(collapsed[..2], ["● $ seq 6", "  └ 1"]);
+    transcript.toggle_expanded();
+    let whole = shown(&transcript);
+    assert_eq!(whole.len(), 7, "{whole:?}");
+    assert_eq!(whole[..2], ["● $ seq 6", "  └ 1"]);
+    assert_eq!(whole[6], "    6");
+    transcript.toggle_expanded();
+    assert_eq!(shown(&transcript), collapsed);
+}
