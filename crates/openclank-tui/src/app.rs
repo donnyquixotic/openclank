@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
+use openclank_core::frontend::{Command, Event, EventKind, MODE_REFUSED, SANDBOX_OFF, Submission};
 use openclank_core::provider::{EndpointId, ModelRef};
 use std::collections::{HashMap, VecDeque};
 
@@ -249,6 +249,8 @@ enum Picking {
     Mcp,
     /// `/remote`'s panel.
     Remote,
+    /// `/permissions`' Modes tab.
+    Modes,
     /// `/permissions`' autonomy switches, each with whether it's on.
     Autonomy([(Autonomy, bool); 3]),
     /// `/permissions`' panel where no switch can be kept.
@@ -467,6 +469,13 @@ impl App {
         self.status.mode()
     }
 
+    /// Whether auto runs commands without the sandbox, as `--no-sandbox`
+    /// or a switch to auto without it asked.
+    #[must_use]
+    pub fn sandbox_off(&self) -> bool {
+        self.status.auto == AutoRuns::Unsandboxed
+    }
+
     /// Shows the records a resumed session already held, as the transcript
     /// and the status line saw them then; no prompt among them opens again.
     pub fn history(&mut self, records: &[Record]) {
@@ -621,6 +630,12 @@ impl App {
                     }
                 }
                 RecordBody::Mode(set) => self.mode_set(set.mode, previous_mode),
+                // A refused switch to auto leaves auto out of the panel
+                // and Shift+Tab until a switch to it is taken.
+                RecordBody::Error(error) if error.class == MODE_REFUSED => {
+                    self.cycled_to = None;
+                    self.sandbox = SandboxCheck::Unavailable(error.message.clone());
+                }
                 _ => {}
             }
         }
@@ -638,15 +653,20 @@ impl App {
         let unsandboxed = mode == PermissionMode::Auto && self.status.auto == AutoRuns::Unsandboxed;
         // The status line shows a mode Shift+Tab switched to.
         let cycled = self.cycled_to.take() == Some(mode);
+        let switched = before.is_some_and(|before| before != mode);
+        let checked = switched && mode == PermissionMode::Auto && !unsandboxed;
+        if checked {
+            self.sandbox = SandboxCheck::Ready;
+        }
         let mut rows = Vec::new();
-        if !cycled && before.is_some_and(|before| before != mode) {
+        if !cycled && switched {
             rows.push(note_row(&format!("Mode: {}", status::mode_name(mode))));
-            if mode == PermissionMode::Auto && !unsandboxed {
-                self.sandbox = SandboxCheck::Ready;
+            if checked {
                 rows.push(sandbox_ready_row());
             }
         }
         if unsandboxed {
+            self.sandbox = SandboxCheck::Off;
             rows.push(note_row(SANDBOX_OFF));
         }
         if !rows.is_empty() {
@@ -825,17 +845,20 @@ impl App {
                 _ => None,
             };
         }
-        if let Some(Open::Picker(_, tab @ (Picking::Settings | Picking::Status))) = &self.picker
+        if let Some(Open::Picker(_, tab)) = &self.picker
             && !ctrl
             && matches!(
                 key.code,
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
             )
         {
-            if matches!(tab, Picking::Settings) {
-                self.open_status();
-            } else {
-                self.open_panel(Setting::Model);
+            match *tab {
+                Picking::Settings => self.open_status(),
+                Picking::Status => self.open_panel(Setting::Model),
+                // The Rules tab shows what the engine reads.
+                Picking::Modes => return Some(Command::ShowPermissions),
+                Picking::Autonomy(_) | Picking::Permissions => self.open_modes(),
+                _ => return self.picker_key(key.code),
             }
             return None;
         }
@@ -901,7 +924,8 @@ impl App {
                 None
             }
             KeyCode::BackTab => {
-                let mode = cycled(self.status.mode()?);
+                let auto = !self.sandbox_off() && !self.auto_unavailable();
+                let mode = cycled(self.status.mode()?, auto);
                 self.cycled_to = Some(mode);
                 Some(Command::SetMode(mode))
             }
@@ -981,6 +1005,7 @@ impl App {
                 self.choose_remote(index);
                 None
             }
+            Picking::Modes => self.pick_mode(index),
             Picking::Autonomy(switches) => self.turn(switches, index),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
@@ -1238,8 +1263,14 @@ impl App {
             self.keep(&text);
         }
         match command::parse(text) {
-            Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
+            Typed::Permissions(PermissionCommand::Show) => {
+                self.open_modes();
+                None
+            }
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
+            Typed::Permissions(PermissionCommand::AutoWithoutSandbox) => {
+                Some(Command::AutoWithoutSandbox)
+            }
             Typed::Permissions(PermissionCommand::Usage(word)) => {
                 self.transcript.notice(&[format!(
                     "`{word}` isn't a mode; {}",
@@ -1650,12 +1681,14 @@ fn fit_units<'a>(units: impl IntoIterator<Item = &'a [Row]>, width: u16) -> Vec<
         .collect()
 }
 
-/// The mode Shift+Tab switches to from `mode`: ask, allow and
-/// read in turn, and ask from auto, so no key turns approvals off.
-const fn cycled(mode: PermissionMode) -> PermissionMode {
+/// The mode Shift+Tab switches to from `mode`: ask, allow and read in
+/// turn, then auto when `auto` says it can be had in the sandbox, and ask
+/// after it, so no key turns the sandbox off.
+const fn cycled(mode: PermissionMode, auto: bool) -> PermissionMode {
     match mode {
         PermissionMode::Ask => PermissionMode::Allow,
         PermissionMode::Allow => PermissionMode::Read,
+        PermissionMode::Read if auto => PermissionMode::Auto,
         PermissionMode::Read | PermissionMode::Auto => PermissionMode::Ask,
     }
 }

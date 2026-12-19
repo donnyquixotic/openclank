@@ -25,9 +25,9 @@ pub(super) struct Backend {
     pub(super) runs_in: Shell,
     pub(super) workspace: PathBuf,
     pub(super) environment: Environment,
-    /// Whether you turned the sandbox off, so auto runs commands as
-    /// you.
-    pub(super) unsandboxed: bool,
+    /// Whether you turned the sandbox off, at the start or since, so auto
+    /// runs commands as you.
+    pub(super) unsandboxed: AtomicBool,
     /// Whether sandboxed commands share your network.
     pub(super) network: AtomicBool,
     /// OpenClank's configuration and data directories.
@@ -68,7 +68,7 @@ pub(crate) fn open(
         runs_in,
         workspace: workspace.root().to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded),
-        unsandboxed: runs == AutoRuns::Unsandboxed,
+        unsandboxed: (runs == AutoRuns::Unsandboxed).into(),
         network: (runs == AutoRuns::SandboxedWithNetwork).into(),
         own: own.to_vec(),
         temp,
@@ -79,7 +79,7 @@ pub(crate) fn open(
 impl Backend {
     /// How auto runs commands now.
     fn runs(&self) -> AutoRuns {
-        if self.unsandboxed {
+        if self.unsandboxed.load(Ordering::Relaxed) {
             AutoRuns::Unsandboxed
         } else if self.network.load(Ordering::Relaxed) {
             AutoRuns::SandboxedWithNetwork
@@ -88,10 +88,20 @@ impl Backend {
         }
     }
 
-    /// Starts auto: never in your home directory or at a root, where the
-    /// sandbox would protect nothing, and only once one command ran in the
-    /// sandbox, unless it is off.
+    /// Starts auto: never in your home directory or at a root, and only
+    /// once one command ran in the sandbox, unless it is off.
     fn start_auto(&self) -> Result<Placing, String> {
+        self.in_a_project()?;
+        match self.runs() {
+            AutoRuns::Unsandboxed => Ok(Placing::Unsandboxed),
+            AutoRuns::Sandboxed => self.sandbox(false),
+            AutoRuns::SandboxedWithNetwork => self.sandbox(true),
+        }
+    }
+
+    /// Refuses your home directory and a root, such as `/`, where the
+    /// sandbox would protect nothing and auto doesn't start.
+    fn in_a_project(&self) -> Result<(), String> {
         let real = |path: &Path| fs::canonicalize(path).ok();
         let workspace = real(&self.workspace);
         // A root has no parent: `/`, or a drive's on Windows.
@@ -102,11 +112,7 @@ impl Backend {
         {
             return Err("Auto mode doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Start it in a project folder.".to_owned());
         }
-        match self.runs() {
-            AutoRuns::Unsandboxed => Ok(Placing::Unsandboxed),
-            AutoRuns::Sandboxed => self.sandbox(false),
-            AutoRuns::SandboxedWithNetwork => self.sandbox(true),
-        }
+        Ok(())
     }
 
     /// The sandbox for auto, with the `network` or without.
@@ -187,6 +193,12 @@ impl CommandBackend for Backend {
             self.auto.get_or_init(|| started);
         }
         Ok(self.runs())
+    }
+
+    fn drop_sandbox(&self) -> Result<(), String> {
+        self.in_a_project()?;
+        self.unsandboxed.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     fn shell(&self) -> Shell {

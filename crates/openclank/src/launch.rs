@@ -860,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_auto_start_says_whether_the_sandbox_is_ready() {
+    fn only_an_auto_start_says_whether_the_sandbox_is_ready() {
         for mode in [
             PermissionMode::Read,
             PermissionMode::Ask,

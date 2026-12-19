@@ -75,7 +75,7 @@ impl Refusal {
         match self {
             Self::Model => "model",
             Self::Answer => "answer",
-            Self::Mode => "mode",
+            Self::Mode => crate::frontend::MODE_REFUSED,
             Self::Rules => "rules",
             Self::Skill => "skill",
             Self::Attachment => "attachment",
@@ -303,6 +303,10 @@ impl Session {
             Command::SetMode(mode) => {
                 self.planned_from = None;
                 self.set_mode(mode)
+            }
+            Command::AutoWithoutSandbox => {
+                self.planned_from = None;
+                self.set_auto_without_sandbox()
             }
             Command::SetNetwork(network) => {
                 if let Some(shell) = &self.shell {

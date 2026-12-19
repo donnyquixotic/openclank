@@ -116,7 +116,7 @@ const HELP_REST: [&str; 17] = [
     "  Ctrl+R               search what you sent earlier",
     "  Ctrl+F               search the full-screen view; /find does too",
     "  Ctrl+T               /tasks",
-    "  Shift+Tab            switch to ask, allow or read in turn",
+    "  Shift+Tab            switch to ask, allow, read or auto in turn",
     "  /                    the commands and skills; Tab completes, Enter runs",
     "  ?                    this list, when the input is empty",
 ];
@@ -138,16 +138,19 @@ pub(crate) const RESUME_USAGE: &str = "resume one with /resume and its number";
 /// What `/permissions` asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PermissionCommand {
-    /// `/permissions` alone: the mode and the rules.
+    /// `/permissions` alone: the modes to pick from, and the rules.
     Show,
     /// `/permissions` and a mode's name.
     Switch(PermissionMode),
+    /// `/permissions auto --no-sandbox`.
+    AutoWithoutSandbox,
     /// `/permissions` followed by this, which names no mode.
     Usage(String),
 }
 
 /// How `/permissions` switches the mode, for the note that teaches it.
-pub(crate) const PERMISSIONS_USAGE: &str = "switch with /permissions read, ask, allow or auto";
+pub(crate) const PERMISSIONS_USAGE: &str =
+    "switch with /permissions read, ask, allow, auto or auto --no-sandbox";
 
 /// What `/model` asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -241,13 +244,14 @@ fn command(text: &str) -> Option<(&str, &str)> {
 }
 
 fn permissions(rest: &str) -> PermissionCommand {
-    match rest.trim() {
-        "" => PermissionCommand::Show,
-        "read" => PermissionCommand::Switch(PermissionMode::Read),
-        "ask" => PermissionCommand::Switch(PermissionMode::Ask),
-        "allow" => PermissionCommand::Switch(PermissionMode::Allow),
-        "auto" => PermissionCommand::Switch(PermissionMode::Auto),
-        other => PermissionCommand::Usage(other.to_owned()),
+    match rest.split_whitespace().collect::<Vec<_>>()[..] {
+        [] => PermissionCommand::Show,
+        ["read"] => PermissionCommand::Switch(PermissionMode::Read),
+        ["ask"] => PermissionCommand::Switch(PermissionMode::Ask),
+        ["allow"] => PermissionCommand::Switch(PermissionMode::Allow),
+        ["auto"] => PermissionCommand::Switch(PermissionMode::Auto),
+        ["auto", "--no-sandbox"] => PermissionCommand::AutoWithoutSandbox,
+        _ => PermissionCommand::Usage(rest.trim().to_owned()),
     }
 }
 

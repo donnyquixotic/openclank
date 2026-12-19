@@ -382,15 +382,40 @@ fn run(
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
-    let mode = app.mode();
+    let mode = handed_on(app.mode(), app.sandbox_off(), flags.sandboxing);
     Ok(app.into_next().map(|next| (next, mode)))
+}
+
+/// The mode a session hands the next one: not auto from one that turned
+/// the sandbox off without `--no-sandbox`, so the next starts as the
+/// program did.
+fn handed_on(
+    mode: Option<PermissionMode>,
+    sandbox_off: bool,
+    sandboxing: Sandboxing,
+) -> Option<PermissionMode> {
+    mode.filter(|&mode| {
+        mode != PermissionMode::Auto || !sandbox_off || sandboxing == Sandboxing::Off
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use openclank_core::record::PermissionMode;
     use openclank_core::redact::Redactor;
 
-    use super::panic_line;
+    use super::{handed_on, panic_line};
+    use crate::launch::Sandboxing;
+
+    #[test]
+    fn auto_without_the_sandbox_is_not_handed_on_without_the_flag() {
+        let auto = Some(PermissionMode::Auto);
+        assert_eq!(handed_on(auto, false, Sandboxing::On), auto);
+        assert_eq!(handed_on(auto, true, Sandboxing::On), None);
+        assert_eq!(handed_on(auto, true, Sandboxing::Off), auto);
+        let read = Some(PermissionMode::Read);
+        assert_eq!(handed_on(read, true, Sandboxing::On), read);
+    }
 
     #[cfg(unix)]
     #[test]

@@ -1,7 +1,8 @@
 //! A list to pick one item from: the arrows move the selection, Enter
 //! picks it, and Esc closes the list. A long list shows the part around
 //! the selection. A list may head one of several tabs, may show rows to
-//! read above its items, and a read-only one only shows its lines.
+//! read above its items, may show one item it can't pick, and a read-only
+//! one only shows its lines.
 
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
@@ -27,6 +28,8 @@ pub(crate) struct Picker {
     selected: usize,
     /// The item in force, such as the current model, marked ●.
     current: Option<usize>,
+    /// The item shown dim, which the selection passes over.
+    disabled: Option<usize>,
 }
 
 /// What a key did to the list.
@@ -52,6 +55,7 @@ impl Picker {
             selected: selected.min(items.len() - 1),
             items,
             current: None,
+            disabled: None,
         })
     }
 
@@ -65,6 +69,7 @@ impl Picker {
             items: Vec::new(),
             selected: 0,
             current: None,
+            disabled: None,
         }
     }
 
@@ -86,6 +91,12 @@ impl Picker {
             selected: current.min(self.items.len() - 1),
             ..self
         }
+    }
+
+    /// The list, with the item at `disabled`, if any, shown dim and never
+    /// selected.
+    pub(crate) fn with_disabled(self, disabled: Option<usize>) -> Self {
+        Self { disabled, ..self }
     }
 
     /// The list headed by `tabs`, the one at `active` marked, in place of
@@ -127,16 +138,25 @@ impl Picker {
                 Picked::Open
             };
         }
+        let all = 0..self.items.len();
         match code {
-            KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-            KeyCode::Down => self.selected = (self.selected + 1).min(self.items.len() - 1),
-            KeyCode::Home => self.selected = 0,
-            KeyCode::End => self.selected = self.items.len() - 1,
+            KeyCode::Up => self.selected = self.first_pickable((0..self.selected).rev()),
+            KeyCode::Down => self.selected = self.first_pickable(self.selected + 1..all.end),
+            KeyCode::Home => self.selected = self.first_pickable(all),
+            KeyCode::End => self.selected = self.first_pickable(all.rev()),
             KeyCode::Enter => return Picked::Chosen(self.selected),
             KeyCode::Esc => return Picked::Closed,
             _ => {}
         }
         Picked::Open
+    }
+
+    /// The first of `order` that isn't the disabled item, or the selection
+    /// when there is none.
+    fn first_pickable(&self, mut order: impl Iterator<Item = usize>) -> usize {
+        order
+            .find(|&index| Some(index) != self.disabled)
+            .unwrap_or(self.selected)
     }
 
     /// Where among [`Self::rows`] the selection is, in a list that can be
@@ -177,6 +197,8 @@ impl Picker {
             let mut row = Row::default();
             let (selector, style) = if index == self.selected {
                 (mark::selector(), Style::new().add_modifier(Modifier::BOLD))
+            } else if Some(index) == self.disabled {
+                ("  ", theme::style(Role::Dim))
             } else {
                 ("  ", Style::new())
             };

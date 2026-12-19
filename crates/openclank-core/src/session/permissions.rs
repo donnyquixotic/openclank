@@ -27,6 +27,19 @@ impl Session {
         self.change_mode(mode)
     }
 
+    /// Switches to auto with the sandbox off for the rest of the session,
+    /// recording the switch even in auto already, so the interface shows
+    /// it; refused, with why, where auto can't start.
+    pub(super) fn set_auto_without_sandbox(&mut self) -> Result<(), SessionError> {
+        if let Some(Err(why)) = self.shell.as_ref().map(|shell| shell.drop_sandbox()) {
+            return self.refuse(Refusal::Mode, &why);
+        }
+        self.emit(EventKind::SandboxOff);
+        self.mode = PermissionMode::Auto;
+        self.append(RecordBody::Mode(ModeSet { mode: self.mode }))?;
+        Ok(())
+    }
+
     /// Why auto can't start, as the command backend says; nothing
     /// stops it where no command runs.
     fn auto_refused(&self) -> Option<String> {

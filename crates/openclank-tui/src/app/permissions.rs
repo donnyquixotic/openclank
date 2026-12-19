@@ -1,32 +1,126 @@
-//! `/permissions`' panel: the mode, every rule with where it came from, any
-//! problem reading them, and what each autonomy switch adds and risks. It
-//! shows while the list that turns a switch on or off is open, and leaves
-//! nothing behind when it closes; turning a switch leaves one line.
+//! `/permissions`' panel, in two tabs. Modes lists each mode with what it
+//! does, and picks one. Rules lists every rule with where it came from,
+//! any problem reading them, and what each autonomy switch adds and risks,
+//! and turns a switch on or off. The panel leaves nothing behind when it
+//! closes; picking a mode or turning a switch leaves one line.
 
 use std::iter;
 
 use openclank_core::frontend::{Command, Permissions};
 use openclank_core::permissions::{Autonomy, Decision};
+use openclank_core::record::PermissionMode;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
-use super::{App, Open, Picking};
-use crate::command::PERMISSIONS_USAGE;
+use super::{App, Open, Picking, SandboxCheck};
 use crate::picker::Picker;
 use crate::row::Row;
 use crate::status::mode_name;
 use crate::theme::{self, Role};
 
-/// The docs' page that explains the rules and each switch in full.
+/// The docs' page that explains the modes, the rules and each switch in
+/// full.
 const PAGE: &str = "https://openclank.ai/docs/permissions";
 
 /// How far an explanation is indented under its rule or switch.
 const INDENT: &str = "       ";
 
+/// The panel's tabs.
+const TABS: [&str; 2] = ["Modes", "Rules"];
+
+/// What no mode changes.
+const EVERY_MODE: &str = "Every mode asks before a push, an unlisted site, an MCP tool without a rule and a file outside the workspace. Deny rules always refuse.";
+
+/// What auto does without the sandbox.
+const AS_YOU: &str = "Edits the workspace and runs commands as you, unasked";
+
+/// What `mode` does; auto's line is for auto in the sandbox.
+const fn does(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Read => "Refuses edits; read-only commands run, others ask",
+        PermissionMode::Ask => "Asks before each edit and each command that isn't read-only",
+        PermissionMode::Allow => "Edits the workspace without asking; most commands still ask",
+        PermissionMode::Auto => "Edits and runs commands in the sandbox unasked; asks to leave it",
+    }
+}
+
+/// What a row of the Modes tab switches to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModeChoice {
+    Mode(PermissionMode),
+    /// Auto, with the sandbox off for the rest of the session.
+    WithoutSandbox,
+}
+
 impl App {
-    /// Opens the panel for `permissions`, with the list that turns a switch
-    /// on or off when the program can keep them, after one line naming the
-    /// switch just asked to turn, once the panel shows it turned.
+    /// Opens the Modes tab, the cursor on the mode in force. Auto shows
+    /// why it can't be had once a switch to it was refused, and the
+    /// selection passes over it; while the sandbox is on, a last row runs
+    /// auto without it.
+    pub(super) fn open_modes(&mut self) {
+        let choices = self.mode_choices();
+        let at = |wanted| choices.iter().position(|(choice, _)| *choice == wanted);
+        let current = self
+            .status
+            .mode()
+            .and_then(|mode| at(ModeChoice::Mode(mode)));
+        let auto = at(ModeChoice::Mode(PermissionMode::Auto));
+        let disabled = auto.filter(|_| self.auto_unavailable());
+        let items = choices.into_iter().map(|(_, line)| line).collect();
+        let details = vec![docs_row(), Row::plain(EVERY_MODE)];
+        self.picker = Picker::new("", items, 0).map(|picker| {
+            let picker = match current {
+                Some(current) => picker.with_current(current),
+                None => picker,
+            };
+            let picker = picker.with_details(Row::default(), details);
+            Open::Picker(
+                picker.with_disabled(disabled).tabbed(&TABS, 0),
+                Picking::Modes,
+            )
+        });
+    }
+
+    /// The Modes tab's rows, each with the line it shows.
+    fn mode_choices(&self) -> Vec<(ModeChoice, String)> {
+        use PermissionMode::{Allow, Ask, Auto, Read};
+        let off = self.sandbox_off();
+        let modes = [Read, Ask, Allow, Auto].map(|mode| {
+            let does = match (&self.sandbox, mode) {
+                (_, Auto) if off => AS_YOU,
+                (SandboxCheck::Unavailable(why), Auto) => first_sentence(why),
+                _ => does(mode),
+            };
+            let line = format!("{:<7}{does}", mode_name(mode));
+            (ModeChoice::Mode(mode), line)
+        });
+        let without = (
+            ModeChoice::WithoutSandbox,
+            format!("auto (no sandbox)  {AS_YOU}"),
+        );
+        modes.into_iter().chain((!off).then_some(without)).collect()
+    }
+
+    /// Whether a switch to auto was refused since the last one taken,
+    /// while the sandbox is on.
+    pub(super) fn auto_unavailable(&self) -> bool {
+        !self.sandbox_off() && matches!(self.sandbox, SandboxCheck::Unavailable(_))
+    }
+
+    /// What picking the Modes tab's row at `index` asks; the mode in force
+    /// asks nothing.
+    pub(super) fn pick_mode(&self, index: usize) -> Option<Command> {
+        match self.mode_choices().get(index)?.0 {
+            ModeChoice::Mode(mode) if Some(mode) == self.status.mode() => None,
+            ModeChoice::Mode(mode) => Some(Command::SetMode(mode)),
+            ModeChoice::WithoutSandbox => Some(Command::AutoWithoutSandbox),
+        }
+    }
+
+    /// Opens the Rules tab for `permissions`, with the list that turns a
+    /// switch on or off when the program can keep them, after one line
+    /// naming the switch just asked to turn, once the panel shows it
+    /// turned.
     pub(super) fn open_permissions(&mut self, permissions: &Permissions) {
         if let Some((switch, on)) = self.turned.take()
             && permissions.switches.contains(&(switch, on))
@@ -35,7 +129,6 @@ impl App {
             self.transcript
                 .notice(&[format!("Turned {state}: {}", switch.label())]);
         }
-        let heading = heading("Permissions", &format!("in full at {PAGE}"));
         let panel = panel(permissions);
         self.picker = match <[(Autonomy, bool); 3]>::try_from(permissions.switches.as_slice()) {
             Ok(switches) => {
@@ -49,13 +142,13 @@ impl App {
                     .collect();
                 Picker::new("", choices, 0).map(|picker| {
                     Open::Picker(
-                        picker.with_details(heading, panel),
+                        picker.with_details(Row::default(), panel).tabbed(&TABS, 1),
                         Picking::Autonomy(switches),
                     )
                 })
             }
             Err(_) => Some(Open::Picker(
-                Picker::text(heading, panel),
+                Picker::text(Row::default(), panel).tabbed(&TABS, 1),
                 Picking::Permissions,
             )),
         };
@@ -74,14 +167,22 @@ impl App {
     }
 }
 
-/// The panel's rows: the mode and how to switch it, the rules, the
+/// `text` up to the end of its first sentence.
+fn first_sentence(text: &str) -> &str {
+    text.split_once(". ").map_or(text, |(first, _)| first)
+}
+
+/// Where the docs say it all in full.
+fn docs_row() -> Row {
+    let mut row = Row::default();
+    row.push(&format!("In full at {PAGE}"), dim());
+    row
+}
+
+/// The Rules tab's rows: where the docs say it in full, the rules, the
 /// problems, then the switches.
 fn panel(permissions: &Permissions) -> Vec<Row> {
-    let mut mode = Row::default();
-    mode.push("Mode  ", bold());
-    mode.push(mode_name(permissions.mode), accent());
-    mode.push(&format!("  {PERMISSIONS_USAGE}"), dim());
-    let mut rows = vec![mode, heading("Rules", "")];
+    let mut rows = vec![docs_row(), heading("Rules", "")];
     rows.extend(permissions.rules.iter().map(|rule| {
         let decision = match rule.decision {
             Decision::Allow => "allow",

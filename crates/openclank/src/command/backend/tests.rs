@@ -24,7 +24,7 @@ fn sandboxed(shell: &Path, work: &Path, runs: AutoRuns) -> Backend {
             .map(|(name, value): (&str, OsString)| (name.into(), value)),
             &["OPENROUTER_API_KEY".to_owned()],
         ),
-        unsandboxed: runs == AutoRuns::Unsandboxed,
+        unsandboxed: (runs == AutoRuns::Unsandboxed).into(),
         network: (runs == AutoRuns::SandboxedWithNetwork).into(),
         #[cfg(unix)]
         own: Vec::new(),
@@ -339,12 +339,15 @@ fn auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
     backend.environment = Environment::new([("PATH".into(), "/nonexistent".into())], &[]);
     assert_eq!(
         backend.auto(),
-        Err("sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or start with --no-sandbox, which runs commands as you".to_owned())
+        Err("sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions".to_owned())
     );
     assert!(matches!(
         placed(&backend, "true", Sandbox::Sandboxed),
         Err(CommandError::Start(_))
     ));
+    // Auto without the sandbox needs none.
+    assert_eq!(backend.drop_sandbox(), Ok(()));
+    assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
 }
 
 #[test]
@@ -356,6 +359,23 @@ fn auto_with_the_sandbox_off_runs_as_you() {
         placed(&backend, "true", Sandbox::Outside).unwrap(),
         Exit::Code(0)
     );
+}
+
+#[test]
+fn turning_the_sandbox_off_mid_session_runs_auto_as_you_and_never_at_a_root() {
+    let root = crate::fixture::Scratch::created("backend");
+    let in_project = backend(Path::new("/bin/sh"), &root);
+    assert_eq!(in_project.drop_sandbox(), Ok(()));
+    assert_eq!(in_project.auto(), Ok(AutoRuns::Unsandboxed));
+    assert_eq!(
+        placed(&in_project, "true", Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
+    let at_root = backend(Path::new("/bin/sh"), Path::new("/"));
+    assert!(at_root.drop_sandbox().is_err_and(|why| {
+        why.starts_with("Auto mode doesn't start in your home directory or at a root")
+    }));
+    assert_eq!(at_root.runs(), AutoRuns::Sandboxed);
 }
 
 /// Copies the sample `name` to `to`, outside the sandbox.

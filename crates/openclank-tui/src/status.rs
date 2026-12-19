@@ -62,8 +62,8 @@ pub(crate) struct Status {
     /// The model the open turn runs on, which a planner can make another.
     running: Option<String>,
     mode: Option<PermissionMode>,
-    /// How auto runs commands, as `--no-sandbox` and the network
-    /// setting say.
+    /// How auto runs commands, as `--no-sandbox`, a switch to auto
+    /// without the sandbox and the network setting say.
     pub(crate) auto: AutoRuns,
     /// The session's own, from the meter.
     spent: Spending,
@@ -108,6 +108,7 @@ impl Status {
             EventKind::Context(context) => self.context = Some(*context),
             EventKind::Record(appended) => self.record(&appended.record.body),
             EventKind::Retrying { delay } => self.retry_at = Some(Instant::now() + *delay),
+            EventKind::SandboxOff => self.auto = AutoRuns::Unsandboxed,
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }

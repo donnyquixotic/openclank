@@ -349,6 +349,24 @@ fn a_prompt_sent_before_the_session_runs_goes_alone() {
 }
 
 #[test]
+fn a_session_left_in_auto_resumes_in_the_mode_its_start_names() {
+    let store = Store::new();
+    crashed(
+        &store,
+        &[],
+        vec![RecordBody::Mode(ModeSet {
+            mode: PermissionMode::Auto,
+        })],
+    );
+    let h = resume(&store, Vec::new());
+    let last = h.bodies().into_iter().rev().find_map(|body| match body {
+        RecordBody::Mode(set) => Some(set.mode),
+        _ => None,
+    });
+    assert_eq!(last, Some(PermissionMode::Ask));
+}
+
+#[test]
 fn a_resumed_session_runs_in_the_current_mode_and_records_a_changed_model() {
     let store = Store::new();
     crashed(&store, &[], Vec::new());

@@ -585,7 +585,7 @@ fn auto_without_a_sandbox_refuses_with_doctors_line() {
     let said = String::from_utf8(refused.stderr).unwrap();
     assert_eq!(
         said.trim_end(),
-        "openclank: sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or start with --no-sandbox, which runs commands as you"
+        "openclank: sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
     );
 }
 

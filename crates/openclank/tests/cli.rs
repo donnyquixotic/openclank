@@ -214,6 +214,20 @@ fn exec_starts_in_the_mode_it_is_given() {
 }
 
 #[test]
+fn exec_sends_a_prompt_naming_the_switch_to_the_model_and_stays_in_its_mode() {
+    let data = data_dir("exec-switch-text");
+    let ran = exec(&data, &["/permissions auto --no-sandbox"], "");
+    assert!(ran.status.success(), "{ran:?}");
+    let modes: Vec<Value> = session_lines(&data)
+        .iter()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|record| record["type"] == "mode")
+        .map(|record| record["mode"].clone())
+        .collect();
+    assert_eq!(modes, ["ask"]);
+}
+
+#[test]
 fn exec_stream_adds_the_transient_events() {
     let data = data_dir("exec-stream");
     let output = exec(&data, &["--json", "--stream", "Hello."], "");
