@@ -26,8 +26,6 @@ pub(crate) enum Typed {
     Help,
     /// `/cost`: what the session has spent.
     Cost,
-    /// `/models`: the models `/model` can switch to, described.
-    Models,
     /// `/clear`: start a new conversation, leaving this one to `/resume`.
     Clear,
     /// `/config`: the settings, and the status of what's in use.
@@ -167,7 +165,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 23] = [
+pub const COMMANDS: [&str; 22] = [
     "clear",
     "compact",
     "config",
@@ -182,7 +180,6 @@ pub const COMMANDS: [&str; 23] = [
     "init",
     "mcp",
     "model",
-    "models",
     "permissions",
     "plan",
     "quit",
@@ -208,7 +205,6 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("help", _)) => Typed::Help,
         Some(("exit" | "quit", _)) => Typed::Quit,
         Some(("cost", _)) => Typed::Cost,
-        Some(("models", _)) => Typed::Models,
         Some(("config", _)) => Typed::Config,
         Some(("clear", _)) => Typed::Clear,
         Some(("effort", _)) => Typed::Effort,
@@ -442,7 +438,6 @@ mod tests {
             ]))
         );
         assert_eq!(complete("/model x"), None);
-        assert_eq!(complete("/models l"), None);
         assert_eq!(complete("/model a b"), None);
     }
 
@@ -450,9 +445,8 @@ mod tests {
     fn help_and_cost_are_read_with_or_without_text_after_them() {
         for (text, typed) in [
             ("/help", Typed::Help),
-            ("/help models", Typed::Help),
+            ("/help model", Typed::Help),
             ("/cost", Typed::Cost),
-            ("/models", Typed::Models),
             ("/cost\n", Typed::Cost),
             ("/config", Typed::Config),
             ("/compact", Typed::Compact(String::new())),

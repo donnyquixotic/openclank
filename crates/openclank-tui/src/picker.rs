@@ -1,15 +1,16 @@
 //! A list to pick one item from: the arrows move the selection, Enter
 //! picks it, and Esc closes the list. A long list shows the part around
 //! the selection. A list may head one of several tabs, may show rows to
-//! read above its items, may show one item it can't pick, and a read-only
-//! one only shows its lines.
+//! read above its items, may show one item it can't pick, may show dim
+//! columns beside its items where the width allows, and a read-only one
+//! only shows its lines.
 
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 
-use crate::mark;
 use crate::row::Row;
 use crate::theme::{self, Role};
+use crate::{mark, screen};
 
 /// The most items shown at once.
 const SHOWN: usize = 10;
@@ -30,6 +31,12 @@ pub(crate) struct Picker {
     current: Option<usize>,
     /// The item shown dim, which the selection passes over.
     disabled: Option<usize>,
+    /// Each item's cells, as many for every item, in the order they are
+    /// left out from the last when the width runs short.
+    columns: Vec<Vec<String>>,
+    /// What the columns hold, after the heading while the first shows
+    /// and isn't blank.
+    columns_note: String,
 }
 
 /// What a key did to the list.
@@ -56,6 +63,8 @@ impl Picker {
             items,
             current: None,
             disabled: None,
+            columns: Vec::new(),
+            columns_note: String::new(),
         })
     }
 
@@ -70,6 +79,8 @@ impl Picker {
             selected: 0,
             current: None,
             disabled: None,
+            columns: Vec::new(),
+            columns_note: String::new(),
         }
     }
 
@@ -97,6 +108,16 @@ impl Picker {
     /// selected.
     pub(crate) fn with_disabled(self, disabled: Option<usize>) -> Self {
         Self { disabled, ..self }
+    }
+
+    /// The list, with each item's `columns` beside it, under a heading
+    /// that ends with `note` while the first column shows and isn't blank.
+    pub(crate) fn with_columns(self, note: &str, columns: Vec<Vec<String>>) -> Self {
+        Self {
+            columns,
+            columns_note: note.to_owned(),
+            ..self
+        }
     }
 
     /// The list headed by `tabs`, the one at `active` marked, in place of
@@ -174,10 +195,9 @@ impl Picker {
             .min(self.items.len().saturating_sub(SHOWN))
     }
 
-    /// The heading, the items around the selection with it marked, and how
-    /// the keys work.
-    pub(crate) fn rows(&self) -> Vec<Row> {
-        let first = self.first();
+    /// The heading, the items around the selection with it marked and as
+    /// many of their columns as fit `width`, and how the keys work.
+    pub(crate) fn rows(&self, width: u16) -> Vec<Row> {
         let mut rows = vec![self.heading.clone()];
         rows.extend(self.details.iter().cloned());
         if !self.picking {
@@ -193,21 +213,29 @@ impl Picker {
             }));
             return rows;
         }
-        for (index, item) in self.items.iter().enumerate().skip(first).take(SHOWN) {
-            let mut row = Row::default();
-            let (selector, style) = if index == self.selected {
-                (mark::selector(), Style::new().add_modifier(Modifier::BOLD))
+        let labels: Vec<String> = (0..self.items.len())
+            .map(|index| self.label(index))
+            .collect();
+        let label_width = labels.iter().map(|label| cells(label)).max().unwrap_or(0);
+        let widths = self.column_widths(width, label_width);
+        if widths.first().is_some_and(|&first| first > 0) {
+            rows[0].push(&format!("  {}", self.columns_note), theme::style(Role::Dim));
+        }
+        for (index, label) in labels.iter().enumerate().skip(self.first()).take(SHOWN) {
+            let style = if index == self.selected {
+                Style::new().add_modifier(Modifier::BOLD)
             } else if Some(index) == self.disabled {
-                ("  ", theme::style(Role::Dim))
+                theme::style(Role::Dim)
             } else {
-                ("  ", Style::new())
+                Style::new()
             };
-            let current = match self.current {
-                Some(current) if current == index => mark::in_force(),
-                Some(_) => "  ",
-                None => "",
-            };
-            row.push(&format!("{selector}{current}{item}"), style);
+            let mut row = Row::default();
+            row.push(label, style);
+            let shown = self.shown_cells(index, &widths);
+            if !shown.is_empty() {
+                let pad = " ".repeat(label_width - cells(label));
+                row.push(&format!("{pad}{shown}"), theme::style(Role::Dim));
+            }
             rows.push(row);
         }
         let more = if self.items.len() > SHOWN {
@@ -223,6 +251,61 @@ impl Picker {
         rows.push(Row::plain(&format!("{keys}{more}")));
         rows
     }
+
+    /// The item at `index`, after the selector or its room and the mark of
+    /// the item in force or its room.
+    fn label(&self, index: usize) -> String {
+        let selector = if index == self.selected {
+            mark::selector()
+        } else {
+            "  "
+        };
+        let current = match self.current {
+            Some(current) if current == index => mark::in_force(),
+            Some(_) => "  ",
+            None => "",
+        };
+        format!("{selector}{current}{}", self.items[index])
+    }
+
+    /// The widths of the columns that fit whole, from the first, beside
+    /// items `label_width` cells wide in `width`, each two cells after what
+    /// comes before it; a blank column takes no room.
+    fn column_widths(&self, width: u16, label_width: usize) -> Vec<usize> {
+        let count = self.columns.first().map_or(0, Vec::len);
+        let mut used = label_width;
+        (0..count)
+            .map(|column| {
+                self.columns
+                    .iter()
+                    .map(|item| item.get(column).map_or(0, |cell| cells(cell)))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .take_while(|&column_width| {
+                used += column_width + 2 * usize::from(column_width > 0);
+                used <= usize::from(width)
+            })
+            .collect()
+    }
+
+    /// The cells of the item at `index` in columns `widths` wide, each two
+    /// cells after what comes before it; empty when they are blank.
+    fn shown_cells(&self, index: usize, widths: &[usize]) -> String {
+        let mut shown = String::new();
+        let item = self.columns.get(index).into_iter().flatten();
+        for (cell, &width) in item.zip(widths).filter(|&(_, &width)| width > 0) {
+            shown.push_str("  ");
+            shown.push_str(cell);
+            shown.push_str(&" ".repeat(width - cells(cell)));
+        }
+        shown.trim_end().to_owned()
+    }
+}
+
+/// How many cells `text` takes.
+fn cells(text: &str) -> usize {
+    usize::from(screen::width(text))
 }
 
 #[cfg(test)]
@@ -230,7 +313,11 @@ mod tests {
     use super::*;
 
     fn labels(picker: &Picker) -> Vec<String> {
-        picker.rows().iter().map(Row::text).collect()
+        labels_at(picker, 80)
+    }
+
+    fn labels_at(picker: &Picker, width: u16) -> Vec<String> {
+        picker.rows(width).iter().map(Row::text).collect()
     }
 
     #[test]
@@ -271,5 +358,52 @@ mod tests {
             shown[SHOWN + 1],
             "↑↓ to move, Enter to pick, Esc to close (30 of 30)"
         );
+    }
+
+    #[test]
+    fn columns_beside_the_items_go_from_the_last_as_the_width_runs_short() {
+        let cells = |cells: [&str; 3]| cells.map(str::to_owned).to_vec();
+        let items = vec!["alpha".to_owned(), "b".to_owned()];
+        let picker = Picker::new("Pick", items, 0).unwrap().with_columns(
+            "per unit",
+            vec![cells(["$1/$2", "1M", "best"]), cells(["", "32k", ""])],
+        );
+        let at = |width| labels_at(&picker, width)[..3].to_vec();
+        assert_eq!(
+            at(25),
+            [
+                "Pick  per unit",
+                "❯ alpha  $1/$2  1M   best",
+                "  b             32k"
+            ]
+        );
+        assert_eq!(
+            at(24),
+            [
+                "Pick  per unit",
+                "❯ alpha  $1/$2  1M",
+                "  b             32k"
+            ]
+        );
+        assert_eq!(at(18), ["Pick  per unit", "❯ alpha  $1/$2", "  b"]);
+        assert_eq!(at(13), ["Pick", "❯ alpha", "  b"]);
+        let rows = picker.rows(25);
+        let styles: Vec<Style> = rows[1].wrap(25)[0]
+            .spans
+            .iter()
+            .map(|span| span.style)
+            .collect();
+        assert_eq!(
+            styles,
+            [
+                Style::new().add_modifier(Modifier::BOLD),
+                theme::style(Role::Dim)
+            ],
+            "only the item is bold"
+        );
+        let unpriced = Picker::new("Pick", vec!["b".to_owned()], 0)
+            .unwrap()
+            .with_columns("per unit", vec![cells(["", "32k", ""])]);
+        assert_eq!(labels_at(&unpriced, 80)[..2], ["Pick", "❯ b  32k"]);
     }
 }

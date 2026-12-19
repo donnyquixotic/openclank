@@ -54,7 +54,7 @@ impl Entry<'_> {
 }
 
 /// The interface's commands and the built-in skills, in the menu's order.
-pub(crate) const ENTRIES: [Entry<'static>; 27] = [
+pub(crate) const ENTRIES: [Entry<'static>; 26] = [
     entry(
         Group::Session,
         "plan",
@@ -146,12 +146,6 @@ pub(crate) const ENTRIES: [Entry<'static>; 27] = [
         "theme",
         "",
         "pick the colours: auto, dark, light or the terminal's",
-    ),
-    entry(
-        Group::Settings,
-        "models",
-        "",
-        "the models you can switch to, with prices and context",
     ),
     entry(
         Group::Settings,

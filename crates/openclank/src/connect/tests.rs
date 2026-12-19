@@ -308,33 +308,19 @@ fn the_models_a_switch_can_name_start_on_the_sessions_endpoint() {
 }
 
 #[test]
-fn models_lists_each_model_a_switch_can_name_with_its_price_and_context() {
+fn the_model_list_shows_the_catalogs_price_context_and_recommendation() {
     let keychain = FakeKeychain::with("openrouter", KEY);
     let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
-    let listing = connection.models.listing();
-    let names = connection.models.names();
-    assert_eq!(listing.len(), names.len());
-    for (line, name) in listing.iter().zip(&names) {
-        assert!(line.starts_with(&format!("{name}  ")), "{line}");
-    }
-    assert!(
-        listing[0].contains(" in, $") && listing[0].contains("k context"),
-        "{}",
-        listing[0]
-    );
-    assert!(
-        listing
-            .iter()
-            .any(|line| line.starts_with("local/unpriced  ") && line.contains("price unknown")),
-        "{listing:?}"
-    );
-    assert_eq!(
-        echo(&model("echo", "echo"), &Redactor::new())
-            .unwrap()
-            .models
-            .listing(),
-        Vec::<String>::new()
-    );
+    let details = connection.models.details();
+    let sonnet = details(&model("openrouter", "anthropic/claude-sonnet-5.5")).unwrap();
+    assert!(sonnet.prices.is_some() && sonnet.recommended, "{sonnet:?}");
+    assert_eq!(sonnet.context, 1_000_000);
+    let unpriced = details(&model("local", "unpriced")).unwrap();
+    assert_eq!(unpriced.prices, None);
+    assert!(!unpriced.recommended);
+    assert_eq!(details(&model("local", "unlisted")), None);
+    let echo = echo(&model("echo", "echo"), &Redactor::new()).unwrap();
+    assert_eq!((echo.models.details())(&model("echo", "echo")), None);
 }
 
 #[test]

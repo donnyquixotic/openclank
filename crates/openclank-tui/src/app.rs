@@ -2,7 +2,6 @@
 //! input and the status line, and the viewport they are drawn in, from top
 //! to bottom the live rows, a rule, the input and the status line.
 
-use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -46,6 +45,7 @@ mod agents;
 mod attention;
 mod background_commands;
 mod fork;
+mod model;
 mod review;
 pub(crate) use background_commands::Task;
 mod config;
@@ -54,6 +54,8 @@ mod remote;
 mod start;
 mod tasks;
 
+use model::Details;
+pub use model::ModelDetails;
 pub use start::{McpStart, SandboxCheck, Start};
 
 /// Whether a model takes an effort level.
@@ -71,8 +73,8 @@ pub struct App {
     status: Status,
     /// What `/model` lists.
     models: Vec<ModelRef>,
-    /// What `/models` shows, one line each.
-    listing: Vec<String>,
+    /// What `/model`'s list says of a model beside its name.
+    model_details: Option<Details>,
     /// This folder's other sessions, which `/resume` lists.
     sessions: Option<Box<dyn Sessions>>,
     /// What `/find` asked to search for, until the screen opens it.
@@ -320,14 +322,18 @@ impl App {
         }
     }
 
-    /// The interface with `listing` as what `/models` shows.
+    /// The interface whose `/model` list shows beside each model what
+    /// `details` gives, where the width allows.
     #[must_use]
-    pub fn with_listing(mut self, listing: Vec<String>) -> Self {
-        self.listing = listing;
+    pub fn with_model_details(
+        mut self,
+        details: impl Fn(&ModelRef) -> Option<ModelDetails> + 'static,
+    ) -> Self {
+        self.model_details = Some(Box::new(details));
         self
     }
 
-    /// The interface naming, as `/model` and `/models` open, the endpoints
+    /// The interface naming, as `/model` opens, the endpoints
     /// `added` says the configuration gained since the session started.
     #[must_use]
     pub fn with_added_endpoints(mut self, added: impl Fn() -> Vec<EndpointId> + 'static) -> Self {
@@ -1083,74 +1089,6 @@ impl App {
         self.transcript.notice(&lines);
     }
 
-    /// Says which endpoints the configuration gained since the session
-    /// started, and how to use them.
-    fn note_added_endpoints(&mut self) {
-        let added = self.added.as_ref().map(|added| added()).unwrap_or_default();
-        let (it, names) = match added.as_slice() {
-            [] => return,
-            [one] => ("it", one.to_string()),
-            more => (
-                "them",
-                more.iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
-        };
-        let line = format!(
-            "Added {names}. Start a new session to use {it}; `openclank --continue` picks this conversation up there."
-        );
-        self.transcript.notice(&[self.redactor.redact(&line)]);
-    }
-
-    /// Shows what `/models` lists, redacted.
-    fn show_models(&mut self) {
-        self.note_added_endpoints();
-        let lines: Vec<String> = iter::once("models, per million tokens:".to_owned())
-            .chain(
-                self.listing
-                    .iter()
-                    .map(|line| format!("  {}", self.redactor.redact(line))),
-            )
-            .collect();
-        self.transcript.notice(&lines);
-    }
-
-    /// What `/model` offers: the models it can switch to, then the model
-    /// in force when it isn't one of them.
-    fn offered(&self) -> Vec<ModelRef> {
-        let current = self.status.model().and_then(|model| model.parse().ok());
-        let mut offered = self.models.clone();
-        offered.extend(current.filter(|current| !self.models.contains(current)));
-        offered
-    }
-
-    /// Opens `/model`'s list, the model in force marked and selected.
-    fn pick_model(&mut self) {
-        self.note_added_endpoints();
-        let offered = self.offered();
-        let names: Vec<String> = offered
-            .iter()
-            .map(|model| self.redactor.redact(&model.to_string()).into_owned())
-            .collect();
-        let current = self.status.model().and_then(|current| {
-            offered
-                .iter()
-                .position(|model| model.to_string() == current)
-        });
-        let picker = Picker::new("Switch the model:", names, 0);
-        self.picker = match current {
-            Some(current) => picker.map(|picker| picker.with_current(current)),
-            None => picker,
-        }
-        .map(|picker| Open::Picker(picker, Picking::Model));
-        if self.picker.is_none() {
-            self.transcript
-                .notice(&["no model to switch to is configured"]);
-        }
-    }
-
     /// Lists the sessions to resume, picks one, or says how.
     fn resume_command(&mut self, resume: &ResumeCommand) -> Option<Command> {
         match resume {
@@ -1309,10 +1247,6 @@ impl App {
             }
             Typed::Cost => {
                 self.transcript.notice(&self.status.cost());
-                None
-            }
-            Typed::Models => {
-                self.show_models();
                 None
             }
             Typed::Tasks => {
@@ -1565,14 +1499,14 @@ impl App {
         }
         self.pairing
             .as_ref()
-            .map(|(picker, _)| picker.rows())
+            .map(|(picker, _)| picker.rows(width))
             .or_else(|| self.prompt.as_ref().map(|prompt| prompt.rows(width)))
             .or_else(|| {
                 self.picker
                     .as_ref()
                     .filter(|_| self.question().is_some())
                     .and_then(|open| match open {
-                        Open::Picker(picker, _) => Some(picker.rows()),
+                        Open::Picker(picker, _) => Some(picker.rows(width)),
                         Open::Resume(_) | Open::Changes(_) => None,
                     })
             })
@@ -1585,7 +1519,7 @@ impl App {
             return None;
         }
         match &self.picker {
-            Some(Open::Picker(picker, _)) => Some((picker.rows(), picker.selected_row())),
+            Some(Open::Picker(picker, _)) => Some((picker.rows(width), picker.selected_row())),
             Some(Open::Resume(list)) => Some(list.rows(width, SystemTime::now(), &self.redactor)),
             // The full-screen view shows an open file in the conversation's
             // place.
