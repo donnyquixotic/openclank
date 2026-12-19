@@ -290,7 +290,7 @@ fn the_list_its_heading_and_an_open_files_heading_color_the_counts() {
         assert_eq!(counts_colors(&app, counts), colored, "{counts}");
     }
     app.key(key(KeyCode::Enter));
-    let text = "@@ -1 +1 @@\n-old\n+new\n";
+    let text = "@@ -1 +1 @@\n-    old\n+    new\n";
     read(
         &mut app,
         ChangesRead::Shown(Shown::Diff {
@@ -299,6 +299,7 @@ fn the_list_its_heading_and_an_open_files_heading_color_the_counts() {
         }),
     );
     assert_eq!(counts_colors(&app, "+48 -21"), colored, "in scrollback");
+    assert!(screen(&app).contains("\"   - old"), "{}", screen(&app));
     let full = app.with_screen(crate::settings::Screen::Fullscreen);
     let (_, head, _, _) = full.thread(80).expect("the file open");
     let fg = |piece: &str| {

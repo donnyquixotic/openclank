@@ -786,6 +786,72 @@ fn each_hunk_sets_its_own_column_and_a_change_in_the_first_column_keeps_its_sign
 }
 
 #[test]
+fn without_color_a_hunks_signs_keep_the_first_column() {
+    let yaml = "@@ -1,3 +1,3 @@\n   - name: a\n-  - run: x\n+  - run: y";
+    assert_eq!(
+        texts(&diff(yaml), 40)[1..],
+        ["   - name: a", " - - run: x", " + - run: y"]
+    );
+    crate::mark::use_no_color();
+    assert_eq!(
+        texts(&diff(yaml), 40)[1..],
+        ["   - name: a", "-  - run: x", "+  - run: y"]
+    );
+}
+
+#[test]
+fn a_deep_hunk_sets_its_signs_at_most_sixteen_cells_in() {
+    let deep = format!("@@ -1 +1 @@\n-{:28}return value + other", "");
+    assert_eq!(
+        texts(&diff(&deep), 40)[1..],
+        [
+            format!("{:16}-{:12}return", "", ""),
+            format!("{:18}value + other", ""),
+        ]
+    );
+}
+
+#[test]
+fn a_diffs_other_lines_are_drawn_as_given() {
+    let lines = [
+        "old mode 100644",
+        "new mode 100755",
+        "@@ -1 +1 @@",
+        "-    old",
+        "+    new",
+        "\\ No newline at end of file",
+        "[… 3 more lines not shown]",
+    ];
+    let shown = texts(&diff(&lines.join("\n")), 40);
+    assert_eq!(shown[3..5], ["   - old", "   + new"]);
+    for at in [0, 1, 2, 5, 6] {
+        assert_eq!(shown[at], lines[at]);
+    }
+}
+
+#[test]
+fn an_approval_lays_out_an_edits_diff_and_leaves_a_commands_lines_as_they_are() {
+    let mut asked = transcript();
+    asked.approval("worker-1: edit a.rs (+1 -1)\n@@ -1 +1 @@\n-    old\n+    new");
+    let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
+    assert_eq!(texts(&rows, 40)[2..], ["   - old", "   + new"]);
+    let heredoc = "$ cat <<EOF\n-    foo\n+    bar\nEOF";
+    let mut asked = transcript();
+    asked.approval(heredoc);
+    let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
+    let as_given: Vec<String> = heredoc.lines().skip(1).map(str::to_owned).collect();
+    assert_eq!(texts(&rows, 40)[1..], as_given);
+    let buffer = draw(&rows, 40);
+    assert!((1..4).all(|y| (0..10).all(|x| buffer[(x, y)].fg == Color::Reset)));
+    let mut ran = Transcript::new(openclank_core::frontend::View::Normal);
+    for event in [tool_call(1, "shell"), change(1, heredoc)] {
+        ran.apply(&event);
+    }
+    let rows: Vec<Row> = ran.take_finished().flatten().cloned().collect();
+    assert_eq!(texts(&rows, 40)[1..], as_given, "in the conversation");
+}
+
+#[test]
 fn a_wrapped_diff_line_hangs_under_its_code() {
     assert_eq!(texts(&diff("+abcdefghij"), 6), ["+abcde", " fghij"]);
     assert_eq!(

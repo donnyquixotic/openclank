@@ -189,9 +189,15 @@ pub(crate) fn diff_rows<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Row> {
         .collect()
 }
 
+/// The most cells before a diff's sign, so a narrow screen, such as a
+/// phone's, keeps room for the code after it.
+const SIGN_CELLS: usize = 16;
+
 /// A hunk's rows, its code where it is: each `+` and `-` in one column, one
-/// cell left of its least indented change where there's room, and wrapped
-/// lines hung under that change's code, or one cell in.
+/// cell left of its least indented change where there's room, at most
+/// [`SIGN_CELLS`] in, and wrapped lines hung one cell past that column.
+/// Without color the signs keep the first column, where they can't read as
+/// the code's own, such as a YAML list's `-`.
 fn hunk_rows(hunk: &[Cow<'_, str>]) -> Vec<Row> {
     // Tabs are spaces by now, so a space is a cell.
     let indent = |code: &str| code.len() - code.trim_start_matches(' ').len();
@@ -202,8 +208,12 @@ fn hunk_rows(hunk: &[Cow<'_, str>]) -> Vec<Row> {
         .map(indent)
         .min()
         .unwrap_or(0);
-    let column = least.saturating_sub(1);
-    let hang = if column == 0 { 1 } else { least + 1 };
+    let column = if mark::colored() {
+        least.saturating_sub(1).min(SIGN_CELLS)
+    } else {
+        0
+    };
+    let hang = if column == 0 { 1 } else { column + 2 };
     hunk.iter()
         .map(|line| {
             let mut row = Row::new(Vec::new(), vec![Span::raw(" ".repeat(hang))]);
@@ -220,13 +230,20 @@ fn hunk_rows(hunk: &[Cow<'_, str>]) -> Vec<Row> {
         .collect()
 }
 
-/// A change's display as rows: its header bold, as a step, then its diff.
+/// A call's display as rows: its heading bold, as a step, then an edit's
+/// or a write's diff, or any other call's lines as they are.
 fn change_rows(display: &str) -> Vec<Row> {
     let mut lines = display.lines();
-    let header = lines
-        .next()
-        .map(|header| heading_row(header, Style::new().add_modifier(Modifier::BOLD)));
-    header.into_iter().chain(diff_rows(lines)).collect()
+    let Some(heading) = lines.next() else {
+        return Vec::new();
+    };
+    let heading_row = heading_row(heading, Style::new().add_modifier(Modifier::BOLD));
+    let rest = if is_change(heading) {
+        diff_rows(lines)
+    } else {
+        lines.map(Row::plain).collect()
+    };
+    iter::once(heading_row).chain(rest).collect()
 }
 
 /// `text` in `style` as the pieces it's drawn in: where it ends in a
@@ -307,16 +324,21 @@ fn step_row(text: &str, style: Style) -> Row {
     marked(Mark::Step, text, style)
 }
 
-/// A step's row for `text` in `style`, whose counts are drawn as
-/// [`counted`] draws them when it's an edit's or a write's heading, after
-/// the name of the agent asking, if any; a command's or any other call's
-/// text is left as it is.
-fn heading_row(text: &str, style: Style) -> Row {
-    let call = text
+/// Whether `heading` is an edit's or a write's, after the name of the
+/// agent asking, if any, rather than a command's or another call's.
+fn is_change(heading: &str) -> bool {
+    let call = heading
         .split_once(": ")
         .filter(|(agent, _)| !agent.contains(' '))
-        .map_or(text, |(_, call)| call);
-    if !(call.starts_with("edit ") || call.starts_with("write ")) {
+        .map_or(heading, |(_, call)| call);
+    call.starts_with("edit ") || call.starts_with("write ")
+}
+
+/// A step's row for `text` in `style`, whose counts are drawn as
+/// [`counted`] draws them when it's an edit's or a write's heading; any
+/// other call's text is left as it is.
+fn heading_row(text: &str, style: Style) -> Row {
+    if !is_change(text) {
         return step_row(text, style);
     }
     let mut row = Row::new(Mark::Step.lead(), vec![Span::raw("  ")]);
