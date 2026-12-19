@@ -855,7 +855,7 @@ fn fence_after(line: &str, open: Option<(char, usize)>) -> Option<(char, usize)>
 
 mod changes;
 
-pub(crate) use changes::{diff_row, todo_step};
+pub(crate) use changes::{counted, diff_rows, push_counted, todo_step};
 
 /// The line a goal's record shows, with its mark; `None` for the setting,
 /// whose condition shows as your message, and for an end the verdict's

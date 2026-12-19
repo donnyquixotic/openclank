@@ -1783,7 +1783,7 @@ mod permissions {
     }
 
     #[test]
-    fn a_mode_change_leaves_one_line_and_a_refused_full_auto_none() {
+    fn a_mode_change_leaves_one_line_full_auto_the_sandboxs_check_and_a_refusal_none() {
         use openclank_core::tools::command::FullAuto;
 
         let mut app = app();
@@ -1809,11 +1809,20 @@ mod permissions {
             "{shown}"
         );
         assert!(!shown.contains("Mode:"), "{shown}");
-        assert!(!shown.contains("sandbox ready"), "{shown}");
+        assert!(!shown.contains("ready"), "{shown}");
         in_mode(&mut app, PermissionMode::FullAuto);
+        let switched = app.take_finished(80);
+        let texts: Vec<String> = switched.iter().map(ToString::to_string).collect();
+        assert_eq!(texts, ["", "Mode: full-auto", "● sandbox  ready"]);
+        let ready = crate::app::start::sandbox_row(crate::app::SandboxCheck::Ready);
         assert_eq!(
-            finished(&mut app).last().map(String::as_str),
-            Some("Mode: full-auto · sandbox ready")
+            switched[2],
+            ready.wrap(80)[0],
+            "as a full-auto start draws it"
+        );
+        assert_eq!(
+            switched[2].spans[0].style.fg,
+            Some(ratatui::style::Color::Green)
         );
         app.open_status();
         assert!(

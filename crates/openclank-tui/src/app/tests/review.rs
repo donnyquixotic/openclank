@@ -1,5 +1,6 @@
 use openclank_core::frontend::{ChangesRead, EventKind};
 use openclank_core::workspace::changes::{Change, Content, Shown, Status};
+use ratatui::style::Color;
 
 use super::*;
 
@@ -257,6 +258,54 @@ fn a_name_holding_a_key_is_drawn_redacted_and_read_as_it_is() {
     read(&mut app, ChangesRead::Listed(vec![secret.clone()]));
     assert!(!screen(&app).contains("abcdefgh-1234"), "{}", screen(&app));
     assert_eq!(asking(app.key(key(KeyCode::Enter))), Some(secret));
+}
+
+/// The colors `counts`, `+N -M`, is drawn in where the screen shows it:
+/// its `+` and its `-`.
+fn counts_colors(app: &App, counts: &str) -> (Color, Color) {
+    let (backend, _) = drawn(app, 80, 12);
+    let buffer = backend.buffer();
+    let minus = counts.find('-').unwrap_or_default();
+    (0..12)
+        .find_map(|y| {
+            let cells: Vec<&str> = (0..80).map(|x| buffer[(x, y)].symbol()).collect();
+            let x = cells
+                .windows(counts.len())
+                .position(|w| w.concat() == counts)?;
+            let fg = |at: usize| buffer[(u16::try_from(at).unwrap(), y)].fg;
+            Some((fg(x), fg(x + minus)))
+        })
+        .unwrap_or_else(|| panic!("{counts} not shown: {}", screen(app)))
+}
+
+#[test]
+fn the_list_its_heading_and_an_open_files_heading_color_the_counts() {
+    use crate::theme::{self, Role};
+    let colors = |role| theme::style(role).fg.unwrap_or_default();
+    let colored = (colors(Role::Added), colors(Role::Removed));
+    let mut app = app();
+    submit(&mut app, "/diff");
+    listed(&mut app);
+    for counts in ["+144 -21", "+48 -21", "+96 -0"] {
+        assert_eq!(counts_colors(&app, counts), colored, "{counts}");
+    }
+    app.key(key(KeyCode::Enter));
+    let text = "@@ -1 +1 @@\n-old\n+new\n";
+    read(
+        &mut app,
+        ChangesRead::Shown(Shown::Diff {
+            text: text.to_owned(),
+            cut: false,
+        }),
+    );
+    assert_eq!(counts_colors(&app, "+48 -21"), colored, "in scrollback");
+    let full = app.with_screen(crate::settings::Screen::Fullscreen);
+    let (_, head, _, _) = full.thread(80).expect("the file open");
+    let fg = |piece: &str| {
+        let span = head.spans.iter().find(|span| span.content == piece);
+        span.and_then(|span| span.style.fg).unwrap_or_default()
+    };
+    assert_eq!((fg("+48"), fg(" -21")), colored, "full-screen: {head}");
 }
 
 #[test]

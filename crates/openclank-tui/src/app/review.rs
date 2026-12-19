@@ -16,7 +16,7 @@ use super::{App, Open};
 use crate::mark;
 use crate::row::Row;
 use crate::screen;
-use crate::transcript::diff_row;
+use crate::transcript::{diff_rows, push_counted};
 
 /// How many rows Page Up and Page Down scroll a file in scrollback.
 const PAGE: usize = 10;
@@ -175,8 +175,13 @@ impl Changes {
         let what = "Changes since the last commit";
         let count = self.files.len();
         let files = if count == 1 { "file" } else { "files" };
-        let heading = format!("{what}{sep}{count} {files}{sep}+{added} -{removed}");
-        let mut rows = vec![Row::plain(&heading)];
+        let mut heading = Row::default();
+        push_counted(
+            &mut heading,
+            &format!("{what}{sep}{count} {files}{sep}+{added} -{removed}"),
+            Style::new(),
+        );
+        let mut rows = vec![heading];
         if self.reading {
             rows.push(Row::plain("Reading changes…"));
         }
@@ -200,7 +205,8 @@ impl Changes {
             };
             let mut row = Row::default();
             let pad = " ".repeat(usize::from(widest - screen::width(path)));
-            row.push(
+            push_counted(
+                &mut row,
                 &format!("{selector}{path}{pad}  {}", described(file)),
                 style,
             );
@@ -229,7 +235,7 @@ impl Changes {
         );
         let rows: Vec<Row> = match shown {
             Shown::Diff { text, cut } => {
-                let mut rows: Vec<Row> = without_names(text).map(diff_row).collect();
+                let mut rows = diff_rows(without_names(text));
                 if *cut {
                     rows.push(Row::plain(&format!(
                         "Cut at {} MB; read the rest elsewhere.",

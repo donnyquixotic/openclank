@@ -710,10 +710,172 @@ fn a_commands_short_output_shows_whole_without_how_it_ended() {
     );
 }
 
+/// `diff`'s lines as rows.
+fn diff(diff: &str) -> Vec<Row> {
+    super::diff_rows(diff.lines())
+}
+
 #[test]
-fn a_wrapped_diff_line_hangs_under_its_text() {
-    let row = super::diff_row("+abcdefghij");
-    assert_eq!(texts(&[row], 6), ["+abcde", " fghij"]);
+fn a_hunk_sets_its_signs_one_cell_left_of_its_least_indented_change() {
+    let hunk = diff(concat!(
+        "@@ -23,4 +23,5 @@\n",
+        "     def tax(self) -> int:\n",
+        "-        return self.subtotal() * TAX_BPS // 10000\n",
+        "+        # Rounded half up.\n",
+        "+            return (self.subtotal() * TAX_BPS + 5000) // 10000\n",
+        "+\n",
+        " \n",
+        "     def total(self) -> int:",
+    ));
+    assert_eq!(
+        texts(&hunk, 80),
+        [
+            "@@ -23,4 +23,5 @@",
+            "     def tax(self) -> int:",
+            "       - return self.subtotal() * TAX_BPS // 10000",
+            "       + # Rounded half up.",
+            "       +     return (self.subtotal() * TAX_BPS + 5000) // 10000",
+            "       +",
+            " ",
+            "     def total(self) -> int:",
+        ]
+    );
+}
+
+#[test]
+fn a_hunk_indented_with_tabs_is_measured_as_drawn() {
+    let hunk = diff("@@ -1,2 +1,2 @@\n \tdef tabbed(self):\n-\t\treturn 1\n+\t\treturn 2");
+    assert_eq!(
+        texts(&hunk, 40),
+        [
+            "@@ -1,2 +1,2 @@",
+            "     def tabbed(self):",
+            "       - return 1",
+            "       + return 2",
+        ]
+    );
+}
+
+#[test]
+fn each_hunk_sets_its_own_column_and_a_change_in_the_first_column_keeps_its_sign_there() {
+    let hunks = diff(concat!(
+        "@@ -1 +1 @@\n",
+        "-        one\n",
+        "+        two\n",
+        "@@ -9,2 +9,2 @@\n",
+        "-}\n",
+        "+    three\n",
+        "@@ -20 +20 @@\n",
+        "- x\n",
+        "+ y",
+    ));
+    assert_eq!(
+        texts(&hunks, 40),
+        [
+            "@@ -1 +1 @@",
+            "       - one",
+            "       + two",
+            "@@ -9,2 +9,2 @@",
+            "-}",
+            "+    three",
+            "@@ -20 +20 @@",
+            "- x",
+            "+ y",
+        ]
+    );
+}
+
+#[test]
+fn a_wrapped_diff_line_hangs_under_its_code() {
+    assert_eq!(texts(&diff("+abcdefghij"), 6), ["+abcde", " fghij"]);
+    assert_eq!(
+        texts(&diff("@@ -1 +1 @@\n+    return value + other"), 20),
+        ["@@ -1 +1 @@", "   + return value +", "     other"]
+    );
+}
+
+#[test]
+fn a_diff_draws_its_signs_and_lines_in_the_added_and_removed_colors() {
+    use crate::theme::{self, Role};
+    let rows = diff("@@ -1 +1 @@\n-    old\n+    new");
+    let buffer = draw(&rows, 20);
+    let removed = theme::style(Role::Removed).fg;
+    let added = theme::style(Role::Added).fg;
+    assert_eq!(
+        (buffer[(3, 1)].symbol(), Some(buffer[(3, 1)].fg)),
+        ("-", removed)
+    );
+    assert_eq!(Some(buffer[(5, 1)].fg), removed, "the line");
+    assert_eq!(
+        (buffer[(3, 2)].symbol(), Some(buffer[(3, 2)].fg)),
+        ("+", added)
+    );
+    assert_eq!(Some(buffer[(5, 2)].fg), added, "the line");
+}
+
+/// The colors of the cells at `added` and `removed` in `row`'s first line,
+/// and whether both are bold.
+fn counts_drawn(row: &Row, added: u16, removed: u16) -> (Color, Color, bool) {
+    use ratatui::style::Modifier;
+    let buffer = draw(std::slice::from_ref(row), 80);
+    let bold = [added, removed].map(|x| buffer[(x, 0)].modifier.contains(Modifier::BOLD));
+    (
+        buffer[(added, 0)].fg,
+        buffer[(removed, 0)].fg,
+        bold == [true; 2],
+    )
+}
+
+#[test]
+fn an_edits_heading_draws_its_counts_in_the_added_and_removed_colors_in_every_view() {
+    use crate::theme::{self, Role};
+    use openclank_core::frontend::View;
+    let colors = |role| theme::style(role).fg.unwrap_or_default();
+    let (added, removed) = (colors(Role::Added), colors(Role::Removed));
+    let edit = "edit src/lib.rs (+12 -3)\n@@ -1 +1,2 @@\n a\n+b";
+    for view in [View::Normal, View::Minimal] {
+        let mut transcript = Transcript::new(view);
+        for event in [
+            tool_call(1, "edit"),
+            change(1, edit),
+            tool_outcome(1, None, "Wrote."),
+        ] {
+            transcript.apply(&event);
+        }
+        let rows: Vec<Row> = transcript.take_finished().flatten().cloned().collect();
+        assert_eq!(rows[0].text(), "● edit src/lib.rs (+12 -3)", "{view:?}");
+        let (plus, minus, bold) = counts_drawn(&rows[0], 19, 23);
+        assert_eq!((plus, minus), (added, removed), "{view:?}");
+        assert_eq!(bold, view == View::Normal, "the heading's own style stays");
+        let paren = draw(&rows[0..1], 80)[(18, 0)].fg;
+        assert_eq!(paren, Color::Reset, "only the counts are colored");
+    }
+    let mut asked = transcript();
+    asked.approval(&format!("worker-1: {edit}"));
+    let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
+    assert_eq!(counts_drawn(&rows[0], 29, 33), (added, removed, true));
+}
+
+#[test]
+fn only_counts_ending_the_text_are_colored() {
+    use ratatui::style::Style;
+    let plain = |text| {
+        let pieces = super::counted(text, Style::new());
+        pieces
+            .iter()
+            .all(|(piece, style)| piece.is_empty() || style.fg.is_none())
+    };
+    assert!(!plain("edit a.rs (+1 -0)"));
+    assert!(!plain("src/a.rs  new  +3 -0"));
+    for text in [
+        "$ ls (exit 0)",
+        "write a.rs (new file, 3 lines)",
+        "edit a+1 -2.rs (+x -0) failed",
+        "a+1 -2",
+        "(+1 -)",
+    ] {
+        assert!(plain(text), "{text}");
+    }
 }
 
 /// What `view` shows of a command whose approval was answered, which then
