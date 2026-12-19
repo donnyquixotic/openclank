@@ -312,8 +312,8 @@ fn run(
         .with_view(connection.view)
         .with_screen(connection.tui)
         .with_usage(connection.usage)
-        .with_details(place.details())
         .with_git_root(place.git_root().map(Path::to_owned));
+    let mut details = place.details();
     let prompts = place.prompts();
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
     let (sink, events) = std_mpsc::channel();
@@ -336,8 +336,12 @@ fn run(
     watcher.abort();
     trusted?;
     let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
+    details.push(crate::config::shown::project_guidance(
+        &started.project_guidance,
+    ));
     let mut app = app
         .with_start(&started.start)
+        .with_details(details)
         .with_sessions(Box::new(started.others));
     if flags.remote {
         app.start_remote();

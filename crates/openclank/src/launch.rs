@@ -253,6 +253,9 @@ pub(crate) struct Started {
     pub(crate) history: Vec<Record>,
     /// What the session's first lines say.
     pub(crate) start: openclank_tui::Start,
+    /// The project's `AGENTS.md` files the session reads, by their names
+    /// from the repository's top.
+    pub(crate) project_guidance: Vec<String>,
     /// The workspace's other sessions, for `/resume`.
     pub(crate) others: FolderSessions,
 }
@@ -538,11 +541,12 @@ pub(crate) fn start(
         folder: shown_folder(files.workspace().root()),
         model: connection.binding.clone(),
         model_note: connection.assumed.then(connect::assumed_limits),
-        offer_init: just_trusted && files.guidance().is_empty(),
+        offer_init: just_trusted && files.project_guidance().is_empty(),
         skills: menu_skills(&skills),
         mcp: mcp_found,
         sandbox: sandbox_check(mode, sandboxing),
     };
+    let project_guidance = files.project_guidance().to_vec();
     let sessions = data.join("sessions");
     let redactor = Arc::clone(&connection.redactor);
     let fetcher = openclank_providers::WebFetcher::new(&connection.proxy)?;
@@ -566,6 +570,7 @@ pub(crate) fn start(
         session,
         history,
         start,
+        project_guidance,
         others,
     })
 }

@@ -30,6 +30,9 @@ pub struct FileTools {
     /// would leave a part of it that redaction no longer recognizes.
     redactor: Arc<Redactor>,
     guidance: String,
+    /// The repository's `AGENTS.md` files in `guidance`, by their names
+    /// from its top: `AGENTS.md`, `crates/AGENTS.md`.
+    project_guidance: Vec<String>,
     seen: Mutex<Seen>,
 }
 
@@ -67,11 +70,12 @@ impl FileTools {
         exclusions: &Exclusions,
         redactor: Arc<Redactor>,
     ) -> Self {
-        let guidance = guidance::at_start(&workspace, personal, exclusions);
+        let (guidance, project_guidance) = guidance::at_start(&workspace, personal, exclusions);
         Self {
             workspace,
             redactor,
             guidance,
+            project_guidance,
             seen: Mutex::default(),
         }
     }
@@ -83,6 +87,7 @@ impl FileTools {
             workspace: self.workspace.clone(),
             redactor: Arc::clone(&self.redactor),
             guidance: self.guidance.clone(),
+            project_guidance: self.project_guidance.clone(),
             seen: Mutex::default(),
         }
     }
@@ -98,6 +103,14 @@ impl FileTools {
     #[must_use]
     pub fn guidance(&self) -> &str {
         &self.guidance
+    }
+
+    /// The repository's `AGENTS.md` files the session starts with, by their
+    /// names from its top down, such as `AGENTS.md` and `crates/AGENTS.md`;
+    /// empty when it starts with none.
+    #[must_use]
+    pub fn project_guidance(&self) -> &[String] {
+        &self.project_guidance
     }
 
     /// Reads `args`' line range of the file at `location`, which the session

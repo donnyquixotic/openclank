@@ -14,12 +14,13 @@ const FILE: &str = "AGENTS.md";
 /// The most guidance a session starts with, and the most one nested file adds.
 const MAX_BYTES: usize = 32 * 1024;
 
-/// The guidance a session starts with, labeled by source.
+/// The guidance a session starts with, labeled by source, and the names of
+/// the repository's files in it, from its top down.
 pub(super) fn at_start(
     workspace: &Workspace,
     personal: Option<&Path>,
     exclusions: &Exclusions,
-) -> String {
+) -> (String, Vec<String>) {
     let top = workspace.project_root();
     let mut dirs: Vec<&Path> = workspace
         .root()
@@ -33,6 +34,7 @@ pub(super) fn at_start(
         (dir.join(FILE), shown(scope), Some(scope))
     });
     let mut text = String::new();
+    let mut project = Vec::new();
     for (file, name, scope) in personal.into_iter().chain(repository) {
         // The personal file is named by the user; repository files must stay
         // within the repository.
@@ -46,8 +48,11 @@ pub(super) fn at_start(
             break;
         }
         text.push_str(&entry);
+        if scope.is_some() {
+            project.push(name);
+        }
     }
-    text
+    (text, project)
 }
 
 /// Each `AGENTS.md` strictly beneath the workspace on the way to `location`,
