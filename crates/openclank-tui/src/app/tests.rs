@@ -12,7 +12,7 @@ use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
 
-use super::App;
+use super::{App, ModelDetails};
 use crate::testing::{delta, header, record, switched, turn_finished, turn_started};
 
 /// An interface drawn in the inline viewport, whose live area holds the
@@ -747,26 +747,37 @@ fn model_switches_the_session_model_through_the_engine() {
 }
 
 #[test]
-fn models_lists_what_the_session_was_given_with_keys_redacted() {
+fn the_model_list_shows_each_models_details_and_leaves_nothing_behind() {
     let mut redactor = openclank_core::redact::Redactor::new();
     redactor.add_key("secret-model-0123456789").unwrap();
-    let mut app = App::new(Arc::new(redactor)).with_listing(vec![
-        "local/qwen  Qwen: price unknown, 32k context".to_owned(),
-        "local/secret-model-0123456789  Leak: price unknown, 8k context".to_owned(),
-    ]);
-    assert_eq!(submit(&mut app, "/models"), None);
-    let shown: Vec<String> = app
-        .take_finished(80)
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    let text = shown.join("\n");
-    assert!(text.contains("models, per million tokens:"), "{text}");
-    assert!(
-        text.contains("  local/qwen  Qwen: price unknown, 32k context"),
-        "{text}"
-    );
-    assert!(!text.contains("secret-model-0123456789"), "{text}");
+    let mut app = App::new(Arc::new(redactor))
+        .with_screen(crate::settings::Screen::Scrollback)
+        .with_models(vec![
+            "openrouter/vendor/model".parse().unwrap(),
+            "local/secret-model-0123456789".parse().unwrap(),
+        ])
+        .with_model_details(|model| {
+            let priced = model.endpoint.as_str() == "openrouter";
+            Some(ModelDetails {
+                prices: priced.then(|| ("2".parse().unwrap(), "10".parse().unwrap())),
+                context: if priced { 1_048_576 } else { 32_768 },
+                recommended: priced,
+            })
+        });
+    app.apply(&record(header("vendor/model")));
+    assert_eq!(submit(&mut app, "/model"), None);
+    let menu = screen(&app);
+    for row in [
+        "Switch the model  prices per million tokens, in/out",
+        "❯ ● openrouter/vendor/model      $2/$10  1.05M  recommended",
+        "    local/[REDACTED:credential]          32k",
+    ] {
+        assert!(menu.contains(row), "{row} in {menu}");
+    }
+    assert!(!menu.contains("secret-model-0123456789"), "{menu}");
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
+    assert!(!screen(&app).contains("Switch the model"), "{menu}");
+    assert_eq!(finished(&mut app), Vec::<String>::new());
 }
 
 #[test]
@@ -790,7 +801,7 @@ fn model_alone_opens_a_list_that_the_arrows_pick_from() {
     app.apply(&record(header("vendor/model")));
     assert_eq!(submit(&mut app, "/model"), None);
     let menu = screen(&app);
-    assert!(menu.contains("Switch the model:"), "{menu}");
+    assert!(menu.contains("Switch the model"), "{menu}");
     assert!(
         menu.contains("❯ ● openrouter/vendor/model"),
         "the current model first: {menu}"
@@ -805,12 +816,12 @@ fn model_alone_opens_a_list_that_the_arrows_pick_from() {
         }))
     );
     assert!(
-        !screen(&app).contains("Switch the model:"),
+        !screen(&app).contains("Switch the model"),
         "closed once picked"
     );
     assert_eq!(submit(&mut app, "/model"), None);
     assert_eq!(app.key(key(KeyCode::Esc)), None);
-    assert!(!screen(&app).contains("Switch the model:"), "closed by Esc");
+    assert!(!screen(&app).contains("Switch the model"), "closed by Esc");
     assert_eq!(submit(&mut app, "/model qwen"), None);
     assert!(finished(&mut app).contains(&"switch with /model endpoint/model".to_owned()));
     assert_eq!(submit(&mut alone, "/model"), None);
@@ -856,14 +867,16 @@ fn model_names_an_endpoint_added_since_the_session_started_and_how_to_use_it() {
     );
     let mut app =
         app.with_added_endpoints(|| vec!["openrouter".parse().unwrap(), "local2".parse().unwrap()]);
-    assert_eq!(submit(&mut app, "/models"), None);
+    assert_eq!(submit(&mut app, "/model"), None);
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
     assert!(
         finished(&mut app)
             .join(" ")
             .contains("Added openrouter, local2. Start a new session to use them;")
     );
     let mut app = app.with_added_endpoints(Vec::new);
-    assert_eq!(submit(&mut app, "/models"), None);
+    assert_eq!(submit(&mut app, "/model"), None);
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
     assert!(!finished(&mut app).join(" ").contains("Added"));
 }
 

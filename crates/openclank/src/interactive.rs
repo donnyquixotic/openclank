@@ -307,7 +307,7 @@ fn run(
         .with_reasoning(connection.models.reasoning())
         .with_model_names(connection.models.short_names())
         .with_model_prices(connection.models.prices())
-        .with_listing(connection.models.listing())
+        .with_model_details(connection.models.details())
         .with_added_endpoints(connection.models.added(paths::config_dir()))
         .with_view(connection.view)
         .with_screen(connection.tui)

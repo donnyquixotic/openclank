@@ -210,7 +210,7 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &app.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows().iter().map(Row::text).collect();
+        let rows: Vec<String> = picker.rows(80).iter().map(Row::text).collect();
         assert_eq!(
             rows,
             [
@@ -233,7 +233,7 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &offered.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows().iter().map(Row::text).collect();
+        let rows: Vec<String> = picker.rows(80).iter().map(Row::text).collect();
         assert!(
             !rows.iter().any(|row| row.contains("Add Context7")),
             "{rows:?}"
@@ -248,7 +248,7 @@ mod tests {
             panic!("no list open")
         };
         assert!(
-            picker.rows()[1]
+            picker.rows(80)[1]
                 .text()
                 .contains("openclank mcp add <name> -- <command>")
         );
