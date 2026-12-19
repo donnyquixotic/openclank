@@ -147,7 +147,7 @@ impl Transcript {
         match shown {
             Some(Shown::Display(display)) => {
                 let rows = change_rows(&display);
-                let kept = if is_change(&display) {
+                let kept = if display.lines().next().is_some_and(is_change) {
                     1 + DIFF_COLLAPSED
                 } else {
                     COLLAPSED
@@ -190,12 +190,24 @@ impl Transcript {
     /// display when that's the last unit finished, or else as an entry of
     /// its own.
     fn result(&mut self, op: Op, call: Option<Row>, text: &str, closing: Option<Row>) {
+        // A reply or reasoning still open is finished first, so that, coming
+        // between the call and this result, it keeps the result from hanging.
         self.end_reply();
         self.end_reasoning();
         let hung = call.is_none() && self.parent == Some(op);
         let under = hung || call.is_some();
-        let output: Vec<Row> = result_lines(text).map(output_row).collect();
-        let output = if under { nested(output) } else { output };
+        let lines: Vec<&str> = if text.is_empty() {
+            Vec::new()
+        } else {
+            result_lines(text).collect()
+        };
+        // The corner points from the first line with something on it.
+        let corner = lines.iter().position(|line| !line.trim().is_empty());
+        let output = lines.iter().enumerate().map(|(index, line)| match under {
+            false => output_row(line),
+            true if Some(index) == corner => output_row(line).nested(Nest::First),
+            true => output_row(line).nested(Nest::Under),
+        });
         let nest = under.then_some(Nest::Under);
         let lead = usize::from(call.is_some());
         let mut rows: Vec<Row> = call.into_iter().chain(output).collect();
@@ -227,14 +239,6 @@ impl Transcript {
         };
         Some(rows[..kept].iter().cloned().chain([more]).collect())
     }
-}
-
-/// `rows` hung under the call above them: the first led by the corner.
-fn nested(rows: Vec<Row>) -> Vec<Row> {
-    rows.into_iter()
-        .enumerate()
-        .map(|(index, row)| row.nested(if index == 0 { Nest::First } else { Nest::Under }))
-        .collect()
 }
 
 /// A result's lines, without the empty one after its last line ends.

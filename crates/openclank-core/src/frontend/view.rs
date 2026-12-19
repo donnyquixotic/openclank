@@ -237,7 +237,7 @@ impl Activity {
             }
             // The display said what changed; only the result's word that the
             // file had changed since it was read is news.
-            (Tool::Change, View::Normal, ..) => outcome
+            (Tool::Change, View::Normal, Some(_), _) => outcome
                 .result
                 .ends_with(CHANGED)
                 .then(|| Shown::Result(CHANGED.trim_start().to_owned())),

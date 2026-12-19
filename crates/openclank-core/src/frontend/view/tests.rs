@@ -471,3 +471,20 @@ fn normal_shows_of_an_edits_result_only_that_the_file_had_other_changes() {
         Some(Shown::Result(changed.to_owned()))
     );
 }
+
+#[test]
+fn normal_shows_the_result_of_an_edit_whose_display_it_never_saw() {
+    // A resumed session's records hold no display of a call that ran
+    // without asking, so its result is all that names the file.
+    let mut activity = Activity::new(View::Normal);
+    activity.record(&call(1, "edit"));
+    assert_eq!(
+        activity.record(&outcome(
+            1,
+            ToolStatus::Ok,
+            None,
+            "Wrote src/lib.rs (9 bytes)."
+        )),
+        Some(Shown::Result("Wrote src/lib.rs (9 bytes).".to_owned()))
+    );
+}
