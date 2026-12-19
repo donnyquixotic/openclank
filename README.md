@@ -10,7 +10,7 @@
 
 OpenClank is a model-agnostic, terminal-native coding harness, written in Rust, with parallel agents and sandboxed auto mode.
 
-It runs any model that can call tools: OpenRouter, OpenAI, Anthropic, xAI, Ollama, or any endpoint that speaks their protocols. In auto mode it edits files and runs commands in your operating system's own sandbox, with writes kept to the project and no network unless you turn it on. The model can hand parts of a task to agents that work in parallel. Your rules decide what may leave the sandbox, and nothing in a repository can widen them. No telemetry.
+It runs any model that can call tools, hosted or local, through the endpoint you choose. In auto mode it edits files and runs commands inside your operating system's own sandbox, so the system, not a prompt, keeps them in bounds. The model can hand parts of a task to agents that work in parallel in your folder. Four permission modes and your own rules decide what it may do, and nothing in a repository can widen them. No telemetry.
 
 [Documentation](https://openclank.ai/docs/) · [Quickstart](https://openclank.ai/docs/quickstart/) · [Install](https://openclank.ai/docs/install/) · [Changelog](https://openclank.ai/changelog/)
 
