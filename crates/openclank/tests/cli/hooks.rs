@@ -29,7 +29,7 @@ fn a_refusing_hook_that_leaves_a_process_holding_its_output_refuses_at_once() {
     let began = Instant::now();
     let output = binary()
         .current_dir(worktree())
-        .args(["exec", "--mode", "full-auto", "--no-sandbox", "Touch it."])
+        .args(["exec", "--mode", "auto", "--no-sandbox", "Touch it."])
         .env("OPENCLANK_DATA_DIR", &data)
         .env("OPENCLANK_CONFIG_DIR", &config)
         .env("OPENCLANK_NO_KEYCHAIN", "1")

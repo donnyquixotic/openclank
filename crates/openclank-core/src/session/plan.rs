@@ -1,4 +1,4 @@
-//! `/plan`: the model explores in read-only mode and proposes a plan, and
+//! `/plan`: the model explores in read mode and proposes a plan, and
 //! accepting it brings back the mode from before and starts the work, after
 //! replacing every turn so far with the plan when you ask for a clear
 //! start. The plan is the model's last reply.
@@ -11,13 +11,13 @@ use crate::record::{Compacted, InputSource, InputState, Op, PermissionMode, Reco
 pub const IMPLEMENT: &str = "The plan is accepted, and the session is back in the mode it was in before planning. Implement it now.";
 
 impl Session {
-    /// Switches to read-only mode, remembering the mode to come back to,
+    /// Switches to read mode, remembering the mode to come back to,
     /// and records `text` as input, queued while a turn runs.
     pub(super) fn plan(&mut self, text: String, running: bool) -> Result<(), SessionError> {
         if self.planned_from.is_none() {
             self.planned_from = Some(self.mode());
         }
-        self.change_mode(PermissionMode::ReadOnly)?;
+        self.change_mode(PermissionMode::Read)?;
         let state = if running {
             InputState::Queued
         } else {

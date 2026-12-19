@@ -65,13 +65,13 @@ pub struct EngineError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PermissionMode {
-    ReadOnly,
+    Read,
     /// Asks before edits and commands.
     Ask,
     /// Edits freely and asks before commands.
-    AutoEdit,
+    Allow,
     /// Runs commands inside the required sandbox.
-    FullAuto,
+    Auto,
 }
 
 /// The permission mode from this record on.

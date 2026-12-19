@@ -302,7 +302,7 @@ fn run(
         app = app.with_remote(Box::new(runner));
     }
     let app = app
-        .with_full_auto(sandboxing.full_auto(connection.network))
+        .with_auto(sandboxing.auto(connection.network))
         .with_models(connection.models.names())
         .with_reasoning(connection.models.reasoning())
         .with_model_names(connection.models.short_names())

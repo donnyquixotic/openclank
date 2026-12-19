@@ -1,5 +1,5 @@
 //! An MCP server's tool in a session: offered under its name, asking in
-//! every mode unless your allow rule names it, always asking in read-only
+//! every mode unless your allow rule names it, always asking in read mode
 //! mode, refused by a deny rule, and saying a stopped call may still take
 //! effect.
 
@@ -163,12 +163,12 @@ fn rules(listed: &[(Decision, &str)]) -> Rules {
 }
 
 #[test]
-fn a_servers_tool_is_offered_and_asks_in_every_mode_full_auto_included() {
+fn a_servers_tool_is_offered_and_asks_in_every_mode_auto_included() {
     for mode in [
-        PermissionMode::ReadOnly,
+        PermissionMode::Read,
         PermissionMode::Ask,
-        PermissionMode::AutoEdit,
-        PermissionMode::FullAuto,
+        PermissionMode::Allow,
+        PermissionMode::Auto,
     ] {
         let called = call(mode, rules(&[]), PromptAnswer::Yes, servers(found), None);
         assert!(called.offered.contains(&TOOL.to_owned()), "{mode:?}");
@@ -196,7 +196,7 @@ fn a_no_calls_nothing() {
 fn an_allow_rule_for_the_tool_or_its_server_removes_the_prompt_but_not_in_read_only() {
     for rule in [TOOL, "mcp__github"] {
         let called = call(
-            PermissionMode::FullAuto,
+            PermissionMode::Auto,
             rules(&[(Decision::Allow, rule)]),
             PromptAnswer::No,
             servers(found),
@@ -205,7 +205,7 @@ fn an_allow_rule_for_the_tool_or_its_server_removes_the_prompt_but_not_in_read_o
         assert_eq!(called.prompts.len(), 0, "{rule}");
         assert_eq!(called.called.len(), 1, "{rule}");
         let read_only = call(
-            PermissionMode::ReadOnly,
+            PermissionMode::Read,
             rules(&[(Decision::Allow, rule)]),
             PromptAnswer::No,
             servers(found),
@@ -214,7 +214,7 @@ fn an_allow_rule_for_the_tool_or_its_server_removes_the_prompt_but_not_in_read_o
         assert_eq!(read_only.prompts.len(), 1, "{rule}");
     }
     let other = call(
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         rules(&[(Decision::Allow, "mcp__git")]),
         PromptAnswer::No,
         servers(found),
@@ -239,7 +239,7 @@ fn always_is_offered_for_the_whole_server_except_in_read_only() {
     );
     assert_eq!(ask.prompts[0].always, ["mcp__github"]);
     let read_only = call(
-        PermissionMode::ReadOnly,
+        PermissionMode::Read,
         rules(&[]),
         PromptAnswer::No,
         servers(found),
@@ -251,7 +251,7 @@ fn always_is_offered_for_the_whole_server_except_in_read_only() {
 #[test]
 fn a_deny_or_ask_rule_wins_over_an_allow_rule() {
     let denied = call(
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         rules(&[(Decision::Allow, TOOL), (Decision::Deny, "mcp__github")]),
         PromptAnswer::Yes,
         servers(found),
@@ -260,7 +260,7 @@ fn a_deny_or_ask_rule_wins_over_an_allow_rule() {
     assert_eq!(denied.outcome.status, ToolStatus::Denied);
     assert_eq!(denied.called, Vec::<String>::new());
     let asked = call(
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         rules(&[(Decision::Allow, TOOL), (Decision::Ask, TOOL)]),
         PromptAnswer::Yes,
         servers(found),
@@ -272,7 +272,7 @@ fn a_deny_or_ask_rule_wins_over_an_allow_rule() {
 #[test]
 fn a_stopped_call_says_it_may_still_take_effect_and_a_failure_says_why() {
     let stopped = call(
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         rules(&[(Decision::Allow, TOOL)]),
         PromptAnswer::Yes,
         servers(|| Err(McpError::Stopped(Stopped::TimedOut))),
@@ -281,7 +281,7 @@ fn a_stopped_call_says_it_may_still_take_effect_and_a_failure_says_why() {
     assert_eq!(stopped.outcome.status, ToolStatus::Timeout);
     assert!(stopped.outcome.result.contains("may still take effect"));
     let failed = call(
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         rules(&[(Decision::Allow, TOOL)]),
         PromptAnswer::Yes,
         servers(|| Err(McpError::Failed("github exited".to_owned()))),
@@ -352,7 +352,7 @@ fn a_rule_names_one_tool_exactly_or_one_whole_server() {
         ("mcp__github", "mcp__github__search__delete", 0),
     ] {
         let called = call(
-            PermissionMode::FullAuto,
+            PermissionMode::Auto,
             rules(&[(Decision::Allow, rule)]),
             PromptAnswer::No,
             named(tool, found),
@@ -379,7 +379,7 @@ fn an_allow_rule_asks_while_a_rules_file_cant_be_read() {
     let loaded = files.load();
     assert_eq!(loaded.problems().len(), 1);
     let called = call(
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         loaded,
         PromptAnswer::No,
         servers(found),

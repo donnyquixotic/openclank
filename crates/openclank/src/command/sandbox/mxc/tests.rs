@@ -6,11 +6,11 @@ mod escape;
 fn a_windows_without_mxc_says_to_update_it_and_a_failure_stays_short() {
     assert_eq!(
         crate::command::sandbox::unavailable(&Unavailable::NoMxc("not found".to_owned())),
-        "unavailable: this Windows has no MXC sandbox (not found); it needs Windows 11 24H2 build 26100.9278 or 25H2 build 26200.9278, or later. Update Windows, then switch to full-auto again; or start with --no-sandbox, which runs commands as you"
+        "unavailable: this Windows has no MXC sandbox (not found); it needs Windows 11 24H2 build 26100.9278 or 25H2 build 26200.9278, or later. Update Windows, then switch to auto again; or start with --no-sandbox, which runs commands as you"
     );
     assert_eq!(
         crate::command::sandbox::unavailable(&Unavailable::Mxc("access denied".to_owned())),
-        "unavailable: MXC failed: access denied. Full-auto needs --no-sandbox here, which runs commands as you"
+        "unavailable: MXC failed: access denied. Auto mode needs --no-sandbox here, which runs commands as you"
     );
 }
 

@@ -716,7 +716,7 @@ fn yes_for_the_session_to_an_agents_edit_then_holds_for_the_session_itself() {
             _ => None,
         })
         .collect();
-    assert_eq!(modes.last(), Some(&PermissionMode::AutoEdit));
+    assert_eq!(modes.last(), Some(&PermissionMode::Allow));
     let statuses: Vec<ToolStatus> = outcomes(&asked.parent)
         .iter()
         .map(|outcome| outcome.status)
@@ -777,7 +777,7 @@ fn undo_puts_back_an_agents_edit_to_a_file_the_turn_changed_and_leaves_its_other
             delegating("fixer", "Fix it more."),
             reply("Started."),
         ],
-        PermissionMode::AutoEdit,
+        PermissionMode::Allow,
         None,
         models,
         roles,
@@ -824,7 +824,7 @@ fn the_sessions_reads_do_not_count_for_an_agents_edit() {
             delegating("fixer", "Change one to two in kept.txt."),
             reply("Started."),
         ],
-        PermissionMode::AutoEdit,
+        PermissionMode::Allow,
         None,
         models,
         roles,

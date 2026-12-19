@@ -5,7 +5,7 @@ use std::sync::Arc;
 use openclank_core::frontend::{Command, EventKind, View};
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, ModeSet, PermissionMode, RecordBody};
-use openclank_core::tools::command::FullAuto;
+use openclank_core::tools::command::AutoRuns;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::App;
@@ -176,10 +176,10 @@ fn a_picked_value_is_saved_and_shown_and_esc_closes_the_choices_then_the_panel()
         list(&app),
         [
             "Default mode",
-            "  read-only",
+            "  read",
             "❯ ask",
-            "  auto-edit",
-            "  full-auto",
+            "  allow",
+            "  auto",
             "↑↓ to move, Enter to pick, Esc to close",
         ]
     );
@@ -188,12 +188,12 @@ fn a_picked_value_is_saved_and_shown_and_esc_closes_the_choices_then_the_panel()
         None,
         "the mode applies at the next session"
     );
-    assert_eq!(file.saved(), [Change::Mode(PermissionMode::FullAuto)]);
-    assert_eq!(list(&app)[2], "❯ Default mode     full-auto");
+    assert_eq!(file.saved(), [Change::Mode(PermissionMode::Auto)]);
+    assert_eq!(list(&app)[2], "❯ Default mode     auto");
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(list(&app)[0], "Default mode");
     assert_eq!(press(&mut app, KeyCode::Esc), None);
-    assert_eq!(list(&app)[2], "❯ Default mode     full-auto");
+    assert_eq!(list(&app)[2], "❯ Default mode     auto");
     assert_eq!(press(&mut app, KeyCode::Esc), None);
     assert!(app.picker.is_none());
     assert_eq!(file.saved().len(), 1);
@@ -325,9 +325,9 @@ fn a_role_set_to_its_fallback_has_its_key_removed() {
 #[test]
 fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line() {
     let file = File::holding(Values::default());
-    let mut app = app(&file).with_full_auto(FullAuto::Sandboxed);
+    let mut app = app(&file).with_auto(AutoRuns::Sandboxed);
     app.apply(&record(RecordBody::Mode(ModeSet {
-        mode: PermissionMode::FullAuto,
+        mode: PermissionMode::Auto,
     })));
     open(&mut app);
     assert_eq!(pick(&mut app, 7), None);
@@ -337,7 +337,7 @@ fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line
         app.status
             .line(120, false, std::time::Instant::now())
             .to_string()
-            .contains("full-auto (network)")
+            .contains("auto (network)")
     );
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(press(&mut app, KeyCode::Home), None);
@@ -359,12 +359,12 @@ fn a_failed_save_changes_nothing_and_says_why() {
         refuses: Some("config.toml: Permission denied"),
         ..File::holding(Values::default())
     };
-    let mut app = app(&file).with_full_auto(FullAuto::Sandboxed);
+    let mut app = app(&file).with_auto(AutoRuns::Sandboxed);
     open(&mut app);
     notices(&mut app);
     assert_eq!(pick(&mut app, 7), None);
     assert_eq!(pick(&mut app, 1), None, "the network isn't turned on");
-    assert_eq!(app.status.full_auto, FullAuto::Sandboxed);
+    assert_eq!(app.status.auto, AutoRuns::Sandboxed);
     assert_eq!(
         notices(&mut app),
         ["Not saved: config.toml: Permission denied"]
@@ -434,7 +434,7 @@ fn tab_switches_to_the_status_tab_of_the_version_model_sandbox_and_files() {
         format!("  Version  {}", env!("CARGO_PKG_VERSION"))
     );
     assert_eq!(status[2], "  Model    openrouter/vendor/model");
-    assert_eq!(status[3], "  Sandbox  checked when you switch to full-auto");
+    assert_eq!(status[3], "  Sandbox  checked when you switch to auto");
     assert_eq!(
         status[4],
         "  configuration: ~/.config/openclank/config.toml"

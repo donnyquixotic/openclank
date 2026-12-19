@@ -91,7 +91,7 @@ pub struct ToolIntent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sandbox {
-    /// In the sandbox, as full-auto runs what it doesn't ask about.
+    /// In the sandbox, as auto runs what it doesn't ask about.
     Sandboxed,
     /// In the sandbox with the network, which your configuration turns on.
     SandboxedWithNetwork,

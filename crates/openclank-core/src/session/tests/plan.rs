@@ -1,4 +1,4 @@
-//! `/plan`: planning runs in read-only mode, and accepting the plan brings
+//! `/plan`: planning runs in read mode, and accepting the plan brings
 //! back the mode from before and starts the work, from the whole
 //! conversation or from the plan alone.
 
@@ -19,7 +19,7 @@ fn run(h: &mut Harness) -> TurnFinished {
 fn planned() -> Harness {
     let mut h = harness(vec![reply("1. Add x to lib.rs."), reply("Done.")]);
     send(&mut h, Command::Plan("Plan: add x".to_owned()));
-    assert_eq!(h.session.mode(), PermissionMode::ReadOnly);
+    assert_eq!(h.session.mode(), PermissionMode::Read);
     run(&mut h);
     h
 }
@@ -98,10 +98,10 @@ fn accepting_with_a_clear_start_replaces_every_turn_with_the_plan() {
 #[test]
 fn switching_the_mode_leaves_planning_and_nothing_is_left_to_accept() {
     let mut h = planned();
-    send(&mut h, Command::SetMode(PermissionMode::AutoEdit));
+    send(&mut h, Command::SetMode(PermissionMode::Allow));
     send(&mut h, Command::AcceptPlan { clear: false });
     h.session.accept_plan_if_asked().unwrap();
-    assert_eq!(h.session.mode(), PermissionMode::AutoEdit);
+    assert_eq!(h.session.mode(), PermissionMode::Allow);
     assert_eq!(errors(&h), ["No plan is waiting: /plan starts one."]);
     assert_eq!(h.provider.requests().len(), 1);
 }

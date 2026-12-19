@@ -55,7 +55,7 @@ pub(super) struct Ended {
 /// A lasting answer given in one thread of a session, which every thread
 /// takes once.
 pub(super) enum Lasting {
-    /// Yes for the session to an edit: ask mode becomes auto-edit.
+    /// Yes for the session to an edit: ask mode becomes allow.
     Edits,
     /// Reads beneath this directory outside the workspace.
     Read(PathBuf),
@@ -204,7 +204,7 @@ impl Session {
         for answer in lasting.iter().skip(self.lasting_taken) {
             match answer {
                 Lasting::Edits if self.mode() == PermissionMode::Ask => {
-                    self.change_mode(PermissionMode::AutoEdit)?;
+                    self.change_mode(PermissionMode::Allow)?;
                 }
                 Lasting::Edits => {}
                 Lasting::Read(directory) => {

@@ -78,7 +78,7 @@ fn two_writers(
     let d = Delegation::with(
         &agents,
         responses,
-        PermissionMode::AutoEdit,
+        PermissionMode::Allow,
         None,
         models,
         Roles::default(),
@@ -215,7 +215,7 @@ fn two_writers_edits_to_one_file_land_one_after_the_other_and_an_overlapping_one
 }
 
 #[test]
-fn in_full_auto_a_writers_command_runs_in_the_sessions_sandbox() {
+fn in_auto_a_writers_command_runs_in_the_sessions_sandbox() {
     let backend = shell::Backend::default();
     let (ran, placed) = (Arc::clone(&backend.ran), Arc::clone(&backend.placed));
     let writer = agent("name: fixer\ndescription: Fixes.\nmodel: fake/a", "Fix.");
@@ -233,7 +233,7 @@ fn in_full_auto_a_writers_command_runs_in_the_sessions_sandbox() {
     let mut d = Delegation::with(
         &[("user/fixer.md", &writer)],
         vec![calls(&[("d", "delegate", &task)]), reply("Started.")],
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         Some(backend),
         models,
         Roles::default(),

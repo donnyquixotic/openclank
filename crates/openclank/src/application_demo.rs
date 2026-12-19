@@ -54,7 +54,7 @@ fn child() {
     }
     let place = crate::launch::place(crate::launch::Opening::New).unwrap();
     let started = crate::launch::start(place, connection,
-        if matches!(case.as_str(), "fix-auto-edit" | "script-auto-edit") {PermissionMode::AutoEdit} else {PermissionMode::Ask},
+        if matches!(case.as_str(), "fix-allow" | "script-allow") {PermissionMode::Allow} else {PermissionMode::Ask},
         crate::launch::Sandboxing::On,
         Box::new(move |event| {
             if !identified {

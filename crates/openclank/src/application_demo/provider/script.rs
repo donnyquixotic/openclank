@@ -21,7 +21,7 @@ pub(super) fn call(
         panic!("stopped or crashed script must not make another model request");
     }
     let source = match case {
-        "script-ask" | "script-auto-edit" if step < 2 => {
+        "script-ask" | "script-allow" if step < 2 => {
             if step == 1 {
                 let (text, error) = previous.unwrap();
                 assert!(
@@ -35,7 +35,7 @@ pub(super) fn call(
                 "/bin/printf fixture-first >out; /bin/cat out; /usr/bin/printenv PATH"
             }
         }
-        "script-ask" | "script-auto-edit" => {
+        "script-ask" | "script-allow" => {
             assert_eq!(step, 2);
             let (text, error) = previous.unwrap();
             assert!(

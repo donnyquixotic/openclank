@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use openclank_core::record::{Exit, Sandbox};
-use openclank_core::tools::command::{CommandBackend, CommandError, FullAuto, Shell};
+use openclank_core::tools::command::{AutoRuns, CommandBackend, CommandError, Shell};
 use openclank_core::tools::{ShellCall, Stop};
 use openclank_core::workspace::Workspace;
 
@@ -25,7 +25,7 @@ pub(super) struct Backend {
     pub(super) runs_in: Shell,
     pub(super) workspace: PathBuf,
     pub(super) environment: Environment,
-    /// Whether you turned the sandbox off, so full-auto runs commands as
+    /// Whether you turned the sandbox off, so auto runs commands as
     /// you.
     pub(super) unsandboxed: bool,
     /// Whether sandboxed commands share your network.
@@ -34,11 +34,11 @@ pub(super) struct Backend {
     pub(super) own: Vec<PathBuf>,
     /// The session's temp directory, where sandboxed commands write.
     pub(super) temp: TempDir,
-    /// How full-auto runs commands, settled the first time it starts.
-    pub(super) full_auto: OnceLock<Placing>,
+    /// How auto runs commands, settled the first time it starts.
+    pub(super) auto: OnceLock<Placing>,
 }
 
-/// Where full-auto runs the commands it doesn't ask about.
+/// Where auto runs the commands it doesn't ask about.
 pub(super) enum Placing {
     Sandbox(sandbox::Sandbox),
     Unsandboxed,
@@ -46,7 +46,7 @@ pub(super) enum Placing {
 
 /// The backend for commands in `workspace`: the shell found on the `PATH`,
 /// your environment without the variables `excluded` names, and for
-/// full-auto as `runs` says, with a sandbox that keeps `own` read-only. The
+/// auto as `runs` says, with a sandbox that keeps `own` read-only. The
 /// session's temp directory, where sandboxed commands write, becomes part of
 /// `workspace`.
 ///
@@ -57,7 +57,7 @@ pub(super) enum Placing {
 pub(crate) fn open(
     workspace: &mut Workspace,
     excluded: &[String],
-    runs: FullAuto,
+    runs: AutoRuns,
     own: &[PathBuf],
 ) -> io::Result<Arc<dyn CommandBackend>> {
     let temp = TempDir::create()?;
@@ -68,30 +68,30 @@ pub(crate) fn open(
         runs_in,
         workspace: workspace.root().to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded),
-        unsandboxed: runs == FullAuto::Unsandboxed,
-        network: (runs == FullAuto::SandboxedWithNetwork).into(),
+        unsandboxed: runs == AutoRuns::Unsandboxed,
+        network: (runs == AutoRuns::SandboxedWithNetwork).into(),
         own: own.to_vec(),
         temp,
-        full_auto: OnceLock::new(),
+        auto: OnceLock::new(),
     }))
 }
 
 impl Backend {
-    /// How full-auto runs commands now.
-    fn runs(&self) -> FullAuto {
+    /// How auto runs commands now.
+    fn runs(&self) -> AutoRuns {
         if self.unsandboxed {
-            FullAuto::Unsandboxed
+            AutoRuns::Unsandboxed
         } else if self.network.load(Ordering::Relaxed) {
-            FullAuto::SandboxedWithNetwork
+            AutoRuns::SandboxedWithNetwork
         } else {
-            FullAuto::Sandboxed
+            AutoRuns::Sandboxed
         }
     }
 
-    /// Starts full-auto: never in your home directory or at a root, where the
+    /// Starts auto: never in your home directory or at a root, where the
     /// sandbox would protect nothing, and only once one command ran in the
     /// sandbox, unless it is off.
-    fn start_full_auto(&self) -> Result<Placing, String> {
+    fn start_auto(&self) -> Result<Placing, String> {
         let real = |path: &Path| fs::canonicalize(path).ok();
         let workspace = real(&self.workspace);
         // A root has no parent: `/`, or a drive's on Windows.
@@ -100,16 +100,16 @@ impl Backend {
             .is_some_and(|path| path.parent().is_none())
             || std::env::home_dir().is_some_and(|home| real(&home) == workspace)
         {
-            return Err("Full-auto doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Start it in a project folder.".to_owned());
+            return Err("Auto mode doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Start it in a project folder.".to_owned());
         }
         match self.runs() {
-            FullAuto::Unsandboxed => Ok(Placing::Unsandboxed),
-            FullAuto::Sandboxed => self.sandbox(false),
-            FullAuto::SandboxedWithNetwork => self.sandbox(true),
+            AutoRuns::Unsandboxed => Ok(Placing::Unsandboxed),
+            AutoRuns::Sandboxed => self.sandbox(false),
+            AutoRuns::SandboxedWithNetwork => self.sandbox(true),
         }
     }
 
-    /// The sandbox for full-auto, with the `network` or without.
+    /// The sandbox for auto, with the `network` or without.
     fn sandbox(&self, network: bool) -> Result<Placing, String> {
         sandbox::Sandbox::find(
             self.environment.path(),
@@ -133,7 +133,7 @@ impl Backend {
 
     /// How `call` starts where `sandbox` says.
     fn launch(&self, call: &ShellCall, sandbox: Sandbox) -> Result<Launch, CommandError> {
-        match (sandbox, self.full_auto.get()) {
+        match (sandbox, self.auto.get()) {
             (Sandbox::Outside, _) => Ok(Launch::plain(
                 &self.shell,
                 call.command(),
@@ -157,7 +157,7 @@ impl Backend {
                     }
                 }),
             (Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork, _) => Err(CommandError::Start(
-                io::Error::other("full-auto has no sandbox running"),
+                io::Error::other("auto has no sandbox running"),
             )),
         }
     }
@@ -180,11 +180,11 @@ impl CommandBackend for Backend {
             .find(|candidate| super::executable(candidate))
     }
 
-    fn full_auto(&self) -> Result<FullAuto, String> {
+    fn auto(&self) -> Result<AutoRuns, String> {
         // A refusal isn't kept, so the next try sees what you fixed.
-        if self.full_auto.get().is_none() {
-            let started = self.start_full_auto()?;
-            self.full_auto.get_or_init(|| started);
+        if self.auto.get().is_none() {
+            let started = self.start_auto()?;
+            self.auto.get_or_init(|| started);
         }
         Ok(self.runs())
     }
@@ -195,7 +195,7 @@ impl CommandBackend for Backend {
 
     fn set_network(&self, network: bool) {
         self.network.store(network, Ordering::Relaxed);
-        if let Some(Placing::Sandbox(sandbox)) = self.full_auto.get() {
+        if let Some(Placing::Sandbox(sandbox)) = self.auto.get() {
             sandbox.share_network(network);
         }
     }

@@ -1,4 +1,4 @@
-//! The autonomy switches in `/permissions`, for full-auto left to run on its
+//! The autonomy switches in `/permissions`, for auto left to run on its
 //! own. Each is the ordinary rules it adds to your global `rules.toml`, as
 //! "don't ask again" adds them, so it's on exactly while the file holds
 //! them all, and turning it off takes them out. A project can't turn one
@@ -14,11 +14,11 @@ pub enum Autonomy {
     Git,
     /// `git push origin …` runs without asking.
     PushOrigin,
-    /// In full-auto, `web_fetch` reaches any site without asking.
+    /// In auto mode, `web_fetch` reaches any site without asking.
     FetchAny,
 }
 
-/// The host entry that lets full-auto fetch any site.
+/// The host entry that lets auto fetch any site.
 pub const ANY_HOST: &str = "*";
 
 impl Autonomy {
@@ -31,7 +31,7 @@ impl Autonomy {
         match self {
             Self::Git => "Git without asking",
             Self::PushOrigin => "Push to origin without asking",
-            Self::FetchAny => "Fetch any site without asking in full-auto",
+            Self::FetchAny => "Fetch any site without asking in auto mode",
         }
     }
 

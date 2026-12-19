@@ -164,7 +164,7 @@ pub struct Context<'a> {
     /// says.
     pub locate: &'a (dyn Fn(&str) -> Option<PathBuf> + Sync),
     /// The files the session's own writes created, with what its last
-    /// write left in each, which auto-edit lets `rm` remove.
+    /// write left in each, which allow mode lets `rm` remove.
     pub created: &'a HashMap<PathBuf, Written>,
     /// The shell the command runs in, which says how its text is read.
     pub shell: Shell,
@@ -239,7 +239,7 @@ fn decide_line(line: &CommandLine, context: &Context<'_>) -> Verdict {
             rule.source().display()
         ));
     }
-    if context.mode == PermissionMode::FullAuto {
+    if context.mode == PermissionMode::Auto {
         // Nested parts escape no ask: a secret or a push inside a subshell
         // still asks.
         for part in line.nested() {
@@ -352,7 +352,7 @@ fn verdict<'a>(needs: impl Iterator<Item = (&'a Part, Need)>, mode: PermissionMo
             always,
         };
     }
-    let offered = mode != PermissionMode::ReadOnly && always.len() <= MAX_ALWAYS_RULES;
+    let offered = mode != PermissionMode::Read && always.len() <= MAX_ALWAYS_RULES;
     Verdict {
         decision: Decision::Ask,
         reason: reasons.join(" "),
@@ -657,7 +657,7 @@ impl Context<'_> {
                 .assignments()
                 .iter()
                 .all(|name| SAFE_VARIABLES.contains(&name.as_str()));
-        let allow = (self.mode != PermissionMode::ReadOnly && safe)
+        let allow = (self.mode != PermissionMode::Read && safe)
             .then(|| self.matching(Decision::Allow, part))
             .flatten();
         let allowed =
@@ -668,7 +668,7 @@ impl Context<'_> {
             reason: Some("It sets a variable that can change what runs.".to_owned()),
             rule: None,
         };
-        if self.runs_by_git(part) && self.mode != PermissionMode::FullAuto {
+        if self.runs_by_git(part) && self.mode != PermissionMode::Auto {
             return Need::Asks {
                 reason: Some(GIT_RUNS.to_owned()),
                 rule: None,
@@ -681,7 +681,7 @@ impl Context<'_> {
             };
         }
         if part.words().is_empty() {
-            return if safe || self.mode == PermissionMode::FullAuto {
+            return if safe || self.mode == PermissionMode::Auto {
                 Need::Runs("It sets only safe variables.".to_owned())
             } else {
                 unsafe_assignment()
@@ -718,8 +718,8 @@ impl Context<'_> {
                 unsafe_assignment()
             };
         }
-        if self.mode == PermissionMode::FullAuto {
-            return Need::Runs("Full-auto runs commands without asking.".to_owned());
+        if self.mode == PermissionMode::Auto {
+            return Need::Runs("Auto mode runs commands without asking.".to_owned());
         }
         if !safe {
             return unsafe_assignment();
@@ -730,15 +730,17 @@ impl Context<'_> {
         if alone && self.version_check(part) {
             return Need::Runs("A version check of a program outside the workspace.".to_owned());
         }
-        if self.mode == PermissionMode::AutoEdit
+        if self.mode == PermissionMode::Allow
             && matches!(self.shell, Shell::Bash | Shell::Sh)
             && !changes_directory
         {
             if self.file_command(part) {
-                return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
+                return Need::Runs(
+                    "Allow mode runs file commands inside the workspace.".to_owned(),
+                );
             }
             if only_reads && self.removes_created(part) {
-                return Need::Runs("Auto-edit removes files this session created.".to_owned());
+                return Need::Runs("Allow mode removes files this session created.".to_owned());
             }
         }
         self.asks(part, None)

@@ -12,7 +12,7 @@ use crate::session::inbox::Inbound;
 use crate::tools::FileTools;
 use crate::workspace::Workspace;
 
-/// A session in auto-edit mode over a scratch project, its model answering
+/// A session in allow mode over a scratch project, its model answering
 /// with `responses` in order.
 struct Project {
     root: Scratch,
@@ -39,7 +39,7 @@ impl Project {
         let store = Store::new();
         let provider = Arc::new(FakeProvider::new(responses));
         let mut setup = setup(Arc::clone(&provider), &PLAIN);
-        setup.mode = PermissionMode::AutoEdit;
+        setup.mode = PermissionMode::Allow;
         setup.files = Some(Arc::new(FileTools::new(
             Workspace::open(&root, &[]).unwrap(),
             None,

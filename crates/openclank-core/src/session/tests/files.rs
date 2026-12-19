@@ -113,7 +113,7 @@ fn text(outcome: &ToolOutcome) -> &str {
 }
 
 #[test]
-fn a_turn_offers_the_file_tools_and_read_only_leaves_out_edits() {
+fn a_turn_offers_the_file_tools_and_read_mode_leaves_out_edits() {
     let root = Scratch::new();
     for (mode, expected) in [
         (
@@ -121,7 +121,7 @@ fn a_turn_offers_the_file_tools_and_read_only_leaves_out_edits() {
             vec!["edit", "glob", "grep", "list", "read", "todo", "write"],
         ),
         (
-            PermissionMode::ReadOnly,
+            PermissionMode::Read,
             vec!["glob", "grep", "list", "read", "todo"],
         ),
     ] {
@@ -306,7 +306,7 @@ fn a_write_approved_after_its_file_changed_or_appeared_is_refused() {
 }
 
 #[test]
-fn an_edit_outside_asks_every_time_even_in_auto_edit() {
+fn an_edit_outside_asks_every_time_even_in_allow() {
     let root = Scratch::new();
     let outside = Scratch::new();
     let write = |name: &str| {
@@ -319,7 +319,7 @@ fn an_edit_outside_asks_every_time_even_in_auto_edit() {
     let (first, second) = (write("a.txt"), write("b.txt"));
     let (bodies, _) = turn(
         &root,
-        PermissionMode::AutoEdit,
+        PermissionMode::Allow,
         &[("a", "write", &first), ("b", "write", &second)],
         vec![PromptAnswer::Yes, PromptAnswer::No],
     );
@@ -337,11 +337,11 @@ fn an_edit_outside_asks_every_time_even_in_auto_edit() {
 }
 
 #[test]
-fn an_edit_in_read_only_is_a_tool_not_offered_this_turn() {
+fn an_edit_in_read_mode_is_a_tool_not_offered_this_turn() {
     let root = Scratch::new();
     let (bodies, _) = turn(
         &root,
-        PermissionMode::ReadOnly,
+        PermissionMode::Read,
         &[("a", "write", r#"{"path":"new.txt","content":"x"}"#)],
         Vec::new(),
     );
@@ -356,7 +356,7 @@ fn an_edit_in_read_only_is_a_tool_not_offered_this_turn() {
 }
 
 #[test]
-fn an_edit_after_a_switch_to_read_only_is_refused_without_a_prompt() {
+fn an_edit_after_a_switch_to_read_is_refused_without_a_prompt() {
     let root = Scratch::new();
     // The switch arrives once the calls are recorded and is taken while the
     // first edit is prepared.
@@ -368,7 +368,7 @@ fn an_edit_after_a_switch_to_read_only_is_refused_without_a_prompt() {
             ("b", "write", r#"{"path":"b.txt","content":"x"}"#),
         ],
         in_order(Vec::new()),
-        Some(PermissionMode::ReadOnly),
+        Some(PermissionMode::Read),
         None,
     );
     assert_eq!(prompts(&bodies), []);
@@ -382,14 +382,14 @@ fn an_edit_after_a_switch_to_read_only_is_refused_without_a_prompt() {
 }
 
 #[test]
-fn auto_edit_removes_a_file_the_session_created_and_asks_for_another() {
+fn allow_removes_a_file_the_session_created_and_asks_for_another() {
     let root = Scratch::new();
     root.file("kept.txt", "x");
     let backend = shell::Backend::default();
     let ran = Arc::clone(&backend.ran);
     let (bodies, _) = turn_switching(
         &root,
-        PermissionMode::AutoEdit,
+        PermissionMode::Allow,
         &[
             ("a", "write", r#"{"path":"scratch.txt","content":"x"}"#),
             (
@@ -423,7 +423,7 @@ fn a_created_file_a_command_replaced_stays_unremovable_after_an_edit() {
     });
     let (bodies, _) = turn_switching(
         &root,
-        PermissionMode::AutoEdit,
+        PermissionMode::Allow,
         &[
             ("a", "write", r#"{"path":"scratch.txt","content":"x"}"#),
             ("b", "shell", r#"{"command":"mv kept.txt scratch.txt"}"#),
@@ -452,7 +452,7 @@ fn a_todo_call_sets_the_list_without_asking_in_any_mode() {
     let root = Scratch::new();
     let list =
         r#"{"items":[{"text":"read","status":"done"},{"text":"fix","status":"in_progress"}]}"#;
-    for mode in [PermissionMode::ReadOnly, PermissionMode::Ask] {
+    for mode in [PermissionMode::Read, PermissionMode::Ask] {
         let (bodies, _) = turn(&root, mode, &[("a", "todo", list)], Vec::new());
         let outcome = outcomes(&bodies)[0];
         assert_eq!(outcome.status, ToolStatus::Ok, "{mode:?}");
@@ -466,7 +466,7 @@ fn protected_paths_are_never_written() {
     let root = Scratch::new();
     let (bodies, _) = turn(
         &root,
-        PermissionMode::AutoEdit,
+        PermissionMode::Allow,
         &[
             ("a", "write", r#"{"path":".git/config","content":"x"}"#),
             (

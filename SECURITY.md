@@ -17,7 +17,7 @@ OpenClank runs model-directed actions against a repository on your machine. Four
 | The model | Its output is untrusted and may request destructive or escalating actions |
 | Repository content and fetched pages | May carry prompt injection |
 | The commands the model asks to run | May destroy data or exfiltrate secrets |
-| The user | May run in full-auto on a repository they do not trust |
+| The user | May run in auto mode on a repository they do not trust |
 
 With the phone remote on, four more matter.
 
@@ -30,8 +30,8 @@ With the phone remote on, four more matter.
 
 ## Controls
 
-- Permission modes (read-only, ask, auto-edit, full-auto) and structured rules decide what the model may do. Every tool call passes through the same policy, and nothing in a repository, a skill or an instruction file can widen it.
-- Full-auto runs commands inside an operating-system sandbox: bubblewrap on Linux, Seatbelt on macOS and Microsoft's process containers on Windows 11, with writes kept to the project and temporary files, `.git` and project configuration read-only, and no network unless approved or turned on in your own configuration. What you approve on a prompt runs outside the sandbox, as you. Without a sandbox, full-auto refuses to start unless `--no-sandbox` is passed, which the status line then shows. On Windows the sandbox can't read a drive without NTFS-style permissions, such as a disc or a FAT or exFAT stick; approve the command to run outside.
+- Permission modes (read, ask, allow, auto) and structured rules decide what the model may do. Every tool call passes through the same policy, and nothing in a repository, a skill or an instruction file can widen it.
+- Auto mode runs commands inside an operating-system sandbox: bubblewrap on Linux, Seatbelt on macOS and Microsoft's process containers on Windows 11, with writes kept to the project and temporary files, `.git` and project configuration read-only, and no network unless approved or turned on in your own configuration. What you approve on a prompt runs outside the sandbox, as you. Without a sandbox, auto refuses to start unless `--no-sandbox` is passed, which the status line then shows. On Windows the sandbox can't read a drive without NTFS-style permissions, such as a disc or a FAT or exFAT stick; approve the command to run outside.
 - Secret files are excluded from the file tools. OpenClank's own provider keys are kept out of the shell environment and bound to their endpoints. Those keys, the values taken from environment variables for remote MCP servers' authentication and request headers, and the remote relay's stored secrets, a newly stored one from the next session on, are replaced by a marker in session records, on screen, in `exec` output and in requests; nothing else is rewritten.
 - `git push` asks by default, force pushes included, and a rule of your own or the push switch in `/permissions` can allow it; the switch covers pushes to origin alone. `git push --mirror` asks whatever your rules allow. Protect the branches you never want rewritten in your Git host's settings.
 - Release binaries are signed: on macOS with a Developer ID and notarized by Apple, and on Windows, x64 and ARM64, through Microsoft's Artifact Signing with a timestamp. A release whose binaries can't be signed fails, and `SHA256SUMS` lists every archive's checksum.
@@ -40,7 +40,7 @@ With the phone remote on, four more matter.
 
 ## Not covered
 
-- Protection when `--no-sandbox` is passed: full-auto without the sandbox means you trust the repository.
+- Protection when `--no-sandbox` is passed: auto without the sandbox means you trust the repository.
 - Detection of prompt injection. Instruction files are guidance, never authority, and tool results are labelled as data.
 - A model writing a secret it legitimately read into a committed file; the diff review is the control.
 - Remote state beyond your own credentials.

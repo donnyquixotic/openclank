@@ -247,7 +247,7 @@ pub struct Session {
     /// which kept what the file held before the turn for undo.
     changed_this_turn: BTreeMap<PathBuf, Op>,
     /// The files this session's writes created, with what its last write
-    /// left in each, which auto-edit lets a command remove.
+    /// left in each, which allow mode lets a command remove.
     created: HashMap<PathBuf, Written>,
     /// Directories outside the workspace the user allowed reads beneath for
     /// the rest of the session.

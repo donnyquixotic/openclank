@@ -202,7 +202,7 @@ fn deploys_refused(workspace: &Path) -> bool {
     let workspace = Workspace::open(workspace, &[]).unwrap();
     let rules = RuleFiles::new(&workspace, None, &workspace.root().join("no-data")).load();
     let context = Context {
-        mode: PermissionMode::FullAuto,
+        mode: PermissionMode::Auto,
         rules: &rules,
         workspace: &workspace,
         project_rules: Path::new(""),

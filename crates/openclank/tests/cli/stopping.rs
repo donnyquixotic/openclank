@@ -18,7 +18,7 @@ fn sigterm_stops_the_running_command_records_the_stop_and_exits_143() {
     std::fs::write(config.join("config.toml"), fixture_config(port)).unwrap();
     let child = binary()
         .current_dir(worktree())
-        .args(["exec", "--mode", "full-auto", "--no-sandbox", "Wait."])
+        .args(["exec", "--mode", "auto", "--no-sandbox", "Wait."])
         .env("OPENCLANK_DATA_DIR", &data)
         .env("OPENCLANK_CONFIG_DIR", &config)
         .env("OPENCLANK_NO_KEYCHAIN", "1")

@@ -59,7 +59,7 @@ pub(crate) const ENTRIES: [Entry<'static>; 27] = [
         Group::Session,
         "plan",
         "<task>",
-        "explore read-only and propose a plan to accept",
+        "explore in read mode and propose a plan to accept",
     ),
     entry(
         Group::Session,

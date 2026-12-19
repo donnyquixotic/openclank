@@ -36,10 +36,10 @@ fn a_start_shows_the_version_alone_and_the_trust_screen_tells_of_no_sandbox() {
         assert!(!shown.contains(gone), "{gone}: {shown}");
     }
     assert!(terminal.quit(), "the session ends cleanly");
-    let mut terminal = started("start-full-auto", &["--mode", "full-auto", "--no-sandbox"]);
+    let mut terminal = started("start-auto", &["--mode", "auto", "--no-sandbox"]);
     let shown = terminal.shown();
     assert!(shown.contains("--no-sandbox"), "{shown}");
-    assert!(shown.contains("full-auto (no sandbox)"), "{shown}");
+    assert!(shown.contains("auto (no sandbox)"), "{shown}");
     assert!(terminal.quit(), "the session ends cleanly");
 }
 

@@ -1,4 +1,4 @@
-//! The sandbox full-auto's commands run in: bubblewrap on Linux, Seatbelt
+//! The sandbox auto's commands run in: bubblewrap on Linux, Seatbelt
 //! on macOS, Microsoft's MXC process container on Windows. Everything is read-only but the workspace and the session's temp
 //! directory, and within those the workspace's `.git` and `.openclank` and
 //! OpenClank's own files stay read-only, so a Git command that writes `.git`
@@ -141,7 +141,7 @@ pub(crate) enum Unavailable {
 }
 
 impl Unavailable {
-    /// What you can do so that switching to full-auto again finds the
+    /// What you can do so that switching to auto again finds the
     /// sandbox; `None` when there's nothing.
     const fn fix(&self) -> Option<&'static str> {
         match self {
@@ -353,16 +353,16 @@ fn status_line(
     }
 }
 
-/// What full-auto needs where nothing can be done for the sandbox.
-const ONLY_UNSANDBOXED: &str = "Full-auto needs --no-sandbox here, which runs commands as you";
+/// What auto needs where nothing can be done for the sandbox.
+const ONLY_UNSANDBOXED: &str = "Auto mode needs --no-sandbox here, which runs commands as you";
 
-/// How `doctor` and full-auto say that the sandbox can't run, and what to
-/// do: fix it and switch to full-auto again, which looks for the sandbox
+/// How `doctor` and auto say that the sandbox can't run, and what to
+/// do: fix it and switch to auto again, which looks for the sandbox
 /// anew, or start without it.
 pub(crate) fn unavailable(error: &Unavailable) -> String {
     match error.fix() {
         Some(fix) => format!(
-            "unavailable: {error}. {fix}, then switch to full-auto again; or start with --no-sandbox, which runs commands as you"
+            "unavailable: {error}. {fix}, then switch to auto again; or start with --no-sandbox, which runs commands as you"
         ),
         None => format!("unavailable: {error}. {ONLY_UNSANDBOXED}"),
     }

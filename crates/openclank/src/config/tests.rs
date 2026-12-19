@@ -289,13 +289,31 @@ fn a_chosen_model_passes_over_a_stale_configured_one() {
 
 #[test]
 fn the_mode_is_read_as_the_command_line_spells_it() {
-    let config = load_text("mode = \"auto-edit\"\n", None).unwrap().unwrap();
-    assert_eq!(config.mode, Some(PermissionMode::AutoEdit));
+    let config = load_text("mode = \"allow\"\n", None).unwrap().unwrap();
+    assert_eq!(config.mode, Some(PermissionMode::Allow));
     assert_eq!(load_text("", None).unwrap().unwrap().mode, None);
     assert!(matches!(
         load_text("mode = \"yolo\"\n", None),
         Err(ConfigError::Parse { line: 1, .. })
     ));
+}
+
+#[test]
+fn a_mode_named_as_before_the_rename_is_refused_with_the_names_it_takes() {
+    for old in ["read-only", "auto-edit", "full-auto"] {
+        let Err(ConfigError::Parse { line, message, .. }) =
+            load_text(&format!("mode = \"{old}\"\n"), None)
+        else {
+            panic!("`{old}` loaded");
+        };
+        assert_eq!(line, 1);
+        assert!(
+            message.contains(&format!(
+                "unknown variant `{old}`, expected one of `read`, `ask`, `allow`, `auto`"
+            )),
+            "{message}"
+        );
+    }
 }
 
 #[test]

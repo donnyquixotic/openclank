@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// Every mode, with full-auto in the sandbox.
-const MODES: [PermissionMode; 4] = [ReadOnly, AskMode, AutoEdit, FullAuto];
+/// Every mode, with auto in the sandbox.
+const MODES: [PermissionMode; 4] = [Read, AskMode, AllowMode, Auto];
 
 impl Fixture {
     fn powershell(&self, mode: PermissionMode, command: &str) -> Verdict {
@@ -25,7 +25,7 @@ impl Fixture {
 #[test]
 fn allowing_git_push_lifts_the_prompt_for_a_plain_push_only() {
     let allowed = fixture(r#"allow = ["git push"]"#, None);
-    for mode in [AskMode, AutoEdit, FullAuto] {
+    for mode in [AskMode, AllowMode, Auto] {
         assert_eq!(
             allowed.powershell(mode, "git push").decision,
             Allow,
@@ -47,9 +47,7 @@ fn allowing_git_push_lifts_the_prompt_for_a_plain_push_only() {
     let without = fixture("", None);
     assert_eq!(without.powershell(AskMode, "git push").decision, Ask);
     assert_eq!(
-        without
-            .powershell(FullAuto, "if ($ok) { git push }")
-            .decision,
+        without.powershell(Auto, "if ($ok) { git push }").decision,
         Ask
     );
 }
@@ -99,7 +97,7 @@ fn a_deny_rule_catches_every_alias_and_spelling_and_no_rule_lifts_a_built_in_den
     let denying = fixture(r#"deny = ["Remove-Item"]"#, None);
     for command in ["rm x", "DEL x", "remove-item.exe x"] {
         assert_eq!(
-            denying.powershell(FullAuto, command).decision,
+            denying.powershell(Auto, command).decision,
             Deny,
             "{command}"
         );
@@ -145,7 +143,7 @@ fn reading_cmdlets_run_unasked_unless_an_argument_reaches_outside() {
         (AskMode, "Get-ChildItem | Select-String foo", Allow),
         (AskMode, "gci src -Recurse | sort Length | ft", Allow),
         (AskMode, "Get-Content src/main.rs 2>&1 | Out-Null", Allow),
-        (ReadOnly, "Test-Path src; whoami", Allow),
+        (Read, "Test-Path src; whoami", Allow),
         (AskMode, "Set-Location src; Get-ChildItem", Allow),
         (AskMode, "Get-ChildItem $x", Ask),
         (AskMode, r"Get-ChildItem C:\Users", Ask),
@@ -155,7 +153,7 @@ fn reading_cmdlets_run_unasked_unless_an_argument_reaches_outside() {
         (AskMode, r"Get-Content ..\secrets.txt", Ask),
         (AskMode, "Get-Content notes.txt > out.txt", Ask),
         (AskMode, "mkdir build", Ask),
-        (AutoEdit, "mkdir build", Ask),
+        (AllowMode, "mkdir build", Ask),
         (AskMode, "Set-Location ..; git status", Ask),
     ]);
 }
@@ -197,7 +195,7 @@ fn every_path_check_reads_an_options_value_too() {
         r"Get-ChildItem -Path:\\server\share",
         "Get-Content -Path:..\\secrets.txt",
     ] {
-        for mode in [ReadOnly, AskMode] {
+        for mode in [Read, AskMode] {
             let verdict = fixture.powershell(mode, command);
             assert_eq!(verdict.decision, Ask, "{mode:?} {command}");
         }
@@ -270,7 +268,7 @@ deny = ["npm --prefix=app publish"]"#,
             assert_eq!(verdict.decision, Ask, "{mode:?} {command}");
             assert_eq!(verdict.always, Vec::new(), "{command}");
         }
-        let outside = fixture.verdict_in(Shell::WindowsPowerShell, FullAuto, command, true);
+        let outside = fixture.verdict_in(Shell::WindowsPowerShell, Auto, command, true);
         assert_eq!(outside.decision, Ask, "{command}");
     }
 }

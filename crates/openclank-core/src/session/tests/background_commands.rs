@@ -15,7 +15,7 @@ use crate::frontend::{Command, EventKind, Submission};
 use crate::record::{BackgroundCommandEnded, CommandEnding, Exit, Op, Sandbox, ShutdownReason};
 use crate::session::inbox::Inbound;
 
-/// A session in full-auto whose commands run on, and what drives them.
+/// A session in auto mode whose commands run on, and what drives them.
 struct Running {
     d: Delegation,
     /// The code every command exits with once the test sets it.
@@ -26,7 +26,7 @@ struct Running {
     agents: Arc<FakeProvider>,
 }
 
-/// A session in full-auto answering `responses`, whose commands print
+/// A session in auto mode answering `responses`, whose commands print
 /// `printed` and run on.
 fn running(responses: Vec<Vec<Scripted>>, printed: &str) -> Running {
     let exit = Arc::default();
@@ -46,7 +46,7 @@ fn running(responses: Vec<Vec<Scripted>>, printed: &str) -> Running {
     let d = Delegation::with(
         &[],
         responses,
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         Some(backend),
         models,
         roles,
@@ -149,7 +149,7 @@ fn a_background_command_returns_at_once_runs_as_decided_and_read_output_reads_it
         result_of(&records, "shell")
     );
     d.wait_for_output(op);
-    // Decided as the same command in the foreground: full-auto's sandbox.
+    // Decided as the same command in the foreground: auto's sandbox.
     // Its thread notes where it ran before it prints.
     assert_eq!(*placed.lock().unwrap(), [Sandbox::Sandboxed]);
     // The front-end gets it as it arrives.

@@ -45,7 +45,7 @@ const CHOICES: [&str; 2] = ["1. Trust and continue", "2. No, exit"];
 const TICK: Duration = Duration::from_millis(50);
 
 /// Asks on the terminal whether you trust the files in `folder`, on the
-/// alternate screen, saying `sandbox` when set: why full-auto can't use the
+/// alternate screen, saying `sandbox` when set: why auto can't use the
 /// sandbox here, or that it's off. Returns whether the session may start;
 /// it may not once `stopped` says the process was asked to end.
 ///
@@ -350,7 +350,7 @@ mod tests {
 
     /// What the sandbox's check says where bubblewrap is missing.
     const UNAVAILABLE: &str = "Sandbox unavailable: bubblewrap isn't installed. Install your \
-                               distribution's bubblewrap package, then switch to full-auto \
+                               distribution's bubblewrap package, then switch to auto \
                                again; or start with --no-sandbox, which runs commands as you";
 
     #[test]

@@ -16,23 +16,21 @@ use crate::record::{ModeSet, PermissionMode, RecordBody};
 const DOCUMENTATION_HOSTS_PAGE: &str = "https://openclank.ai/docs/tools";
 
 impl Session {
-    /// Switches to `mode`, recording the change. Full-auto is refused, with
+    /// Switches to `mode`, recording the change. Auto mode is refused, with
     /// why, where it can't start.
     pub(super) fn set_mode(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
-        if mode == PermissionMode::FullAuto
-            && let Some(why) = self.full_auto_refused()
+        if mode == PermissionMode::Auto
+            && let Some(why) = self.auto_refused()
         {
             return self.refuse(Refusal::Mode, &why);
         }
         self.change_mode(mode)
     }
 
-    /// Why full-auto can't start, as the command backend says; nothing
+    /// Why auto can't start, as the command backend says; nothing
     /// stops it where no command runs.
-    fn full_auto_refused(&self) -> Option<String> {
-        self.shell
-            .as_ref()
-            .and_then(|shell| shell.full_auto().err())
+    fn auto_refused(&self) -> Option<String> {
+        self.shell.as_ref().and_then(|shell| shell.auto().err())
     }
 
     /// Records `mode` as the mode from now on, unless it already is.

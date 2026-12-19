@@ -200,21 +200,34 @@ fn exec_starts_in_the_mode_it_is_given() {
     let data = data_dir("exec-mode-default");
     assert!(exec(&data, &["Hello."], "").status.success());
     assert_eq!(mode_of(&data), "ask");
-    let data = data_dir("exec-mode-auto-edit");
+    let data = data_dir("exec-mode-allow");
     assert!(
-        exec(&data, &["--mode", "auto-edit", "Hello."], "")
+        exec(&data, &["--mode", "allow", "Hello."], "")
             .status
             .success()
     );
-    assert_eq!(mode_of(&data), "auto-edit");
-    let data = data_dir("exec-mode-full-auto");
-    let ran = exec(
-        &data,
-        &["--mode", "full-auto", "--no-sandbox", "Hello."],
-        "",
-    );
+    assert_eq!(mode_of(&data), "allow");
+    let data = data_dir("exec-mode-auto");
+    let ran = exec(&data, &["--mode", "auto", "--no-sandbox", "Hello."], "");
     assert!(ran.status.success(), "{ran:?}");
-    assert_eq!(mode_of(&data), "full-auto");
+    assert_eq!(mode_of(&data), "auto");
+}
+
+#[test]
+fn a_mode_named_as_before_the_rename_is_refused_with_the_names_it_takes() {
+    for old in ["read-only", "auto-edit", "full-auto"] {
+        let output = openclank(&["exec", "--mode", old, "Hello."]);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains(&format!("invalid value '{old}' for '--mode <MODE>'")),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("[possible values: read, ask, allow, auto]"),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]

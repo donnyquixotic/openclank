@@ -1,6 +1,6 @@
 //! A call of an MCP server's tool. A server runs as you, outside the
 //! sandbox, so a call asks unless an allow rule names the tool or its
-//! server, full-auto included; in read-only mode every call asks and offers
+//! server, auto included; in read mode every call asks and offers
 //! no "always", and a deny rule refuses a call in every mode. While a rules
 //! file can't be read, every call asks, as every command does. The call runs
 //! on a worker thread while the session keeps serving input.
@@ -51,7 +51,7 @@ impl Session {
             )?;
             return Ok(Ran::Finished);
         }
-        let read_only = self.mode() == PermissionMode::ReadOnly;
+        let read_only = self.mode() == PermissionMode::Read;
         let allowed = !read_only
             && self.rules.problems().is_empty()
             && self.rules.matching_tool(Decision::Ask, &name).is_none()

@@ -105,7 +105,7 @@ mod tests {
 
     const CONFIG: &str = r#"
 model = "openrouter/vendor/model"
-mode = "auto-edit"
+mode = "allow"
 effort = "high"
 view = "minimal"
 env_exclude = ["DEPLOY_TOKEN"]

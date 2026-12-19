@@ -62,7 +62,7 @@ fn ten_entries_show_at_a_time_around_the_selected_one() {
     );
     assert_eq!(
         first[1],
-        "❯ /plan <task>       explore read-only and propose a plan to accept"
+        "❯ /plan <task>       explore in read mode and propose a plan to accept"
     );
     for _ in 0..30 {
         menu.key(KeyCode::Down, "/");
@@ -122,7 +122,7 @@ fn help_lists_the_menus_entries_then_the_keys() {
     assert_eq!(help[0], "commands:");
     assert_eq!(
         help[1],
-        "  /plan <task>         explore read-only and propose a plan to accept"
+        "  /plan <task>         explore in read mode and propose a plan to accept"
     );
     assert_eq!(
         help[9],
