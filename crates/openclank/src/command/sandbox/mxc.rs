@@ -504,7 +504,7 @@ fn launch_requested() -> Result<i32, String> {
 
 /// `doctor`'s line on the sandbox: whether a command runs in it here, with
 /// the `network` or without, tried in an empty temp folder.
-pub(crate) fn status(network: bool) -> String {
+pub(crate) fn status(network: bool) -> Result<String, String> {
     status_line(network, |temp| {
         Sandbox::find(None, temp, temp, &[], network)?.probe()
     })

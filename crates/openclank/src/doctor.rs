@@ -227,7 +227,9 @@ fn checks(
 /// Whether a command runs in the sandbox here, with the `network` or
 /// without.
 fn sandbox(network: bool) -> String {
-    crate::command::sandbox::status(network)
+    match crate::command::sandbox::status(network) {
+        Ok(line) | Err(line) => line,
+    }
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,

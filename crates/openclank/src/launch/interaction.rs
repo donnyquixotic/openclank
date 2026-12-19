@@ -7,11 +7,17 @@ use std::path::Path;
 use openclank_core::redact::Redactor;
 use tokio_util::sync::CancellationToken;
 
-/// Asks on the terminal whether you trust the files in `folder`, and
-/// returns whether the session may start, which it may not once `quit` is
-/// cancelled.
-pub(super) fn trust(folder: &Path, quit: &CancellationToken) -> io::Result<bool> {
-    openclank_tui::ask_trust(&folder.display().to_string(), &|| quit.is_cancelled())
+/// Asks on the terminal whether you trust the files in `folder`, saying
+/// `sandbox` when set, and returns whether the session may start, which it
+/// may not once `quit` is cancelled.
+pub(super) fn trust(
+    folder: &Path,
+    sandbox: Option<&str>,
+    quit: &CancellationToken,
+) -> io::Result<bool> {
+    openclank_tui::ask_trust(&folder.display().to_string(), sandbox, &|| {
+        quit.is_cancelled()
+    })
 }
 
 /// Shows each problem with a rules file, which makes every command ask.

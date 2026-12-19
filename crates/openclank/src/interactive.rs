@@ -278,7 +278,7 @@ fn run(
     runtime: &Runtime,
     signals: &Signals,
 ) -> Result<Option<(Next, Option<PermissionMode>)>, InteractiveError> {
-    let place = launch::place(opening)?;
+    let mut place = launch::place(opening)?;
     let connection = launch::connection_at(&place, flags.model.as_deref(), redactor)?;
     let mode = carried
         .mode
@@ -312,8 +312,8 @@ fn run(
         .with_view(connection.view)
         .with_screen(connection.tui)
         .with_usage(connection.usage)
-        .with_details(place.details())
         .with_git_root(place.git_root().map(Path::to_owned));
+    let mut details = place.details();
     let prompts = place.prompts();
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
     let (sink, events) = std_mpsc::channel();
@@ -332,12 +332,16 @@ fn run(
         hung_up.cancelled().await;
         end_hung_up(true);
     });
-    let trusted = launch::trust_folder(&place, &connection.redactor, &signals.quit);
+    let trusted = launch::trust_folder(&mut place, &connection, sandboxing, &signals.quit);
     watcher.abort();
     trusted?;
     let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
+    details.push(crate::config::shown::project_guidance(
+        &started.project_guidance,
+    ));
     let mut app = app
         .with_start(&started.start)
+        .with_details(details)
         .with_sessions(Box::new(started.others));
     if flags.remote {
         app.start_remote();

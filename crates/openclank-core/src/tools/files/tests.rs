@@ -118,6 +118,7 @@ fn guidance_comes_from_the_personal_file_and_the_repository_down_to_the_workspac
     assert!(guidance.contains(" (applies to every project):\nMine.\n"));
     assert!(guidance.contains("Repository guidance from crates/AGENTS.md (applies to crates/):"));
     assert!(!guidance.contains("Nested rules."));
+    assert_eq!(tools.project_guidance(), ["AGENTS.md", "crates/AGENTS.md"]);
 
     root.file("crates/core/src/lib.rs", "fn main() {}\n");
     let first = run(&tools, ReadTool::Read, json!({"path": "src/lib.rs"})).unwrap();

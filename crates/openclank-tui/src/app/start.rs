@@ -1,26 +1,19 @@
-//! The lines a session starts with: the version and the folder, then three
-//! checks from what launch knows, running nothing: the model, the project
-//! and the sandbox.
+//! The lines a session starts with: the version and the folder, then a
+//! row only when it applies: the model's note when the catalog lacks it,
+//! and `/init` in a folder trusted just now whose project has no
+//! `AGENTS.md`.
 
 use openclank_core::record::Binding;
 use ratatui::style::Style;
-use ratatui::text::Span;
 
 use super::App;
-use super::tasks::counted;
-use crate::mark::{self, Mark};
+use crate::mark;
 use crate::menu::Menu;
 use crate::row::Row;
 use crate::theme::{self, Role};
 
-/// The cells a check's name and the space after it take.
-const NAME: usize = 9;
-
-/// What the start and the Status tab say of a sandbox not checked yet.
-pub(super) const SANDBOX_UNCHECKED: &str = "checked when you switch to full-auto";
-
-/// What launch knows as a session starts, which its first lines and the
-/// `/` menu show.
+/// What launch knows as a session starts, which its first lines, the `/`
+/// menu, `/mcp` and the Status tab show.
 #[derive(Clone, Debug)]
 pub struct Start {
     /// The folder the session works in, as you'd type it: `~/src/demo`.
@@ -29,9 +22,9 @@ pub struct Start {
     pub model: Binding,
     /// What follows the model's name when the catalog doesn't describe it.
     pub model_note: Option<String>,
-    /// Whether the session reads an `AGENTS.md`: yours, or one in the
-    /// project from its top down to the folder.
-    pub guidance: bool,
+    /// Whether the start names `/init`: a new session in a folder you
+    /// trusted just now, which reads none of the project's `AGENTS.md`.
+    pub offer_init: bool,
     /// Your skills and the project's, beside the built-in ones: each name,
     /// and the first line of what it's for.
     pub skills: Vec<(String, String)>,
@@ -79,81 +72,32 @@ impl App {
     }
 }
 
-/// The version and the folder, then each check with its mark.
+/// The wordmark and the version, the folder under them, then the rows that
+/// apply.
 fn start_rows(start: &Start) -> Vec<Row> {
-    let sep = mark::separator();
-    let version = env!("CARGO_PKG_VERSION");
-    let guidance = if start.guidance {
-        "AGENTS.md"
-    } else {
-        "no AGENTS.md"
-    };
-    let project = [
-        Some(guidance.to_owned()),
-        counted(start.skills.len(), "skill"),
-        counted(
-            start
-                .mcp
-                .iter()
-                .filter(|(_, found)| matches!(found, McpStart::Started(_)))
-                .count(),
-            "MCP server",
-        ),
-    ];
-    let project = project.into_iter().flatten().collect::<Vec<_>>().join(sep);
-    let model = match &start.model_note {
-        Some(note) => format!("{}{sep}{note}", start.model),
-        None => start.model.to_string(),
-    };
-    let found = Style::new();
     let mut first = Row::default();
     for (text, style) in mark::wordmark() {
         first.push(text, style);
     }
-    first.push(&format!(" {version}{sep}{}", start.folder), Style::new());
-    vec![
-        first,
-        check(Mark::Finished, "model", &model, found),
-        check(Mark::Finished, "project", &project, found),
-        sandbox_row(start.sandbox),
-    ]
-}
-
-/// The sandbox's check with its mark, as the start and a switch to
-/// full-auto show it.
-pub(super) fn sandbox_row(sandbox: SandboxCheck) -> Row {
-    match sandbox {
-        SandboxCheck::NotChecked => {
-            let dim = theme::style(Role::Dim);
-            check(Mark::Waiting, "sandbox", SANDBOX_UNCHECKED, dim)
-        }
-        SandboxCheck::Ready => check(Mark::Finished, "sandbox", "ready", Style::new()),
-        SandboxCheck::Off => check(
-            Mark::NeedsYou,
-            "sandbox",
-            "no sandbox",
-            Mark::NeedsYou.style(),
-        ),
+    first.push(&format!(" v{}", env!("CARGO_PKG_VERSION")), Style::new());
+    let mut rows = vec![first, Row::plain(&start.folder)];
+    if let Some(note) = &start.model_note {
+        rows.push(Row::plain(&format!("{} {note}", start.model)));
     }
-}
-
-/// The check `name` with `mark`, saying `text` in `style`.
-fn check(mark: Mark, name: &str, text: &str, style: Style) -> Row {
-    let mut row = Row::new(mark.lead(), vec![Span::raw("  ")]);
-    let name_style = if mark == Mark::Waiting {
-        style
-    } else {
-        Style::new()
-    };
-    row.push(&format!("{name:NAME$}"), name_style);
-    row.push(text, style);
-    row
+    if start.offer_init {
+        let mut init = Row::default();
+        let sep = mark::separator();
+        init.push(
+            &format!("No AGENTS.md here{sep}/init drafts one"),
+            theme::style(Role::Dim),
+        );
+        rows.push(init);
+    }
+    rows
 }
 
 #[cfg(test)]
 mod tests {
-    use ratatui::style::Color;
-
     use ratatui::style::Modifier;
 
     use super::*;
@@ -169,7 +113,7 @@ mod tests {
                 effort: None,
             },
             model_note: None,
-            guidance: true,
+            offer_init: false,
             skills: ["deploy", "release-notes", "triage", "upgrade"]
                 .map(|name| (name.to_owned(), format!("what {name} does")))
                 .into(),
@@ -181,47 +125,21 @@ mod tests {
         }
     }
 
-    /// The version line as it reads in this build, separated by `sep`.
-    fn version(sep: &str) -> String {
-        format!(
-            "OpenClank {}{sep}~/src/openclank-demo",
-            env!("CARGO_PKG_VERSION")
-        )
+    /// The version line as it reads in this build.
+    fn version() -> String {
+        format!("OpenClank v{}", env!("CARGO_PKG_VERSION"))
     }
 
     #[test]
-    fn a_model_the_catalog_lacks_says_so_after_its_name() {
-        let start = Start {
-            model_note: Some("isn't in the catalog".to_owned()),
-            ..a1()
-        };
-        assert_eq!(
-            texts(&start_rows(&start), 120)[1],
-            "● model    openrouter/anthropic/claude-haiku-5.5 · isn't in the catalog"
-        );
-    }
-
-    #[test]
-    fn an_ordinary_start_says_when_the_sandbox_is_checked_as_a1_draws_it() {
+    fn a_start_is_the_version_with_the_folder_under_it_as_a1_draws_it() {
         let rows = start_rows(&a1());
         assert_eq!(
             texts(&rows, 80),
-            [
-                &version(" · "),
-                "● model    openrouter/anthropic/claude-haiku-5.5",
-                "● project  AGENTS.md · 4 skills · 2 MCP servers",
-                "○ sandbox  checked when you switch to full-auto",
-            ]
+            [version().as_str(), "~/src/openclank-demo"]
         );
         let buffer = draw(&rows, 80);
         let bold = |x| buffer[(x, 0)].modifier.contains(Modifier::BOLD);
         assert_eq!((0..11).map(bold).collect::<Vec<_>>(), wordmark_bold());
-        assert_eq!(buffer[(0, 1)].fg, Color::Green);
-        assert_eq!(buffer[(0, 2)].fg, Color::Green);
-        assert_eq!(buffer[(2, 1)].fg, Color::Reset);
-        for x in [0, 2, 11] {
-            assert!(buffer[(x, 3)].modifier.contains(Modifier::DIM), "{x}");
-        }
     }
 
     /// Which of the first line's first eleven cells are bold: "Clank" alone,
@@ -239,20 +157,28 @@ mod tests {
     }
 
     #[test]
-    fn a_full_auto_start_says_whether_the_sandbox_is_ready() {
-        let sandbox = |sandbox| {
-            let rows = start_rows(&Start { sandbox, ..a1() });
-            let color = draw(&rows, 80)[(11, 3)].fg;
-            (texts(&rows, 80)[3].clone(), color)
+    fn a_model_the_catalog_lacks_says_so_under_the_folder() {
+        let start = Start {
+            model_note: Some("isn't in the catalog".to_owned()),
+            ..a1()
         };
         assert_eq!(
-            sandbox(SandboxCheck::Ready),
-            ("● sandbox  ready".to_owned(), Color::Reset)
+            texts(&start_rows(&start), 120)[2..],
+            ["openrouter/anthropic/claude-haiku-5.5 isn't in the catalog"]
         );
+    }
+
+    #[test]
+    fn a_folder_trusted_just_now_without_agents_md_names_init_dimly() {
+        let rows = start_rows(&Start {
+            offer_init: true,
+            ..a1()
+        });
         assert_eq!(
-            sandbox(SandboxCheck::Off),
-            ("● sandbox  no sandbox".to_owned(), Color::Yellow)
+            texts(&rows, 80)[2..],
+            ["No AGENTS.md here · /init drafts one"]
         );
+        assert!(draw(&rows, 80)[(0, 2)].modifier.contains(Modifier::DIM));
     }
 
     #[test]
@@ -268,7 +194,6 @@ mod tests {
             ],
             ..a1()
         };
-        assert!(texts(&start_rows(&start), 80)[2].ends_with("1 MCP server"));
         let mut app = App::new(std::sync::Arc::default()).with_start(&start);
         app.paste("/mcp");
         let enter =
@@ -322,32 +247,21 @@ mod tests {
     }
 
     #[test]
-    fn a_project_without_guidance_says_so_and_leaves_out_what_it_has_none_of() {
-        let start = Start {
-            guidance: false,
-            skills: vec![("deploy".to_owned(), "ship it".to_owned())],
-            mcp: Vec::new(),
-            ..a1()
-        };
-        assert_eq!(
-            texts(&start_rows(&start), 80)[2],
-            "● project  no AGENTS.md · 1 skill"
-        );
-    }
-
-    #[test]
-    fn the_start_in_its_plain_form_is_ascii_as_a1_draws_it() {
+    fn the_start_in_its_plain_form_is_ascii() {
         mark::use_plain_forms();
+        let rows = start_rows(&Start {
+            offer_init: true,
+            ..a1()
+        });
         assert_eq!(
-            texts(&start_rows(&a1()), 80),
+            texts(&rows, 80),
             [
-                &version(" | "),
-                "* model    openrouter/anthropic/claude-haiku-5.5",
-                "* project  AGENTS.md | 4 skills | 2 MCP servers",
-                "o sandbox  checked when you switch to full-auto",
+                version().as_str(),
+                "~/src/openclank-demo",
+                "No AGENTS.md here | /init drafts one",
             ]
         );
-        let buffer = draw(&start_rows(&a1()), 80);
+        let buffer = draw(&rows, 80);
         assert!((0..20).all(|x| buffer[(x, 0)].modifier.is_empty()));
     }
 }

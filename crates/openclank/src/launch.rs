@@ -179,6 +179,8 @@ pub(crate) struct Place {
     workspace: Workspace,
     /// The session to resume; `None` for a new one.
     resume: Option<SessionId>,
+    /// Whether you trusted the folder just before this start.
+    just_trusted: bool,
 }
 
 impl Place {
@@ -251,6 +253,9 @@ pub(crate) struct Started {
     pub(crate) history: Vec<Record>,
     /// What the session's first lines say.
     pub(crate) start: openclank_tui::Start,
+    /// The project's `AGENTS.md` files the session reads, by their names
+    /// from the repository's top.
+    pub(crate) project_guidance: Vec<String>,
     /// The workspace's other sessions, for `/resume`.
     pub(crate) others: FolderSessions,
 }
@@ -316,6 +321,7 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
         config,
         workspace,
         resume,
+        just_trusted: false,
     })
 }
 
@@ -476,7 +482,7 @@ pub(crate) fn start(
         config,
         mut workspace,
         resume,
-        ..
+        just_trusted,
     } = place;
     let root = recorded(&workspace);
     if connection.redactor.finds_key(&root) {
@@ -535,11 +541,12 @@ pub(crate) fn start(
         folder: shown_folder(files.workspace().root()),
         model: connection.binding.clone(),
         model_note: connection.assumed.then(connect::assumed_limits),
-        guidance: !files.guidance().is_empty(),
+        offer_init: just_trusted && resume.is_none() && files.project_guidance().is_empty(),
         skills: menu_skills(&skills),
         mcp: mcp_found,
         sandbox: sandbox_check(mode, sandboxing),
     };
+    let project_guidance = files.project_guidance().to_vec();
     let sessions = data.join("sessions");
     let redactor = Arc::clone(&connection.redactor);
     let fetcher = openclank_providers::WebFetcher::new(&connection.proxy)?;
@@ -563,6 +570,7 @@ pub(crate) fn start(
         session,
         history,
         start,
+        project_guidance,
         others,
     })
 }
@@ -646,25 +654,35 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
 }
 
 /// Asks at the terminal whether you trust `place`'s project folder unless
-/// it is listed already, and lists it on a yes; `quit` cancelled answers
-/// no. A folder whose path holds a key `redactor` knows is refused first,
+/// it is listed already, with what the sandbox's check found when it isn't
+/// usable, and lists it on a yes; `quit` cancelled answers no. A folder
+/// whose path holds a key the connection's redactor knows is refused first,
 /// so the question never shows it. A headless start doesn't ask.
 pub(crate) fn trust_folder(
-    place: &Place,
-    redactor: &Redactor,
+    place: &mut Place,
+    connection: &Connection,
+    sandboxing: Sandboxing,
     quit: &CancellationToken,
 ) -> Result<(), LaunchError> {
-    if redactor.finds_key(&recorded(&place.workspace)) {
+    if connection.redactor.finds_key(&recorded(&place.workspace)) {
         return Err(LaunchError::KeyInPath);
     }
     let folder = place.workspace.project_root();
     if trust::trusted(&place.data, folder).map_err(LaunchError::Trust)? {
         return Ok(());
     }
-    if !interaction::trust(folder, quit).map_err(LaunchError::Output)? {
+    let sandbox = match sandboxing {
+        Sandboxing::Off => Some("Sandbox off, as --no-sandbox asked".to_owned()),
+        Sandboxing::On => crate::command::sandbox::status_outside(connection.network, folder)
+            .err()
+            .map(|unavailable| format!("Sandbox {unavailable}")),
+    };
+    if !interaction::trust(folder, sandbox.as_deref(), quit).map_err(LaunchError::Output)? {
         return Err(LaunchError::Untrusted(folder.to_owned()));
     }
-    trust::trust(&place.data, folder).map_err(LaunchError::Trust)
+    trust::trust(&place.data, folder).map_err(LaunchError::Trust)?;
+    place.just_trusted = true;
+    Ok(())
 }
 
 /// What runs your hooks, in the shell commands in `workspace` use, when

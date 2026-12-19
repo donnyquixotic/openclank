@@ -1812,12 +1812,6 @@ mod permissions {
         let switched = app.take_finished(80);
         let texts: Vec<String> = switched.iter().map(ToString::to_string).collect();
         assert_eq!(texts, ["", "Mode: full-auto", "● sandbox  ready"]);
-        let ready = crate::app::start::sandbox_row(crate::app::SandboxCheck::Ready);
-        assert_eq!(
-            switched[2],
-            ready.wrap(80)[0],
-            "as a full-auto start draws it"
-        );
         assert_eq!(
             switched[2].spans[0].style.fg,
             Some(ratatui::style::Color::Green)

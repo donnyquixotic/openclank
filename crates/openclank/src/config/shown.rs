@@ -43,9 +43,22 @@ pub(crate) fn lines(
         lines.push(format!("project configuration: {}", configs.join(", ")));
     }
     if let Some(personal) = personal {
-        lines.push(format!("personal instructions: {}", personal.display()));
+        let missing = if personal.is_file() { "" } else { "none at " };
+        lines.push(format!(
+            "personal instructions: {missing}{}",
+            personal.display()
+        ));
     }
     lines
+}
+
+/// The Status tab's line naming the project's instruction files a session
+/// reads, `names` from the repository's top down, or none.
+pub(crate) fn project_guidance(names: &[String]) -> String {
+    if names.is_empty() {
+        return "project instructions: none".to_owned();
+    }
+    format!("project instructions: {}", names.join(", "))
 }
 
 /// One line per endpoint `config` sets up, then the catalog's entries and
@@ -136,13 +149,32 @@ network = true
                 dir.join("rules.toml").display(),
                 rules.project().display()
             ),
-            format!("personal instructions: {}", dir.join("AGENTS.md").display()),
+            format!(
+                "personal instructions: none at {}",
+                dir.join("AGENTS.md").display()
+            ),
         ];
         assert_eq!(shown, expected);
+        fs::write(dir.join("AGENTS.md"), "Mine.\n").unwrap();
+        let shown = lines(&file, config.as_ref(), &rules, Some(&dir.join("AGENTS.md")));
+        assert_eq!(
+            shown.last().unwrap(),
+            &format!("personal instructions: {}", dir.join("AGENTS.md").display())
+        );
         let missing = lines(&file, None, &rules, None);
         assert_eq!(
             missing[0],
             format!("no configuration file at {}", file.display())
+        );
+    }
+
+    #[test]
+    fn the_project_instructions_are_named_from_the_top_or_none() {
+        assert_eq!(project_guidance(&[]), "project instructions: none");
+        let names = ["AGENTS.md".to_owned(), "crates/AGENTS.md".to_owned()];
+        assert_eq!(
+            project_guidance(&names),
+            "project instructions: AGENTS.md, crates/AGENTS.md"
         );
     }
 }

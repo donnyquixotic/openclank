@@ -606,15 +606,37 @@ fn closing_the_terminal_while_a_server_starts_leaves_no_server_running() {
 }
 
 #[test]
-fn a_trusted_folder_is_not_asked_again() {
+fn a_trusted_folder_is_not_asked_again_and_init_is_named_only_the_first_time() {
     let dir = scratch("trusted");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    // Your own instructions don't stand in for the project's.
+    fs::write(dir.join("config/AGENTS.md"), "Mine.\n").unwrap();
     let mut first = Terminal::bare(&dir);
     first.trust();
+    first.wait_for("No AGENTS.md here · /init drafts one");
     first.wait_for("○ ask · echo · $0");
     assert!(first.quit());
     let mut second = Terminal::bare(&dir);
     second.wait_for("○ ask · echo · $0");
-    assert!(!second.shown().contains("Do you trust"));
+    let shown = second.shown();
+    assert!(
+        !shown.contains("Trust") && !shown.contains("/init"),
+        "{shown}"
+    );
+    // The Status tab says the project has no instructions; a redraw writes
+    // only the cells that changed, so the words are matched without spaces.
+    second.submit("/config");
+    second.send(b"\t");
+    until(
+        || {
+            second
+                .shown()
+                .replace(' ', "")
+                .contains("instructions:none")
+        },
+        "the Status tab's project instructions",
+        || second.shown(),
+    );
+    second.send(b"\x1b");
     assert!(second.quit());
 }
