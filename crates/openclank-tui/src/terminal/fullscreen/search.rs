@@ -242,11 +242,15 @@ fn matches<'a>(
             }
         };
         let mut column = 0_u16;
-        for grapheme in text
+        let graphemes: Vec<&str> = text
             .spans
             .iter()
             .flat_map(|span| span.content.graphemes(true))
-        {
+            .collect();
+        // A row ends at its last mark, as a copy of it does, before any
+        // blanks that paint it to the edge.
+        let end = graphemes.iter().rposition(|grapheme| *grapheme != " ");
+        for grapheme in &graphemes[..end.map_or(0, |end| end + 1)] {
             if column >= indent {
                 line.push((grapheme.to_lowercase(), Point { row, column }));
             }

@@ -131,11 +131,12 @@ pub(crate) fn switch(theme: Theme) {
     palette.get_or_insert_with(Palette::default).theme = theme;
 }
 
-/// Whether the theme is `auto`, which asks the terminal for its
-/// background at start; switched to later, it has none and draws in the
-/// terminal's own colours.
+/// Whether the terminal is asked for its background at start: by `auto`,
+/// to pick dark or light, and by `dark` and `light`, to shade your
+/// messages; `terminal`, switched from later, has none and `auto` then
+/// draws in the terminal's own colours.
 pub(crate) fn asks_background() -> bool {
-    with_palette(|palette| palette.theme == Theme::Auto)
+    with_palette(|palette| palette.theme != Theme::Terminal)
 }
 
 /// Records the terminal's `background`, as it answered at start, for
@@ -263,8 +264,9 @@ fn blend(Rgb(red, green, blue): Rgb, Rgb(to_red, to_green, to_blue): Rgb, share:
 }
 
 /// What your messages are painted in, as Codex paints them: a shade of the
-/// terminal's background, or of the theme's own when it was chosen, with
-/// the theme's text colour; `None` in the terminal's colours or none.
+/// terminal's background, or of the theme's own when the terminal didn't
+/// say, with the theme's text colour; `None` in the terminal's colours or
+/// none.
 pub(crate) fn message_fill() -> Option<Style> {
     if !mark::colored() {
         return None;
@@ -275,10 +277,8 @@ pub(crate) fn message_fill() -> Option<Style> {
             Preset::Dark => (Rgb(0x1e, 0x1e, 0x1e), Rgb(0xff, 0xff, 0xff), 160),
             Preset::Light => (Rgb(0xff, 0xff, 0xff), Rgb(0, 0, 0), 20),
         };
-        let under = match (palette.theme, palette.background) {
-            (Theme::Auto, Some(background)) => background,
-            _ => theirs,
-        };
+        let under = palette.background.unwrap_or(theirs);
+        // The working mark is drawn in the theme's text colour.
         let text = preset_colour(preset, Role::Working);
         Some(
             Style::new()

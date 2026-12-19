@@ -1592,3 +1592,45 @@ fn at_a_phones_width_calls_start_at_the_edge_and_an_approval_still_answers() {
         Some(Command::Answer { op: Seq(5), .. })
     ));
 }
+
+/// A full-screen view `width` columns wide in the dark theme, after your
+/// message `text`.
+fn painted_message(width: u16, text: &str) -> (Screen<TestBackend>, App) {
+    use openclank_core::record::{InputSource, InputState, UserInput};
+    crate::theme::use_theme(crate::theme::Theme::Dark, crate::theme::Overrides::new());
+    let (mut screen, mut app) = fullscreen(width, 16, "");
+    app.apply(&record(RecordBody::UserInput(UserInput {
+        text: text.to_owned(),
+        source: InputSource::Tui,
+        state: InputState::Immediate,
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    (screen, app)
+}
+
+#[test]
+fn search_finds_words_across_the_wrap_of_a_painted_message() {
+    let (mut screen, mut app) =
+        painted_message(30, "alpha beta gamma delta epsilon zeta eta theta");
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "delta epsilon");
+    assert!(
+        foot(&screen).starts_with("Find: delta epsilon · 1 of 1"),
+        "{:#?}",
+        shown(&screen)
+    );
+}
+
+#[test]
+fn a_copied_painted_message_carries_no_trailing_blanks() {
+    let (mut screen, mut app) = painted_message(30, "alpha beta gamma delta epsilon");
+    let rows = shown(&screen);
+    let first = u16::try_from(
+        rows.iter()
+            .position(|row| row.starts_with("❯ alpha"))
+            .unwrap(),
+    )
+    .unwrap();
+    drag(&mut app, &mut screen, (0, first - 1), (29, first + 2));
+    assert_eq!(clipboard(), "\n❯ alpha beta gamma delta epsilon\n");
+}
