@@ -1242,7 +1242,7 @@ mod prompt {
         app.apply(&record(requested()));
         let shown = finished_text(&mut app);
         assert!(shown.contains("edit src/lib.rs"), "{shown}");
-        assert!(shown.contains("+two"), "{shown}");
+        assert!(shown.contains("+ two"), "{shown}");
         let menu = screen(&app);
         assert!(menu.contains("Make this change?"), "{menu}");
         assert!(menu.contains("❯ Yes (y)"), "{menu}");

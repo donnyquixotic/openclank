@@ -417,8 +417,8 @@ fn minimal_shows_a_line_per_edit_and_command_and_normal_their_diff_and_output() 
         [
             "● edit src/lib.rs (+1 -0)",
             "@@ -1 +1,2 @@",
-            " a",
-            "+b",
+            "  a",
+            "+ b",
             "",
             "Wrote src/lib.rs (4 bytes).",
             "",
@@ -716,28 +716,30 @@ fn diff(diff: &str) -> Vec<Row> {
 }
 
 #[test]
-fn a_hunk_sets_its_signs_one_cell_left_of_its_least_indented_change() {
+fn a_hunk_shows_its_signs_in_a_gutter_and_its_code_without_the_indentation_it_shares() {
     let hunk = diff(concat!(
         "@@ -23,4 +23,5 @@\n",
+        "         return sum(price_of(sku) for sku in self.lines)\n",
+        " \n",
         "     def tax(self) -> int:\n",
         "-        return self.subtotal() * TAX_BPS // 10000\n",
         "+        # Rounded half up.\n",
-        "+            return (self.subtotal() * TAX_BPS + 5000) // 10000\n",
+        "+        return (self.subtotal() * TAX_BPS + 5000) // 10000\n",
         "+\n",
-        " \n",
         "     def total(self) -> int:",
     ));
     assert_eq!(
         texts(&hunk, 80),
         [
             "@@ -23,4 +23,5 @@",
-            "     def tax(self) -> int:",
-            "       - return self.subtotal() * TAX_BPS // 10000",
-            "       + # Rounded half up.",
-            "       +     return (self.subtotal() * TAX_BPS + 5000) // 10000",
-            "       +",
-            " ",
-            "     def total(self) -> int:",
+            "      return sum(price_of(sku) for sku in self.lines)",
+            "  ",
+            "  def tax(self) -> int:",
+            "-     return self.subtotal() * TAX_BPS // 10000",
+            "+     # Rounded half up.",
+            "+     return (self.subtotal() * TAX_BPS + 5000) // 10000",
+            "+ ",
+            "  def total(self) -> int:",
         ]
     );
 }
@@ -749,65 +751,54 @@ fn a_hunk_indented_with_tabs_is_measured_as_drawn() {
         texts(&hunk, 40),
         [
             "@@ -1,2 +1,2 @@",
-            "     def tabbed(self):",
-            "       - return 1",
-            "       + return 2",
+            "  def tabbed(self):",
+            "-     return 1",
+            "+     return 2",
         ]
     );
 }
 
 #[test]
-fn each_hunk_sets_its_own_column_and_a_change_in_the_first_column_keeps_its_sign_there() {
+fn each_hunk_removes_only_the_indentation_its_own_lines_share() {
     let hunks = diff(concat!(
         "@@ -1 +1 @@\n",
         "-        one\n",
         "+        two\n",
         "@@ -9,2 +9,2 @@\n",
         "-}\n",
-        "+    three\n",
-        "@@ -20 +20 @@\n",
-        "- x\n",
-        "+ y",
+        "+    three",
     ));
     assert_eq!(
         texts(&hunks, 40),
         [
             "@@ -1 +1 @@",
-            "       - one",
-            "       + two",
+            "- one",
+            "+ two",
             "@@ -9,2 +9,2 @@",
-            "-}",
-            "+    three",
-            "@@ -20 +20 @@",
-            "- x",
-            "+ y",
+            "- }",
+            "+     three",
         ]
     );
 }
 
 #[test]
-fn without_color_a_hunks_signs_keep_the_first_column() {
+fn a_context_lines_own_dash_stays_out_of_the_gutter_with_color_and_without() {
     let yaml = "@@ -1,3 +1,3 @@\n   - name: a\n-  - run: x\n+  - run: y";
-    assert_eq!(
-        texts(&diff(yaml), 40)[1..],
-        ["   - name: a", " - - run: x", " + - run: y"]
-    );
+    let shown = ["  - name: a", "- - run: x", "+ - run: y"];
+    assert_eq!(texts(&diff(yaml), 40)[1..], shown);
     crate::mark::use_no_color();
-    assert_eq!(
-        texts(&diff(yaml), 40)[1..],
-        ["   - name: a", "-  - run: x", "+  - run: y"]
-    );
+    assert_eq!(texts(&diff(yaml), 40)[1..], shown);
 }
 
 #[test]
-fn a_deep_hunk_sets_its_signs_at_most_sixteen_cells_in() {
-    let deep = format!("@@ -1 +1 @@\n-{:28}return value + other", "");
+fn a_deep_hunk_keeps_the_width_for_its_code() {
+    let deep = format!(
+        "@@ -1,2 +1 @@\n {:28}if ready:\n-{:32}return value + other",
+        "", ""
+    );
     assert_eq!(
         texts(&diff(&deep), 40)[1..],
-        [
-            format!("{:16}-{:12}return", "", ""),
-            format!("{:18}value + other", ""),
-        ]
+        ["  if ready:", "-     return value + other"]
     );
 }
 
@@ -823,7 +814,7 @@ fn a_diffs_other_lines_are_drawn_as_given() {
         "[… 3 more lines not shown]",
     ];
     let shown = texts(&diff(&lines.join("\n")), 40);
-    assert_eq!(shown[3..5], ["   - old", "   + new"]);
+    assert_eq!(shown[3..5], ["- old", "+ new"]);
     for at in [0, 1, 2, 5, 6] {
         assert_eq!(shown[at], lines[at]);
     }
@@ -834,7 +825,7 @@ fn an_approval_lays_out_an_edits_diff_and_leaves_a_commands_lines_as_they_are() 
     let mut asked = transcript();
     asked.approval("worker-1: edit a.rs (+1 -1)\n@@ -1 +1 @@\n-    old\n+    new");
     let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
-    assert_eq!(texts(&rows, 40)[2..], ["   - old", "   + new"]);
+    assert_eq!(texts(&rows, 40)[2..], ["- old", "+ new"]);
     let heredoc = "$ cat <<EOF\n-    foo\n+    bar\nEOF";
     let mut asked = transcript();
     asked.approval(heredoc);
@@ -853,10 +844,10 @@ fn an_approval_lays_out_an_edits_diff_and_leaves_a_commands_lines_as_they_are() 
 
 #[test]
 fn a_wrapped_diff_line_hangs_under_its_code() {
-    assert_eq!(texts(&diff("+abcdefghij"), 6), ["+abcde", " fghij"]);
+    assert_eq!(texts(&diff("+abcdefghij"), 6), ["+ abcd", "  efgh", "  ij"]);
     assert_eq!(
-        texts(&diff("@@ -1 +1 @@\n+    return value + other"), 20),
-        ["@@ -1 +1 @@", "   + return value +", "     other"]
+        texts(&diff("@@ -1 +1 @@\n+    return value + other"), 16),
+        ["@@ -1 +1 @@", "+ return value +", "  other"]
     );
 }
 
@@ -868,15 +859,15 @@ fn a_diff_draws_its_signs_and_lines_in_the_added_and_removed_colors() {
     let removed = theme::style(Role::Removed).fg;
     let added = theme::style(Role::Added).fg;
     assert_eq!(
-        (buffer[(3, 1)].symbol(), Some(buffer[(3, 1)].fg)),
+        (buffer[(0, 1)].symbol(), Some(buffer[(0, 1)].fg)),
         ("-", removed)
     );
-    assert_eq!(Some(buffer[(5, 1)].fg), removed, "the line");
+    assert_eq!(Some(buffer[(2, 1)].fg), removed, "the line");
     assert_eq!(
-        (buffer[(3, 2)].symbol(), Some(buffer[(3, 2)].fg)),
+        (buffer[(0, 2)].symbol(), Some(buffer[(0, 2)].fg)),
         ("+", added)
     );
-    assert_eq!(Some(buffer[(5, 2)].fg), added, "the line");
+    assert_eq!(Some(buffer[(2, 2)].fg), added, "the line");
 }
 
 /// The colors of the cells at `added` and `removed` in `row`'s first line,

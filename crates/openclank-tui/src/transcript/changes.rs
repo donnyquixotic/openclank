@@ -189,42 +189,32 @@ pub(crate) fn diff_rows<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Row> {
         .collect()
 }
 
-/// The most cells before a diff's sign, so a narrow screen, such as a
-/// phone's, keeps room for the code after it.
-const SIGN_CELLS: usize = 16;
-
-/// A hunk's rows, its code where it is: each `+` and `-` in one column, one
-/// cell left of its least indented change where there's room, at most
-/// [`SIGN_CELLS`] in, and wrapped lines hung one cell past that column.
-/// Without color the signs keep the first column, where they can't read as
-/// the code's own, such as a YAML list's `-`.
+/// A hunk's rows as a code editor shows a change: a gutter holding only
+/// `+`, `-` or nothing, a space, then the code without the indentation all
+/// its lines share, wrapped lines hung under the code.
 fn hunk_rows(hunk: &[Cow<'_, str>]) -> Vec<Row> {
     // Tabs are spaces by now, so a space is a cell.
     let indent = |code: &str| code.len() - code.trim_start_matches(' ').len();
-    let least = hunk
+    let shared = hunk
         .iter()
-        .filter_map(|line| line.strip_prefix(['+', '-']))
+        .filter_map(|line| line.strip_prefix(['+', '-', ' ']))
         .filter(|code| !code.trim().is_empty())
         .map(indent)
         .min()
         .unwrap_or(0);
-    let column = if mark::colored() {
-        least.saturating_sub(1).min(SIGN_CELLS)
-    } else {
-        0
-    };
-    let hang = if column == 0 { 1 } else { column + 2 };
     hunk.iter()
         .map(|line| {
-            let mut row = Row::new(Vec::new(), vec![Span::raw(" ".repeat(hang))]);
             let style = diff_style(line);
-            match line.split_at_checked(1) {
-                Some((sign @ ("+" | "-"), code)) if column > 0 => {
-                    let code = &code[indent(code).min(column)..];
-                    row.push(&format!("{:column$}{sign}{code}", ""), style);
-                }
-                _ => row.push(line, style),
-            }
+            // The gutter leads the row, so a wrap never leaves it alone.
+            let (gutter, text) = match line.split_at_checked(1) {
+                Some((sign @ ("+" | "-" | " "), code)) => (
+                    vec![Span::styled(format!("{sign} "), style)],
+                    &code[indent(code).min(shared)..],
+                ),
+                _ => (Vec::new(), &**line),
+            };
+            let mut row = Row::new(gutter, vec![Span::raw("  ")]);
+            row.push(text, style);
             row
         })
         .collect()
