@@ -40,6 +40,8 @@ fn continue_shows_the_conversation_used_last_and_goes_on_with_it() {
     let mut terminal = Terminal::arguments(&dir, &["--continue"]);
     terminal.trust();
     terminal.wait_for("nothing that was interrupted runs again");
+    // A resumed session isn't a first one, so it doesn't name `/init`.
+    assert!(!terminal.shown().contains("/init"), "{}", terminal.shown());
     // The echo model answered with the question, so the earlier
     // conversation shows it twice: as the input, and as the answer.
     until(

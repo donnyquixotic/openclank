@@ -42,3 +42,64 @@ fn a_start_shows_the_version_alone_and_the_trust_screen_tells_of_no_sandbox() {
     assert!(shown.contains("full-auto (no sandbox)"), "{shown}");
     assert!(terminal.quit(), "the session ends cleanly");
 }
+
+/// The trust question for `dir`'s `work` folder, a repository, asked from
+/// its `sub` folder with `path` as the `PATH`.
+#[cfg(target_os = "linux")]
+fn asked_from_a_subfolder(dir: &Path, path: &std::ffi::OsStr) -> Terminal {
+    fs::create_dir_all(dir.join("work/.git")).unwrap();
+    fs::create_dir_all(dir.join("work/sub")).unwrap();
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut command = CommandBuilder::new("sh");
+    command.args([
+        "-c",
+        "cd sub && PATH=\"$1\" exec \"$0\"",
+        env!("CARGO_BIN_EXE_openclank"),
+    ]);
+    command.arg(path);
+    let terminal = Terminal::spawned(dir, command);
+    terminal.wait_for("Trust");
+    terminal
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_trust_question_never_runs_a_bubblewrap_inside_the_folder_it_asks_about() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("trust-planted");
+    let planted = dir.join("work/bin");
+    fs::create_dir_all(&planted).unwrap();
+    let ran = dir.join("ran");
+    fs::write(
+        planted.join("bwrap"),
+        format!("#!/bin/sh\n: > {}\n", ran.display()),
+    )
+    .unwrap();
+    fs::set_permissions(planted.join("bwrap"), fs::Permissions::from_mode(0o755)).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(planted).chain(std::env::split_paths(&inherited)))
+            .unwrap();
+    let terminal = asked_from_a_subfolder(&dir, &path);
+    terminal.wait_for("Security");
+    assert!(!ran.exists(), "the folder's bwrap ran");
+    // The sandbox outside the folder works, so nothing is said of it.
+    let shown = terminal.shown();
+    assert!(
+        !shown.contains("unavailable") && !shown.contains("works:"),
+        "{shown}"
+    );
+    terminal.send(b"\x1b");
+    terminal.wait_for("is not trusted; nothing was started");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_trust_question_says_when_the_sandbox_is_unavailable() {
+    let dir = scratch("trust-unavailable");
+    let terminal = asked_from_a_subfolder(&dir, std::ffi::OsStr::new("/nonexistent"));
+    terminal.wait_for("unavailable:");
+    terminal.wait_for("--no-sandbox,");
+    terminal.send(b"\x1b");
+    terminal.wait_for("is not trusted; nothing was started");
+}

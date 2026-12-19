@@ -30,11 +30,19 @@ mod seccomp;
 #[cfg(target_os = "linux")]
 pub(in crate::command) use bubblewrap::members;
 #[cfg(target_os = "linux")]
-pub(crate) use bubblewrap::status;
+pub(crate) use bubblewrap::{status, status_outside};
 #[cfg(windows)]
 pub(crate) use mxc::{launched, status};
 #[cfg(target_os = "macos")]
 pub(crate) use seatbelt::status;
+
+/// [`status`] for the question whether you trust `folder`. Seatbelt's and
+/// MXC's probes run programs at fixed system paths, which nothing in a
+/// folder can stand in for.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn status_outside(network: bool, _folder: &Path) -> Result<String, String> {
+    status(network)
+}
 
 /// The sandbox for one workspace: the launcher found for it, and the two
 /// places its commands may write, links followed.

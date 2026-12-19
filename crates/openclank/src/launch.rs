@@ -541,7 +541,7 @@ pub(crate) fn start(
         folder: shown_folder(files.workspace().root()),
         model: connection.binding.clone(),
         model_note: connection.assumed.then(connect::assumed_limits),
-        offer_init: just_trusted && files.project_guidance().is_empty(),
+        offer_init: just_trusted && resume.is_none() && files.project_guidance().is_empty(),
         skills: menu_skills(&skills),
         mcp: mcp_found,
         sandbox: sandbox_check(mode, sandboxing),
@@ -673,7 +673,7 @@ pub(crate) fn trust_folder(
     }
     let sandbox = match sandboxing {
         Sandboxing::Off => Some("Sandbox off, as --no-sandbox asked".to_owned()),
-        Sandboxing::On => crate::command::sandbox::status(connection.network)
+        Sandboxing::On => crate::command::sandbox::status_outside(connection.network, folder)
             .err()
             .map(|unavailable| format!("Sandbox {unavailable}")),
     };

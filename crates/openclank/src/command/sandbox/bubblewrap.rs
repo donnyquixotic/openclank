@@ -223,21 +223,30 @@ fn inherit(command: &mut Command, descriptor: OwnedFd) {
 /// the `network` or without, tried in an empty temp directory with your
 /// `PATH`.
 pub(crate) fn status(network: bool) -> Result<String, String> {
-    let path = std::env::var_os("PATH");
     let here = std::env::current_dir().unwrap_or_default();
-    status_in(path.as_deref(), &here, network)
+    status_outside(network, &here)
 }
 
-/// [`status`] with `path` as the `PATH`, from `here`, whose `bwrap` it never
-/// runs, as a session there wouldn't.
+/// [`status`] for the question whether you trust `folder`, which never
+/// runs a `bwrap` inside it before you answer.
+pub(crate) fn status_outside(network: bool, folder: &Path) -> Result<String, String> {
+    let path = std::env::var_os("PATH");
+    let here = std::env::current_dir().unwrap_or_default();
+    status_in(path.as_deref(), &[&here, folder], network)
+}
+
+/// [`status`] with `path` as the `PATH`, never running a `bwrap` inside
+/// any of the `outside` places, as a session there wouldn't.
 pub(super) fn status_in(
     path: Option<&OsStr>,
-    here: &Path,
+    outside: &[&Path],
     network: bool,
 ) -> Result<String, String> {
     status_line(network, |temp| {
         let mut sandbox = Sandbox::find(path, temp, temp, &[], network)?;
-        sandbox.launcher = launcher(path, &[&real(here), temp])?;
+        let outside: Vec<PathBuf> = outside.iter().map(|place| real(place)).collect();
+        let outside: Vec<&Path> = outside.iter().map(PathBuf::as_path).chain([temp]).collect();
+        sandbox.launcher = launcher(path, &outside)?;
         sandbox.probe()
     })
 }

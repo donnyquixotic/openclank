@@ -1,6 +1,7 @@
 //! The lines a session starts with: the version and the folder, then a
 //! row only when it applies: the model's note when the catalog lacks it,
-//! and `/init` in a folder trusted just now that has no `AGENTS.md`.
+//! and `/init` in a folder trusted just now whose project has no
+//! `AGENTS.md`.
 
 use openclank_core::record::Binding;
 use ratatui::style::Style;
@@ -21,8 +22,8 @@ pub struct Start {
     pub model: Binding,
     /// What follows the model's name when the catalog doesn't describe it.
     pub model_note: Option<String>,
-    /// Whether the start names `/init`: you trusted the folder just now, and
-    /// the session reads no `AGENTS.md`.
+    /// Whether the start names `/init`: a new session in a folder you
+    /// trusted just now, which reads none of the project's `AGENTS.md`.
     pub offer_init: bool,
     /// Your skills and the project's, beside the built-in ones: each name,
     /// and the first line of what it's for.
