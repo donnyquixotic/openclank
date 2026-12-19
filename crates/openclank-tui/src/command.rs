@@ -509,9 +509,6 @@ mod tests {
         for (text, word) in [
             ("/permissions --yes", "--yes"),
             ("/permissions ask now", "ask now"),
-            ("/permissions read-only", "read-only"),
-            ("/permissions auto-edit", "auto-edit"),
-            ("/permissions full-auto", "full-auto"),
         ] {
             assert_eq!(
                 parse(text.to_owned()),

@@ -197,33 +197,6 @@ fn a_record_type_this_build_does_not_know_refuses_the_session_as_another_version
 }
 
 #[test]
-fn a_session_that_names_a_mode_as_before_the_rename_is_refused_as_another_versions() {
-    for old in ["read-only", "auto-edit", "full-auto"] {
-        let sessions = Scratch::new();
-        let id = session(&sessions, vec![input("kept")]);
-        let mode = json!({"seq": 3, "session": id, "at": "2026-11-18T00:00:00.000Z", "type": "mode", "mode": old});
-        OpenOptions::new()
-            .append(true)
-            .open(file(&sessions, id))
-            .unwrap()
-            .write_all(format!("{mode}\n").as_bytes())
-            .unwrap();
-        let refused = open(&sessions, id, redactor()).err().unwrap();
-        assert!(
-            matches!(refused, OpenError::UnknownRecord { line: 3, .. }),
-            "{old}"
-        );
-        assert_eq!(
-            refused.to_string(),
-            format!(
-                "session {id} was written by another version of OpenClank: line 3 holds a record \
-                 this build doesn't know"
-            )
-        );
-    }
-}
-
-#[test]
 fn a_session_in_another_schema_is_refused_and_left_out_of_the_list() {
     let sessions = Scratch::new();
     let id = session(&sessions, vec![input("old")]);

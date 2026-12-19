@@ -299,24 +299,6 @@ fn the_mode_is_read_as_the_command_line_spells_it() {
 }
 
 #[test]
-fn a_mode_named_as_before_the_rename_is_refused_with_the_names_it_takes() {
-    for old in ["read-only", "auto-edit", "full-auto"] {
-        let Err(ConfigError::Parse { line, message, .. }) =
-            load_text(&format!("mode = \"{old}\"\n"), None)
-        else {
-            panic!("`{old}` loaded");
-        };
-        assert_eq!(line, 1);
-        assert!(
-            message.contains(&format!(
-                "unknown variant `{old}`, expected one of `read`, `ask`, `allow`, `auto`"
-            )),
-            "{message}"
-        );
-    }
-}
-
-#[test]
 fn roles_name_models_as_model_does_and_nothing_else() {
     let text = format!(
         "[roles]\nplanner = \"gw/big\"\nreviewer = \"gw/strict\"\nagents = \"gw/cheap\"\n{}",

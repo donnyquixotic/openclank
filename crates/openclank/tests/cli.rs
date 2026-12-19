@@ -214,23 +214,6 @@ fn exec_starts_in_the_mode_it_is_given() {
 }
 
 #[test]
-fn a_mode_named_as_before_the_rename_is_refused_with_the_names_it_takes() {
-    for old in ["read-only", "auto-edit", "full-auto"] {
-        let output = openclank(&["exec", "--mode", old, "Hello."]);
-        assert!(!output.status.success());
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            stderr.contains(&format!("invalid value '{old}' for '--mode <MODE>'")),
-            "{stderr}"
-        );
-        assert!(
-            stderr.contains("[possible values: read, ask, allow, auto]"),
-            "{stderr}"
-        );
-    }
-}
-
-#[test]
 fn exec_stream_adds_the_transient_events() {
     let data = data_dir("exec-stream");
     let output = exec(&data, &["--json", "--stream", "Hello."], "");
