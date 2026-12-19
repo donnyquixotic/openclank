@@ -160,7 +160,7 @@ fn a_click_on_the_jump_row_end_and_esc_each_jump_to_the_bottom() {
             .iter()
             .position(|row| row.starts_with('─'))
             .unwrap()
-            - 1,
+            - 2,
     )
     .unwrap();
     for jumps in [
@@ -246,7 +246,7 @@ fn the_menu_and_a_list_draw_over_the_conversation_which_stays_where_it_was() {
 
 #[test]
 fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
-    let (mut screen, mut app) = fullscreen(40, 8, &paragraphs(3));
+    let (mut screen, mut app) = fullscreen(40, 9, &paragraphs(3));
     let rows = shown(&screen);
     let first = u16::try_from(rows.iter().position(|row| row == "paragraph 2").unwrap()).unwrap();
     drag(&mut app, &mut screen, (4, first), (8, first + 2));
@@ -443,7 +443,7 @@ fn an_approval_is_whole_and_answers_while_scrolled_up_and_across_a_resize() {
 
 #[test]
 fn switching_screens_writes_the_conversation_to_scrollback_once_and_back() {
-    let (mut screen, mut app) = fullscreen(40, 8, &paragraphs(3));
+    let (mut screen, mut app) = fullscreen(40, 9, &paragraphs(3));
     app = app.with_screen(Setting::Scrollback);
     screen.draw(&mut app, *START).unwrap();
     assert!(screen.conversation.is_none());
@@ -696,7 +696,7 @@ fn an_agents_thread_scrolls_in_the_conversations_place_under_its_name_and_esc_go
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
     let thread = shown(&screen);
     assert!(
-        thread[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        thread[0].starts_with("Esc returns, Ctrl+C stops it · explorer-1"),
         "{thread:#?}"
     );
     assert!(
@@ -706,7 +706,7 @@ fn an_agents_thread_scrolls_in_the_conversations_place_under_its_name_and_esc_go
     press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
     let top = shown(&screen);
     assert!(
-        top[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        top[0].starts_with("Esc returns, Ctrl+C stops it · explorer-1"),
         "{top:#?}"
     );
     assert!(
@@ -835,7 +835,7 @@ fn a_long_task_keeps_its_threads_heading_to_one_row() {
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
     let rows = shown(&screen);
     assert!(
-        rows[0].starts_with("Esc returns, Ctrl-C stops it · explorer-1"),
+        rows[0].starts_with("Esc returns, Ctrl+C stops it · explorer-1"),
         "{rows:#?}"
     );
     assert!(
@@ -890,7 +890,7 @@ fn a_thread_opened_from_another_opens_at_its_own_newest_row() {
     );
     let rows = shown(&screen);
     assert!(
-        rows[0].starts_with("Esc returns, Ctrl-C stops it · explorer-2"),
+        rows[0].starts_with("Esc returns, Ctrl+C stops it · explorer-2"),
         "{rows:#?}"
     );
     assert!(
@@ -990,7 +990,7 @@ fn a_files_change_scrolls_in_the_conversations_place() {
     assert!(
         shown(&screen)
             .iter()
-            .any(|row| row.starts_with("+ line 1506")),
+            .any(|row| row.starts_with("+ line 1206")),
         "{:#?}",
         shown(&screen)
     );
@@ -1123,7 +1123,7 @@ fn search_finds_words_across_a_wrap_moves_between_matches_and_esc_puts_the_view_
     typing(&mut app, &mut screen, "paragraph 2");
     let kept = shown(&screen);
     press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(shown(&screen)[..10], kept[..10], "Enter keeps the place");
+    assert_eq!(shown(&screen)[..9], kept[..9], "Enter keeps the place");
     assert_eq!(foot(&screen), "");
 }
 
@@ -1191,7 +1191,7 @@ fn new_output_adds_to_the_count_without_moving_the_match_and_keys_never_answer()
         "{after}"
     );
     assert!(after.contains(" of 12"), "{after}");
-    assert_eq!(shown(&screen)[..9], rows[..9], "the view stays");
+    assert_eq!(shown(&screen)[..8], rows[..8], "the view stays");
     app.apply(&record(RecordBody::ToolCall(ToolCall {
         op: Seq(7),
         call_id: "s".to_owned(),
@@ -1502,4 +1502,135 @@ fn a_growing_last_line_leaves_the_match_on_where_it_is() {
         rows.last().unwrap().starts_with("Find: hit · 1 of 3"),
         "{rows:#?}"
     );
+}
+
+#[test]
+fn search_shows_no_count_until_something_is_typed() {
+    let (mut screen, mut app) = fullscreen(60, 14, &paragraphs(3));
+    ctrl_f(&mut app, &mut screen);
+    assert_eq!(
+        foot(&screen),
+        "Find:  · ↑↓ match · Enter keep · Esc back",
+        "{:#?}",
+        shown(&screen)
+    );
+    typing(&mut app, &mut screen, "zz");
+    assert!(
+        foot(&screen).starts_with("Find: zz · 0 of 0"),
+        "{}",
+        foot(&screen)
+    );
+}
+
+#[test]
+fn one_blank_row_sets_the_conversation_off_from_the_rule_or_the_activity_line() {
+    let (mut screen, mut app) = fullscreen(40, 9, &paragraphs(3));
+    let rows = shown(&screen);
+    let rule = rows.iter().position(|row| row.starts_with('─')).unwrap();
+    assert_eq!(rows[rule - 2..rule], ["still stre", ""], "{rows:#?}");
+    app.apply(&turn_started());
+    screen.draw(&mut app, *START).unwrap();
+    let rows = shown(&screen);
+    let rule = rows.iter().position(|row| row.starts_with('─')).unwrap();
+    assert!(rows[rule - 1].contains("working"), "{rows:#?}");
+    assert_eq!(rows[rule - 3..rule - 1], ["still stre", ""], "{rows:#?}");
+}
+
+#[test]
+fn at_a_phones_width_calls_start_at_the_edge_and_an_approval_still_answers() {
+    use openclank_core::frontend::EventKind;
+    use openclank_core::record::{Exit, ToolOutcome, ToolStatus};
+    let (mut screen, mut app) = fullscreen(40, 24, "Checking.");
+    let call = |op, tool: &str| {
+        record(RecordBody::ToolCall(ToolCall {
+            op: Seq(op),
+            call_id: format!("c{op}"),
+            tool: tool.to_owned(),
+            args_display: String::new(),
+        }))
+    };
+    app.apply(&call(4, "shell"));
+    app.apply(&crate::testing::event(EventKind::Change {
+        op: Seq(4),
+        display: "$ ls".to_owned(),
+    }));
+    app.apply(&record(RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(4),
+        status: ToolStatus::Ok,
+        reason: None,
+        error: None,
+        exit: Some(Exit::Code(0)),
+        duration_ms: 1,
+        result: "Exit code 0.\na.rs".to_owned(),
+        edit: None,
+    })));
+    app.apply(&call(5, "edit"));
+    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(5),
+        display: "edit a.rs (+1 -0)\n@@ -1 +1,2 @@\n a\n+b".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        reason: String::new(),
+        call: 0,
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    let rows = shown(&screen);
+    let text = rows.join("\n");
+    assert!(
+        text.contains("● $ ls\na.rs\n")
+            && text.contains("● edit a.rs (+1 -0)\n@@ -1 +1,2 @@\n  a\n+ b"),
+        "{text}"
+    );
+    assert!(!text.contains('└'), "{text}");
+    for line in ["Make this change?", "❯ Yes (y)"] {
+        assert!(text.contains(line), "{text}");
+    }
+    let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(matches!(
+        app.key(yes),
+        Some(Command::Answer { op: Seq(5), .. })
+    ));
+}
+
+/// A full-screen view `width` columns wide in the dark theme, after your
+/// message `text`.
+fn painted_message(width: u16, text: &str) -> (Screen<TestBackend>, App) {
+    use openclank_core::record::{InputSource, InputState, UserInput};
+    crate::theme::use_theme(crate::theme::Theme::Dark, crate::theme::Overrides::new());
+    let (mut screen, mut app) = fullscreen(width, 16, "");
+    app.apply(&record(RecordBody::UserInput(UserInput {
+        text: text.to_owned(),
+        source: InputSource::Tui,
+        state: InputState::Immediate,
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    (screen, app)
+}
+
+#[test]
+fn search_finds_words_across_the_wrap_of_a_painted_message() {
+    let (mut screen, mut app) =
+        painted_message(30, "alpha beta gamma delta epsilon zeta eta theta");
+    ctrl_f(&mut app, &mut screen);
+    typing(&mut app, &mut screen, "delta epsilon");
+    assert!(
+        foot(&screen).starts_with("Find: delta epsilon · 1 of 1"),
+        "{:#?}",
+        shown(&screen)
+    );
+}
+
+#[test]
+fn a_copied_painted_message_carries_no_trailing_blanks() {
+    let (mut screen, mut app) = painted_message(30, "alpha beta gamma delta epsilon");
+    let rows = shown(&screen);
+    let first = u16::try_from(
+        rows.iter()
+            .position(|row| row.starts_with("❯ alpha"))
+            .unwrap(),
+    )
+    .unwrap();
+    drag(&mut app, &mut screen, (0, first - 1), (29, first + 2));
+    assert_eq!(clipboard(), "\n❯ alpha beta gamma delta epsilon\n");
 }

@@ -134,10 +134,7 @@ fn a_command_you_ran_shows_its_output_and_how_it_ended_only_when_it_failed() {
         .iter()
         .map(ToString::to_string)
         .collect();
-    assert_eq!(
-        shown,
-        ["clean", "", "error: Exit code 2.", "error: no such file"]
-    );
+    assert_eq!(shown, ["clean", "", "Exit code 2.", "no such file"]);
 }
 
 #[test]
@@ -212,12 +209,12 @@ fn an_attached_file_shows_as_a_note_not_as_its_text() {
 }
 
 #[test]
-fn an_idle_viewport_is_the_rule_the_prompt_and_the_status() {
+fn an_idle_viewport_is_a_blank_row_the_rule_the_prompt_and_the_status() {
     let app = app();
-    assert_eq!(app.height(20, app.screen()), 3);
-    let (backend, cursor) = drawn(&app, 20, 3);
+    assert_eq!(app.height(20, app.screen()), 4);
+    let (backend, cursor) = drawn(&app, 20, 4);
     assert_snapshot!(backend);
-    assert_eq!(cursor, Position::new(2, 1));
+    assert_eq!(cursor, Position::new(2, 2));
 }
 
 #[test]
@@ -267,17 +264,17 @@ fn a_running_turn_shows_its_reply_and_queued_input_above_the_prompt() {
     for c in "typing".chars() {
         app.key(key(KeyCode::Char(c)));
     }
-    assert_eq!(app.height(30, app.screen()), 7);
-    let (backend, cursor) = drawn(&app, 30, 7);
+    assert_eq!(app.height(30, app.screen()), 8);
+    let (backend, cursor) = drawn(&app, 30, 8);
     assert_snapshot!(backend);
-    assert_eq!(cursor, Position::new(8, 5));
+    assert_eq!(cursor, Position::new(8, 6));
 }
 
 #[test]
 fn a_short_viewport_keeps_the_newest_live_rows() {
     let mut app = app();
     app.apply(&delta(1, "one\ntwo\nthree\nfour"));
-    let (backend, _) = drawn(&app, 12, 4);
+    let (backend, _) = drawn(&app, 12, 5);
     assert_snapshot!(backend);
 }
 
@@ -1280,7 +1277,7 @@ mod prompt {
     }
 
     #[test]
-    fn an_allowed_change_is_shown_once_then_its_result() {
+    fn an_allowed_change_is_shown_once_and_its_plain_result_left_to_verbose() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("edit")));
@@ -1304,7 +1301,8 @@ mod prompt {
         })));
         let shown = finished_text(&mut app);
         assert_eq!(shown.matches("edit src/lib.rs").count(), 1, "{shown}");
-        assert!(shown.contains("Applied edit to src/lib.rs"), "{shown}");
+        // The display said what changed, so its result is left to verbose.
+        assert!(!shown.contains("Applied edit to src/lib.rs"), "{shown}");
         assert!(!screen(&app).contains("Make this change?"));
     }
 
@@ -2473,6 +2471,41 @@ mod delegation {
         );
     }
 
+    #[test]
+    fn a_failed_agents_line_leads_with_a_red_mark_a_stopped_ones_a_dim_mark_and_a_finished_ones_none()
+     {
+        use ratatui::style::{Color, Modifier, Style};
+        let line = |ending| {
+            let mut app = app();
+            app.apply(&in_background(CHILD, "explorer-1"));
+            for event in agent_request() {
+                app.apply(&event);
+            }
+            app.apply(&in_session(
+                PARENT,
+                RecordBody::AgentReport(AgentReport {
+                    child: id(CHILD),
+                    label: "explorer-1".to_owned(),
+                    ending,
+                    text: String::new(),
+                    files: Vec::new(),
+                }),
+            ));
+            app.take_finished(80).pop().unwrap()
+        };
+        let failed = line(AgentEnding::Failed);
+        assert_eq!(failed.to_string(), "● explorer-1 failed · 1 step · $0.01");
+        assert_eq!(failed.spans[0].style.fg, Some(Color::Red));
+        assert_eq!(failed.spans[1].style.fg, Some(Color::Red));
+        assert!(failed.spans[2].style.add_modifier.contains(Modifier::DIM));
+        let stopped = line(AgentEnding::Stopped);
+        assert_eq!(stopped.to_string(), "● explorer-1 stopped · 1 step · $0.01");
+        assert!(stopped.spans[0].style.add_modifier.contains(Modifier::DIM));
+        assert_eq!(stopped.spans[1].style, Style::new());
+        let finished = line(AgentEnding::Finished);
+        assert_eq!(finished.to_string(), "explorer-1 finished · 1 step · $0.01");
+    }
+
     /// `child`'s task, as its session records it.
     pub(super) fn tasked(child: &str, task: &str) -> Event {
         in_session(
@@ -2658,7 +2691,7 @@ mod delegation {
         }
         assert!(screen(&app).contains("o opens explorer-1's thread"));
         assert_eq!(app.key(key(KeyCode::Char('o'))), None);
-        let thread = screen(&app);
+        let thread = format!("{:?}", drawn(&app, 80, 13).0);
         assert!(
             thread.contains("explorer-1 · ") && thread.contains(" · Build it."),
             "{thread}"
@@ -2851,8 +2884,7 @@ mod delegation {
         assert!(
             thread.ends_with(&[
                 "● $ make build".to_owned(),
-                String::new(),
-                "error: The user declined.".to_owned(),
+                "The user declined.".to_owned(),
                 "● $ make build refused".to_owned(),
             ]),
             "{thread:?}"

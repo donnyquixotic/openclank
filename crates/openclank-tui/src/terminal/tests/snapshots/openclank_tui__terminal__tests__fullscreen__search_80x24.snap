@@ -2,7 +2,6 @@
 source: crates/openclank-tui/src/terminal/tests/fullscreen.rs
 expression: "shown(&screen).join(\"\\n\")"
 ---
-
 paragraph 22
 
 paragraph 23
@@ -23,6 +22,7 @@ paragraph 30
 
 still stre
 Find: paragraph 2 · 11 of 11 · ↑↓ match · Enter keep · Esc back
+
 ────────────────────────────────────────────────────────────────────────────────
 ❯
 ○ $0 · ? for help

@@ -72,14 +72,23 @@ fn minimal_shows_one_line_per_edit_and_command_and_normal_their_diff_and_output(
         call: "$ cargo test".to_owned(),
         refused: false,
     };
-    let normal = [
-        Shown::Display(EDIT.to_owned()),
-        Shown::Result("Wrote src/lib.rs.".to_owned()),
-        Shown::Display("$ cargo test".to_owned()),
-        failed,
-    ];
-    assert_eq!(edit_and_command(View::Normal), normal);
-    assert_eq!(edit_and_command(View::Verbose), normal);
+    assert_eq!(
+        edit_and_command(View::Normal),
+        [
+            Shown::Display(EDIT.to_owned()),
+            Shown::Display("$ cargo test".to_owned()),
+            failed.clone(),
+        ]
+    );
+    assert_eq!(
+        edit_and_command(View::Verbose),
+        [
+            Shown::Display(EDIT.to_owned()),
+            Shown::Result("Wrote src/lib.rs.".to_owned()),
+            Shown::Display("$ cargo test".to_owned()),
+            failed,
+        ]
+    );
 }
 
 #[test]
@@ -164,10 +173,20 @@ fn an_answered_approval_is_the_calls_one_record() {
         activity.record(&requested(display));
         activity.record(&outcome(1, status, exit, result))
     };
-    assert_eq!(
-        answered(View::Minimal, "edit", EDIT, None, "Wrote src/lib.rs."),
-        None
-    );
+    for (view, shown) in [
+        (View::Minimal, None),
+        (View::Normal, None),
+        (
+            View::Verbose,
+            Some(Shown::Result("Wrote src/lib.rs.".to_owned())),
+        ),
+    ] {
+        assert_eq!(
+            answered(view, "edit", EDIT, None, "Wrote src/lib.rs."),
+            shown,
+            "{view:?}"
+        );
+    }
     assert_eq!(
         answered(
             View::Minimal,
@@ -433,13 +452,39 @@ fn a_hook_shows_when_it_refuses_and_every_run_in_verbose() {
 }
 
 #[test]
-fn an_edits_result_says_when_the_file_had_other_changes() {
+fn normal_shows_of_an_edits_result_only_that_the_file_had_other_changes() {
     let changed = "Wrote src/lib.rs (9 bytes). The file had other changes since it was last read; the edit applied because old_string still matched once.";
+    let shown = |view| {
+        let mut activity = Activity::new(view);
+        activity.record(&call(1, "edit"));
+        activity.change(Seq(1), EDIT);
+        activity.record(&outcome(1, ToolStatus::Ok, None, changed))
+    };
+    assert_eq!(
+        shown(View::Normal),
+        Some(Shown::Result(
+            "The file had other changes since it was last read; the edit applied because old_string still matched once.".to_owned()
+        ))
+    );
+    assert_eq!(
+        shown(View::Verbose),
+        Some(Shown::Result(changed.to_owned()))
+    );
+}
+
+#[test]
+fn normal_shows_the_result_of_an_edit_whose_display_it_never_saw() {
+    // A resumed session's records hold no display of a call that ran
+    // without asking, so its result is all that names the file.
     let mut activity = Activity::new(View::Normal);
     activity.record(&call(1, "edit"));
-    activity.change(Seq(1), EDIT);
     assert_eq!(
-        activity.record(&outcome(1, ToolStatus::Ok, None, changed)),
-        Some(Shown::Result(changed.to_owned()))
+        activity.record(&outcome(
+            1,
+            ToolStatus::Ok,
+            None,
+            "Wrote src/lib.rs (9 bytes)."
+        )),
+        Some(Shown::Result("Wrote src/lib.rs (9 bytes).".to_owned()))
     );
 }

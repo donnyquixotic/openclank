@@ -17,7 +17,7 @@ use crate::tools::{
 use crate::workspace::Location;
 
 /// What an edit's result adds when the file had changed since its last read.
-const CHANGED: &str = " The file had other changes since it was last read; the edit applied because old_string still matched once.";
+pub(crate) const CHANGED: &str = " The file had other changes since it was last read; the edit applied because old_string still matched once.";
 
 /// A computed change to one file, ready to save.
 #[derive(Clone, Debug)]

@@ -10,14 +10,18 @@ use openclank_core::tools::{TodoArgs, TodoStatus};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
-use super::{Transcript, error_row, note_row, note_style};
+use super::{Transcript, error_row, note_row, note_style, output_row};
 use crate::mark::{self, Mark};
-use crate::row::{self, Row};
+use crate::row::{self, Nest, Row};
 use crate::screen;
 use crate::theme::{self, Role};
 
 /// How many rows of a result show until it's expanded.
 const COLLAPSED: usize = 3;
+
+/// How many rows of a diff show under its heading until it's expanded,
+/// its `@@` lines among them.
+const DIFF_COLLAPSED: usize = 20;
 
 /// The cells a call's line fits in, one row of 80 columns after its mark:
 /// a delegation's outside the verbose view, and a failed call's.
@@ -43,10 +47,7 @@ impl Delegation {
     }
 
     pub(super) fn rows(&self, view: View) -> Vec<Row> {
-        vec![step_row(
-            &self.call(view),
-            Style::new().add_modifier(Modifier::BOLD),
-        )]
+        vec![call_row(&self.call(view))]
     }
 }
 
@@ -71,8 +72,16 @@ impl Transcript {
         }
     }
 
-    /// Shows what an approval's call will do, as its question opens.
-    pub(crate) fn approval(&mut self, display: &str) {
+    /// Shows what the call `op` will do, as its question opens; what it
+    /// returns hangs under it.
+    pub(crate) fn approval(&mut self, op: Op, display: &str) {
+        self.request(display);
+        self.parent = Some(op);
+    }
+
+    /// Shows what a call another session asks for will do, as its question
+    /// opens: nothing it returns shows here.
+    pub(crate) fn request(&mut self, display: &str) {
         let rows = change_rows(display);
         self.end_reply();
         self.finish(rows);
@@ -110,14 +119,14 @@ impl Transcript {
                     self.finish(rows);
                 }
             }
-            shown => self.shown(shown, None),
+            shown => self.shown(op, shown, None),
         }
     }
 
-    /// Shows what the view shows of a tool call's record.
-    pub(super) fn show_activity(&mut self, body: &RecordBody) {
+    /// Shows what the view shows of the call `op`'s record `body`.
+    pub(super) fn show_activity(&mut self, op: Op, body: &RecordBody) {
         let shown = self.activity.record(body);
-        self.shown(shown, None);
+        self.shown(op, shown, None);
     }
 
     /// Shows how a call ended, after a delegation's call line.
@@ -127,50 +136,108 @@ impl Transcript {
             .remove(&op)
             .map(|delegation| delegation.call(self.activity.view()));
         let shown = self.activity.record(body);
-        self.shown(shown, call.as_deref());
+        self.shown(op, shown, call.as_deref());
     }
 
-    /// Finishes `shown`'s rows after a bold `call` line, if any. Outside
-    /// the verbose view, a result longer than [`COLLAPSED`] rows and the
-    /// line saying so shows only those, until Ctrl+O expands it.
-    fn shown(&mut self, shown: Option<Shown>, call: Option<&str>) {
-        let mut rows: Vec<Row> = call
-            .iter()
-            .map(|call| step_row(call, Style::new().add_modifier(Modifier::BOLD)))
-            .collect();
-        let lead = rows.len();
+    /// Finishes `shown`'s rows for the call `op`, after a `call` line, if
+    /// any: a display, which what the call returns hangs under, a line, or
+    /// what the call returned.
+    fn shown(&mut self, op: Op, shown: Option<Shown>, call: Option<&str>) {
+        let call = call.map(call_row);
         match shown {
-            Some(Shown::Display(display)) => rows.extend(change_rows(&display)),
-            Some(Shown::Line(line)) => rows.push(heading_row(&line, note_style())),
-            Some(Shown::Result(text)) => rows.extend(result_lines(&text).map(note_row)),
+            Some(Shown::Display(display)) => {
+                let rows = change_rows(&display);
+                let kept = if display.lines().next().is_some_and(is_change) {
+                    1 + DIFF_COLLAPSED
+                } else {
+                    COLLAPSED
+                };
+                self.end_reply();
+                let collapsed = self.folded(&rows, kept, Some(Nest::Under));
+                self.push_unit(rows, collapsed, false);
+                self.parent = Some(op);
+            }
+            Some(Shown::Line(line)) => {
+                self.end_reply();
+                let rows = call.into_iter().chain([heading_row(&line, note_style())]);
+                self.finish(rows.collect());
+            }
+            Some(Shown::Result(text)) => self.result(op, call, &text, None),
+            // Scrollback can't be redrawn, so a step that failed says so
+            // below what it returned.
             Some(Shown::Failed {
                 text,
-                call,
+                call: named,
                 refused,
             }) => {
-                rows.extend(result_lines(&text).map(error_row));
-                // Scrollback can't be redrawn, so a step that failed says so
-                // below it.
                 let how = if refused { " refused" } else { " failed" };
                 let room = CALL_CELLS.saturating_sub(screen::width(how));
-                let ended = format!("{}{how}", screen::cut(&call, room));
-                rows.push(marked(Mark::Failed, &ended, Mark::Failed.style()));
+                let ended = format!("{}{how}", screen::cut(&named, room));
+                let closing = marked(Mark::Failed, &ended, Mark::Failed.style());
+                self.result(op, call, &text, Some(closing));
             }
-            None => {}
+            None => {
+                if let Some(call) = call {
+                    self.end_reply();
+                    self.finish(vec![call]);
+                }
+            }
         }
-        if rows.is_empty() {
-            return;
-        }
+    }
+
+    /// Finishes `text`, what the call `op` returned, then `closing`, which
+    /// is never folded: under `call`'s line, or hung under the call's
+    /// display when that's the last unit finished, or else as an entry of
+    /// its own.
+    fn result(&mut self, op: Op, call: Option<Row>, text: &str, closing: Option<Row>) {
+        // A reply or reasoning still open is finished first, so that, coming
+        // between the call and this result, it keeps the result from hanging.
         self.end_reply();
-        let hidden = rows.len().saturating_sub(lead + COLLAPSED);
-        if hidden > 1 && self.activity.view() != View::Verbose {
-            let mut collapsed = rows[..lead + COLLAPSED].to_vec();
-            let more = format!("{} +{hidden} lines (ctrl+o to expand)", mark::ellipsis());
-            collapsed.push(note_row(&more));
-            self.finish_collapsed(rows, collapsed);
+        self.end_reasoning();
+        let hung = call.is_none() && self.parent == Some(op);
+        let under = hung || call.is_some();
+        let lines: Vec<&str> = if text.is_empty() {
+            Vec::new()
         } else {
-            self.finish(rows);
+            result_lines(text).collect()
+        };
+        // The corner points from the first line with something on it.
+        let corner = lines.iter().position(|line| !line.trim().is_empty());
+        let output = lines.iter().enumerate().map(|(index, line)| match under {
+            false => output_row(line),
+            true if Some(index) == corner => output_row(line).nested(Nest::First),
+            true => output_row(line).nested(Nest::Under),
+        });
+        let nest = under.then_some(Nest::Under);
+        let lead = usize::from(call.is_some());
+        let mut rows: Vec<Row> = call.into_iter().chain(output).collect();
+        let mut collapsed = self.folded(&rows, lead + COLLAPSED, nest);
+        if let Some(closing) = closing {
+            if let Some(collapsed) = &mut collapsed {
+                collapsed.push(closing.clone());
+            }
+            rows.push(closing);
         }
+        self.push_unit(rows, collapsed, hung);
+    }
+
+    /// `rows` as shown until expanded, outside the verbose view: the first
+    /// `kept` and a line, nested as `nest` says, counting the rest; `None`
+    /// when no more than one would be left out.
+    fn folded(&self, rows: &[Row], kept: usize, nest: Option<Nest>) -> Option<Vec<Row>> {
+        let hidden = rows.len().saturating_sub(kept);
+        if hidden < 2 || self.activity.view() == View::Verbose {
+            return None;
+        }
+        let more = note_row(&format!(
+            "{} +{hidden} lines (ctrl+o to expand)",
+            mark::ellipsis()
+        ));
+        let more = match nest {
+            Some(nest) => more.nested(nest),
+            None => more,
+        };
+        Some(rows[..kept].iter().cloned().chain([more]).collect())
     }
 }
 
@@ -220,20 +287,21 @@ fn hunk_rows(hunk: &[Cow<'_, str>]) -> Vec<Row> {
         .collect()
 }
 
-/// A call's display as rows: its heading bold, as a step, then an edit's
-/// or a write's diff, or any other call's lines as they are.
+/// A call's display as rows: its line, then under it an edit's or a
+/// write's diff, or any other call's lines as they are.
 fn change_rows(display: &str) -> Vec<Row> {
     let mut lines = display.lines();
     let Some(heading) = lines.next() else {
         return Vec::new();
     };
-    let heading_row = heading_row(heading, Style::new().add_modifier(Modifier::BOLD));
     let rest = if is_change(heading) {
         diff_rows(lines)
     } else {
         lines.map(Row::plain).collect()
     };
-    iter::once(heading_row).chain(rest).collect()
+    iter::once(call_row(heading))
+        .chain(rest.into_iter().map(|row| row.nested(Nest::Under)))
+        .collect()
 }
 
 /// `text` in `style` as the pieces it's drawn in: where it ends in a
@@ -309,19 +377,43 @@ pub(crate) fn todo_step(indent: &str, text: &str, status: TodoStatus, working: S
     row
 }
 
-/// A step's row: ●, uncolored, then `text` in `style`.
-fn step_row(text: &str, style: Style) -> Row {
-    marked(Mark::Step, text, style)
+/// `heading` split after the name of the agent asking, if any, and the
+/// colon after it.
+fn asker(heading: &str) -> (&str, &str) {
+    heading
+        .split_once(": ")
+        .filter(|(agent, _)| !agent.contains(' '))
+        .map_or(("", heading), |(agent, _)| {
+            heading.split_at(agent.len() + 2)
+        })
 }
 
 /// Whether `heading` is an edit's or a write's, after the name of the
 /// agent asking, if any, rather than a command's or another call's.
 fn is_change(heading: &str) -> bool {
-    let call = heading
-        .split_once(": ")
-        .filter(|(agent, _)| !agent.contains(' '))
-        .map_or(heading, |(_, call)| call);
+    let (_, call) = asker(heading);
     call.starts_with("edit ") || call.starts_with("write ")
+}
+
+/// A call's line: ●, then its verb bold, with the agent asking, if any,
+/// and a delegation's agent, then the rest plain, an edit's or a write's
+/// counts drawn as [`counted`] draws them.
+fn call_row(text: &str) -> Row {
+    let (agent, call) = asker(text);
+    let verb = if call.starts_with("delegate ") {
+        call.find(": ").map_or(call.len(), |at| at + 1)
+    } else {
+        call.find(' ').unwrap_or(call.len())
+    };
+    let (verb, rest) = text.split_at(agent.len() + verb);
+    let mut row = Row::new(Mark::Step.lead(), vec![Span::raw("  ")]);
+    row.push(verb, Style::new().add_modifier(Modifier::BOLD));
+    if is_change(text) {
+        push_counted(&mut row, rest, Style::new());
+    } else {
+        row.push(rest, Style::new());
+    }
+    row
 }
 
 /// A step's row for `text` in `style`, whose counts are drawn as
@@ -329,7 +421,7 @@ fn is_change(heading: &str) -> bool {
 /// other call's text is left as it is.
 fn heading_row(text: &str, style: Style) -> Row {
     if !is_change(text) {
-        return step_row(text, style);
+        return marked(Mark::Step, text, style);
     }
     let mut row = Row::new(Mark::Step.lead(), vec![Span::raw("  ")]);
     push_counted(&mut row, text, style);

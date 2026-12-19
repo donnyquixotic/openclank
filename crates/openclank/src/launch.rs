@@ -50,12 +50,12 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// What commands can do on this platform, as doctor says it.
 #[cfg(unix)]
 pub(crate) const COMMANDS: &str =
-    "available; Ctrl-C and a timeout stop the command's process group";
+    "available; Ctrl+C and a timeout stop the command's process group";
 
 /// What commands can do on this platform, as doctor says it.
 #[cfg(windows)]
 pub(crate) const COMMANDS: &str =
-    "available in PowerShell; Ctrl-C and a timeout end everything the command started";
+    "available in PowerShell; Ctrl+C and a timeout end everything the command started";
 
 /// Why a session could not start.
 #[derive(Debug, thiserror::Error)]

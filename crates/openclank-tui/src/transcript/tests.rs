@@ -267,6 +267,15 @@ fn a_turn_ends_with_how_it_ended_its_time_its_files_and_its_cost_as_a4_draws_it(
     };
     assert_eq!(colors(TurnEnd::Completed), (Color::Green, Color::Reset));
     assert_eq!(colors(TurnEnd::Error), (Color::Red, Color::Red));
+    // Its word plain, or red, and its numbers dim.
+    let dim = |reason, x| {
+        let buffer = draw(&turn_end(reason, 0), 80);
+        buffer[(x, 0)]
+            .modifier
+            .contains(ratatui::style::Modifier::DIM)
+    };
+    assert!(!dim(TurnEnd::Completed, 2) && dim(TurnEnd::Completed, 9));
+    assert!(!dim(TurnEnd::Error, 2) && dim(TurnEnd::Error, 11));
 }
 
 #[test]
@@ -416,18 +425,26 @@ fn minimal_shows_a_line_per_edit_and_command_and_normal_their_diff_and_output() 
         tools_shown(View::Normal),
         [
             "● edit src/lib.rs (+1 -0)",
-            "@@ -1 +1,2 @@",
-            "  a",
-            "+ b",
-            "",
-            "Wrote src/lib.rs (4 bytes).",
+            "    @@ -1 +1,2 @@",
+            "      a",
+            "    + b",
             "",
             "● $ ls",
-            "",
-            "lib.rs",
+            "  └ lib.rs",
             "",
             "Todo",
             "● one",
+        ]
+    );
+    assert_eq!(
+        tools_shown(View::Verbose)[..6],
+        [
+            "● edit src/lib.rs (+1 -0)",
+            "    @@ -1 +1,2 @@",
+            "      a",
+            "    + b",
+            "  └ Wrote src/lib.rs (4 bytes).",
+            "",
         ]
     );
 }
@@ -501,13 +518,15 @@ fn a_failed_step_ends_with_a_red_line_naming_it() {
         edit: None,
     })));
     let (shown, buffer) = finished_drawn(&mut transcript);
-    assert_eq!(
-        shown,
-        ["● $ false", "", "error: exit 1", "● $ false failed"]
-    );
+    assert_eq!(shown, ["● $ false", "  └ exit 1", "● $ false failed"]);
     let color = Color::Red;
-    assert_eq!(buffer[(0, 3)].fg, color);
-    assert_eq!(buffer[(2, 3)].fg, color);
+    assert_eq!(buffer[(0, 2)].fg, color);
+    assert_eq!(buffer[(2, 2)].fg, color);
+    // What the command printed reads as any output does, dim and upright.
+    let output = &buffer[(4, 1)];
+    assert_eq!(output.fg, Color::Reset);
+    assert!(output.modifier.contains(ratatui::style::Modifier::DIM));
+    assert!(!output.modifier.contains(ratatui::style::Modifier::ITALIC));
     // A step as it starts has no color: scrollback can't turn it red.
     assert_eq!(buffer[(0, 0)].fg, Color::Reset);
 }
@@ -682,7 +701,7 @@ fn a_delegation_is_one_named_row_until_verbose_shows_it_whole_with_its_note() {
     assert!(
         shown
             .iter()
-            .any(|line| line.starts_with("Started worker-2")),
+            .any(|line| line.starts_with("  └ Started worker-2")),
         "{shown:?}"
     );
 }
@@ -701,11 +720,10 @@ fn a_commands_short_output_shows_whole_without_how_it_ended() {
         finished(&mut transcript),
         [
             "● $ python3 -m unittest -q",
+            "  └ ------",
+            "    Ran 8 tests in 0.000s",
             "",
-            "------",
-            "Ran 8 tests in 0.000s",
-            "",
-            "OK"
+            "    OK"
         ]
     );
 }
@@ -823,12 +841,12 @@ fn a_diffs_other_lines_are_drawn_as_given() {
 #[test]
 fn an_approval_lays_out_an_edits_diff_and_leaves_a_commands_lines_as_they_are() {
     let mut asked = transcript();
-    asked.approval("worker-1: edit a.rs (+1 -1)\n@@ -1 +1 @@\n-    old\n+    new");
+    asked.request("worker-1: edit a.rs (+1 -1)\n@@ -1 +1 @@\n-    old\n+    new");
     let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
     assert_eq!(texts(&rows, 40)[2..], ["- old", "+ new"]);
     let heredoc = "$ cat <<EOF\n-    foo\n+    bar\nEOF";
     let mut asked = transcript();
-    asked.approval(heredoc);
+    asked.approval(Seq(1), heredoc);
     let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
     let as_given: Vec<String> = heredoc.lines().skip(1).map(str::to_owned).collect();
     assert_eq!(texts(&rows, 40)[1..], as_given);
@@ -903,14 +921,14 @@ fn an_edits_heading_draws_its_counts_in_the_added_and_removed_colors_in_every_vi
         assert_eq!(rows[0].text(), "● edit src/lib.rs (+12 -3)", "{view:?}");
         let (plus, minus, bold) = counts_drawn(&rows[0], 19, 23);
         assert_eq!((plus, minus), (added, removed), "{view:?}");
-        assert_eq!(bold, view == View::Normal, "the heading's own style stays");
+        assert!(!bold, "only the verb is bold");
         let paren = draw(&rows[0..1], 80)[(18, 0)].fg;
         assert_eq!(paren, Color::Reset, "only the counts are colored");
     }
     let mut asked = transcript();
-    asked.approval(&format!("worker-1: {edit}"));
+    asked.request(&format!("worker-1: {edit}"));
     let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
-    assert_eq!(counts_drawn(&rows[0], 29, 33), (added, removed, true));
+    assert_eq!(counts_drawn(&rows[0], 29, 33), (added, removed, false));
 }
 
 #[test]
@@ -922,7 +940,7 @@ fn a_commands_approval_or_line_ending_like_counts_stays_uncolored() {
     };
     for display in ["$ seq +1 -2", "worker-1: $ seq +1 -2"] {
         let mut asked = transcript();
-        asked.approval(display);
+        asked.request(display);
         let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
         assert!(rows[0].text().ends_with("seq +1 -2"), "{display}");
         assert!(uncolored(&rows[0]), "{display}");
@@ -977,7 +995,7 @@ fn approved_failing(view: openclank_core::frontend::View, command: &str) -> Vec<
         reason: String::new(),
         call: 0,
     })));
-    transcript.approval(&format!("$ {command}"));
+    transcript.approval(Seq(1), &format!("$ {command}"));
     transcript.apply(&record(RecordBody::ToolOutcome(ToolOutcome {
         op: Seq(1),
         status: ToolStatus::Error,
@@ -996,7 +1014,7 @@ fn an_approved_command_that_fails_at_minimal_ends_with_its_named_failure() {
     use openclank_core::frontend::View;
     assert_eq!(
         approved_failing(View::Minimal, "make"),
-        ["● $ make", "", "error: exit 2", "● $ make failed"]
+        ["● $ make", "  └ exit 2", "● $ make failed"]
     );
 }
 
@@ -1008,4 +1026,470 @@ fn a_failure_line_is_one_row_whatever_the_command() {
     let last = shown.last().unwrap();
     assert!(last.ends_with("… failed"), "{shown:?}");
     assert!(crate::screen::width(last) <= 80, "{last}");
+}
+
+/// An approval's request for the call `op`, showing `display`.
+fn requested(op: u64, display: &str) -> RecordBody {
+    RecordBody::ApprovalRequested(openclank_core::record::ApprovalRequested {
+        op: Seq(op),
+        display: display.to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        reason: String::new(),
+        call: 0,
+    })
+}
+
+/// How the call `op` ended, as `status` says, returning `result`.
+fn ended(op: u64, status: openclank_core::record::ToolStatus, result: &str) -> RecordBody {
+    use openclank_core::record::{Exit, ToolOutcome, ToolStatus};
+    RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(op),
+        status,
+        reason: None,
+        error: None,
+        exit: (status == ToolStatus::Error).then_some(Exit::Code(1)),
+        duration_ms: 1,
+        result: result.to_owned(),
+        edit: None,
+    })
+}
+
+#[test]
+fn a_result_hangs_under_its_call_and_its_folded_rows_line_up() {
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ seq 6"));
+    transcript.apply(&tool_outcome(1, Some(0), "1\n2\n3\n4\n5\n6\n"));
+    assert_eq!(
+        finished(&mut transcript),
+        [
+            "● $ seq 6",
+            "  └ 1",
+            "    2",
+            "    3",
+            "    … +3 lines (ctrl+o to expand)"
+        ]
+    );
+}
+
+#[test]
+fn a_result_after_an_agents_request_keeps_its_blank_row_at_the_edge() {
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ make"));
+    transcript.request("worker-1: $ rm -rf target");
+    transcript.apply(&tool_outcome(1, Some(0), "built"));
+    assert_eq!(
+        finished(&mut transcript),
+        ["● $ make", "", "● worker-1: $ rm -rf target", "", "built"]
+    );
+}
+
+#[test]
+fn a_call_stopped_by_esc_ends_under_it_and_nothing_hangs_under_the_turns_end() {
+    use openclank_core::record::ToolStatus;
+    let mut stopped = transcript();
+    stopped.apply(&turn_started());
+    stopped.apply(&tool_call(1, "shell"));
+    stopped.apply(&change(1, "$ sleep 9"));
+    stopped.apply(&record(ended(1, ToolStatus::Cancelled, "Stopped.")));
+    stopped.apply(&turn_finished(TurnEnd::Cancelled));
+    let shown = finished(&mut stopped);
+    assert_eq!(
+        shown[..3],
+        ["● $ sleep 9", "  └ Stopped.", "● $ sleep 9 failed"]
+    );
+    assert_eq!(shown[3], "", "{shown:?}");
+
+    // Whatever comes between a call and its result, the result never hangs
+    // under it.
+    let mut late = transcript();
+    late.apply(&tool_call(1, "shell"));
+    late.apply(&change(1, "$ sleep 9"));
+    late.apply(&turn_finished(TurnEnd::Cancelled));
+    late.apply(&record(ended(1, ToolStatus::Cancelled, "Stopped.")));
+    let shown = finished(&mut late);
+    assert!(
+        shown.ends_with(&["", "Stopped.", "● $ sleep 9 failed"].map(str::to_owned)),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn a_replayed_session_hangs_results_as_a_live_one_and_never_under_your_message() {
+    use openclank_core::record::{Record, SessionId, ToolStatus};
+    let replayed = |bodies: Vec<RecordBody>| {
+        let mut transcript = transcript();
+        for (seq, body) in (1..).zip(bodies) {
+            transcript.history(&Record {
+                seq: Seq(seq),
+                session: SessionId::generate(),
+                at: String::new(),
+                body,
+            });
+        }
+        finished(&mut transcript)
+    };
+    let call = |op| {
+        RecordBody::ToolCall(openclank_core::record::ToolCall {
+            op: Seq(op),
+            call_id: format!("call-{op}"),
+            tool: "shell".to_owned(),
+            args_display: String::new(),
+        })
+    };
+    let message = || {
+        RecordBody::UserInput(UserInput {
+            text: "run it".to_owned(),
+            source: InputSource::Tui,
+            state: InputState::Immediate,
+        })
+    };
+    let asked = replayed(vec![
+        message(),
+        call(2),
+        requested(2, "$ make"),
+        ended(2, ToolStatus::Error, "no rule"),
+    ]);
+    let mut live = transcript();
+    live.apply(&input("run it", InputState::Immediate));
+    live.apply(&tool_call(2, "shell"));
+    live.apply(&record(requested(2, "$ make")));
+    live.approval(Seq(2), "$ make");
+    live.apply(&record(ended(2, ToolStatus::Error, "no rule")));
+    assert_eq!(asked, finished(&mut live));
+    assert_eq!(asked[2..], ["● $ make", "  └ no rule", "● $ make failed"]);
+    // A call allowed without asking left no display in the records, so
+    // what it returned stands on its own.
+    let unasked = replayed(vec![
+        message(),
+        call(2),
+        ended(2, ToolStatus::Error, "no rule"),
+    ]);
+    assert_eq!(unasked, ["❯ run it", "", "no rule", "● shell failed"]);
+}
+
+#[test]
+fn a_fresh_transcript_hangs_nothing_under_what_the_last_one_showed() {
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ make"));
+    let mut cleared = transcript.alike();
+    cleared.apply(&tool_call(2, "shell"));
+    cleared.apply(&record(ended(
+        2,
+        openclank_core::record::ToolStatus::Error,
+        "no rule",
+    )));
+    assert_eq!(finished(&mut cleared), ["no rule", "● shell failed"]);
+}
+
+#[test]
+fn your_commands_failed_output_is_dim_but_for_its_first_row_red() {
+    use openclank_core::record::{CommandRan, Exit};
+    use ratatui::style::Modifier;
+    let mut transcript = transcript();
+    transcript.apply(&input("!make", InputState::Immediate));
+    transcript.apply(&record(RecordBody::CommandRan(CommandRan {
+        input: Seq(1),
+        exit: Some(Exit::Code(2)),
+        text: "Exit code 2.\nno rule\n".to_owned(),
+    })));
+    let (shown, buffer) = finished_drawn(&mut transcript);
+    assert_eq!(shown, ["❯ !make", "", "Exit code 2.", "no rule"]);
+    assert_eq!(buffer[(0, 2)].fg, Color::Red);
+    assert_eq!(buffer[(0, 3)].fg, Color::Reset);
+    assert!(buffer[(0, 3)].modifier.contains(Modifier::DIM));
+}
+
+#[test]
+fn a_long_failure_folds_at_three_rows_and_keeps_its_closing_line() {
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ make"));
+    transcript.apply(&record(ended(
+        1,
+        openclank_core::record::ToolStatus::Error,
+        "Exit code 2.\na\nb\nc\nd",
+    )));
+    assert_eq!(
+        finished(&mut transcript),
+        [
+            "● $ make",
+            "  └ Exit code 2.",
+            "    a",
+            "    b",
+            "    … +2 lines (ctrl+o to expand)",
+            "● $ make failed"
+        ]
+    );
+    transcript.toggle_expanded();
+    let whole: Vec<String> = texts(&transcript.units().concat(), 80);
+    assert_eq!(whole.last().map(String::as_str), Some("● $ make failed"));
+    assert!(whole.contains(&"    d".to_owned()), "{whole:?}");
+}
+
+/// A diff of `lines` added lines under one `@@` line, as `view` shows it
+/// unasked, and as an approval shows it.
+fn diff_of(view: openclank_core::frontend::View, lines: usize) -> (Vec<String>, Vec<String>) {
+    let body: Vec<String> = (1..=lines).map(|n| format!("+line {n}")).collect();
+    let display = format!(
+        "write a.rs (+{lines} -0)\n@@ -0,0 +1,{lines} @@\n{}",
+        body.join("\n")
+    );
+    let mut transcript = Transcript::new(view);
+    transcript.apply(&tool_call(1, "write"));
+    transcript.apply(&change(1, &display));
+    let mut asked = Transcript::new(view);
+    asked.apply(&tool_call(1, "write"));
+    asked.approval(Seq(1), &display);
+    (finished(&mut transcript), finished(&mut asked))
+}
+
+#[test]
+fn a_diff_folds_after_twenty_rows_in_normal_and_shows_whole_in_verbose_and_an_approval() {
+    use openclank_core::frontend::View;
+    let (shown, asked) = diff_of(View::Normal, 19);
+    assert_eq!(shown.len(), 21, "a heading, @@ and 19 lines: {shown:?}");
+    assert_eq!(asked, shown);
+    let (shown, asked) = diff_of(View::Normal, 40);
+    assert_eq!(shown.len(), 22, "{shown:?}");
+    assert_eq!(shown[1], "    @@ -0,0 +1,40 @@");
+    assert_eq!(shown[20], "    + line 19");
+    assert_eq!(shown[21], "    … +21 lines (ctrl+o to expand)");
+    assert_eq!(asked.len(), 42, "an approval is whole");
+    let (shown, _) = diff_of(View::Verbose, 40);
+    assert_eq!(shown.len(), 42, "verbose is whole");
+}
+
+#[test]
+fn a_writes_heading_and_diff_hang_as_an_edits_do() {
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "write"));
+    transcript.apply(&change(1, "write a.rs (+1 -1)\n@@ -1 +1 @@\n-old\n+new"));
+    let (shown, buffer) = finished_drawn(&mut transcript);
+    assert_eq!(
+        shown,
+        [
+            "● write a.rs (+1 -1)",
+            "    @@ -1 +1 @@",
+            "    - old",
+            "    + new"
+        ]
+    );
+    assert_eq!(buffer[(4, 2)].fg, Color::Red);
+    assert_eq!(buffer[(4, 3)].fg, Color::Green);
+}
+
+#[test]
+fn only_a_calls_verb_is_bold() {
+    use ratatui::style::Modifier;
+    let bold = |display: &str| {
+        let mut asked = transcript();
+        asked.request(display);
+        let rows: Vec<Row> = asked.take_finished().flatten().cloned().collect();
+        let buffer = draw(&rows[..1], 80);
+        let width = crate::screen::width(&rows[0].text());
+        (2..width)
+            .map(|x| buffer[(x, 0)].modifier.contains(Modifier::BOLD))
+            .take_while(|&bold| bold)
+            .count()
+    };
+    assert_eq!(bold("edit a.rs (+1 -1)"), 4);
+    assert_eq!(bold("$ cargo test"), 1);
+    assert_eq!(bold("worker-1: $ rm -rf target"), "worker-1: $".len());
+    let mut transcript = transcript();
+    transcript.apply(&delegate(1, "Add a route."));
+    let rows = transcript.live().concat();
+    let buffer = draw(&rows, 80);
+    let shown = texts(&rows, 80);
+    let verb = "delegate worker:".len();
+    assert!(
+        shown[0].starts_with("● delegate worker: Add a route."),
+        "{shown:?}"
+    );
+    assert!(
+        buffer[(2 + u16::try_from(verb).unwrap() - 1, 0)]
+            .modifier
+            .contains(Modifier::BOLD)
+    );
+    assert!(
+        !buffer[(2 + u16::try_from(verb).unwrap() + 1, 0)]
+            .modifier
+            .contains(Modifier::BOLD)
+    );
+}
+
+#[test]
+fn a_calls_output_is_dim_and_upright_and_a_note_dim_and_italic() {
+    use ratatui::style::Modifier;
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ ls"));
+    transcript.apply(&tool_outcome(1, Some(0), "a.rs"));
+    transcript.notice(&["a note"]);
+    let (shown, buffer) = finished_drawn(&mut transcript);
+    assert_eq!(shown, ["● $ ls", "  └ a.rs", "", "a note"]);
+    let output = buffer[(4, 1)].modifier;
+    assert!(output.contains(Modifier::DIM) && !output.contains(Modifier::ITALIC));
+    let note = buffer[(0, 3)].modifier;
+    assert!(note.contains(Modifier::DIM) && note.contains(Modifier::ITALIC));
+}
+
+#[test]
+fn verboses_request_line_is_a_note_without_a_mark() {
+    use openclank_core::frontend::View;
+    let mut transcript = Transcript::new(View::Verbose);
+    transcript.apply(&record(RecordBody::RequestOutcome(RequestOutcome {
+        op: OP,
+        attempt: 1,
+        status: RequestStatus::Completed,
+        usage: Usage::default(),
+        cost_usd: None,
+        error: None,
+        stop_reason: None,
+    })));
+    let shown = finished(&mut transcript);
+    assert!(shown[0].starts_with("request: 0 input"), "{shown:?}");
+}
+
+#[test]
+fn at_a_phones_width_a_call_its_result_and_a_diff_start_at_the_edge() {
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "edit"));
+    transcript.apply(&change(1, "edit a.rs (+1 -0)\n@@ -1 +1,2 @@\n a\n+b"));
+    transcript.apply(&tool_call(2, "shell"));
+    transcript.apply(&change(2, "$ ls"));
+    transcript.apply(&tool_outcome(2, Some(0), "a.rs"));
+    let rows: Vec<Row> = transcript.take_finished().flatten().cloned().collect();
+    assert_eq!(
+        texts(&rows, 40),
+        [
+            "● edit a.rs (+1 -0)",
+            "@@ -1 +1,2 @@",
+            "  a",
+            "+ b",
+            "",
+            "● $ ls",
+            "a.rs"
+        ]
+    );
+    assert_eq!(texts(&rows, 50)[6], "  └ a.rs");
+}
+
+#[test]
+fn a_replayed_edit_that_ran_without_asking_still_names_its_file() {
+    use openclank_core::record::{Record, SessionId, ToolStatus};
+    let mut transcript = transcript();
+    for (seq, body) in (1..).zip([
+        RecordBody::ToolCall(openclank_core::record::ToolCall {
+            op: Seq(1),
+            call_id: "call-1".to_owned(),
+            tool: "edit".to_owned(),
+            args_display: String::new(),
+        }),
+        ended(1, ToolStatus::Ok, "Wrote src/lib.rs (9 bytes)."),
+    ]) {
+        transcript.history(&Record {
+            seq: Seq(seq),
+            session: SessionId::generate(),
+            at: String::new(),
+            body,
+        });
+    }
+    assert_eq!(finished(&mut transcript), ["Wrote src/lib.rs (9 bytes)."]);
+}
+
+#[test]
+fn a_result_with_no_text_or_leading_blank_lines_draws_no_lone_corner() {
+    use openclank_core::record::ToolStatus;
+    let shown = |status, result: &str| {
+        let mut transcript = transcript();
+        transcript.apply(&tool_call(1, "shell"));
+        transcript.apply(&change(1, "$ make"));
+        transcript.apply(&record(ended(1, status, result)));
+        finished(&mut transcript)
+    };
+    assert_eq!(
+        shown(ToolStatus::Error, ""),
+        ["● $ make", "● $ make failed"]
+    );
+    assert_eq!(
+        shown(ToolStatus::Error, "\n\nno rule"),
+        ["● $ make", "", "", "  └ no rule", "● $ make failed"]
+    );
+}
+
+#[test]
+fn a_hung_result_stays_hung_as_ctrl_o_expands_and_collapses_it() {
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ seq 6"));
+    transcript.apply(&tool_outcome(1, Some(0), "1\n2\n3\n4\n5\n6\n"));
+    let shown = |transcript: &Transcript| texts(&transcript.units().concat(), 80);
+    let collapsed = shown(&transcript);
+    assert_eq!(collapsed[..2], ["● $ seq 6", "  └ 1"]);
+    transcript.toggle_expanded();
+    let whole = shown(&transcript);
+    assert_eq!(whole.len(), 7, "{whole:?}");
+    assert_eq!(whole[..2], ["● $ seq 6", "  └ 1"]);
+    assert_eq!(whole[6], "    6");
+    transcript.toggle_expanded();
+    assert_eq!(shown(&transcript), collapsed);
+}
+
+/// Draws in the dark theme, chosen rather than read from the terminal.
+fn dark() {
+    use crate::theme::{self, Overrides, Theme};
+    theme::use_theme(Theme::Dark, Overrides::new());
+}
+
+#[test]
+fn a_sent_message_is_painted_with_a_row_above_and_below_in_place_of_blank_rows() {
+    dark();
+    let mut transcript = transcript();
+    transcript.notice(&["before"]);
+    transcript.apply(&input("hi\nthere", InputState::Immediate));
+    transcript.notice(&["after"]);
+    let rows: Vec<Row> = transcript.take_finished().flatten().cloned().collect();
+    let shown: Vec<String> = texts(&rows, 20)
+        .iter()
+        .map(|line| line.trim_end().to_owned())
+        .collect();
+    assert_eq!(shown, ["before", "", "❯ hi", "  there", "", "after"]);
+    let buffer = draw(&rows, 20);
+    let painted = |y| (0..20).all(|x| buffer[(x, y)].bg != Color::Reset);
+    assert_eq!(
+        (0..6).map(painted).collect::<Vec<_>>(),
+        [false, true, true, true, true, false]
+    );
+}
+
+#[test]
+fn a_queued_message_is_unpainted_until_it_is_sent() {
+    dark();
+    let mut transcript = transcript();
+    transcript.apply(&turn_started());
+    transcript.apply(&input("later", InputState::Queued));
+    let waiting = transcript.live().concat();
+    let buffer = draw(&waiting, 20);
+    assert!(buffer.content.iter().all(|cell| cell.bg == Color::Reset));
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    let rows: Vec<Row> = transcript.take_finished().flatten().cloned().collect();
+    let buffer = draw(&rows, 20);
+    assert!(buffer.content.iter().any(|cell| cell.bg != Color::Reset));
+}
+
+#[test]
+fn without_a_painted_background_a_message_keeps_its_blank_rows() {
+    let mut transcript = transcript();
+    transcript.notice(&["before"]);
+    transcript.apply(&input("hi", InputState::Immediate));
+    transcript.notice(&["after"]);
+    assert_eq!(
+        finished(&mut transcript),
+        ["before", "", "❯ hi", "", "after"]
+    );
 }

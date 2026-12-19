@@ -14,7 +14,7 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Size};
 
-use super::{Copied, NoProgram, Screen, Surface, rows_above};
+use super::{Copied, NoProgram, Screen, Surface, reach, rows_above};
 use crate::app::App;
 use crate::testing::{delta, record, turn_started};
 
@@ -477,6 +477,21 @@ fn a_wider_or_shorter_window_keeps_the_transcript_and_redraws_only_the_viewport(
     assert_resized_as_if_started_there(24, &[(60, 24)]);
     assert_resized_as_if_started_there(24, &[(40, 14)]);
     assert_resized_as_if_started_there(24, &[(60, 14)]);
+}
+
+#[test]
+fn a_painted_rows_blank_cells_count_as_reached() {
+    use ratatui::style::Color;
+    let mut row = vec![Cell::new(" "); 30];
+    row[0].set_symbol("❯");
+    assert_eq!(reach(&row), 1);
+    for cell in &mut row {
+        cell.set_bg(Color::Rgb(0x36, 0x36, 0x36));
+    }
+    // A terminal keeps a painted blank as it keeps text, so a narrower one
+    // gives the row as many rows as its paint needs.
+    assert_eq!(reach(&row), 30);
+    assert_eq!(rows_above(&[reach(&row)], Position::new(0, 1), 20), 2);
 }
 
 #[test]

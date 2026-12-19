@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use std::{iter, mem};
 
-use openclank_core::frontend::{Activity, Event, EventKind, View, command_output, hook_line};
+use openclank_core::frontend::{
+    Activity, Event, EventKind, Shown, View, command_output, hook_line,
+};
 use openclank_core::provider::ContentBlock;
 use openclank_core::record::{
     CommandRan, Exit, Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op, Record,
@@ -50,9 +52,9 @@ pub(crate) struct Transcript {
     /// there.
     whole: BTreeMap<usize, Vec<Row>>,
     expanded: Expanded,
-    /// Whether any row was finished, so the next entry starts after a blank
-    /// row.
-    started: bool,
+    /// Whether the next entry starts after a blank row: once any row was
+    /// finished, but for your painted message, whose own rows set it apart.
+    blank_before: bool,
     reply: Option<Reply>,
     /// Input that arrived while a turn ran, and notes made then, shown live
     /// until the turn takes the input or ends.
@@ -78,6 +80,9 @@ pub(crate) struct Transcript {
     /// The request failure shown last, so a retry that fails the same way
     /// isn't shown again.
     failed: Option<(Op, String)>,
+    /// The call of this session whose display is the last unit finished,
+    /// so its result, coming next, hangs under it.
+    parent: Option<Op>,
 }
 
 /// The turn running, as its records say.
@@ -238,7 +243,7 @@ impl Transcript {
     #[must_use]
     pub(crate) fn live(&self) -> Vec<Vec<Row>> {
         let mut units = Vec::new();
-        let mut started = self.started;
+        let mut blank_before = self.blank_before;
         let reasoning = self
             .reasoning
             .as_ref()
@@ -263,12 +268,12 @@ impl Transcript {
                 continue;
             }
             let mut unit = Vec::with_capacity(entry.len() + 1);
-            if started {
+            if blank_before {
                 unit.push(Row::default());
             }
             unit.extend(entry.iter().cloned());
             units.push(unit);
-            started = true;
+            blank_before = true;
         }
         units
     }
@@ -303,11 +308,11 @@ impl Transcript {
         match input.state {
             InputState::Immediate => {
                 self.end_reply();
-                self.finish(sent_rows(&text));
+                self.finish_message(&text);
             }
             InputState::Queued => self.queued.push(Held::Input {
                 waiting: waiting_rows(&text),
-                sent: sent_rows(&text),
+                text: text.into_owned(),
             }),
         }
     }
@@ -357,7 +362,11 @@ impl Transcript {
                         self.failed = failed;
                     }
                 }
-                self.show_activity(body);
+                // A request's tokens are a note, not a step.
+                if let Some(Shown::Line(line)) = self.activity.record(body) {
+                    self.end_reply();
+                    self.finish(vec![note_row(&line)]);
+                }
             }
             // An engine error names a command it refused, or a step that
             // ends the turn; either way the reply is left whole.
@@ -399,13 +408,13 @@ impl Transcript {
                 self.note("compacted: this turn's earlier steps are now a summary");
             }
             RecordBody::Undone(undone) => self.notice(&undone_lines(undone)),
-            RecordBody::ToolCall(_) => {
+            RecordBody::ToolCall(call) => {
                 self.turn.reports_only = false;
-                self.show_activity(body);
+                self.show_activity(call.op, body);
             }
-            RecordBody::ApprovalRequested(_) => self.show_activity(body),
+            RecordBody::ApprovalRequested(requested) => self.show_activity(requested.op, body),
             RecordBody::ToolIntent(intent) => {
-                self.show_activity(body);
+                self.show_activity(intent.op, body);
                 self.delegation(intent);
                 // A call the tool rejects leaves the list it last accepted.
                 if intent.tool == TodoArgs::NAME
@@ -545,15 +554,19 @@ impl Transcript {
     }
 
     /// Shows how a command you ran ended: its output, and how it ended
-    /// only when it failed.
+    /// only when it failed, the one red row.
     fn command_ran(&mut self, ran: &CommandRan) {
         self.running = false;
-        let rows = if ran.exit == Some(Exit::Code(0)) {
+        let rows: Vec<Row> = if ran.exit == Some(Exit::Code(0)) {
             changes::result_lines(command_output(&ran.text))
-                .map(note_row)
+                .map(output_row)
                 .collect()
         } else {
-            changes::result_lines(&ran.text).map(error_row).collect()
+            let mut lines = changes::result_lines(&ran.text);
+            let ended = lines
+                .next()
+                .map(|line| styled_row(line, theme::style(Role::Failed)));
+            ended.into_iter().chain(lines.map(output_row)).collect()
         };
         self.end_reply();
         self.finish(rows);
@@ -574,10 +587,10 @@ impl Transcript {
         let mut kept = Vec::with_capacity(self.queued.len());
         for held in mem::take(&mut self.queued) {
             match held {
-                Held::Input { sent, .. } if taken < count => {
+                Held::Input { text, .. } if taken < count => {
                     taken += 1;
                     self.end_reply();
-                    self.finish(sent);
+                    self.finish_message(&text);
                 }
                 held => kept.push(held),
             }
@@ -588,7 +601,10 @@ impl Transcript {
     /// Shows everything held, in order, once nothing runs.
     fn release_held(&mut self) {
         for held in mem::take(&mut self.queued) {
-            self.finish(held.into_rows());
+            match held {
+                Held::Input { text, .. } => self.finish_message(&text),
+                Held::Note(rows) => self.finish(rows),
+            }
         }
     }
 
@@ -613,37 +629,68 @@ impl Transcript {
     /// Adds one entry's rows to the finished ones as a unit, after a blank
     /// row when an entry came before.
     pub(super) fn finish(&mut self, rows: Vec<Row>) {
+        self.push_unit(rows, None, false);
+    }
+
+    /// Adds `rows` as a unit, shown as `collapsed` until expanded when
+    /// given, after a blank row when an entry came before, unless the unit
+    /// is `hung` under the one before it.
+    pub(super) fn push_unit(&mut self, rows: Vec<Row>, collapsed: Option<Vec<Row>>, hung: bool) {
         // Reasoning comes before whatever follows it.
         self.end_reasoning();
+        self.parent = None;
         if rows.is_empty() {
             return;
         }
-        let mut unit = Vec::with_capacity(rows.len() + 1);
-        if self.started {
-            unit.push(Row::default());
+        let blank = (self.blank_before && !hung).then(Row::default);
+        let unit = |rows: Vec<Row>| blank.iter().cloned().chain(rows).collect();
+        if let Some(collapsed) = collapsed {
+            self.whole.insert(self.finished.len(), unit(rows));
+            self.finished.push(unit(collapsed));
+        } else {
+            self.finished.push(unit(rows));
         }
-        unit.extend(rows);
-        self.finished.push(unit);
-        self.started = true;
+        self.blank_before = true;
     }
 
-    /// Finishes `rows`, shown as `collapsed` until expanded.
-    pub(super) fn finish_collapsed(&mut self, rows: Vec<Row>, collapsed: Vec<Row>) {
-        let count = rows.len();
-        self.finish(rows);
-        let index = self.finished.len() - 1;
-        // The blank row `finish` may have put before the rows.
-        let blank = (self.finished[index].len() > count).then(Row::default);
-        let shown = blank.into_iter().chain(collapsed).collect();
-        let whole = mem::replace(&mut self.finished[index], shown);
-        self.whole.insert(index, whole);
+    /// Finishes your message `text` as sent: painted, where the theme
+    /// paints it, with a painted row above and below that set it apart in
+    /// place of blank rows.
+    fn finish_message(&mut self, text: &str) {
+        let rows = sent_rows(text);
+        let Some(fill) = theme::message_fill() else {
+            self.finish(rows);
+            return;
+        };
+        let pad = || Row::default().filled(fill);
+        let rows = iter::once(pad())
+            .chain(rows.into_iter().map(|row| row.filled(fill)))
+            .chain([pad()])
+            .collect();
+        self.push_unit(rows, None, true);
+        self.blank_before = false;
     }
 }
 
+/// An error that no call's line names: "error:", then `message`, red.
 pub(super) fn error_row(message: &str) -> Row {
+    styled_row(&format!("error: {message}"), theme::style(Role::Failed))
+}
+
+/// `text` in `style`.
+fn styled_row(text: &str, style: Style) -> Row {
     let mut row = Row::default();
-    row.push(&format!("error: {message}"), theme::style(Role::Failed));
+    row.push(text, style);
     row
+}
+
+/// How a call's output and the numbers beside how something ended are
+/// drawn: dim, and upright, since italic is OpenClank's own voice.
+pub(super) const OUTPUT_STYLE: Style = Style::new().add_modifier(Modifier::DIM);
+
+/// A line of what a call or a command returned.
+pub(super) fn output_row(text: &str) -> Row {
+    styled_row(text, OUTPUT_STYLE)
 }
 
 fn reasoning_rows(text: &str) -> Vec<Row> {
@@ -651,9 +698,7 @@ fn reasoning_rows(text: &str) -> Vec<Row> {
 }
 
 pub(super) fn note_row(text: &str) -> Row {
-    let mut row = Row::default();
-    row.push(text, note_style());
-    row
+    styled_row(text, note_style())
 }
 
 /// How a note is drawn: dim and italic.
@@ -716,7 +761,7 @@ fn undone_lines(undone: &Undone) -> Vec<String> {
 /// What waits below the running turn: input it hasn't taken, drawn as
 /// waiting until it is taken and then as sent, or a note.
 enum Held {
-    Input { waiting: Vec<Row>, sent: Vec<Row> },
+    Input { waiting: Vec<Row>, text: String },
     Note(Vec<Row>),
 }
 
@@ -725,13 +770,6 @@ impl Held {
     const fn rows(&self) -> &Vec<Row> {
         match self {
             Self::Input { waiting: rows, .. } | Self::Note(rows) => rows,
-        }
-    }
-
-    /// The rows the transcript keeps once nothing holds it.
-    fn into_rows(self) -> Vec<Row> {
-        match self {
-            Self::Input { sent: rows, .. } | Self::Note(rows) => rows,
         }
     }
 }
@@ -773,24 +811,30 @@ fn turn_end(finished: &TurnFinished, took: Option<Duration>, files: usize, price
         // Written on resume, so its time would count the time between.
         TurnEnd::Interrupted => return note_row("interrupted"),
     };
-    let parts = [
-        Some(how.to_owned()),
+    let numbers = [
         took.map(status::elapsed),
         (files > 0).then(|| status::files_changed(files)),
         Some(status::amount(price, finished.cost_usd, finished.usage)),
     ];
-    let text = parts
-        .into_iter()
+    let numbers: String = numbers
+        .iter()
         .flatten()
-        .collect::<Vec<_>>()
-        .join(mark::separator());
+        .flat_map(|number| [mark::separator(), number])
+        .collect();
+    ended_row(mark, how, &numbers)
+}
+
+/// A line saying how something ended: `mark`, then `how`, red when it
+/// failed and plain otherwise, then `numbers`, dim.
+pub(crate) fn ended_row(mark: Mark, how: &str, numbers: &str) -> Row {
     let style = if mark == Mark::Failed {
         mark.style()
     } else {
         Style::new()
     };
     let mut row = Row::new(mark.lead(), vec![Span::raw("  ")]);
-    row.push(&text, style);
+    row.push(how, style);
+    row.push(numbers, OUTPUT_STYLE);
     row
 }
 

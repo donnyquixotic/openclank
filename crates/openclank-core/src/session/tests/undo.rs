@@ -354,7 +354,7 @@ fn undo_waits_for_the_turn_to_stop() {
         .unwrap();
     assert_eq!(
         project.errors(),
-        ["Stop the turn first (Ctrl-C), then /undo."]
+        ["Stop the turn first (Ctrl+C), then /undo."]
     );
     assert_eq!(project.read("kept.txt").as_deref(), Some("two\n"));
 }

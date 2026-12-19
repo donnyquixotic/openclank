@@ -12,7 +12,9 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::mark;
 use crate::screen;
+use crate::theme::{self, Role};
 
 /// What starts every later line of the user's input.
 pub(crate) const HANG: &str = "  ";
@@ -31,7 +33,30 @@ pub(crate) struct Row {
     body: Vec<Span<'static>>,
     /// The width the row needs to be drawn at all; `None` for any.
     needs: Option<u16>,
+    /// Where the row sits under the call above it; `None` at the edge.
+    nest: Option<Nest>,
+    /// What the row is painted in, to the window's edge, under its own
+    /// styles; `None` for none.
+    fill: Option<Style>,
 }
+
+/// How a row sits under the call or heading above it: [`NEST`] cells in,
+/// in a window at least [`NESTED_FROM`] columns wide, and at the edge in a
+/// narrower one, such as a phone's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Nest {
+    /// The first row of what a call returned, led by the corner that
+    /// points back up at the call.
+    First,
+    /// Any other row under the call.
+    Under,
+}
+
+/// What a nested row's text starts after, but for the first row of a result.
+const NEST: &str = "    ";
+
+/// The narrowest window whose rows nest under their calls.
+const NESTED_FROM: u16 = 50;
 
 /// What a wide tab becomes; no terminal tab stop survives wrapping.
 const TAB: &str = "    ";
@@ -45,6 +70,24 @@ impl Row {
             hang,
             body: Vec::new(),
             needs: None,
+            nest: None,
+            fill: None,
+        }
+    }
+
+    /// The row, painted in `fill` to the window's edge.
+    pub(crate) fn filled(self, fill: Style) -> Self {
+        Self {
+            fill: Some(fill),
+            ..self
+        }
+    }
+
+    /// The row, sat under the call above it as `nest` says.
+    pub(crate) fn nested(self, nest: Nest) -> Self {
+        Self {
+            nest: Some(nest),
+            ..self
         }
     }
 
@@ -91,9 +134,10 @@ impl Row {
         if width == 0 || self.needs.is_some_and(|needs| width < needs) {
             return Vec::new();
         }
+        let (lead, hang) = self.prefixes(width);
         // A prefix leaves at least one cell, so every row advances.
-        let lead = cut(&self.lead, width - 1);
-        let hang = cut(&self.hang, width - 1);
+        let lead = cut(&lead, width - 1);
+        let hang = cut(&hang, width - 1);
         let mut breaker = Breaker {
             first: usize::from(width) - spans_width(&lead),
             rest: usize::from(width) - spans_width(&hang),
@@ -127,9 +171,38 @@ impl Row {
                     (hang.clone(), join)
                 };
                 spans.extend(self.merge(graphemes));
+                if let Some(fill) = self.fill {
+                    for span in &mut spans {
+                        span.style = fill.patch(span.style);
+                    }
+                    let room = usize::from(width).saturating_sub(spans_width(&spans));
+                    spans.push(Span::styled(" ".repeat(room), fill));
+                }
                 (Line::from(spans), join)
             })
             .collect()
+    }
+
+    /// The lead and the hang at `width`, after the nest where the window
+    /// is wide enough for it.
+    fn prefixes(&self, width: u16) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+        let nest = self.nest.filter(|_| width >= NESTED_FROM);
+        let first = match nest {
+            None => Vec::new(),
+            // A blank line under a call stays blank.
+            Some(Nest::Under) if self.lead.is_empty() && self.body.is_empty() => Vec::new(),
+            Some(Nest::Under) => vec![Span::raw(NEST)],
+            Some(Nest::First) => vec![
+                Span::raw("  "),
+                Span::styled(mark::corner(), theme::style(Role::Dim)),
+                Span::raw(" "),
+            ],
+        };
+        let under = nest.map(|_| Span::raw(NEST));
+        (
+            first.into_iter().chain(self.lead.iter().cloned()).collect(),
+            under.into_iter().chain(self.hang.iter().cloned()).collect(),
+        )
     }
 
     /// Consecutive graphemes of one span of the body as one span.
@@ -391,6 +464,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_nested_row_starts_four_cells_in_after_the_corner_and_wraps_under_its_text() {
+        use super::Nest;
+        let first = Row::plain("one two three four five six seven eight nine ten eleven")
+            .nested(Nest::First);
+        let under = Row::plain("twelve").nested(Nest::Under);
+        let blank = Row::default().nested(Nest::Under);
+        let lines = [first, under, blank]
+            .iter()
+            .flat_map(|row| row.wrap(52))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts(&lines),
+            [
+                "  └ one two three four five six seven eight nine ten",
+                "    eleven",
+                "    twelve",
+                ""
+            ]
+        );
+    }
+
+    #[test]
+    fn below_fifty_columns_a_nested_row_starts_at_the_edge() {
+        use super::Nest;
+        let row = Row::plain("one two").nested(Nest::First);
+        assert_eq!(texts(&row.wrap(49)), ["one two"]);
+        assert_eq!(texts(&row.wrap(50)), ["  └ one two"]);
+    }
+
+    #[test]
+    fn in_the_plain_forms_a_nested_row_keeps_its_indent_without_the_corner() {
+        crate::mark::use_plain_forms();
+        let row = Row::plain("ok").nested(super::Nest::First);
+        assert_eq!(texts(&row.wrap(80)), ["    ok"]);
+    }
+
+    #[test]
+    fn a_filled_row_is_painted_to_the_edge_under_its_own_styles() {
+        use ratatui::style::Color;
+        let fill = Style::new().bg(Color::Blue).fg(Color::White);
+        let mut row = Row::new(vec![Span::raw("> ")], vec![Span::raw("  ")]);
+        row.push("hi there", Style::new().bold());
+        let lines = row.filled(fill).wrap(7);
+        assert_eq!(texts(&lines), ["> hi   ", "  there"]);
+        for line in &lines {
+            assert!(
+                line.spans
+                    .iter()
+                    .all(|span| span.style.bg == Some(Color::Blue))
+            );
+        }
+        assert_eq!(lines[0].spans[1].style, fill.bold());
     }
 
     #[test]
