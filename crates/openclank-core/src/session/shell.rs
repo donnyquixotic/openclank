@@ -19,7 +19,7 @@ use crate::record::{
     DenyReason, ErrorClass, ErrorInfo, Exit, JsonObject, Op, PermissionMode, RecordBody, Sandbox,
     ToolIntent, ToolOutcome, ToolStatus,
 };
-use crate::tools::command::{CommandBackend, CommandError, FullAuto};
+use crate::tools::command::{AutoRuns, CommandBackend, CommandError};
 use crate::tools::{
     CommandOutput, FileTools, MAX_TIMEOUT_S, OutputCollector, ShellCall, Stop, Stopped,
 };
@@ -37,11 +37,11 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
         let locate = |program: &str| backend.locate(program);
-        let full_auto = (self.mode() == PermissionMode::FullAuto).then(|| backend.full_auto());
-        let inside = match full_auto {
-            Some(Ok(FullAuto::Sandboxed)) => Some(Sandbox::Sandboxed),
-            Some(Ok(FullAuto::SandboxedWithNetwork)) => Some(Sandbox::SandboxedWithNetwork),
-            Some(Ok(FullAuto::Unsandboxed) | Err(_)) | None => None,
+        let auto = (self.mode() == PermissionMode::Auto).then(|| backend.auto());
+        let inside = match auto {
+            Some(Ok(AutoRuns::Sandboxed)) => Some(Sandbox::Sandboxed),
+            Some(Ok(AutoRuns::SandboxedWithNetwork)) => Some(Sandbox::SandboxedWithNetwork),
+            Some(Ok(AutoRuns::Unsandboxed) | Err(_)) | None => None,
         };
         let sandboxed = inside.is_some();
         let context = self.context(files.workspace(), &locate, backend.shell());

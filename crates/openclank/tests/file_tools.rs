@@ -262,7 +262,7 @@ fn a_skill_file_linked_elsewhere_in_the_project_exempts_only_that_file() {
 }
 
 #[test]
-fn auto_edit_asks_before_removing_a_link_to_a_file_the_session_created() {
+fn allow_asks_before_removing_a_link_to_a_file_the_session_created() {
     use std::collections::HashMap;
 
     use openclank_core::permissions::{Context, Decision, Rules, Written, decide};
@@ -275,7 +275,7 @@ fn auto_edit_asks_before_removing_a_link_to_a_file_the_session_created() {
     let created = HashMap::from([(root.0.join("scratch.txt"), Written::of(b"made"))]);
     let rules = Rules::default();
     let context = Context {
-        mode: PermissionMode::AutoEdit,
+        mode: PermissionMode::Allow,
         rules: &rules,
         workspace: &workspace,
         project_rules: Path::new(""),

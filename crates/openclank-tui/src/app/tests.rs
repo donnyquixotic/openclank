@@ -1540,8 +1540,8 @@ mod permissions {
             Some(Command::ShowPermissions)
         );
         assert_eq!(
-            submit(&mut app, "/permissions auto-edit"),
-            Some(Command::SetMode(PermissionMode::AutoEdit))
+            submit(&mut app, "/permissions allow"),
+            Some(Command::SetMode(PermissionMode::Allow))
         );
         assert_eq!(submit(&mut app, "/permissions everything"), None);
         assert!(
@@ -1562,15 +1562,15 @@ mod permissions {
     }
 
     #[test]
-    fn shift_tab_switches_to_ask_auto_edit_and_read_only_in_turn_and_never_to_full_auto() {
+    fn shift_tab_switches_to_ask_allow_and_read_in_turn_and_never_to_auto() {
         let mut app = app();
         // Before the records name a mode, there is none to switch from.
         assert_eq!(app.key(shift_tab()), None);
         for (from, to) in [
-            (PermissionMode::Ask, PermissionMode::AutoEdit),
-            (PermissionMode::AutoEdit, PermissionMode::ReadOnly),
-            (PermissionMode::ReadOnly, PermissionMode::Ask),
-            (PermissionMode::FullAuto, PermissionMode::Ask),
+            (PermissionMode::Ask, PermissionMode::Allow),
+            (PermissionMode::Allow, PermissionMode::Read),
+            (PermissionMode::Read, PermissionMode::Ask),
+            (PermissionMode::Auto, PermissionMode::Ask),
         ] {
             in_mode(&mut app, from);
             assert_eq!(app.key(shift_tab()), Some(Command::SetMode(to)), "{from:?}");
@@ -1661,7 +1661,7 @@ mod permissions {
         let shown = panel(&app);
         for line in [
             "Permissions  in full at https://openclank.ai/docs/permissions",
-            "Mode  ask  switch with /permissions read-only, ask, auto-edit or full-auto",
+            "Mode  ask  switch with /permissions read, ask, allow or auto",
             "Rules",
             "  ask    git push  built in",
             "  allow  cargo test  /work/config/rules.toml",
@@ -1692,7 +1692,7 @@ mod permissions {
 
         let switches = |git| {
             event(EventKind::Permissions(Permissions {
-                mode: PermissionMode::FullAuto,
+                mode: PermissionMode::Auto,
                 rules: vec![],
                 problems: vec![],
                 switches: vec![
@@ -1709,7 +1709,7 @@ mod permissions {
             "Autonomy  off by default; turning one off removes its rules, yours too",
             "  on   Push to origin without asking: allows `git push origin`",
             "       Your commits reach origin unasked, force pushes included.",
-            "  off  Fetch any site without asking in full-auto: fetches `*`",
+            "  off  Fetch any site without asking in auto mode: fetches `*`",
             "❯ Keep as it is",
             "  Turn on: Git without asking",
             "  Turn off: Push to origin without asking",
@@ -1781,37 +1781,37 @@ mod permissions {
     }
 
     #[test]
-    fn a_mode_change_leaves_one_line_full_auto_the_sandboxs_check_and_a_refusal_none() {
-        use openclank_core::tools::command::FullAuto;
+    fn a_mode_change_leaves_one_line_auto_the_sandboxs_check_and_a_refusal_none() {
+        use openclank_core::tools::command::AutoRuns;
 
         let mut app = app();
         in_mode(&mut app, PermissionMode::Ask);
         assert_eq!(finished(&mut app), Vec::<String>::new(), "the start's mode");
-        in_mode(&mut app, PermissionMode::AutoEdit);
-        assert_eq!(finished(&mut app), ["Mode: auto-edit"]);
-        in_mode(&mut app, PermissionMode::AutoEdit);
+        in_mode(&mut app, PermissionMode::Allow);
+        assert_eq!(finished(&mut app), ["Mode: allow"]);
+        in_mode(&mut app, PermissionMode::Allow);
         assert_eq!(finished(&mut app), Vec::<String>::new(), "no change");
         assert_eq!(
-            submit(&mut app, "/permissions full-auto"),
-            Some(Command::SetMode(PermissionMode::FullAuto))
+            submit(&mut app, "/permissions auto"),
+            Some(Command::SetMode(PermissionMode::Auto))
         );
         app.apply(&record(RecordBody::Error(
             openclank_core::record::EngineError {
                 class: "mode".to_owned(),
-                message: "Full-auto needs --no-sandbox here, which runs commands as you".to_owned(),
+                message: "Auto mode needs --no-sandbox here, which runs commands as you".to_owned(),
             },
         )));
         let shown = finished(&mut app).join("\n");
         assert!(
-            shown.contains("Full-auto needs --no-sandbox here"),
+            shown.contains("Auto mode needs --no-sandbox here"),
             "{shown}"
         );
         assert!(!shown.contains("Mode:"), "{shown}");
         assert!(!shown.contains("ready"), "{shown}");
-        in_mode(&mut app, PermissionMode::FullAuto);
+        in_mode(&mut app, PermissionMode::Auto);
         let switched = app.take_finished(80);
         let texts: Vec<String> = switched.iter().map(ToString::to_string).collect();
-        assert_eq!(texts, ["", "Mode: full-auto", "● sandbox  ready"]);
+        assert_eq!(texts, ["", "Mode: auto", "● sandbox  ready"]);
         assert_eq!(
             switched[2].spans[0].style.fg,
             Some(ratatui::style::Color::Green)
@@ -1822,13 +1822,13 @@ mod permissions {
             "the switch checked it: {}",
             screen(&app)
         );
-        let mut off = app_in(FullAuto::Unsandboxed);
+        let mut off = app_in(AutoRuns::Unsandboxed);
         in_mode(&mut off, PermissionMode::Ask);
-        in_mode(&mut off, PermissionMode::FullAuto);
+        in_mode(&mut off, PermissionMode::Auto);
         assert_eq!(
             finished(&mut off),
             [
-                "Mode: full-auto",
+                "Mode: auto",
                 "The sandbox is off: commands run as you, without asking."
             ]
         );
@@ -1840,14 +1840,11 @@ mod permissions {
         in_mode(&mut app, PermissionMode::Ask);
         assert_eq!(
             app.key(shift_tab()),
-            Some(Command::SetMode(PermissionMode::AutoEdit))
+            Some(Command::SetMode(PermissionMode::Allow))
         );
-        in_mode(&mut app, PermissionMode::AutoEdit);
+        in_mode(&mut app, PermissionMode::Allow);
         assert_eq!(lines(&mut app), Vec::<String>::new());
-        assert!(
-            screen(&app).contains("auto-edit"),
-            "the status line shows it"
-        );
+        assert!(screen(&app).contains("allow"), "the status line shows it");
         assert_eq!(
             submit(&mut app, "/permissions ask"),
             Some(Command::SetMode(PermissionMode::Ask))
@@ -1855,11 +1852,11 @@ mod permissions {
         in_mode(&mut app, PermissionMode::Ask);
         assert_eq!(lines(&mut app), ["Mode: ask"]);
         app.key(shift_tab());
-        in_mode(&mut app, PermissionMode::AutoEdit);
+        in_mode(&mut app, PermissionMode::Allow);
         assert_eq!(lines(&mut app), Vec::<String>::new());
-        submit(&mut app, "/permissions read-only");
-        in_mode(&mut app, PermissionMode::ReadOnly);
-        assert_eq!(lines(&mut app), ["Mode: read-only"]);
+        submit(&mut app, "/permissions read");
+        in_mode(&mut app, PermissionMode::Read);
+        assert_eq!(lines(&mut app), ["Mode: read"]);
     }
 
     /// The lines finished since the last call, without the blank rows
@@ -1871,8 +1868,8 @@ mod permissions {
             .collect()
     }
 
-    fn app_in(full_auto: openclank_core::tools::command::FullAuto) -> App {
-        app().with_full_auto(full_auto)
+    fn app_in(auto: openclank_core::tools::command::AutoRuns) -> App {
+        app().with_auto(auto)
     }
 }
 
@@ -2012,10 +2009,10 @@ mod plan {
     fn switching_the_mode_leaves_planning() {
         let mut app = planning();
         app.apply(&record(RecordBody::Mode(ModeSet {
-            mode: PermissionMode::ReadOnly,
+            mode: PermissionMode::Read,
         })));
         app.apply(&record(RecordBody::Mode(ModeSet {
-            mode: PermissionMode::AutoEdit,
+            mode: PermissionMode::Allow,
         })));
         app.apply(&turn_finished(TurnEnd::Completed));
         assert_eq!(app.key(key(KeyCode::Enter)), None);
@@ -2534,7 +2531,7 @@ mod delegation {
         app.apply(&in_session(
             CHILD,
             RecordBody::Mode(openclank_core::record::ModeSet {
-                mode: openclank_core::record::PermissionMode::AutoEdit,
+                mode: openclank_core::record::PermissionMode::Allow,
             }),
         ));
         assert!(
@@ -2543,7 +2540,7 @@ mod delegation {
                 .contains("error: explorer: The rule was not saved: read-only file system")
         );
         let (backend, _) = drawn(&app, 80, 4);
-        assert!(!format!("{backend:?}").contains("auto-edit"));
+        assert!(!format!("{backend:?}").contains("allow"));
     }
 
     /// `child`'s request of `model` as op `op`, started and then done for
@@ -2581,11 +2578,11 @@ mod delegation {
         app.apply(&in_session(
             CHILD,
             RecordBody::Mode(openclank_core::record::ModeSet {
-                mode: openclank_core::record::PermissionMode::AutoEdit,
+                mode: openclank_core::record::PermissionMode::Allow,
             }),
         ));
         let (backend, _) = drawn(&app, 80, 4);
-        assert!(!format!("{backend:?}").contains("auto-edit"));
+        assert!(!format!("{backend:?}").contains("allow"));
     }
 
     #[test]
@@ -2968,23 +2965,23 @@ mod delegation {
 }
 
 #[test]
-fn full_auto_with_the_sandbox_off_says_so_each_time_it_starts() {
+fn auto_with_the_sandbox_off_says_so_each_time_it_starts() {
     use openclank_core::record::{ModeSet, PermissionMode};
-    let full_auto = || {
+    let auto = || {
         record(RecordBody::Mode(ModeSet {
-            mode: PermissionMode::FullAuto,
+            mode: PermissionMode::Auto,
         }))
     };
     let mut on = app();
-    on.apply(&full_auto());
+    on.apply(&auto());
     assert!(
         !finished(&mut on)
             .iter()
             .any(|line| line.contains("sandbox"))
     );
-    let mut off = app().with_full_auto(openclank_core::tools::command::FullAuto::Unsandboxed);
+    let mut off = app().with_auto(openclank_core::tools::command::AutoRuns::Unsandboxed);
     for _ in 0..2 {
-        off.apply(&full_auto());
+        off.apply(&auto());
         let shown = finished(&mut off);
         assert_eq!(
             shown.last().map(String::as_str),

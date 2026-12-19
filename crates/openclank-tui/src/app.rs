@@ -17,7 +17,7 @@ use openclank_core::record::{
     Seq, SessionId, TurnEnd, since_fork,
 };
 use openclank_core::redact::Redactor;
-use openclank_core::tools::command::FullAuto;
+use openclank_core::tools::command::AutoRuns;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -94,7 +94,7 @@ pub struct App {
     /// What `/config`'s Status tab shows of the files and endpoints, one
     /// line each.
     details: Vec<String>,
-    /// What the start, or a switch to full-auto since, found of the
+    /// What the start, or a switch to auto since, found of the
     /// sandbox, which the Status tab shows.
     sandbox: SandboxCheck,
     /// The MCP servers in your configuration, as the start found them,
@@ -409,12 +409,12 @@ impl App {
         self
     }
 
-    /// The interface for a session whose full-auto runs commands as
-    /// `full_auto` says, which the status line shows; without the sandbox,
+    /// The interface for a session whose auto runs commands as
+    /// `auto` says, which the status line shows; without the sandbox,
     /// a notice says so too.
     #[must_use]
-    pub const fn with_full_auto(mut self, full_auto: FullAuto) -> Self {
-        self.status.full_auto = full_auto;
+    pub const fn with_auto(mut self, auto: AutoRuns) -> Self {
+        self.status.auto = auto;
         self
     }
 
@@ -628,21 +628,20 @@ impl App {
 
     /// Takes in `mode`, recorded live after `before`: a change other than
     /// Shift+Tab's leaves one line naming it, and a switch to a sandboxed
-    /// full-auto adds the sandbox's check, since the switch ran it.
-    /// Full-auto without the sandbox warns each time it's recorded.
+    /// auto adds the sandbox's check, since the switch ran it.
+    /// Auto mode without the sandbox warns each time it's recorded.
     fn mode_set(&mut self, mode: PermissionMode, before: Option<PermissionMode>) {
         // Switching the mode leaves planning.
-        if mode != PermissionMode::ReadOnly {
+        if mode != PermissionMode::Read {
             self.planning = false;
         }
-        let unsandboxed =
-            mode == PermissionMode::FullAuto && self.status.full_auto == FullAuto::Unsandboxed;
+        let unsandboxed = mode == PermissionMode::Auto && self.status.auto == AutoRuns::Unsandboxed;
         // The status line shows a mode Shift+Tab switched to.
         let cycled = self.cycled_to.take() == Some(mode);
         let mut rows = Vec::new();
         if !cycled && before.is_some_and(|before| before != mode) {
             rows.push(note_row(&format!("Mode: {}", status::mode_name(mode))));
-            if mode == PermissionMode::FullAuto && !unsandboxed {
+            if mode == PermissionMode::Auto && !unsandboxed {
                 self.sandbox = SandboxCheck::Ready;
                 rows.push(sandbox_ready_row());
             }
@@ -965,7 +964,7 @@ impl App {
                 confirmed: Some(turn),
             }),
             // The last choice keeps planning: what is typed next goes to
-            // the model, still in read-only mode.
+            // the model, still in read mode.
             Picking::Plan if index < 2 => {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
@@ -1651,17 +1650,17 @@ fn fit_units<'a>(units: impl IntoIterator<Item = &'a [Row]>, width: u16) -> Vec<
         .collect()
 }
 
-/// The mode Shift+Tab switches to from `mode`: ask, auto-edit and
-/// read-only in turn, and ask from full-auto, so no key turns approvals off.
+/// The mode Shift+Tab switches to from `mode`: ask, allow and
+/// read in turn, and ask from auto, so no key turns approvals off.
 const fn cycled(mode: PermissionMode) -> PermissionMode {
     match mode {
-        PermissionMode::Ask => PermissionMode::AutoEdit,
-        PermissionMode::AutoEdit => PermissionMode::ReadOnly,
-        PermissionMode::ReadOnly | PermissionMode::FullAuto => PermissionMode::Ask,
+        PermissionMode::Ask => PermissionMode::Allow,
+        PermissionMode::Allow => PermissionMode::Read,
+        PermissionMode::Read | PermissionMode::Auto => PermissionMode::Ask,
     }
 }
 
-/// The sandbox's check once a switch to full-auto ran it: `● sandbox  ready`.
+/// The sandbox's check once a switch to auto ran it: `● sandbox  ready`.
 fn sandbox_ready_row() -> Row {
     let mut row = Row::new(crate::mark::Mark::Finished.lead(), vec![Span::raw("  ")]);
     row.push("sandbox  ready", Style::new());

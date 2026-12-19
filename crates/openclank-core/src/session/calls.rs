@@ -147,7 +147,7 @@ pub(super) struct Offering {
 
 impl Offering {
     /// The tools `mode` offers among those `allowed` names, all when it is
-    /// `None`, or `None` when there are none. Read-only offers no edit tool.
+    /// `None`, or `None` when there are none. Read mode offers no edit tool.
     /// The shell runs in the file tools' workspace, so it is offered only
     /// with them, and so is `delegate`, when `delegation` has agents;
     /// `web_fetch` is offered in every mode, since it asks outside the
@@ -273,8 +273,8 @@ enum Offered {
 /// Whether `mode` offers the edit tools.
 const fn offers_edits(mode: PermissionMode) -> bool {
     match mode {
-        PermissionMode::Ask | PermissionMode::AutoEdit | PermissionMode::FullAuto => true,
-        PermissionMode::ReadOnly => false,
+        PermissionMode::Ask | PermissionMode::Allow | PermissionMode::Auto => true,
+        PermissionMode::Read => false,
     }
 }
 

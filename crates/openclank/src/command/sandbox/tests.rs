@@ -262,7 +262,7 @@ fn no_bubblewrap_on_the_path_is_said_so_with_what_to_do() {
     assert!(matches!(found, Err(Unavailable::Missing)));
     assert_eq!(
         unavailable(&Unavailable::Missing),
-        "unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to full-auto again; or start with --no-sandbox, which runs commands as you"
+        "unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or start with --no-sandbox, which runs commands as you"
     );
 }
 
@@ -271,11 +271,11 @@ fn no_bubblewrap_on_the_path_is_said_so_with_what_to_do() {
 fn a_sandbox_you_can_fix_says_where_and_one_you_cant_stays_short() {
     assert_eq!(
         unavailable(&Unavailable::Namespaces),
-        "unavailable: this system stops bubblewrap creating a user namespace (Ubuntu's AppArmor restriction, or a container). See https://openclank.ai/docs/sandbox for the fix, then switch to full-auto again; or start with --no-sandbox, which runs commands as you"
+        "unavailable: this system stops bubblewrap creating a user namespace (Ubuntu's AppArmor restriction, or a container). See https://openclank.ai/docs/sandbox for the fix, then switch to auto again; or start with --no-sandbox, which runs commands as you"
     );
     assert_eq!(
         unavailable(&Unavailable::Processor),
-        "unavailable: the sandbox has no socket filter for this processor. Full-auto needs --no-sandbox here, which runs commands as you"
+        "unavailable: the sandbox has no socket filter for this processor. Auto mode needs --no-sandbox here, which runs commands as you"
     );
 }
 

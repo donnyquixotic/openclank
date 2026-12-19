@@ -14,7 +14,7 @@ use openclank_core::provider::ModelRef;
 
 use openclank_core::record::{RequestOutcome, RequestStatus, Usage};
 
-use super::{FullAuto, Price, Status};
+use super::{AutoRuns, Price, Status};
 use crate::settings::UsageShown;
 use crate::testing::{event, header, record, turn_finished, turn_started};
 
@@ -393,30 +393,27 @@ fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
 }
 
 #[test]
-fn full_auto_shows_the_network_and_without_the_sandbox_says_so_in_the_warning_color() {
+fn auto_shows_the_network_and_without_the_sandbox_says_so_in_the_warning_color() {
     let mut status = Status::default();
-    let full_auto = RecordBody::Mode(ModeSet {
-        mode: PermissionMode::FullAuto,
+    let auto = RecordBody::Mode(ModeSet {
+        mode: PermissionMode::Auto,
     });
-    status.apply(&record(full_auto));
-    assert_eq!(shown(&status), "○ full-auto · $0 · ? for help");
-    status.full_auto = FullAuto::SandboxedWithNetwork;
+    status.apply(&record(auto));
+    assert_eq!(shown(&status), "○ auto · $0 · ? for help");
+    status.auto = AutoRuns::SandboxedWithNetwork;
     let line = status.line(120, false, Instant::now());
-    assert_eq!(line.to_string(), "○ full-auto (network) · $0 · ? for help");
+    assert_eq!(line.to_string(), "○ auto (network) · $0 · ? for help");
     assert!(line.spans.iter().all(|span| span.style.fg.is_none()));
-    status.full_auto = FullAuto::Unsandboxed;
+    status.auto = AutoRuns::Unsandboxed;
     let line = status.line(120, false, Instant::now());
-    assert_eq!(
-        line.to_string(),
-        "○ full-auto (no sandbox) · $0 · ? for help"
-    );
+    assert_eq!(line.to_string(), "○ auto (no sandbox) · $0 · ? for help");
     let warned: Vec<_> = line
         .spans
         .iter()
         .filter(|span| span.style.fg == Some(Color::Yellow))
         .map(|span| span.content.as_ref())
         .collect();
-    assert_eq!(warned, ["full-auto (no sandbox)"]);
+    assert_eq!(warned, ["auto (no sandbox)"]);
 }
 
 #[test]
@@ -450,19 +447,19 @@ fn the_line_shows_the_branch_as_head_names_it_after_each_turn() {
     assert_eq!(shown(&Status::default()), "○ $0 · ? for help");
 }
 
-/// A screen's session on `Haiku 5.5` in `mode`, with full-auto as
-/// `full_auto` says, `spent` so far, `context` percent of the window used
+/// A screen's session on `Haiku 5.5` in `mode`, with auto as
+/// `auto` says, `spent` so far, `context` percent of the window used
 /// when known, on `branch`.
 fn session(
     mode: PermissionMode,
-    full_auto: FullAuto,
+    auto: AutoRuns,
     spent: &str,
     context: Option<u64>,
     branch: &str,
 ) -> Status {
     let mut status = Status {
         names: Some(Box::new(|_| Some("Haiku 5.5".to_owned()))),
-        full_auto,
+        auto,
         ..Status::default()
     };
     status.apply(&record(header("anthropic/claude-haiku-5.5")));
@@ -484,14 +481,8 @@ fn session(
 }
 
 /// A7's session.
-fn a7(mode: PermissionMode, full_auto: FullAuto) -> Status {
-    session(
-        mode,
-        full_auto,
-        "0.0412",
-        Some(12),
-        "feat/background-agents",
-    )
+fn a7(mode: PermissionMode, auto: AutoRuns) -> Status {
+    session(mode, auto, "0.0412", Some(12), "feat/background-agents")
 }
 
 /// The line at each of `widths`, idle, then 2m 14s into a turn.
@@ -514,7 +505,7 @@ fn narrowing(status: &mut Status, widths: &[u16]) -> Vec<String> {
 #[test]
 fn the_line_narrows_as_d92_draws_it() {
     let widths = [120, 80, 50, 30];
-    let mut ask = a7(PermissionMode::Ask, FullAuto::Sandboxed);
+    let mut ask = a7(PermissionMode::Ask, AutoRuns::Sandboxed);
     assert_eq!(
         narrowing(&mut ask, &widths)[..4],
         [
@@ -524,35 +515,35 @@ fn the_line_narrows_as_d92_draws_it() {
             "○ ask · Haiku 5.5 · $0.0412",
         ]
     );
-    let mut auto_edit = a7(PermissionMode::AutoEdit, FullAuto::Sandboxed);
+    let mut allow = a7(PermissionMode::Allow, AutoRuns::Sandboxed);
     assert_eq!(
-        narrowing(&mut auto_edit, &widths)[4..],
+        narrowing(&mut allow, &widths)[4..],
         [
-            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context",
-            "• 2m 14s · esc to stop · auto-edit · $0.0412",
-            "• 2m 14s · auto-edit · $0.0412",
+            "• 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "• 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context",
+            "• 2m 14s · esc to stop · allow · $0.0412",
+            "• 2m 14s · allow · $0.0412",
         ]
     );
     let widths = [120, 80, 50, 30, 24];
-    let mut unsandboxed = a7(PermissionMode::FullAuto, FullAuto::Unsandboxed);
+    let mut unsandboxed = a7(PermissionMode::Auto, AutoRuns::Unsandboxed);
     assert_eq!(
         narrowing(&mut unsandboxed, &widths)[5..],
         [
-            "• 2m 14s · esc to stop · full-auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "• 2m 14s · esc to stop · full-auto (no sandbox) · $0.0412 · 12% of context",
-            "• 2m 14s · full-auto (no sandbox) · $0.0412",
+            "• 2m 14s · esc to stop · auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "• 2m 14s · esc to stop · auto (no sandbox) · $0.0412 · 12% of context",
+            "• 2m 14s · auto (no sandbox) · Haiku 5.5 · $0.0412",
             "• no sandbox · $0.0412",
             "• no sandbox · $0.0412",
         ]
     );
-    let mut network = a7(PermissionMode::FullAuto, FullAuto::SandboxedWithNetwork);
+    let mut network = a7(PermissionMode::Auto, AutoRuns::SandboxedWithNetwork);
     assert_eq!(
         narrowing(&mut network, &widths)[5..],
         [
-            "• 2m 14s · esc to stop · full-auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "• 2m 14s · esc to stop · full-auto (network) · $0.0412 · 12% of context",
-            "• 2m 14s · full-auto (network) · $0.0412",
+            "• 2m 14s · esc to stop · auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "• 2m 14s · esc to stop · auto (network) · Haiku 5.5 · $0.0412 · 12% of context",
+            "• 2m 14s · esc to stop · auto (network) · $0.0412",
             "• 2m 14s · network · $0.0412",
             "• network · $0.0412",
         ]
@@ -563,7 +554,7 @@ fn the_line_narrows_as_d92_draws_it() {
 fn needs_you_on_the_status_line_is_yellow() {
     let asking = session(
         PermissionMode::Ask,
-        FullAuto::Sandboxed,
+        AutoRuns::Sandboxed,
         "0.27",
         Some(41),
         "feat/json-status",
@@ -581,10 +572,10 @@ fn needs_you_on_the_status_line_is_yellow() {
 /// The status lines of A1, A2, A3, A4 and A6 at `width`, A2's 2m 14s
 /// into its turn; A5's needs the interface's count of what needs you.
 fn screens(width: u16) -> Vec<String> {
-    let start = session(PermissionMode::Ask, FullAuto::Sandboxed, "0", None, "main");
+    let start = session(PermissionMode::Ask, AutoRuns::Sandboxed, "0", None, "main");
     let mut working = session(
-        PermissionMode::AutoEdit,
-        FullAuto::Sandboxed,
+        PermissionMode::Allow,
+        AutoRuns::Sandboxed,
         "0.19",
         Some(27),
         "feat/json-status",
@@ -593,21 +584,21 @@ fn screens(width: u16) -> Vec<String> {
     let at = working.since.unwrap() + Duration::from_secs(134);
     let asking = session(
         PermissionMode::Ask,
-        FullAuto::Sandboxed,
+        AutoRuns::Sandboxed,
         "0.27",
         Some(41),
         "feat/json-status",
     );
     let done = session(
-        PermissionMode::AutoEdit,
-        FullAuto::Sandboxed,
+        PermissionMode::Allow,
+        AutoRuns::Sandboxed,
         "0.31",
         Some(46),
         "feat/json-status",
     );
     let menu = session(
         PermissionMode::Ask,
-        FullAuto::Sandboxed,
+        AutoRuns::Sandboxed,
         "0.31",
         Some(46),
         "feat/json-status",
@@ -631,9 +622,9 @@ fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
         screens(80),
         [
             "○ ask · Haiku 5.5 · $0 · main · ? for help",
-            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context",
+            "• 2m 14s · esc to stop · allow · Haiku 5.5 · $0.19 · 27% of context",
             "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
-            "○ auto-edit · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
+            "○ allow · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
             "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
         ]
     );
@@ -641,9 +632,9 @@ fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
         screens(120),
         [
             "○ ask · Haiku 5.5 · $0 · main · ? for help",
-            "• 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
+            "• 2m 14s · esc to stop · allow · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
             "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
-            "○ auto-edit · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
+            "○ allow · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
             "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
         ]
     );
@@ -656,15 +647,15 @@ fn every_screens_status_line_is_as_d92_draws_it_without_utf_8() {
         screens(80),
         [
             "o ask | Haiku 5.5 | $0 | main | ? for help",
-            "o 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context",
+            "o 2m 14s | esc to stop | allow | Haiku 5.5 | $0.19 | 27% of context",
             "* needs you | ask | Haiku 5.5 | $0.27 | 41% of context | feat/json-status",
-            "o auto-edit | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
+            "o allow | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
             "o ask | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
         ]
     );
     assert_eq!(
         screens(120)[1],
-        "o 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
+        "o 2m 14s | esc to stop | allow | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
     );
 }
 
@@ -693,7 +684,7 @@ fn a_model_the_catalog_does_not_know_shows_its_id_after_the_endpoint() {
 fn the_line_narrows_the_same_in_its_plain_forms() {
     crate::mark::use_plain_forms();
     let widths = [120, 30];
-    let mut ask = a7(PermissionMode::Ask, FullAuto::Sandboxed);
+    let mut ask = a7(PermissionMode::Ask, AutoRuns::Sandboxed);
     assert_eq!(
         narrowing(&mut ask, &widths)[..2],
         [
@@ -701,11 +692,11 @@ fn the_line_narrows_the_same_in_its_plain_forms() {
             "o ask | Haiku 5.5 | $0.0412",
         ]
     );
-    let mut unsandboxed = a7(PermissionMode::FullAuto, FullAuto::Unsandboxed);
+    let mut unsandboxed = a7(PermissionMode::Auto, AutoRuns::Unsandboxed);
     assert_eq!(
         narrowing(&mut unsandboxed, &widths)[2..],
         [
-            "o 2m 14s | esc to stop | full-auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
+            "o 2m 14s | esc to stop | auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
             "o no sandbox | $0.0412",
         ]
     );
@@ -779,7 +770,7 @@ fn a_judges_request_after_a_turn_ends_with_its_verdict_or_its_stop() {
 fn needs_you_outranks_the_branch_and_every_part_that_may_be_left_out() {
     let asking = session(
         PermissionMode::Ask,
-        FullAuto::Sandboxed,
+        AutoRuns::Sandboxed,
         "0.000548525",
         Some(1),
         "main",

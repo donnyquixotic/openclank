@@ -543,23 +543,23 @@ fn exec_starts_in_the_configured_mode_unless_the_flag_names_one() {
             .map(str::to_owned)
             .unwrap()
     };
-    let text = "model = \"echo/echo\"\nmode = \"read-only\"\n";
+    let text = "model = \"echo/echo\"\nmode = \"read\"\n";
     let configured = exec_configured("exec-mode-configured", text, &["--json"], None);
     assert!(configured.status.success(), "{configured:?}");
-    assert!(mode_record(&configured).contains(r#""mode":"read-only""#));
+    assert!(mode_record(&configured).contains(r#""mode":"read""#));
     let flagged = exec_configured("exec-mode-flag", text, &["--json", "--mode", "ask"], None);
     assert!(flagged.status.success(), "{flagged:?}");
     assert!(mode_record(&flagged).contains(r#""mode":"ask""#));
 }
 
-/// Runs `exec` in full-auto with `extra` arguments and `variables`, from
+/// Runs `exec` in auto mode with `extra` arguments and `variables`, from
 /// `dir`, on the echo model.
 #[cfg(unix)]
-fn full_auto(name: &str, dir: &Path, extra: &[&str], variables: &[(&str, &OsStr)]) -> Output {
+fn auto(name: &str, dir: &Path, extra: &[&str], variables: &[(&str, &OsStr)]) -> Output {
     let data = data_dir(name);
     binary()
         .current_dir(dir)
-        .args(["exec", "--mode", "full-auto"])
+        .args(["exec", "--mode", "auto"])
         .args(extra)
         .arg("Hello.")
         .env("OPENCLANK_DATA_DIR", &data)
@@ -574,9 +574,9 @@ fn full_auto(name: &str, dir: &Path, extra: &[&str], variables: &[(&str, &OsStr)
 
 #[cfg(target_os = "linux")]
 #[test]
-fn full_auto_without_a_sandbox_refuses_with_doctors_line() {
-    let refused = full_auto(
-        "exec-full-auto-refused",
+fn auto_without_a_sandbox_refuses_with_doctors_line() {
+    let refused = auto(
+        "exec-auto-refused",
         &worktree(),
         &[],
         &[("PATH", OsStr::new("/nonexistent"))],
@@ -585,19 +585,14 @@ fn full_auto_without_a_sandbox_refuses_with_doctors_line() {
     let said = String::from_utf8(refused.stderr).unwrap();
     assert_eq!(
         said.trim_end(),
-        "openclank: sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to full-auto again; or start with --no-sandbox, which runs commands as you"
+        "openclank: sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or start with --no-sandbox, which runs commands as you"
     );
 }
 
 #[cfg(unix)]
 #[test]
-fn full_auto_with_no_sandbox_says_so_and_runs() {
-    let ran = full_auto(
-        "exec-full-auto-no-sandbox",
-        &worktree(),
-        &["--no-sandbox"],
-        &[],
-    );
+fn auto_with_no_sandbox_says_so_and_runs() {
+    let ran = auto("exec-auto-no-sandbox", &worktree(), &["--no-sandbox"], &[]);
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(
         String::from_utf8(ran.stderr).unwrap(),
@@ -607,11 +602,11 @@ fn full_auto_with_no_sandbox_says_so_and_runs() {
 
 #[cfg(unix)]
 #[test]
-fn full_auto_refuses_to_start_in_your_home_directory() {
-    let home = data_dir("exec-full-auto-home");
+fn auto_refuses_to_start_in_your_home_directory() {
+    let home = data_dir("exec-auto-home");
     std::fs::create_dir_all(&home).unwrap();
-    let refused = full_auto(
-        "exec-full-auto-home-data",
+    let refused = auto(
+        "exec-auto-home-data",
         &home,
         &["--no-sandbox"],
         &[("HOME", home.as_os_str())],
@@ -620,7 +615,7 @@ fn full_auto_refuses_to_start_in_your_home_directory() {
     assert!(
         String::from_utf8(refused.stderr)
             .unwrap()
-            .contains("Full-auto doesn't start in your home directory or at a root"),
+            .contains("Auto mode doesn't start in your home directory or at a root"),
     );
 }
 
@@ -631,7 +626,7 @@ fn a_continued_session_starts_in_the_configured_mode_too() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        "model = \"echo/echo\"\nmode = \"read-only\"\n",
+        "model = \"echo/echo\"\nmode = \"read\"\n",
     )
     .unwrap();
     let run = |args: &[&str]| {
@@ -658,9 +653,7 @@ fn a_continued_session_starts_in_the_configured_mode_too() {
         .collect();
     assert_ne!(modes, Vec::<String>::new());
     assert!(
-        modes
-            .iter()
-            .all(|line| line.contains(r#""mode":"read-only""#)),
+        modes.iter().all(|line| line.contains(r#""mode":"read""#)),
         "{modes:?}"
     );
 }

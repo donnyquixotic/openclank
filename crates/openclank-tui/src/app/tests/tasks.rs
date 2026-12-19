@@ -122,7 +122,7 @@ fn a5(start: Instant) -> App {
     );
     app.apply(&record(header("anthropic/claude-haiku-5.5")));
     app.apply(&record(RecordBody::Mode(ModeSet {
-        mode: PermissionMode::AutoEdit,
+        mode: PermissionMode::Allow,
     })));
     app.apply(&event(EventKind::Meter(Spending {
         usd: "0.15".parse().unwrap(),
@@ -325,14 +325,14 @@ fn the_status_line_needs_you_for_an_agents_request() {
             .status
             .to_string()
     };
-    assert!(line(&app).starts_with("○ auto-edit · "), "{}", line(&app));
+    assert!(line(&app).starts_with("○ allow · "), "{}", line(&app));
     for event in asking(REVIEWER, "npm run lint") {
         app.apply(&event);
     }
     assert!(line(&app).starts_with("● needs you · "), "{}", line(&app));
     app.tasks = None;
     assert!(app.key(key(KeyCode::Char('y'))).is_some());
-    assert!(line(&app).starts_with("○ auto-edit · "), "{}", line(&app));
+    assert!(line(&app).starts_with("○ allow · "), "{}", line(&app));
 }
 
 /// A2's session as its turn runs: two agents and a command in the

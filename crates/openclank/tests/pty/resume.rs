@@ -270,10 +270,10 @@ fn continue_opens_the_session_used_last_and_passes_over_one_you_sent_nothing_in(
 fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() {
     let dir = scratch("clear-mode");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
-    let mut terminal = Terminal::arguments(&dir, &["--mode", "auto-edit"]);
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "allow"]);
     terminal.trust();
-    terminal.wait_for("○ auto-edit · echo");
-    terminal.submit("/permissions read-only");
+    terminal.wait_for("○ allow · echo");
+    terminal.submit("/permissions read");
     let turns = |count: usize| {
         until(
             || {
@@ -304,7 +304,7 @@ fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() 
     turns(1);
     terminal.submit("/clear");
     headers(2);
-    terminal.wait_for("○ read-only · echo");
+    terminal.wait_for("○ read · echo");
     terminal.submit("after-the-clear");
     turns(2);
     terminal.submit("/resume");
@@ -318,6 +318,6 @@ fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() 
         .filter(|record| record["type"] == "turn_started")
         .map(|record| record["mode"].clone())
         .collect();
-    assert_eq!(modes, ["read-only"; 3], "{}", terminal.shown());
+    assert_eq!(modes, ["read"; 3], "{}", terminal.shown());
     assert!(terminal.quit());
 }

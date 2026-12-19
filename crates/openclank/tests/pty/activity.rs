@@ -44,7 +44,7 @@ fn nothing_running_draws_nothing_and_a_background_command_moves_an_open_tasks() 
     let reply = stream(&json!({ "content": "Started." }), "stop");
     let (port, _server) = serve(vec![background_call("sleep 300"), reply]);
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
-    let mut terminal = Terminal::arguments(&dir, &["--mode", "full-auto", "--no-sandbox"]);
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "auto", "--no-sandbox"]);
     terminal.trust();
     terminal.wait_for("· Small ·");
     thread::sleep(Duration::from_millis(500));
@@ -58,7 +58,7 @@ fn nothing_running_draws_nothing_and_a_background_command_moves_an_open_tasks() 
     );
     terminal.submit("Start the server.");
     terminal.wait_for("Started.");
-    terminal.wait_for("○ full-auto (no sandbox)");
+    terminal.wait_for("○ auto (no sandbox)");
     // Ctrl+T.
     terminal.send(b"\x14");
     terminal.wait_for("running ");
@@ -95,7 +95,7 @@ fn while_a_background_command_runs_in_the_dark_theme_the_fade_writes_little() {
     let (port, _server) = serve(vec![background_call("sleep 300"), reply]);
     let config = format!("theme = \"dark\"\n{}", fixture_config(port));
     fs::write(dir.join("config/config.toml"), config).unwrap();
-    let mut terminal = Terminal::arguments(&dir, &["--mode", "full-auto", "--no-sandbox"]);
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "auto", "--no-sandbox"]);
     terminal.trust();
     terminal.wait_for("· Small ·");
     terminal.submit("Start the server.");

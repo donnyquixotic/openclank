@@ -289,8 +289,8 @@ fn a_chosen_model_passes_over_a_stale_configured_one() {
 
 #[test]
 fn the_mode_is_read_as_the_command_line_spells_it() {
-    let config = load_text("mode = \"auto-edit\"\n", None).unwrap().unwrap();
-    assert_eq!(config.mode, Some(PermissionMode::AutoEdit));
+    let config = load_text("mode = \"allow\"\n", None).unwrap().unwrap();
+    assert_eq!(config.mode, Some(PermissionMode::Allow));
     assert_eq!(load_text("", None).unwrap().unwrap().mode, None);
     assert!(matches!(
         load_text("mode = \"yolo\"\n", None),

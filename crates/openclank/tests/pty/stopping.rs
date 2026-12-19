@@ -8,7 +8,7 @@ use crate::endpoint::{
     assert_ends_within_a_second, fixture_config, long_command, serve, shell_call, started_group,
 };
 
-/// The interactive session in full-auto, its model asking for a command
+/// The interactive session in auto mode, its model asking for a command
 /// that runs for five minutes, and the command's process group once it has
 /// started.
 fn running_a_long_command(name: &str) -> (PathBuf, Terminal, Pid) {
@@ -16,7 +16,7 @@ fn running_a_long_command(name: &str) -> (PathBuf, Terminal, Pid) {
     let group = dir.join("group");
     let (port, _server) = serve(vec![shell_call(&long_command(&group))]);
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
-    let terminal = Terminal::arguments(&dir, &["--mode", "full-auto", "--no-sandbox"]);
+    let terminal = Terminal::arguments(&dir, &["--mode", "auto", "--no-sandbox"]);
     terminal.trust();
     terminal.wait_for("· Small ·");
     terminal.submit("Wait.");

@@ -282,8 +282,8 @@ pub(super) fn resume_twice(root: &Path, start: impl Fn(usize) -> Terminal, uncha
 }
 
 #[test]
-fn application_fix_run_fix_in_ask_and_auto_edit() {
-    for case in ["fix-ask", "fix-auto-edit"] {
+fn application_fix_run_fix_in_ask_and_allow() {
+    for case in ["fix-ask", "fix-allow"] {
         isolated(case);
     }
 }

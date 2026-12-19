@@ -49,12 +49,12 @@ pub enum McpStart {
 /// What a start knows of the sandbox.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SandboxCheck {
-    /// A start outside full-auto doesn't probe it.
+    /// A start outside auto doesn't probe it.
     #[default]
     NotChecked,
-    /// A full-auto start probed it, and it works.
+    /// An auto start probed it, and it works.
     Ready,
-    /// `--no-sandbox`: full-auto runs commands as you.
+    /// `--no-sandbox`: auto runs commands as you.
     Off,
 }
 

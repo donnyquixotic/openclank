@@ -89,7 +89,7 @@ pub enum Command {
     /// A file changed since the turn ended asks first, unless `confirmed`
     /// names that turn: the answer to the question about it.
     Undo { confirmed: Option<u32> },
-    /// Starts planning: the mode becomes read-only until a plan is
+    /// Starts planning: the mode becomes read until a plan is
     /// accepted or the mode is switched, and the text is input for the
     /// model.
     Plan(String),
@@ -181,7 +181,7 @@ pub struct ContextUse {
     pub window: u32,
 }
 
-/// What the interface and `exec` say when full-auto starts with the sandbox
+/// What the interface and `exec` say when auto starts with the sandbox
 /// turned off.
 pub const SANDBOX_OFF: &str = "The sandbox is off: commands run as you, without asking.";
 

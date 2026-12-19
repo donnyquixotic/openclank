@@ -75,10 +75,10 @@ pub(crate) struct Args {
     model: Option<String>,
     /// How calls are decided, over the configured `mode`: in `ask`, the
     /// default, anything that would ask is refused, since nobody can answer
-    /// here; `auto-edit` also allows edits.
+    /// here; `allow` also allows edits.
     #[arg(long, value_enum)]
     mode: Option<Mode>,
-    /// Runs full-auto's commands as you, without the sandbox.
+    /// Runs auto's commands as you, without the sandbox.
     #[arg(long)]
     no_sandbox: bool,
     /// Sends no further request once the run's spending, its agents'
@@ -175,7 +175,7 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let unpriced = args
         .max_budget_usd
         .map(|usd| (usd, connection.models.prices()));
-    if mode == PermissionMode::FullAuto && sandboxing == Sandboxing::Off {
+    if mode == PermissionMode::Auto && sandboxing == Sandboxing::Off {
         writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
     }
     let started = launch::start(

@@ -17,10 +17,10 @@ fn switched(switches: &[Autonomy]) -> Fixture {
 }
 
 /// The decision on `command` for a call that asks to leave the sandbox, in
-/// full-auto.
+/// auto mode.
 fn outside(fixture: &Fixture, command: &str) -> Decision {
     fixture
-        .verdict_in(Shell::Bash, FullAuto, command, true)
+        .verdict_in(Shell::Bash, Auto, command, true)
         .decision
 }
 
@@ -254,7 +254,7 @@ fn the_fetch_switch_writes_any_host_and_a_project_can_set_no_switch() {
     assert!(problem.contains("unknown field"), "{problem}");
     assert_eq!(
         project
-            .verdict_in(Shell::Bash, FullAuto, "git commit -m x", true)
+            .verdict_in(Shell::Bash, Auto, "git commit -m x", true)
             .decision,
         Ask
     );
@@ -356,14 +356,10 @@ fn a_mirror_push_asks_whatever_the_switch_or_your_rules_allow() {
         ] {
             assert_eq!(outside(fixture, command), Ask, "{command}");
             assert_eq!(fixture.verdict(AskMode, command).decision, Ask, "{command}");
-            assert_eq!(
-                fixture.verdict(FullAuto, command).decision,
-                Ask,
-                "{command}"
-            );
+            assert_eq!(fixture.verdict(Auto, command).decision, Ask, "{command}");
         }
         for shell in [Shell::PowerShell, Shell::WindowsPowerShell] {
-            let verdict = fixture.verdict_in(shell, FullAuto, "git push origin --mirror", true);
+            let verdict = fixture.verdict_in(shell, Auto, "git push origin --mirror", true);
             assert_eq!(verdict.decision, Ask, "{shell:?}");
         }
     }

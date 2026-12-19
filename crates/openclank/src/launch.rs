@@ -22,7 +22,7 @@ use openclank_core::redact::Redactor;
 use openclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
 use openclank_core::skills::{Skills, Sources};
 use openclank_core::tools::FileTools;
-use openclank_core::tools::command::FullAuto;
+use openclank_core::tools::command::AutoRuns;
 use openclank_core::tools::mcp::McpServers;
 use openclank_core::workspace::{Names, Workspace};
 use openclank_tui::{Resumable, SandboxCheck};
@@ -81,7 +81,7 @@ pub(crate) enum LaunchError {
     #[error(transparent)]
     Fetcher(#[from] openclank_providers::ClientError),
     #[error("{0}")]
-    FullAuto(String),
+    Auto(String),
     #[error("the working directory's path holds a configured key; nothing was started")]
     KeyInPath,
     #[error("{} is not trusted; nothing was started", .0.display())]
@@ -111,19 +111,19 @@ pub(crate) enum LaunchError {
 /// The permission modes a session can start in, as `--mode` spells them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Mode {
-    ReadOnly,
+    Read,
     Ask,
-    AutoEdit,
-    FullAuto,
+    Allow,
+    Auto,
 }
 
 impl From<Mode> for PermissionMode {
     fn from(mode: Mode) -> Self {
         match mode {
-            Mode::ReadOnly => Self::ReadOnly,
+            Mode::Read => Self::Read,
             Mode::Ask => Self::Ask,
-            Mode::AutoEdit => Self::AutoEdit,
-            Mode::FullAuto => Self::FullAuto,
+            Mode::Allow => Self::Allow,
+            Mode::Auto => Self::Auto,
         }
     }
 }
@@ -135,11 +135,11 @@ pub(crate) fn mode(flag: Option<Mode>, configured: Option<PermissionMode>) -> Pe
         .unwrap_or(PermissionMode::Ask)
 }
 
-/// Whether full-auto's commands run in the sandbox, as `--no-sandbox` says.
+/// Whether auto's commands run in the sandbox, as `--no-sandbox` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sandboxing {
     On,
-    /// `--no-sandbox`: full-auto runs commands as you, without asking.
+    /// `--no-sandbox`: auto runs commands as you, without asking.
     Off,
 }
 
@@ -149,13 +149,13 @@ impl Sandboxing {
         if no_sandbox { Self::Off } else { Self::On }
     }
 
-    /// How full-auto runs commands: in the sandbox, with your network when
+    /// How auto runs commands: in the sandbox, with your network when
     /// `network` says, or as you when the sandbox is off.
-    pub(crate) const fn full_auto(self, network: bool) -> FullAuto {
+    pub(crate) const fn auto(self, network: bool) -> AutoRuns {
         match (self, network) {
-            (Self::Off, _) => FullAuto::Unsandboxed,
-            (Self::On, false) => FullAuto::Sandboxed,
-            (Self::On, true) => FullAuto::SandboxedWithNetwork,
+            (Self::Off, _) => AutoRuns::Unsandboxed,
+            (Self::On, false) => AutoRuns::Sandboxed,
+            (Self::On, true) => AutoRuns::SandboxedWithNetwork,
         }
     }
 }
@@ -517,14 +517,14 @@ pub(crate) fn start(
     let shell = crate::command::open(
         &mut workspace,
         &connection.excluded_variables,
-        sandboxing.full_auto(connection.network),
+        sandboxing.auto(connection.network),
         &own,
     )
     .map_err(LaunchError::Commands)?;
-    if mode == PermissionMode::FullAuto
-        && let Err(why) = shell.full_auto()
+    if mode == PermissionMode::Auto
+        && let Err(why) = shell.auto()
     {
-        return Err(LaunchError::FullAuto(why));
+        return Err(LaunchError::Auto(why));
     }
     let mcp = mcp_servers(&connection, workspace.root())?;
     let mcp_found = mcp
@@ -604,13 +604,13 @@ fn menu_skills(skills: &Skills) -> Vec<(String, String)> {
     listed.collect()
 }
 
-/// What a start in `mode` says of the sandbox: only full-auto probes it,
-/// and a full-auto start that couldn't use it has stopped.
+/// What a start in `mode` says of the sandbox: only auto probes it,
+/// and an auto start that couldn't use it has stopped.
 const fn sandbox_check(mode: PermissionMode, sandboxing: Sandboxing) -> SandboxCheck {
     match (mode, sandboxing) {
-        (PermissionMode::FullAuto, Sandboxing::On) => SandboxCheck::Ready,
-        (PermissionMode::FullAuto, Sandboxing::Off) => SandboxCheck::Off,
-        (PermissionMode::ReadOnly | PermissionMode::Ask | PermissionMode::AutoEdit, _) => {
+        (PermissionMode::Auto, Sandboxing::On) => SandboxCheck::Ready,
+        (PermissionMode::Auto, Sandboxing::Off) => SandboxCheck::Off,
+        (PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow, _) => {
             SandboxCheck::NotChecked
         }
     }
@@ -860,29 +860,26 @@ mod tests {
     }
 
     #[test]
-    fn only_a_full_auto_start_says_whether_the_sandbox_is_ready() {
+    fn only_a_auto_start_says_whether_the_sandbox_is_ready() {
         for mode in [
-            PermissionMode::ReadOnly,
+            PermissionMode::Read,
             PermissionMode::Ask,
-            PermissionMode::AutoEdit,
+            PermissionMode::Allow,
         ] {
             for sandboxing in [Sandboxing::On, Sandboxing::Off] {
                 assert_eq!(sandbox_check(mode, sandboxing), SandboxCheck::NotChecked);
             }
         }
-        let full_auto = |sandboxing| sandbox_check(PermissionMode::FullAuto, sandboxing);
-        assert_eq!(full_auto(Sandboxing::On), SandboxCheck::Ready);
-        assert_eq!(full_auto(Sandboxing::Off), SandboxCheck::Off);
+        let auto = |sandboxing| sandbox_check(PermissionMode::Auto, sandboxing);
+        assert_eq!(auto(Sandboxing::On), SandboxCheck::Ready);
+        assert_eq!(auto(Sandboxing::Off), SandboxCheck::Off);
     }
 
     #[test]
-    fn full_auto_has_the_network_only_in_the_sandbox_and_only_when_turned_on() {
-        assert_eq!(Sandboxing::On.full_auto(false), FullAuto::Sandboxed);
-        assert_eq!(
-            Sandboxing::On.full_auto(true),
-            FullAuto::SandboxedWithNetwork
-        );
-        assert_eq!(Sandboxing::Off.full_auto(true), FullAuto::Unsandboxed);
+    fn auto_has_the_network_only_in_the_sandbox_and_only_when_turned_on() {
+        assert_eq!(Sandboxing::On.auto(false), AutoRuns::Sandboxed);
+        assert_eq!(Sandboxing::On.auto(true), AutoRuns::SandboxedWithNetwork);
+        assert_eq!(Sandboxing::Off.auto(true), AutoRuns::Unsandboxed);
     }
 
     #[test]
@@ -907,13 +904,10 @@ mod tests {
     #[test]
     fn the_flag_wins_over_the_configured_mode() {
         assert_eq!(mode(None, None), PermissionMode::Ask);
-        let configured = Some(PermissionMode::ReadOnly);
-        assert_eq!(mode(None, configured), PermissionMode::ReadOnly);
-        assert_eq!(
-            mode(Some(Mode::AutoEdit), configured),
-            PermissionMode::AutoEdit
-        );
-        assert_eq!(mode(Some(Mode::FullAuto), None), PermissionMode::FullAuto);
+        let configured = Some(PermissionMode::Read);
+        assert_eq!(mode(None, configured), PermissionMode::Read);
+        assert_eq!(mode(Some(Mode::Allow), configured), PermissionMode::Allow);
+        assert_eq!(mode(Some(Mode::Auto), None), PermissionMode::Auto);
     }
 
     #[test]
@@ -922,11 +916,11 @@ mod tests {
         let setup = setup(
             connection,
             "/work".to_owned(),
-            PermissionMode::AutoEdit,
+            PermissionMode::Allow,
             Rules::default(),
         );
         assert_eq!(setup.system, openclank_core::behavior::implementer_prefix());
-        assert_eq!(setup.mode, PermissionMode::AutoEdit);
+        assert_eq!(setup.mode, PermissionMode::Allow);
         assert_eq!(setup.workspace, "/work");
     }
 }

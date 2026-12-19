@@ -37,9 +37,9 @@ const PROTECTED: &str =
 /// exclusion discloses nothing.
 const EXCLUDED: &str = "The requested path is excluded from file tools.";
 
-/// What the model is told of an edit in read-only mode, which a switch
+/// What the model is told of an edit in read mode, which a switch
 /// during a turn can leave it to make.
-const READ_ONLY: &str = "The session is in read-only mode, so nothing is written.";
+const READ_MODE: &str = "The session is in read mode, so nothing is written.";
 
 /// An admitted edit or write, with the arguments its intent records verbatim.
 pub(super) struct AdmittedWrite {
@@ -118,13 +118,13 @@ impl Session {
             self.not_executed(op, None, STOPPING)?;
             return Ok(Ran::Stopped);
         }
-        // Decided once preparation is over, since a switch to read-only can
+        // Decided once preparation is over, since a switch to read can
         // arrive while it runs.
-        if self.mode() == PermissionMode::ReadOnly {
+        if self.mode() == PermissionMode::Read {
             self.write_outcome(ToolOutcome {
                 status: ToolStatus::Denied,
                 reason: Some(DenyReason::Rule),
-                ..outcome(op, READ_ONLY.to_owned())
+                ..outcome(op, READ_MODE.to_owned())
             })?;
             return Ok(Ran::Finished);
         }
@@ -250,12 +250,12 @@ impl Session {
     }
 
     /// What the mode decides about an edit inside the workspace: allowed
-    /// under auto-edit and full-auto, asked about in ask. Read-only refuses
+    /// under allow and auto, asked about in ask. Read mode refuses
     /// an edit before it is decided.
     const fn edit_verdict(&self) -> Verdict {
         match self.mode() {
-            PermissionMode::AutoEdit | PermissionMode::FullAuto => Verdict::Allowed,
-            PermissionMode::Ask | PermissionMode::ReadOnly => Verdict::Asks,
+            PermissionMode::Allow | PermissionMode::Auto => Verdict::Allowed,
+            PermissionMode::Ask | PermissionMode::Read => Verdict::Asks,
         }
     }
 

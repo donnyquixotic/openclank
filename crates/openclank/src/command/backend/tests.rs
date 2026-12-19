@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 
 /// A backend for `shell` in `work`, given a provider key it must not pass,
-/// with full-auto run as `runs` says.
-fn sandboxed(shell: &Path, work: &Path, runs: FullAuto) -> Backend {
+/// with auto run as `runs` says.
+fn sandboxed(shell: &Path, work: &Path, runs: AutoRuns) -> Backend {
     Backend {
         shell: shell.to_owned(),
         runs_in: Shell::Bash,
@@ -24,18 +24,18 @@ fn sandboxed(shell: &Path, work: &Path, runs: FullAuto) -> Backend {
             .map(|(name, value): (&str, OsString)| (name.into(), value)),
             &["OPENROUTER_API_KEY".to_owned()],
         ),
-        unsandboxed: runs == FullAuto::Unsandboxed,
-        network: (runs == FullAuto::SandboxedWithNetwork).into(),
+        unsandboxed: runs == AutoRuns::Unsandboxed,
+        network: (runs == AutoRuns::SandboxedWithNetwork).into(),
         #[cfg(unix)]
         own: Vec::new(),
         #[cfg(unix)]
         temp: TempDir::create().unwrap(),
-        full_auto: OnceLock::new(),
+        auto: OnceLock::new(),
     }
 }
 
 fn backend(shell: &Path, work: &Path) -> Backend {
-    sandboxed(shell, work, FullAuto::Sandboxed)
+    sandboxed(shell, work, AutoRuns::Sandboxed)
 }
 
 fn run(backend: &Backend, command: &str, seconds: u64) -> (Result<Exit, CommandError>, String) {
@@ -162,7 +162,7 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         decide("CI=$((PATH=0)) git --version", &context).decision,
         Decision::Ask
     );
-    context.mode = PermissionMode::AutoEdit;
+    context.mode = PermissionMode::Allow;
     let staged = "mkdir stage && cp payload/git stage/git && git --version";
     assert_eq!(decide(staged, &context).decision, Decision::Ask);
 }
@@ -181,8 +181,8 @@ fn what_a_sandboxed_command_writes_to_tmpdir_is_inside_the_workspace_the_file_to
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
     let mut workspace = Workspace::open(&work, &[]).unwrap();
-    let backend = open(&mut workspace, &[], FullAuto::Sandboxed, &[]).unwrap();
-    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    let backend = open(&mut workspace, &[], AutoRuns::Sandboxed, &[]).unwrap();
+    assert_eq!(backend.auto(), Ok(AutoRuns::Sandboxed));
     let call = ShellCall::new(
         "echo x > \"$TMPDIR/made\" && printf %s \"$TMPDIR\"".to_owned(),
         20,
@@ -201,18 +201,18 @@ fn what_a_sandboxed_command_writes_to_tmpdir_is_inside_the_workspace_the_file_to
 
 #[cfg(unix)]
 #[test]
-fn full_auto_with_the_network_on_reaches_the_network_from_the_sandbox() {
+fn auto_with_the_network_on_reaches_the_network_from_the_sandbox() {
     let root = crate::fixture::Scratch::created("backend");
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
     let mut backend = sandboxed(
         Path::new("/bin/bash"),
         &work,
-        FullAuto::SandboxedWithNetwork,
+        AutoRuns::SandboxedWithNetwork,
     );
     backend.environment =
         Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
-    assert_eq!(backend.full_auto(), Ok(FullAuto::SandboxedWithNetwork));
+    assert_eq!(backend.auto(), Ok(AutoRuns::SandboxedWithNetwork));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let connect = format!(
         "exec 3<>/dev/tcp/127.0.0.1/{}",
@@ -230,10 +230,10 @@ fn the_network_turned_on_or_off_mid_session_reaches_the_next_sandboxed_command()
     let root = crate::fixture::Scratch::created("backend");
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
-    let mut backend = sandboxed(Path::new("/bin/bash"), &work, FullAuto::Sandboxed);
+    let mut backend = sandboxed(Path::new("/bin/bash"), &work, AutoRuns::Sandboxed);
     backend.environment =
         Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
-    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    assert_eq!(backend.auto(), Ok(AutoRuns::Sandboxed));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let connect = format!(
         "exec 3<>/dev/tcp/127.0.0.1/{}",
@@ -242,23 +242,23 @@ fn the_network_turned_on_or_off_mid_session_reaches_the_next_sandboxed_command()
     let reaches = |sandbox| placed(&backend, &connect, sandbox).unwrap() == Exit::Code(0);
     assert!(!reaches(Sandbox::Sandboxed));
     backend.set_network(true);
-    assert_eq!(backend.full_auto(), Ok(FullAuto::SandboxedWithNetwork));
+    assert_eq!(backend.auto(), Ok(AutoRuns::SandboxedWithNetwork));
     assert!(reaches(Sandbox::SandboxedWithNetwork));
     backend.set_network(false);
-    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    assert_eq!(backend.auto(), Ok(AutoRuns::Sandboxed));
     assert!(!reaches(Sandbox::Sandboxed));
 }
 
 #[test]
-fn the_network_setting_leaves_full_auto_without_the_sandbox_as_you() {
-    let backend = sandboxed(Path::new("/bin/sh"), Path::new("."), FullAuto::Unsandboxed);
+fn the_network_setting_leaves_auto_without_the_sandbox_as_you() {
+    let backend = sandboxed(Path::new("/bin/sh"), Path::new("."), AutoRuns::Unsandboxed);
     backend.set_network(true);
-    assert_eq!(backend.full_auto(), Ok(FullAuto::Unsandboxed));
+    assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
 }
 
 #[cfg(unix)]
 #[test]
-fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_included() {
+fn auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_included() {
     let root = crate::fixture::Scratch::created("backend");
     let root = fs::canonicalize(&root).unwrap();
     let work = root.join("work");
@@ -266,7 +266,7 @@ fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_inclu
     let mut backend = backend(Path::new("/bin/sh"), &work);
     backend.environment =
         Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
-    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    assert_eq!(backend.auto(), Ok(AutoRuns::Sandboxed));
     let outside = root.join("outside");
     let write = format!("echo x > {}", outside.display());
     assert_ne!(
@@ -298,7 +298,7 @@ fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_inclu
 
 #[cfg(unix)]
 #[test]
-fn a_protected_folder_reached_through_a_link_inside_stops_full_auto_and_its_commands_alone() {
+fn a_protected_folder_reached_through_a_link_inside_stops_auto_and_its_commands_alone() {
     use std::os::unix::fs::symlink;
 
     let root = crate::fixture::Scratch::created("backend");
@@ -316,10 +316,10 @@ fn a_protected_folder_reached_through_a_link_inside_stops_full_auto_and_its_comm
     let mut entered = backend(Path::new("/bin/sh"), &work);
     entered.environment = path();
     symlink(&elsewhere, &link).unwrap();
-    assert_eq!(entered.full_auto(), Err(message.clone()));
+    assert_eq!(entered.auto(), Err(message.clone()));
     // Once the link is replaced as the message says, the next try enters.
     fs::remove_file(&link).unwrap();
-    assert_eq!(entered.full_auto(), Ok(FullAuto::Sandboxed));
+    assert_eq!(entered.auto(), Ok(AutoRuns::Sandboxed));
     symlink(&elsewhere, &link).unwrap();
     assert!(matches!(
         placed(&entered, "true", Sandbox::Sandboxed),
@@ -333,13 +333,13 @@ fn a_protected_folder_reached_through_a_link_inside_stops_full_auto_and_its_comm
 
 #[cfg(target_os = "linux")]
 #[test]
-fn full_auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
+fn auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
     let root = crate::fixture::Scratch::created("backend");
     let mut backend = backend(Path::new("/bin/sh"), &root);
     backend.environment = Environment::new([("PATH".into(), "/nonexistent".into())], &[]);
     assert_eq!(
-        backend.full_auto(),
-        Err("sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to full-auto again; or start with --no-sandbox, which runs commands as you".to_owned())
+        backend.auto(),
+        Err("sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or start with --no-sandbox, which runs commands as you".to_owned())
     );
     assert!(matches!(
         placed(&backend, "true", Sandbox::Sandboxed),
@@ -348,10 +348,10 @@ fn full_auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() 
 }
 
 #[test]
-fn full_auto_with_the_sandbox_off_runs_as_you() {
+fn auto_with_the_sandbox_off_runs_as_you() {
     let root = crate::fixture::Scratch::created("backend");
-    let backend = sandboxed(Path::new("/bin/sh"), &root, FullAuto::Unsandboxed);
-    assert_eq!(backend.full_auto(), Ok(FullAuto::Unsandboxed));
+    let backend = sandboxed(Path::new("/bin/sh"), &root, AutoRuns::Unsandboxed);
+    assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
     assert_eq!(
         placed(&backend, "true", Sandbox::Outside).unwrap(),
         Exit::Code(0)
@@ -374,7 +374,7 @@ fn place(name: &str, to: &Path) {
 
 #[cfg(unix)]
 #[test]
-fn full_auto_builds_and_tests_the_rust_and_node_samples_with_dependencies_put_in_place_outside() {
+fn auto_builds_and_tests_the_rust_and_node_samples_with_dependencies_put_in_place_outside() {
     let root = crate::fixture::Scratch::created("backend");
     let root = fs::canonicalize(&root).unwrap();
     let (work, deps, home) = (root.join("work"), root.join("deps"), root.join("home"));
@@ -394,7 +394,7 @@ fn full_auto_builds_and_tests_the_rust_and_node_samples_with_dependencies_put_in
         .into_iter()
         .filter_map(|name| Some((name.into(), std::env::var_os(name)?)));
     backend.environment = Environment::new(passed.chain([("HOME".into(), home.into())]), &[]);
-    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    assert_eq!(backend.auto(), Ok(AutoRuns::Sandboxed));
     for build in [
         "cd rust && cargo build && cargo test",
         "cd node && npm test",

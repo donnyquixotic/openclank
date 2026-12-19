@@ -338,7 +338,7 @@ fn a_mode_switch_after_an_agent_starts_does_not_change_what_it_may_do() {
     d.say("Make a file.");
     d.session
         .handle(
-            Inbound::Command(Command::SetMode(PermissionMode::FullAuto)),
+            Inbound::Command(Command::SetMode(PermissionMode::Auto)),
             None,
         )
         .unwrap();
@@ -347,7 +347,7 @@ fn a_mode_switch_after_an_agent_starts_does_not_change_what_it_may_do() {
     let child = children(&d.parent_records())[0];
     let records = crate::record::read(&d.store.0, child).unwrap();
     let decided = outcomes(&records)[0];
-    // Asked, as in ask mode, and refused for want of a front-end; full-auto
+    // Asked, as in ask mode, and refused for want of a front-end; auto
     // would have run it in the sandbox without asking.
     assert!(
         decided
@@ -445,7 +445,7 @@ fn yes_for_the_session_to_an_edit_reaches_an_agent_already_running() {
     );
     d.say("Look.");
     // As an approval in this session does for edits.
-    d.session.change_mode(PermissionMode::AutoEdit).unwrap();
+    d.session.change_mode(PermissionMode::Allow).unwrap();
     d.session.last(Lasting::Edits).unwrap();
     gate.store(true, Ordering::SeqCst);
     d.run_agents_until(0);
@@ -456,7 +456,7 @@ fn yes_for_the_session_to_an_edit_reaches_an_agent_already_running() {
             _ => None,
         })
         .collect();
-    assert_eq!(modes, [PermissionMode::Ask, PermissionMode::AutoEdit]);
+    assert_eq!(modes, [PermissionMode::Ask, PermissionMode::Allow]);
 }
 
 #[test]

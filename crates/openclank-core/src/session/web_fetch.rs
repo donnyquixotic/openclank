@@ -42,7 +42,7 @@ impl Session {
                 return Ok(Ran::Finished);
             }
         };
-        let anywhere = self.mode() == PermissionMode::FullAuto && self.rules.allows_fetch(ANY_HOST);
+        let anywhere = self.mode() == PermissionMode::Auto && self.rules.allows_fetch(ANY_HOST);
         if !fetch_allowed(call.host()) && !self.rules.allows_fetch(call.host()) && !anywhere {
             let display = format!("Fetch {}", call.url());
             let why = format!("{} is not on the documentation list.", call.host());

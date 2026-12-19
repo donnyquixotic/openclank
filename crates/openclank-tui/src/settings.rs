@@ -181,10 +181,10 @@ pub trait Prompts {
 #[must_use]
 pub const fn mode_name(mode: PermissionMode) -> &'static str {
     match mode {
-        PermissionMode::ReadOnly => "read-only",
+        PermissionMode::Read => "read",
         PermissionMode::Ask => "ask",
-        PermissionMode::AutoEdit => "auto-edit",
-        PermissionMode::FullAuto => "full-auto",
+        PermissionMode::Allow => "allow",
+        PermissionMode::Auto => "auto",
     }
 }
 

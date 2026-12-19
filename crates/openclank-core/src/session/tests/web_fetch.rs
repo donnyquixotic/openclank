@@ -59,7 +59,7 @@ fn turn(
     rule_files: Option<RuleFiles>,
     replies: Vec<Reply>,
 ) -> Turned {
-    turn_in(PermissionMode::ReadOnly, urls, ending, rule_files, replies)
+    turn_in(PermissionMode::Read, urls, ending, rule_files, replies)
 }
 
 /// [`turn`] in `mode`.
@@ -303,7 +303,7 @@ fn always_naming_another_host_is_refused_and_the_prompt_stays_open() {
 }
 
 #[test]
-fn any_host_in_your_rules_is_fetched_without_asking_in_full_auto_alone() {
+fn any_host_in_your_rules_is_fetched_without_asking_in_auto_alone() {
     let scratch = Scratch::new();
     std::fs::create_dir_all(scratch.join("config")).unwrap();
     std::fs::write(scratch.join("config/rules.toml"), "fetch = [\"*\"]\n").unwrap();
@@ -319,7 +319,7 @@ fn any_host_in_your_rules_is_fetched_without_asking_in_full_auto_alone() {
     let no = || vec![Reply::Answer(PromptAnswer::No)];
     let url = ["https://example.com/"];
     let full = turn_in(
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         &url,
         Ending::Interactive,
         Some(files()),

@@ -14,7 +14,7 @@ use openclank_core::session::MOST_AGENTS;
 use openclank_core::frontend::{Command, View};
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, PermissionMode};
-use openclank_core::tools::command::FullAuto;
+use openclank_core::tools::command::AutoRuns;
 use openclank_core::tools::mcp::CONTEXT7_OFFER;
 
 use super::{App, McpStart, Open, Picking, SandboxCheck};
@@ -27,10 +27,10 @@ use crate::settings::{
 use crate::theme::{self, Theme};
 
 const MODES: [PermissionMode; 4] = [
-    PermissionMode::ReadOnly,
+    PermissionMode::Read,
     PermissionMode::Ask,
-    PermissionMode::AutoEdit,
-    PermissionMode::FullAuto,
+    PermissionMode::Allow,
+    PermissionMode::Auto,
 ];
 
 /// The effort levels, lowest first.
@@ -120,11 +120,11 @@ impl App {
     pub(super) fn open_status(&mut self) {
         let model = self.status.model().unwrap_or("none");
         let sandbox = match self.sandbox {
-            SandboxCheck::NotChecked => "checked when you switch to full-auto",
+            SandboxCheck::NotChecked => "checked when you switch to auto",
             SandboxCheck::Ready => "ready",
             SandboxCheck::Off => "off, as --no-sandbox asked",
         };
-        let network = if self.status.full_auto == FullAuto::SandboxedWithNetwork {
+        let network = if self.status.auto == AutoRuns::SandboxedWithNetwork {
             format!("{}network on", mark::separator())
         } else {
             String::new()
@@ -256,11 +256,11 @@ impl App {
                 None
             }
             Change::Network(network) => {
-                if self.status.full_auto != FullAuto::Unsandboxed {
-                    self.status.full_auto = if network {
-                        FullAuto::SandboxedWithNetwork
+                if self.status.auto != AutoRuns::Unsandboxed {
+                    self.status.auto = if network {
+                        AutoRuns::SandboxedWithNetwork
                     } else {
-                        FullAuto::Sandboxed
+                        AutoRuns::Sandboxed
                     };
                 }
                 Some(Command::SetNetwork(network))

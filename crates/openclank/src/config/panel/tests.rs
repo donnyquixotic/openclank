@@ -57,7 +57,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
     for change in [
         Change::Model(next),
         Change::Planner(Some("openrouter/vendor/model".parse().unwrap())),
-        Change::Mode(PermissionMode::AutoEdit),
+        Change::Mode(PermissionMode::Allow),
         Change::Effort(Some(Effort::Low)),
         Change::Output(View::Verbose),
         Change::Reviewer(Some("openrouter/vendor/model".parse().unwrap())),
@@ -81,7 +81,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
     }
     for saved in [
         "model = \"openrouter/vendor/next\"",
-        "mode = \"auto-edit\"",
+        "mode = \"allow\"",
         "effort = \"low\"",
         "output = \"verbose\"",
         "reviewer = \"openrouter/vendor/model\"",
@@ -92,7 +92,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         assert!(text.contains(saved), "{saved}: {text}");
     }
     let values = file.read().unwrap();
-    assert_eq!(values.mode, Some(PermissionMode::AutoEdit));
+    assert_eq!(values.mode, Some(PermissionMode::Allow));
     assert_eq!(values.output, View::Verbose);
     assert!(values.network);
     assert_eq!(values.screen, Screen::Fullscreen);

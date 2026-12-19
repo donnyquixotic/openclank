@@ -14,7 +14,7 @@ use openclank_core::provider::ModelRef;
 use openclank_core::record::{
     Effort, Goal, InputSource, Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage,
 };
-use openclank_core::tools::command::FullAuto;
+use openclank_core::tools::command::AutoRuns;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
@@ -62,9 +62,9 @@ pub(crate) struct Status {
     /// The model the open turn runs on, which a planner can make another.
     running: Option<String>,
     mode: Option<PermissionMode>,
-    /// How full-auto runs commands, as `--no-sandbox` and the network
+    /// How auto runs commands, as `--no-sandbox` and the network
     /// setting say.
-    pub(crate) full_auto: FullAuto,
+    pub(crate) auto: AutoRuns,
     /// The session's own, from the meter.
     spent: Spending,
     /// What the agents it delegated to spent, from their records.
@@ -302,7 +302,7 @@ impl Status {
 
     /// The line at `width` at `now`: the state first, ● needs you while
     /// `needs_you`. The state's mark, the mode and what the session has
-    /// used are always there. Too narrow for them, a full-auto warning shortens, then the
+    /// used are always there. Too narrow for them, an auto warning shortens, then the
     /// time goes. Each other part is kept by importance, only if it fits
     /// beside those kept: a retry's wait, "esc to stop", the context, the
     /// model, the branch, the hint. Under the fewest columns the line is cut
@@ -315,9 +315,9 @@ impl Status {
             (false, Some(time)) => State::working(time),
             (false, None) => State::idle(),
         };
-        let mode = self.mode.map(|mode| match (mode, self.full_auto) {
-            (PermissionMode::FullAuto, FullAuto::Unsandboxed) => Mode::Warning(NO_SANDBOX),
-            (PermissionMode::FullAuto, FullAuto::SandboxedWithNetwork) => Mode::Warning(NETWORK),
+        let mode = self.mode.map(|mode| match (mode, self.auto) {
+            (PermissionMode::Auto, AutoRuns::Unsandboxed) => Mode::Warning(NO_SANDBOX),
+            (PermissionMode::Auto, AutoRuns::SandboxedWithNetwork) => Mode::Warning(NETWORK),
             _ => Mode::Plain(mode_name(mode)),
         });
         let mut parts = Vec::new();
@@ -533,7 +533,7 @@ enum Place {
 }
 
 /// One part of the line after the state, and the shorter form a
-/// full-auto warning takes at the last.
+/// auto warning takes at the last.
 #[derive(Clone)]
 struct Part {
     place: Place,
@@ -550,7 +550,7 @@ impl Part {
     }
 }
 
-/// The mode as the line shows it: a full-auto warning in the warning
+/// The mode as the line shows it: an auto warning in the warning
 /// color, with its shorter form, or the mode's name.
 #[derive(Clone, Copy)]
 enum Mode {
@@ -568,7 +568,7 @@ impl Mode {
                     dim_style()
                 };
                 let short = text
-                    .strip_prefix("full-auto (")
+                    .strip_prefix("auto (")
                     .and_then(|rest| rest.strip_suffix(')'))
                     .unwrap_or(text);
                 (Span::styled(text, style), Some(Span::styled(short, style)))
@@ -671,19 +671,19 @@ pub(crate) fn elapsed(time: Duration) -> String {
     }
 }
 
-/// The status line's mode when full-auto runs commands without the sandbox.
-const NO_SANDBOX: &str = "full-auto (no sandbox)";
+/// The status line's mode when auto runs commands without the sandbox.
+const NO_SANDBOX: &str = "auto (no sandbox)";
 
-/// The status line's mode when full-auto's sandbox has your network.
-const NETWORK: &str = "full-auto (network)";
+/// The status line's mode when auto's sandbox has your network.
+const NETWORK: &str = "auto (network)";
 
 /// The command-line spelling of each mode, as the status line and notices show it.
 pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
     match mode {
-        PermissionMode::ReadOnly => "read-only",
+        PermissionMode::Read => "read",
         PermissionMode::Ask => "ask",
-        PermissionMode::AutoEdit => "auto-edit",
-        PermissionMode::FullAuto => "full-auto",
+        PermissionMode::Allow => "allow",
+        PermissionMode::Auto => "auto",
     }
 }
 

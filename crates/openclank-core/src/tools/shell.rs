@@ -1,5 +1,5 @@
 //! The `shell` tool's arguments: the command text a shell runs, its
-//! timeout, whether it runs on in the background, and whether full-auto
+//! timeout, whether it runs on in the background, and whether auto
 //! runs it outside the sandbox.
 
 use std::time::Duration;
@@ -19,13 +19,13 @@ pub const MAX_TIMEOUT_S: u64 = 3600;
 
 /// The description where commands run in bash or sh, after the shell's
 /// name.
-const POSIX: &str = " in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network unless the user turned it on, reach no Unix socket, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network is reachable on Linux only from inside its own command, and on macOS not at all; to reach it from the next command or the user's browser, start it with outside_sandbox.";
+const POSIX: &str = " in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In auto mode, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network unless the user turned it on, reach no Unix socket, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network is reachable on Linux only from inside its own command, and on macOS not at all; to reach it from the next command or the user's browser, start it with outside_sandbox.";
 
 /// The description where commands run in PowerShell 7.
-const POWERSHELL: &str = "Run a command with PowerShell 7 in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh PowerShell without the user's profile, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $env:TEMP, reach no network, your machine's own included, unless the user turned it on, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network can't be reached, even from its own command; to reach it, start it with outside_sandbox.";
+const POWERSHELL: &str = "Run a command with PowerShell 7 in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh PowerShell without the user's profile, so chain dependent steps with &&. Never rerun a command to recover output you already have. In auto mode, commands run in a sandbox: they write only the workspace and $env:TEMP, reach no network, your machine's own included, unless the user turned it on, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network can't be reached, even from its own command; to reach it, start it with outside_sandbox.";
 
 /// The description where commands run in Windows PowerShell 5.1.
-const WINDOWS_POWERSHELL: &str = "Run a command with Windows PowerShell 5.1 in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh PowerShell without the user's profile. Windows PowerShell 5.1 has no && or ||, so chain dependent steps as `first; if ($?) { second }`. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $env:TEMP, reach no network, your machine's own included, unless the user turned it on, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network can't be reached, even from its own command; to reach it, start it with outside_sandbox.";
+const WINDOWS_POWERSHELL: &str = "Run a command with Windows PowerShell 5.1 in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh PowerShell without the user's profile. Windows PowerShell 5.1 has no && or ||, so chain dependent steps as `first; if ($?) { second }`. Never rerun a command to recover output you already have. In auto mode, commands run in a sandbox: they write only the workspace and $env:TEMP, reach no network, your machine's own included, unless the user turned it on, and can't write .git or .openclank, though the file tools still can write .openclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network can't be reached, even from its own command; to reach it, start it with outside_sandbox.";
 
 /// A validated `shell` call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +108,7 @@ impl ShellCall {
         self.background
     }
 
-    /// Whether the model asked full-auto to run this outside the sandbox.
+    /// Whether the model asked auto to run this outside the sandbox.
     #[must_use]
     pub const fn outside_sandbox(&self) -> bool {
         self.outside_sandbox
@@ -156,7 +156,7 @@ impl ShellCall {
                 },
                 "outside_sandbox": {
                     "type": "boolean",
-                    "description": "In full-auto, run as the user outside the sandbox, after asking the user. Only for a command the sandbox blocks."
+                    "description": "In auto mode, run as the user outside the sandbox, after asking the user. Only for a command the sandbox blocks."
                 }
             }),
         );

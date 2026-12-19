@@ -8,7 +8,7 @@
 
 **Automated agentic coding in your terminal.**
 
-OpenClank is a model-agnostic coding harness, written in Rust. In full-auto mode it splits a task among agents that run in parallel, edits files, and runs commands in your operating system's sandbox without stopping to ask. The few that need to leave the sandbox ask first, unless your own rules allow them.
+OpenClank is a model-agnostic coding harness, written in Rust. In auto mode it splits a task among agents that run in parallel, edits files, and runs commands in your operating system's sandbox without stopping to ask. The few that need to leave the sandbox ask first, unless your own rules allow them.
 
 [Documentation](https://openclank.ai/docs/) · [Quickstart](https://openclank.ai/docs/quickstart/) · [Install](https://openclank.ai/docs/install/) · [Changelog](https://openclank.ai/changelog/)
 
@@ -21,7 +21,7 @@ OpenClank is a model-agnostic coding harness, written in Rust. In full-auto mode
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/recording-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset=".github/assets/recording-light.svg">
-  <img alt="A recording will go here: full-auto on a real task, with parallel agents in /tasks." src=".github/assets/recording-light.svg">
+  <img alt="A recording will go here: auto mode on a real task, with parallel agents in /tasks." src=".github/assets/recording-light.svg">
 </picture>
 
 ## Install
@@ -51,10 +51,10 @@ cd ~/projects/shop
 openclank            # start a session in the project
 ```
 
-Ask for what you want. To hand over a whole task, switch to full-auto and say what it is:
+Ask for what you want. To hand over a whole task, switch to auto and say what it is:
 
 ```text
-/permissions full-auto
+/permissions auto
 Add rate limiting to the API, with tests.
 ```
 
@@ -68,7 +68,7 @@ The [quickstart](https://openclank.ai/docs/quickstart/) takes about five minutes
 
 ## What it does
 
-- **Full-auto, inside a sandbox.** Commands run in the operating system's own sandbox, so the system, not a prompt, keeps them in bounds. Writes stay in the project, and there is no network unless you turn it on. A command that needs more asks first, and what you approve runs as you. [Full-auto](https://openclank.ai/docs/full-auto/)
+- **Auto mode, inside a sandbox.** Commands run in the operating system's own sandbox, so the system, not a prompt, keeps them in bounds. Writes stay in the project, and there is no network unless you turn it on. A command that needs more asks first, and what you approve runs as you. [Auto mode](https://openclank.ai/docs/auto/)
 - **Agents in parallel.** The model hands parts of a task to as many as six agents at once by default. They run in the background and work in your folder, beside each other, while you go on. [Agents](https://openclank.ai/docs/agents/)
 - **Any model.** Any endpoint that speaks the OpenAI chat-completions protocol, such as OpenRouter, Google Gemini, DeepSeek, Groq, Ollama, LM Studio or a server of your own; OpenAI's Responses API, as OpenAI and xAI offer it; or Anthropic's Messages protocol. The model needs to support tool calls. [Models](https://openclank.ai/docs/models/)
 - **Your rules, not the repository's.** Four permission modes and your own rules decide what the model may do, and nothing in a repository can widen them. [Permissions](https://openclank.ai/docs/permissions/)
@@ -86,7 +86,7 @@ Or drive it step by step, with `/plan`, `/test`, `/review`, `/fix`, `/commit` an
 | --- | --- | --- | --- |
 | Architectures | x86_64 and arm64 | Apple silicon and Intel | x64 and arm64 |
 | Commands run in | bash | bash | PowerShell |
-| Full-auto's sandbox | bubblewrap | Seatbelt | Microsoft Execution Containers |
+| Auto mode's sandbox | bubblewrap | Seatbelt | Microsoft Execution Containers |
 
 [Platform support](https://openclank.ai/docs/platforms/) has what each sandbox needs.
 
@@ -94,7 +94,7 @@ Or drive it step by step, with `/plan`, `/test`, `/review`, `/fix`, `/commit` an
 
 The guides, the reference and the architecture overview are at [openclank.ai/docs](https://openclank.ai/docs/). Some places to start:
 
-- [Full-auto](https://openclank.ai/docs/full-auto/) and [the sandbox](https://openclank.ai/docs/sandbox/)
+- [Auto mode](https://openclank.ai/docs/auto/) and [the sandbox](https://openclank.ai/docs/sandbox/)
 - [Models](https://openclank.ai/docs/models/), and [local models](https://openclank.ai/docs/local-models/)
 - [The command line](https://openclank.ai/docs/cli/) and [the commands of a session](https://openclank.ai/docs/commands/)
 - [Coming from another tool](https://openclank.ai/docs/coming-from/)

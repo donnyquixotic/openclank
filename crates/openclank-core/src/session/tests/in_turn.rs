@@ -42,10 +42,10 @@ fn filling(summary: Vec<Scripted>, last: Vec<Scripted>) -> Vec<Vec<Scripted>> {
     ]
 }
 
-/// A session in auto-edit mode over `root`, on `provider`.
+/// A session in allow mode over `root`, on `provider`.
 fn setup_on(provider: &Arc<FakeProvider>, root: &Scratch) -> Setup {
     let mut setup = setup(Arc::clone(provider), &PLAIN);
-    setup.mode = PermissionMode::AutoEdit;
+    setup.mode = PermissionMode::Allow;
     setup.files = Some(Arc::new(FileTools::new(
         crate::workspace::Workspace::open(root, &[]).unwrap(),
         None,

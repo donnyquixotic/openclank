@@ -135,7 +135,7 @@ impl Session {
             Answered::ForSession => {
                 match for_session {
                     Some(ForSession::Edits) => {
-                        self.change_mode(PermissionMode::AutoEdit)?;
+                        self.change_mode(PermissionMode::Allow)?;
                         self.last(Lasting::Edits)?;
                     }
                     Some(ForSession::Reads { directory }) => {

@@ -13,20 +13,20 @@ use crate::permissions::Decision;
 use crate::permissions::RuleFiles;
 use crate::record::{DenyReason, Exit, Sandbox, ToolIntent, ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
-use crate::tools::command::{CommandBackend, CommandError, FullAuto, Shell};
+use crate::tools::command::{AutoRuns, CommandBackend, CommandError, Shell};
 use crate::tools::{FileTools, MAX_TIMEOUT_S, ShellCall, Stop, Stopped};
 use crate::workspace::Workspace;
 
 /// Runs nothing: remembers each command it was asked to run and where,
 /// does to the files what `effect` does for it, prints `output` and ends as
-/// `end` says. Full-auto starts as `full_auto` says.
+/// `end` says. Auto mode starts as `auto` says.
 pub(super) struct Backend {
     pub(super) ran: Arc<Mutex<Vec<String>>>,
     pub(super) placed: Arc<Mutex<Vec<Sandbox>>>,
     pub(super) effect: Arc<dyn Fn(&str) + Send + Sync>,
     pub(super) output: Vec<u8>,
     end: fn() -> Result<Exit, CommandError>,
-    pub(super) full_auto: Result<FullAuto, String>,
+    pub(super) auto: Result<AutoRuns, String>,
     /// What the last [`CommandBackend::set_network`] asked for.
     network: Mutex<Option<bool>>,
     /// Set for commands that run on, as a server does: once its output is
@@ -44,7 +44,7 @@ impl Default for Backend {
             effect: Arc::new(|_| {}),
             output: Vec::new(),
             end: || Ok(Exit::Code(0)),
-            full_auto: Ok(FullAuto::Sandboxed),
+            auto: Ok(AutoRuns::Sandboxed),
             network: Mutex::default(),
             runs_on: None,
             shell: Shell::Bash,
@@ -86,15 +86,13 @@ impl CommandBackend for Backend {
         self.shell
     }
 
-    fn full_auto(&self) -> Result<FullAuto, String> {
+    fn auto(&self) -> Result<AutoRuns, String> {
         let network = *self.network.lock().unwrap();
-        self.full_auto
-            .clone()
-            .map(|full_auto| match (full_auto, network) {
-                (FullAuto::Unsandboxed, _) | (_, None) => full_auto,
-                (_, Some(true)) => FullAuto::SandboxedWithNetwork,
-                (_, Some(false)) => FullAuto::Sandboxed,
-            })
+        self.auto.clone().map(|auto| match (auto, network) {
+            (AutoRuns::Unsandboxed, _) | (_, None) => auto,
+            (_, Some(true)) => AutoRuns::SandboxedWithNetwork,
+            (_, Some(false)) => AutoRuns::Sandboxed,
+        })
     }
 
     fn set_network(&self, network: bool) {
@@ -342,9 +340,9 @@ impl Ran {
 fn every_mode_offers_the_shell() {
     let project = Project::new("");
     for mode in [
-        PermissionMode::ReadOnly,
+        PermissionMode::Read,
         PermissionMode::Ask,
-        PermissionMode::AutoEdit,
+        PermissionMode::Allow,
     ] {
         let ran = turn(&project, mode, &[], Vec::new());
         let requests = ran.provider.requests();
@@ -542,11 +540,11 @@ fn the_rules_are_read_again_as_the_turn_starts() {
 }
 
 #[test]
-fn read_only_offers_no_always_and_refuses_one() {
+fn read_mode_offers_no_always_and_refuses_one() {
     let project = Project::new("");
     let ran = turn(
         &project,
-        PermissionMode::ReadOnly,
+        PermissionMode::Read,
         &["make"],
         vec![Reply::Always("make"), NO],
     );
@@ -568,7 +566,7 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
         &[],
         Vec::new(),
         &[
-            Command::SetMode(PermissionMode::AutoEdit),
+            Command::SetMode(PermissionMode::Allow),
             Command::ShowPermissions,
         ],
         &|| {},
@@ -577,7 +575,7 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
     let [shown] = ran.permissions()[..] else {
         panic!("{:?}", ran.permissions());
     };
-    assert_eq!(shown.mode, PermissionMode::AutoEdit);
+    assert_eq!(shown.mode, PermissionMode::Allow);
     let listed: Vec<(Decision, &str, bool)> = shown
         .rules
         .iter()
@@ -614,7 +612,7 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
     );
     assert!(ran.bodies.iter().any(|body| matches!(
         body,
-        RecordBody::Mode(set) if set.mode == PermissionMode::AutoEdit
+        RecordBody::Mode(set) if set.mode == PermissionMode::Allow
     )));
 }
 
@@ -837,13 +835,13 @@ fn read_output_returns_any_part_of_a_saved_output_without_asking() {
 
 const YES: Reply = Reply::Answer(PromptAnswer::Yes);
 
-/// A call that asks full-auto to run `command` outside the sandbox.
+/// A call that asks auto to run `command` outside the sandbox.
 fn outside(command: &str) -> String {
     serde_json::json!({ "command": command, "outside_sandbox": true }).to_string()
 }
 
 #[test]
-fn full_auto_sandboxes_what_it_does_not_ask_about_and_runs_what_you_approve_as_you() {
+fn auto_sandboxes_what_it_does_not_ask_about_and_runs_what_you_approve_as_you() {
     use Sandbox::{Outside, Sandboxed};
     let project = Project::new("allow = [\"npm install\"]\n");
     let (install, deploy, wipe) = (
@@ -853,7 +851,7 @@ fn full_auto_sandboxes_what_it_does_not_ask_about_and_runs_what_you_approve_as_y
     );
     let ran = turn(
         &project,
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         &["cargo test", "git push", &install, &deploy, &wipe],
         vec![YES, YES],
     );
@@ -875,10 +873,10 @@ fn full_auto_sandboxes_what_it_does_not_ask_about_and_runs_what_you_approve_as_y
 #[test]
 fn a_prompt_without_an_active_sandbox_doesnt_say_it_leaves_one() {
     let project = Project::new("ask = [\"make\"]\n");
-    for (mode, full_auto) in [
-        (PermissionMode::Ask, FullAuto::Sandboxed),
-        (PermissionMode::AutoEdit, FullAuto::Sandboxed),
-        (PermissionMode::FullAuto, FullAuto::Unsandboxed),
+    for (mode, auto) in [
+        (PermissionMode::Ask, AutoRuns::Sandboxed),
+        (PermissionMode::Allow, AutoRuns::Sandboxed),
+        (PermissionMode::Auto, AutoRuns::Unsandboxed),
     ] {
         let ran = turn_with(
             &project,
@@ -889,7 +887,7 @@ fn a_prompt_without_an_active_sandbox_doesnt_say_it_leaves_one() {
             &[],
             &|| {},
             Backend {
-                full_auto: Ok(full_auto),
+                auto: Ok(auto),
                 ..Backend::default()
             },
         );
@@ -901,20 +899,20 @@ fn a_prompt_without_an_active_sandbox_doesnt_say_it_leaves_one() {
 fn turning_the_network_on_or_off_reaches_the_next_sandboxed_command() {
     let project = Project::new("");
     for (starts, network, placed) in [
-        (FullAuto::Sandboxed, true, Sandbox::SandboxedWithNetwork),
-        (FullAuto::SandboxedWithNetwork, false, Sandbox::Sandboxed),
-        (FullAuto::Unsandboxed, true, Sandbox::Outside),
+        (AutoRuns::Sandboxed, true, Sandbox::SandboxedWithNetwork),
+        (AutoRuns::SandboxedWithNetwork, false, Sandbox::Sandboxed),
+        (AutoRuns::Unsandboxed, true, Sandbox::Outside),
     ] {
         let ran = turn_with(
             &project,
-            PermissionMode::FullAuto,
+            PermissionMode::Auto,
             Ending::Interactive,
             &["cargo test"],
             Vec::new(),
             &[Command::SetNetwork(network)],
             &|| {},
             Backend {
-                full_auto: Ok(starts),
+                auto: Ok(starts),
                 ..Backend::default()
             },
         );
@@ -927,7 +925,7 @@ fn an_allow_rule_removes_only_the_prompt_and_a_no_runs_nothing() {
     let project = Project::new("ask = [\"make\"]\nallow = [\"cargo test\"]\n");
     let ran = turn(
         &project,
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         &["cargo test", "make check"],
         vec![NO],
     );
@@ -938,12 +936,7 @@ fn an_allow_rule_removes_only_the_prompt_and_a_no_runs_nothing() {
 #[test]
 fn an_ask_ruled_command_runs_outside_on_yes() {
     let project = Project::new("ask = [\"make\"]\n");
-    let ran = turn(
-        &project,
-        PermissionMode::FullAuto,
-        &["make check"],
-        vec![YES],
-    );
+    let ran = turn(&project, PermissionMode::Auto, &["make check"], vec![YES]);
     assert_eq!(ran.commands, ["make check"]);
     assert_eq!(ran.placed, [Sandbox::Outside]);
 }
@@ -955,19 +948,19 @@ fn only_your_allow_rule_lets_a_command_leave_the_sandbox_unasked() {
     // shell outside, which a sandboxed command could have replaced.
     let calls = ["ls", "cargo --version", "# nothing", "CI=1"].map(outside);
     let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
-    let ran = turn(&project, PermissionMode::FullAuto, &calls, vec![NO; 4]);
+    let ran = turn(&project, PermissionMode::Auto, &calls, vec![NO; 4]);
     assert_eq!(ran.commands, Vec::<String>::new());
     assert_eq!(ran.outside_prompts(), [true; 4]);
 }
 
 #[test]
-fn headless_full_auto_runs_an_allowed_call_outside_and_refuses_one_that_would_ask() {
+fn headless_auto_runs_an_allowed_call_outside_and_refuses_one_that_would_ask() {
     let project = Project::new("allow = [\"npm install\"]\n");
     let calls = ["npm install", "ls", "# nothing", "CI=1"].map(outside);
     let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
     let ran = turn_with(
         &project,
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         Ending::Exec,
         &calls,
         Vec::new(),
@@ -989,13 +982,13 @@ fn headless_full_auto_runs_an_allowed_call_outside_and_refuses_one_that_would_as
 fn with_the_network_on_each_command_records_whether_it_had_it() {
     let project = Project::new("");
     let backend = Backend {
-        full_auto: Ok(FullAuto::SandboxedWithNetwork),
+        auto: Ok(AutoRuns::SandboxedWithNetwork),
         ..Backend::default()
     };
     let install = outside("npm install");
     let ran = turn_with(
         &project,
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         Ending::Interactive,
         &["cargo test", &install],
         vec![YES],
@@ -1010,16 +1003,16 @@ fn with_the_network_on_each_command_records_whether_it_had_it() {
 }
 
 #[test]
-fn full_auto_without_the_sandbox_runs_everything_as_you() {
+fn auto_without_the_sandbox_runs_everything_as_you() {
     let project = Project::new("");
     let backend = Backend {
-        full_auto: Ok(FullAuto::Unsandboxed),
+        auto: Ok(AutoRuns::Unsandboxed),
         ..Backend::default()
     };
     let install = outside("npm install");
     let ran = turn_with(
         &project,
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         Ending::Interactive,
         &["cargo test", &install],
         Vec::new(),
@@ -1032,10 +1025,10 @@ fn full_auto_without_the_sandbox_runs_everything_as_you() {
 }
 
 #[test]
-fn a_switch_to_full_auto_is_refused_with_why_it_cannot_start_and_taken_when_it_can() {
+fn a_switch_to_auto_is_refused_with_why_it_cannot_start_and_taken_when_it_can() {
     let project = Project::new("");
     let refusing = Backend {
-        full_auto: Err("sandbox unavailable: bubblewrap isn't installed".to_owned()),
+        auto: Err("sandbox unavailable: bubblewrap isn't installed".to_owned()),
         ..Backend::default()
     };
     for (backend, entered) in [(refusing, false), (Backend::default(), true)] {
@@ -1045,13 +1038,14 @@ fn a_switch_to_full_auto_is_refused_with_why_it_cannot_start_and_taken_when_it_c
             Ending::Interactive,
             &[],
             Vec::new(),
-            &[Command::SetMode(PermissionMode::FullAuto)],
+            &[Command::SetMode(PermissionMode::Auto)],
             &|| {},
             backend,
         );
-        let switched = ran.bodies.iter().any(
-            |body| matches!(body, RecordBody::Mode(set) if set.mode == PermissionMode::FullAuto),
-        );
+        let switched = ran
+            .bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::Mode(set) if set.mode == PermissionMode::Auto));
         assert_eq!(switched, entered);
         let refused = ran.bodies.iter().any(|body| {
             matches!(body, RecordBody::Error(error) if error.class == "mode" && error.message == "sandbox unavailable: bubblewrap isn't installed")
@@ -1069,7 +1063,7 @@ fn a_sandboxed_command_that_fails_says_it_ran_in_the_sandbox() {
     };
     let sandboxed = turn_with(
         &project,
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         Ending::Interactive,
         &["cargo test"],
         Vec::new(),
@@ -1083,7 +1077,7 @@ fn a_sandboxed_command_that_fails_says_it_ran_in_the_sandbox() {
     );
     let outside = turn_with(
         &project,
-        PermissionMode::AutoEdit,
+        PermissionMode::Allow,
         Ending::Interactive,
         &["ls"],
         Vec::new(),
@@ -1101,7 +1095,7 @@ fn an_autonomy_switch_turned_on_is_written_to_your_rules_and_listed_on() {
     let project = Project::new("allow = [\"cargo test\"]\n");
     let ran = turn_with(
         &project,
-        PermissionMode::FullAuto,
+        PermissionMode::Auto,
         Ending::Interactive,
         &[],
         Vec::new(),

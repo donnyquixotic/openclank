@@ -33,17 +33,17 @@ pub trait CommandBackend: Send + Sync {
     /// when no directory holds it.
     fn locate(&self, program: &str) -> Option<PathBuf>;
 
-    /// Whether full-auto may start here, and how it runs the commands it
+    /// Whether auto may start here, and how it runs the commands it
     /// doesn't ask about; the same answer for the whole session but for the
     /// network, which [`CommandBackend::set_network`] changes.
     ///
     /// # Errors
     ///
-    /// Returns why full-auto can't start, in words for the user.
-    fn full_auto(&self) -> Result<FullAuto, String>;
+    /// Returns why auto can't start, in words for the user.
+    fn auto(&self) -> Result<AutoRuns, String>;
 
     /// Whether sandboxed commands share your network, from the next one on;
-    /// nothing changes when full-auto runs commands without the sandbox.
+    /// nothing changes when auto runs commands without the sandbox.
     fn set_network(&self, network: bool);
 
     /// The shell every command runs in.
@@ -64,9 +64,9 @@ pub enum Shell {
     WindowsPowerShell,
 }
 
-/// How full-auto runs the commands it doesn't ask about.
+/// How auto runs the commands it doesn't ask about.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FullAuto {
+pub enum AutoRuns {
     /// In the sandbox.
     #[default]
     Sandboxed,

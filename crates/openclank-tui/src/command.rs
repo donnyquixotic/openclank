@@ -116,7 +116,7 @@ const HELP_REST: [&str; 17] = [
     "  Ctrl+R               search what you sent earlier",
     "  Ctrl+F               search the full-screen view; /find does too",
     "  Ctrl+T               /tasks",
-    "  Shift+Tab            switch to ask, auto-edit or read-only in turn",
+    "  Shift+Tab            switch to ask, allow or read in turn",
     "  /                    the commands and skills; Tab completes, Enter runs",
     "  ?                    this list, when the input is empty",
 ];
@@ -147,8 +147,7 @@ pub(crate) enum PermissionCommand {
 }
 
 /// How `/permissions` switches the mode, for the note that teaches it.
-pub(crate) const PERMISSIONS_USAGE: &str =
-    "switch with /permissions read-only, ask, auto-edit or full-auto";
+pub(crate) const PERMISSIONS_USAGE: &str = "switch with /permissions read, ask, allow or auto";
 
 /// What `/model` asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -244,10 +243,10 @@ fn command(text: &str) -> Option<(&str, &str)> {
 fn permissions(rest: &str) -> PermissionCommand {
     match rest.trim() {
         "" => PermissionCommand::Show,
-        "read-only" => PermissionCommand::Switch(PermissionMode::ReadOnly),
+        "read" => PermissionCommand::Switch(PermissionMode::Read),
         "ask" => PermissionCommand::Switch(PermissionMode::Ask),
-        "auto-edit" => PermissionCommand::Switch(PermissionMode::AutoEdit),
-        "full-auto" => PermissionCommand::Switch(PermissionMode::FullAuto),
+        "allow" => PermissionCommand::Switch(PermissionMode::Allow),
+        "auto" => PermissionCommand::Switch(PermissionMode::Auto),
         other => PermissionCommand::Usage(other.to_owned()),
     }
 }
@@ -497,10 +496,10 @@ mod tests {
             );
         }
         for (text, mode) in [
-            ("/permissions read-only", PermissionMode::ReadOnly),
+            ("/permissions read", PermissionMode::Read),
             ("/permissions ask", PermissionMode::Ask),
-            ("/permissions  auto-edit\n", PermissionMode::AutoEdit),
-            ("/permissions full-auto", PermissionMode::FullAuto),
+            ("/permissions  allow\n", PermissionMode::Allow),
+            ("/permissions auto", PermissionMode::Auto),
         ] {
             assert_eq!(
                 parse(text.to_owned()),

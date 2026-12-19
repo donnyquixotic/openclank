@@ -3,11 +3,11 @@ use std::fs;
 
 use super::*;
 use crate::permissions::RuleFiles;
-use crate::record::PermissionMode::{AutoEdit, FullAuto, ReadOnly};
+use crate::record::PermissionMode::{Auto, Read};
 use crate::scratch::Scratch;
 
 use Decision::{Allow, Ask, Deny};
-use PermissionMode::Ask as AskMode;
+use PermissionMode::{Allow as AllowMode, Ask as AskMode};
 
 /// A repository at `repo` with a `src` directory, global rules from
 /// `global`, and `config` as its `.openclank/config.toml` when given.
@@ -148,15 +148,15 @@ deny = ["make clean"]
 #[test]
 fn modes_decide_commands_no_rule_covers() {
     fixture("", None).check(&[
-        (ReadOnly, "ls -la", Allow),
-        (ReadOnly, "cargo build", Ask),
+        (Read, "ls -la", Allow),
+        (Read, "cargo build", Ask),
         (AskMode, "git status", Allow),
         (AskMode, "cargo build", Ask),
-        (AutoEdit, "cargo build", Ask),
-        (AutoEdit, "mkdir -p build/out", Allow),
+        (AllowMode, "cargo build", Ask),
+        (AllowMode, "mkdir -p build/out", Allow),
         (AskMode, "mkdir -p build/out", Ask),
-        (FullAuto, "cargo build", Allow),
-        (FullAuto, "ls > listing.txt", Allow),
+        (Auto, "cargo build", Allow),
+        (Auto, "ls > listing.txt", Allow),
     ]);
 }
 
@@ -165,8 +165,8 @@ fn allow_rules_match_by_prefix_except_in_read_only() {
     fixture(RULES, None).check(&[
         (AskMode, "cargo test", Allow),
         (AskMode, "cargo test --release -p core", Allow),
-        (AutoEdit, "cargo test", Allow),
-        (ReadOnly, "cargo test", Ask),
+        (AllowMode, "cargo test", Allow),
+        (Read, "cargo test", Ask),
         (AskMode, "cargo testing", Ask),
         (AskMode, "cargo", Ask),
     ]);
@@ -185,7 +185,7 @@ fn every_part_of_a_compound_command_needs_a_match() {
         (AskMode, "cat <<EOF\nx\nEOF", Ask),
         (AskMode, "if true; then ls; fi", Ask),
         (AskMode, "case x in x) ls;; esac", Ask),
-        (FullAuto, "case x in x) ls;; esac", Ask),
+        (Auto, "case x in x) ls;; esac", Ask),
     ]);
 }
 
@@ -213,8 +213,8 @@ fn a_compound_command_names_the_parts_that_ask_when_others_would_run() {
 fn a_version_check_of_a_named_program_outside_the_workspace_runs() {
     fixture("", None).check(&[
         (AskMode, "git --version", Allow),
-        (ReadOnly, "make --version", Allow),
-        (AutoEdit, "git --version", Allow),
+        (Read, "make --version", Allow),
+        (AllowMode, "git --version", Allow),
         // Each reads the project's files to choose what runs: `.yarnrc`,
         // `rust-toolchain.toml`, a version manager's pins.
         (AskMode, "yarn --version", Ask),
@@ -249,36 +249,36 @@ fn a_version_check_runs_without_asking_only_as_the_whole_command() {
         (AskMode, "git --version && make --version", Ask),
         (AskMode, "git status && make --version", Ask),
         (AskMode, "cd src && git --version", Ask),
-        (AutoEdit, "cp src/main.rs bin/git && git --version", Ask),
+        (AllowMode, "cp src/main.rs bin/git && git --version", Ask),
     ]);
 }
 
 #[test]
-fn auto_edit_removes_only_files_the_session_created() {
+fn allow_removes_only_files_the_session_created() {
     fixture("", None).check(&[
-        (AutoEdit, "rm src/scratch.rs", Allow),
-        (AutoEdit, "rm -f -- src/scratch.rs", Allow),
-        (AutoEdit, "rm --force ./src/../src/scratch.rs", Allow),
-        (AutoEdit, "rm src/main.rs", Ask),
-        (AutoEdit, "rm src/scratch.rs src/main.rs", Ask),
-        (AutoEdit, "rm -r src/scratch.rs", Ask),
-        (AutoEdit, "rm src/*.rs", Ask),
-        (AutoEdit, "rm", Ask),
-        (AutoEdit, "rm -f", Ask),
-        (AutoEdit, "cd src && rm scratch.rs", Ask),
-        (AutoEdit, "rm ../outside.rs", Ask),
-        (AutoEdit, "rm src/changed.rs", Ask),
-        (AutoEdit, "rm src/swapped.rs", Ask),
-        (AutoEdit, "rm src/scratch.rs -f", Ask),
-        (AutoEdit, "rm src/scratch.rs --force", Ask),
-        (AutoEdit, "rm src/scratch.rs -- -f", Ask),
-        (AutoEdit, "rm -- -f", Ask),
+        (AllowMode, "rm src/scratch.rs", Allow),
+        (AllowMode, "rm -f -- src/scratch.rs", Allow),
+        (AllowMode, "rm --force ./src/../src/scratch.rs", Allow),
+        (AllowMode, "rm src/main.rs", Ask),
+        (AllowMode, "rm src/scratch.rs src/main.rs", Ask),
+        (AllowMode, "rm -r src/scratch.rs", Ask),
+        (AllowMode, "rm src/*.rs", Ask),
+        (AllowMode, "rm", Ask),
+        (AllowMode, "rm -f", Ask),
+        (AllowMode, "cd src && rm scratch.rs", Ask),
+        (AllowMode, "rm ../outside.rs", Ask),
+        (AllowMode, "rm src/changed.rs", Ask),
+        (AllowMode, "rm src/swapped.rs", Ask),
+        (AllowMode, "rm src/scratch.rs -f", Ask),
+        (AllowMode, "rm src/scratch.rs --force", Ask),
+        (AllowMode, "rm src/scratch.rs -- -f", Ask),
+        (AllowMode, "rm -- -f", Ask),
         (
-            AutoEdit,
+            AllowMode,
             "mv src/main.rs src/scratch.rs && rm src/scratch.rs",
             Ask,
         ),
-        (AutoEdit, "ls src && rm src/scratch.rs", Allow),
+        (AllowMode, "ls src && rm src/scratch.rs", Allow),
         (AskMode, "rm src/scratch.rs", Ask),
     ]);
 }
@@ -310,8 +310,8 @@ fn deny_rules_refuse_anywhere_in_the_command() {
         (AskMode, "if true; then make clean; fi", Deny),
         (AskMode, "CI=1 make clean", Deny),
         (AskMode, "LD_PRELOAD=x make clean", Deny),
-        (FullAuto, "make clean", Deny),
-        (ReadOnly, "make clean", Deny),
+        (Auto, "make clean", Deny),
+        (Read, "make clean", Deny),
         (AskMode, "make", Ask),
     ]);
 }
@@ -319,15 +319,15 @@ fn deny_rules_refuse_anywhere_in_the_command() {
 #[test]
 fn the_built_in_deny_list_refuses_catastrophes() {
     fixture(RULES, None).check(&[
-        (FullAuto, "rm -rf /", Deny),
-        (FullAuto, "rm -fr ~", Deny),
-        (FullAuto, "sudo rm -r -f /*", Allow),
-        (FullAuto, "/bin/rm --recursive --force ~/", Deny),
-        (FullAuto, "rm -rf ./build", Allow),
-        (FullAuto, "rm -r /", Allow),
-        (FullAuto, "mkfs.ext4 /dev/sda1", Deny),
-        (FullAuto, "dd if=x of=/dev/sda", Deny),
-        (FullAuto, "dd if=x of=disk.img", Allow),
+        (Auto, "rm -rf /", Deny),
+        (Auto, "rm -fr ~", Deny),
+        (Auto, "sudo rm -r -f /*", Allow),
+        (Auto, "/bin/rm --recursive --force ~/", Deny),
+        (Auto, "rm -rf ./build", Allow),
+        (Auto, "rm -r /", Allow),
+        (Auto, "mkfs.ext4 /dev/sda1", Deny),
+        (Auto, "dd if=x of=/dev/sda", Deny),
+        (Auto, "dd if=x of=disk.img", Allow),
     ]);
 }
 
@@ -335,17 +335,17 @@ fn the_built_in_deny_list_refuses_catastrophes() {
 fn push_asks_unless_a_rule_allows_it() {
     fixture(RULES, None).check(&[
         (AskMode, "git push", Ask),
-        (FullAuto, "git push origin main", Ask),
-        (FullAuto, "git -C . push", Ask),
-        (FullAuto, "(git push)", Ask),
+        (Auto, "git push origin main", Ask),
+        (Auto, "git -C . push", Ask),
+        (Auto, "(git push)", Ask),
         (AskMode, "git push origin feature", Allow),
-        (FullAuto, "git push origin feature", Allow),
+        (Auto, "git push origin feature", Allow),
         // A force push is a push.
-        (FullAuto, "git push --force", Ask),
-        (FullAuto, "git -C . push -fu origin main", Ask),
+        (Auto, "git push --force", Ask),
+        (Auto, "git -C . push -fu origin main", Ask),
         (AskMode, "git push origin feature --force", Allow),
         (AskMode, "git push origin feature --force-with-lease", Allow),
-        (FullAuto, "git fetch && git pull", Allow),
+        (Auto, "git fetch && git pull", Allow),
     ]);
 }
 
@@ -354,8 +354,8 @@ fn ask_rules_ask_even_where_an_allow_or_the_mode_would_not() {
     let fixture = fixture(RULES, Some("ask = [\"cargo test --release\"]\n"));
     fixture.check(&[
         (AskMode, "cargo publish", Ask),
-        (FullAuto, "cargo publish --dry-run", Ask),
-        (FullAuto, "(cargo publish)", Ask),
+        (Auto, "cargo publish --dry-run", Ask),
+        (Auto, "(cargo publish)", Ask),
         (AskMode, "cargo test --release", Ask),
         (AskMode, "cargo test", Allow),
     ]);
@@ -509,18 +509,18 @@ fn naming_a_secret_asks_unless_your_rule_names_it() {
     fixture(RULES, Some("exclude = [\"notes\"]\n")).check(&[
         (AskMode, "cat .env", Ask),
         (AskMode, "cat .env.example", Allow),
-        (FullAuto, "cat .env", Ask),
-        (FullAuto, "(cat .env)", Ask),
+        (Auto, "cat .env", Ask),
+        (Auto, "(cat .env)", Ask),
         (AskMode, "cat .env.local", Allow),
         (AskMode, "cat ~/.ssh/id_rsa", Ask),
         (AskMode, "grep KEY --file=.env", Ask),
         // A short option's attached value, even under a rule for the
-        // command or in full-auto.
+        // command or in auto mode.
         (AskMode, "grep KEY -f.env", Ask),
-        (FullAuto, "rg -if.env src", Ask),
+        (Auto, "rg -if.env src", Ask),
         (AskMode, "cat notes", Allow),
         (AskMode, "head notes", Ask),
-        (AutoEdit, "touch .env", Ask),
+        (AllowMode, "touch .env", Ask),
     ]);
 }
 
@@ -539,31 +539,31 @@ fn a_broad_rule_still_asks_for_a_secret_in_an_attached_value() {
     }
 }
 
-// Windows runs commands in PowerShell, where auto-edit allows no `cp`.
+// Windows runs commands in PowerShell, where allow mode allows no `cp`.
 #[cfg(unix)]
 #[test]
-fn auto_edit_runs_a_copy_from_a_writers_checkout_with_every_path_written_out() {
+fn allow_runs_a_copy_from_a_writers_checkout_with_every_path_written_out() {
     let fixture = fixture("", None);
     let root = fixture.workspace.root().display().to_string();
     let command = format!("cp {root}/.openclank/worktrees/worker-1/src/new.rs {root}/src/new.rs");
-    fixture.check(&[(AutoEdit, &command, Allow)]);
+    fixture.check(&[(AllowMode, &command, Allow)]);
 }
 
 #[test]
-fn auto_edit_runs_file_commands_only_where_an_edit_could_change_files() {
+fn allow_runs_file_commands_only_where_an_edit_could_change_files() {
     fixture("", None).check(&[
-        (AutoEdit, "touch src/new.rs", Allow),
-        (AutoEdit, "cp src/main.rs src/copy.rs", Allow),
-        (AutoEdit, "mv src/main.rs src/lib.rs", Allow),
-        (AutoEdit, "mkdir --mode=700 build", Allow),
-        (AutoEdit, "mv src/main.rs ../away.rs", Ask),
-        (AutoEdit, "cp src/main.rs /tmp/x", Ask),
-        (AutoEdit, "touch .git/hooks/pre-commit", Ask),
-        (AutoEdit, "cp x .openclank/config.toml", Ask),
-        (AutoEdit, "touch $HOME/x", Ask),
-        (AutoEdit, "mkdir", Ask),
-        (AutoEdit, "rm src/main.rs", Ask),
-        (AutoEdit, "sed -i s/a/b/ src/main.rs", Ask),
+        (AllowMode, "touch src/new.rs", Allow),
+        (AllowMode, "cp src/main.rs src/copy.rs", Allow),
+        (AllowMode, "mv src/main.rs src/lib.rs", Allow),
+        (AllowMode, "mkdir --mode=700 build", Allow),
+        (AllowMode, "mv src/main.rs ../away.rs", Ask),
+        (AllowMode, "cp src/main.rs /tmp/x", Ask),
+        (AllowMode, "touch .git/hooks/pre-commit", Ask),
+        (AllowMode, "cp x .openclank/config.toml", Ask),
+        (AllowMode, "touch $HOME/x", Ask),
+        (AllowMode, "mkdir", Ask),
+        (AllowMode, "rm src/main.rs", Ask),
+        (AllowMode, "sed -i s/a/b/ src/main.rs", Ask),
     ]);
 }
 
@@ -573,8 +573,8 @@ fn a_bad_rules_file_makes_every_command_ask_but_denies_still_refuse() {
     fixture.check(&[
         (AskMode, "ls", Ask),
         (AskMode, "cargo test", Ask),
-        (FullAuto, "cargo build", Ask),
-        (FullAuto, "rm -rf /", Deny),
+        (Auto, "cargo build", Ask),
+        (Auto, "rm -rf /", Deny),
     ]);
     let reason = fixture.verdict(AskMode, "ls").reason;
     assert!(reason.contains("rules.toml, line 2"), "{reason}");
@@ -608,7 +608,7 @@ fn always_saves_two_words_or_the_exact_command_for_each_part_that_asked() {
         fixture.always(AskMode, "git push origin main"),
         ["git push"]
     );
-    assert_eq!(fixture.always(FullAuto, "git push"), ["git push"]);
+    assert_eq!(fixture.always(Auto, "git push"), ["git push"]);
     assert_eq!(fixture.always(AskMode, "make && make"), ["make"]);
     for none in [
         "cat .env",
@@ -618,7 +618,7 @@ fn always_saves_two_words_or_the_exact_command_for_each_part_that_asked() {
     ] {
         assert!(fixture.always(AskMode, none).is_empty(), "{none}");
     }
-    assert_eq!(fixture.always(ReadOnly, "make"), Vec::<String>::new());
+    assert_eq!(fixture.always(Read, "make"), Vec::<String>::new());
 }
 
 #[test]
@@ -698,22 +698,22 @@ fn quoting_that_decodes_escapes_is_unreadable() {
 }
 
 #[test]
-fn auto_edit_file_commands_need_literal_paths_checked_where_they_land() {
+fn allow_file_commands_need_literal_paths_checked_where_they_land() {
     fixture("", None).check(&[
-        (AutoEdit, "PATH=. touch out", Ask),
-        (AutoEdit, "cd .git && cp HEAD config", Ask),
-        (AutoEdit, "cd src && touch new.rs", Ask),
-        (AutoEdit, "cp -t.git config", Ask),
-        (AutoEdit, "cp -t/tmp payload", Ask),
-        (AutoEdit, "cp -t build src/main.rs", Allow),
-        (AutoEdit, "cp -rt build src", Allow),
-        (AutoEdit, "cp -tr build src", Ask),
-        (AutoEdit, "mkdir -pv build/out", Allow),
-        (AutoEdit, "touch .{git,cache}/config", Ask),
-        (AutoEdit, "cp config .g[i]t/config", Ask),
-        (AutoEdit, "touch src/*.rs", Ask),
-        (AutoEdit, "cp --target-directory${IFS}.git config", Ask),
-        (AutoEdit, "mkdir --mode=$M build", Ask),
+        (AllowMode, "PATH=. touch out", Ask),
+        (AllowMode, "cd .git && cp HEAD config", Ask),
+        (AllowMode, "cd src && touch new.rs", Ask),
+        (AllowMode, "cp -t.git config", Ask),
+        (AllowMode, "cp -t/tmp payload", Ask),
+        (AllowMode, "cp -t build src/main.rs", Allow),
+        (AllowMode, "cp -rt build src", Allow),
+        (AllowMode, "cp -tr build src", Ask),
+        (AllowMode, "mkdir -pv build/out", Allow),
+        (AllowMode, "touch .{git,cache}/config", Ask),
+        (AllowMode, "cp config .g[i]t/config", Ask),
+        (AllowMode, "touch src/*.rs", Ask),
+        (AllowMode, "cp --target-directory${IFS}.git config", Ask),
+        (AllowMode, "mkdir --mode=$M build", Ask),
     ]);
 }
 

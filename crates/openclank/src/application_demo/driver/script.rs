@@ -16,7 +16,7 @@ pub(super) fn exercise(case: &str) {
     let first = pending(&root, &mut terminal);
     assert_pending(&root, first);
     assert!(!root.join("work/out").exists());
-    if matches!(case, "script-ask" | "script-auto-edit") {
+    if matches!(case, "script-ask" | "script-allow") {
         terminal.keys("y");
         let second = pending_after(&root, &mut terminal, first);
         assert_pending(&root, second);
@@ -269,8 +269,8 @@ os.execv(sys.argv[3],sys.argv[3:])
 }
 
 #[test]
-fn application_compound_commands_ask_each_time_in_ask_and_auto_edit() {
-    for case in ["script-ask", "script-auto-edit"] {
+fn application_compound_commands_ask_each_time_in_ask_and_allow() {
+    for case in ["script-ask", "script-allow"] {
         isolated(case);
     }
 }
