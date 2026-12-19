@@ -107,7 +107,7 @@ enum ExecError {
     Runtime(io::Error),
     #[error("reading standard input: {0}")]
     Stdin(io::Error),
-    #[error("listening for Ctrl-C and SIGTERM: {0}")]
+    #[error("listening for Ctrl+C and SIGTERM: {0}")]
     Signal(io::Error),
     #[error("writing the output: {0}")]
     Output(io::Error),

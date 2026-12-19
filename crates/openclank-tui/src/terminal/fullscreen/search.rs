@@ -144,11 +144,16 @@ impl Conversation {
     pub(super) fn search_foot(&self) -> Option<String> {
         let search = self.search.as_ref()?;
         let sep = mark::separator();
-        let at = search.current.map_or(0, |at| at + 1);
+        // A count waits for something to count.
+        let count = if search.typed.is_empty() {
+            String::new()
+        } else {
+            let at = search.current.map_or(0, |at| at + 1);
+            format!("{sep}{at} of {}", search.matches.len())
+        };
         Some(format!(
-            "Find: {}{sep}{at} of {}{sep}{} match{sep}Enter keep{sep}Esc back",
+            "Find: {}{count}{sep}{} match{sep}Enter keep{sep}Esc back",
             search.typed,
-            search.matches.len(),
             mark::arrows()
         ))
     }

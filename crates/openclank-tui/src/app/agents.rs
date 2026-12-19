@@ -22,7 +22,7 @@ use crate::mark::{self, Mark};
 use crate::prompt::Prompt;
 use crate::row::Row;
 use crate::status::{self, Price};
-use crate::transcript::Transcript;
+use crate::transcript::{self, Transcript};
 
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
@@ -222,17 +222,28 @@ impl App {
             0 => String::new(),
             count => format!("{sep}{}", status::files_changed(count)),
         };
-        let line = match self.agents.get_mut(&report.child) {
+        let numbers = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
                 agent.took = status::between(agent.began, written)
                     .filter(|_| report.ending != AgentEnding::Interrupted);
-                let progress = agent.progress(false);
-                format!("{} {how}{sep}{progress}{changed}", report.label)
+                format!("{sep}{}{changed}", agent.progress(false))
             }
-            None => format!("{} {how}{changed}", report.label),
+            None => changed,
         };
-        self.transcript.notice(&[line]);
+        let said = format!("{} {how}", report.label);
+        // An agent that failed or was stopped says so as a turn does; one
+        // that finished or was cut off stays a note.
+        match report.ending {
+            AgentEnding::Failed | AgentEnding::Stopped => {
+                let mark = ending_mark(report.ending);
+                let row = transcript::ended_row(mark, &said, &numbers);
+                self.transcript.show(vec![row]);
+            }
+            AgentEnding::Finished | AgentEnding::Interrupted => {
+                self.transcript.notice(&[format!("{said}{numbers}")]);
+            }
+        }
     }
 
     /// The row of `/tasks` for the background agent `child` at `now`: the
@@ -340,11 +351,11 @@ impl App {
         match prompt.asker() {
             Some((child, name)) => {
                 if let Some(agent) = self.agents.get_mut(&child) {
-                    agent.thread.approval(display);
+                    agent.thread.approval(prompt.op(), display);
                 }
-                self.transcript.approval(&format!("{name}: {display}"));
+                self.transcript.request(&format!("{name}: {display}"));
             }
-            None => self.transcript.approval(display),
+            None => self.transcript.approval(prompt.op(), display),
         }
         self.prompt = Some(prompt);
     }
@@ -427,7 +438,7 @@ impl App {
         };
         let sep = mark::separator();
         let keys = if self.task_runs(task) {
-            "Esc returns, Ctrl-C stops it"
+            "Esc returns, Ctrl+C stops it"
         } else {
             "Esc returns"
         };
