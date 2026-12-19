@@ -4,7 +4,8 @@
 //! terminal takes them and the nearest of 256 otherwise, and your
 //! `[colors]` recolour roles on top. In the dark and light ones the working
 //! mark fades from their working colour to a faint one and back. The
-//! background is never set, and `NO_COLOR` still wins.
+//! background is set only behind your messages, in the dark and light
+//! ones, and `NO_COLOR` still wins.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -241,6 +242,14 @@ pub(crate) fn working_fade(tenth: u64) -> Option<Style> {
 /// for its `tenth` 100 ms, at the depth `truecolor` says, and bold.
 fn fade(preset: Preset, colour: Rgb, truecolor: bool, tenth: u64) -> Style {
     let share = FADE[usize::try_from(tenth % 20).unwrap_or(0)];
+    let faded = blend(colour, faint(preset), share);
+    Style::new()
+        .fg(depth(faded, truecolor))
+        .add_modifier(Modifier::BOLD)
+}
+
+/// `share` thousandths of the way from `from` to `to`.
+fn blend(Rgb(red, green, blue): Rgb, Rgb(to_red, to_green, to_blue): Rgb, share: u32) -> Rgb {
     let mix = |from: u8, to: u8| {
         let (from, to) = (u32::from(from), u32::from(to));
         let mixed = if to > from {
@@ -250,11 +259,33 @@ fn fade(preset: Preset, colour: Rgb, truecolor: bool, tenth: u64) -> Style {
         };
         u8::try_from(mixed).unwrap_or(u8::MAX)
     };
-    let (Rgb(red, green, blue), Rgb(to_red, to_green, to_blue)) = (colour, faint(preset));
-    let faded = Rgb(mix(red, to_red), mix(green, to_green), mix(blue, to_blue));
-    Style::new()
-        .fg(depth(faded, truecolor))
-        .add_modifier(Modifier::BOLD)
+    Rgb(mix(red, to_red), mix(green, to_green), mix(blue, to_blue))
+}
+
+/// What your messages are painted in, as Codex paints them: a shade of the
+/// terminal's background, or of the theme's own when it was chosen, with
+/// the theme's text colour; `None` in the terminal's colours or none.
+pub(crate) fn message_fill() -> Option<Style> {
+    if !mark::colored() {
+        return None;
+    }
+    with_palette(|palette| {
+        let preset = palette.preset()?;
+        let (theirs, toward, share) = match preset {
+            Preset::Dark => (Rgb(0x1e, 0x1e, 0x1e), Rgb(0xff, 0xff, 0xff), 160),
+            Preset::Light => (Rgb(0xff, 0xff, 0xff), Rgb(0, 0, 0), 20),
+        };
+        let under = match (palette.theme, palette.background) {
+            (Theme::Auto, Some(background)) => background,
+            _ => theirs,
+        };
+        let text = preset_colour(preset, Role::Working);
+        Some(
+            Style::new()
+                .bg(depth(blend(under, toward, share), palette.truecolor))
+                .fg(depth(text, palette.truecolor)),
+        )
+    })
 }
 
 /// The levels of each part in the 256 colours' cube.
