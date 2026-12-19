@@ -35,6 +35,9 @@ pub(crate) struct Row {
     needs: Option<u16>,
     /// Where the row sits under the call above it; `None` at the edge.
     nest: Option<Nest>,
+    /// What the row is painted in, to the window's edge, under its own
+    /// styles; `None` for none.
+    fill: Option<Style>,
 }
 
 /// How a row sits under the call or heading above it: [`NEST`] cells in,
@@ -68,6 +71,15 @@ impl Row {
             body: Vec::new(),
             needs: None,
             nest: None,
+            fill: None,
+        }
+    }
+
+    /// The row, painted in `fill` to the window's edge.
+    pub(crate) fn filled(self, fill: Style) -> Self {
+        Self {
+            fill: Some(fill),
+            ..self
         }
     }
 
@@ -159,6 +171,13 @@ impl Row {
                     (hang.clone(), join)
                 };
                 spans.extend(self.merge(graphemes));
+                if let Some(fill) = self.fill {
+                    for span in &mut spans {
+                        span.style = fill.patch(span.style);
+                    }
+                    let room = usize::from(width).saturating_sub(spans_width(&spans));
+                    spans.push(Span::styled(" ".repeat(room), fill));
+                }
                 (Line::from(spans), join)
             })
             .collect()
@@ -482,6 +501,24 @@ mod tests {
         crate::mark::use_plain_forms();
         let row = Row::plain("ok").nested(super::Nest::First);
         assert_eq!(texts(&row.wrap(80)), ["    ok"]);
+    }
+
+    #[test]
+    fn a_filled_row_is_painted_to_the_edge_under_its_own_styles() {
+        use ratatui::style::Color;
+        let fill = Style::new().bg(Color::Blue).fg(Color::White);
+        let mut row = Row::new(vec![Span::raw("> ")], vec![Span::raw("  ")]);
+        row.push("hi there", Style::new().bold());
+        let lines = row.filled(fill).wrap(7);
+        assert_eq!(texts(&lines), ["> hi   ", "  there"]);
+        for line in &lines {
+            assert!(
+                line.spans
+                    .iter()
+                    .all(|span| span.style.bg == Some(Color::Blue))
+            );
+        }
+        assert_eq!(lines[0].spans[1].style, fill.bold());
     }
 
     #[test]

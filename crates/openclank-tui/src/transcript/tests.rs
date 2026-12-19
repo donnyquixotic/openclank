@@ -1439,3 +1439,57 @@ fn a_hung_result_stays_hung_as_ctrl_o_expands_and_collapses_it() {
     transcript.toggle_expanded();
     assert_eq!(shown(&transcript), collapsed);
 }
+
+/// Draws in the dark theme, chosen rather than read from the terminal.
+fn dark() {
+    use crate::theme::{self, Overrides, Theme};
+    theme::use_theme(Theme::Dark, Overrides::new());
+}
+
+#[test]
+fn a_sent_message_is_painted_with_a_row_above_and_below_in_place_of_blank_rows() {
+    dark();
+    let mut transcript = transcript();
+    transcript.notice(&["before"]);
+    transcript.apply(&input("hi\nthere", InputState::Immediate));
+    transcript.notice(&["after"]);
+    let rows: Vec<Row> = transcript.take_finished().flatten().cloned().collect();
+    let shown: Vec<String> = texts(&rows, 20)
+        .iter()
+        .map(|line| line.trim_end().to_owned())
+        .collect();
+    assert_eq!(shown, ["before", "", "❯ hi", "  there", "", "after"]);
+    let buffer = draw(&rows, 20);
+    let painted = |y| (0..20).all(|x| buffer[(x, y)].bg != Color::Reset);
+    assert_eq!(
+        (0..6).map(painted).collect::<Vec<_>>(),
+        [false, true, true, true, true, false]
+    );
+}
+
+#[test]
+fn a_queued_message_is_unpainted_until_it_is_sent() {
+    dark();
+    let mut transcript = transcript();
+    transcript.apply(&turn_started());
+    transcript.apply(&input("later", InputState::Queued));
+    let waiting = transcript.live().concat();
+    let buffer = draw(&waiting, 20);
+    assert!(buffer.content.iter().all(|cell| cell.bg == Color::Reset));
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    let rows: Vec<Row> = transcript.take_finished().flatten().cloned().collect();
+    let buffer = draw(&rows, 20);
+    assert!(buffer.content.iter().any(|cell| cell.bg != Color::Reset));
+}
+
+#[test]
+fn without_a_painted_background_a_message_keeps_its_blank_rows() {
+    let mut transcript = transcript();
+    transcript.notice(&["before"]);
+    transcript.apply(&input("hi", InputState::Immediate));
+    transcript.notice(&["after"]);
+    assert_eq!(
+        finished(&mut transcript),
+        ["before", "", "❯ hi", "", "after"]
+    );
+}

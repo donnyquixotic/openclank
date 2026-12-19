@@ -35,6 +35,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::style::Print;
 use ratatui::crossterm::{cursor, execute, queue, terminal};
 use ratatui::layout::{Position, Size};
+use ratatui::style::Color;
 use ratatui::text::Line;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
@@ -838,11 +839,11 @@ fn viewport<B: Backend>(
     )
 }
 
-/// One past the last visible cell of `row`.
+/// One past the last visible cell of `row`, a painted blank among them.
 fn reach(row: &[Cell]) -> u16 {
     let end = row
         .iter()
-        .rposition(|cell| cell.symbol() != " ")
+        .rposition(|cell| cell.symbol() != " " || cell.bg != Color::Reset)
         .map_or(0, |last| last + 1);
     u16::try_from(end).unwrap_or(u16::MAX)
 }

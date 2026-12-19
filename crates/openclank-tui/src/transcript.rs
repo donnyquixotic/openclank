@@ -52,9 +52,9 @@ pub(crate) struct Transcript {
     /// there.
     whole: BTreeMap<usize, Vec<Row>>,
     expanded: Expanded,
-    /// Whether any row was finished, so the next entry starts after a blank
-    /// row.
-    started: bool,
+    /// Whether the next entry starts after a blank row: once any row was
+    /// finished, but for your painted message, whose own rows set it apart.
+    blank_before: bool,
     reply: Option<Reply>,
     /// Input that arrived while a turn ran, and notes made then, shown live
     /// until the turn takes the input or ends.
@@ -243,7 +243,7 @@ impl Transcript {
     #[must_use]
     pub(crate) fn live(&self) -> Vec<Vec<Row>> {
         let mut units = Vec::new();
-        let mut started = self.started;
+        let mut blank_before = self.blank_before;
         let reasoning = self
             .reasoning
             .as_ref()
@@ -268,12 +268,12 @@ impl Transcript {
                 continue;
             }
             let mut unit = Vec::with_capacity(entry.len() + 1);
-            if started {
+            if blank_before {
                 unit.push(Row::default());
             }
             unit.extend(entry.iter().cloned());
             units.push(unit);
-            started = true;
+            blank_before = true;
         }
         units
     }
@@ -308,11 +308,11 @@ impl Transcript {
         match input.state {
             InputState::Immediate => {
                 self.end_reply();
-                self.finish(sent_rows(&text));
+                self.finish_message(&text);
             }
             InputState::Queued => self.queued.push(Held::Input {
                 waiting: waiting_rows(&text),
-                sent: sent_rows(&text),
+                text: text.into_owned(),
             }),
         }
     }
@@ -587,10 +587,10 @@ impl Transcript {
         let mut kept = Vec::with_capacity(self.queued.len());
         for held in mem::take(&mut self.queued) {
             match held {
-                Held::Input { sent, .. } if taken < count => {
+                Held::Input { text, .. } if taken < count => {
                     taken += 1;
                     self.end_reply();
-                    self.finish(sent);
+                    self.finish_message(&text);
                 }
                 held => kept.push(held),
             }
@@ -601,7 +601,10 @@ impl Transcript {
     /// Shows everything held, in order, once nothing runs.
     fn release_held(&mut self) {
         for held in mem::take(&mut self.queued) {
-            self.finish(held.into_rows());
+            match held {
+                Held::Input { text, .. } => self.finish_message(&text),
+                Held::Note(rows) => self.finish(rows),
+            }
         }
     }
 
@@ -639,7 +642,7 @@ impl Transcript {
         if rows.is_empty() {
             return;
         }
-        let blank = (self.started && !hung).then(Row::default);
+        let blank = (self.blank_before && !hung).then(Row::default);
         let unit = |rows: Vec<Row>| blank.iter().cloned().chain(rows).collect();
         if let Some(collapsed) = collapsed {
             self.whole.insert(self.finished.len(), unit(rows));
@@ -647,7 +650,25 @@ impl Transcript {
         } else {
             self.finished.push(unit(rows));
         }
-        self.started = true;
+        self.blank_before = true;
+    }
+
+    /// Finishes your message `text` as sent: painted, where the theme
+    /// paints it, with a painted row above and below that set it apart in
+    /// place of blank rows.
+    fn finish_message(&mut self, text: &str) {
+        let rows = sent_rows(text);
+        let Some(fill) = theme::message_fill() else {
+            self.finish(rows);
+            return;
+        };
+        let pad = || Row::default().filled(fill);
+        let rows = iter::once(pad())
+            .chain(rows.into_iter().map(|row| row.filled(fill)))
+            .chain([pad()])
+            .collect();
+        self.push_unit(rows, None, true);
+        self.blank_before = false;
     }
 }
 
@@ -740,7 +761,7 @@ fn undone_lines(undone: &Undone) -> Vec<String> {
 /// What waits below the running turn: input it hasn't taken, drawn as
 /// waiting until it is taken and then as sent, or a note.
 enum Held {
-    Input { waiting: Vec<Row>, sent: Vec<Row> },
+    Input { waiting: Vec<Row>, text: String },
     Note(Vec<Row>),
 }
 
@@ -749,13 +770,6 @@ impl Held {
     const fn rows(&self) -> &Vec<Row> {
         match self {
             Self::Input { waiting: rows, .. } | Self::Note(rows) => rows,
-        }
-    }
-
-    /// The rows the transcript keeps once nothing holds it.
-    fn into_rows(self) -> Vec<Row> {
-        match self {
-            Self::Input { sent: rows, .. } | Self::Note(rows) => rows,
         }
     }
 }

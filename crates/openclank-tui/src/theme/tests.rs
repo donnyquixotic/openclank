@@ -143,3 +143,92 @@ fn a_working_colour_in_colors_is_the_one_that_fades_and_the_terminal_theme_doesn
     switch(Theme::Terminal);
     assert_eq!(working_fade(0), None);
 }
+
+/// The fill your message is painted in under `theme`, the terminal having
+/// answered `background`, in 24-bit colour.
+fn painted(theme: Theme, background: Option<Rgb>) -> Option<Style> {
+    painted_at(theme, background, true)
+}
+
+/// As [`painted`], at the depth `truecolor` says.
+fn painted_at(theme: Theme, background: Option<Rgb>, truecolor: bool) -> Option<Style> {
+    *PALETTE.write().unwrap() = Some(Palette {
+        theme,
+        background,
+        overrides: Overrides::new(),
+        truecolor,
+    });
+    message_fill()
+}
+
+#[test]
+fn a_message_is_painted_a_shade_of_the_background_with_the_themes_text_on_it() {
+    let fill = |bg: (u8, u8, u8), fg: (u8, u8, u8)| {
+        Some(
+            Style::new()
+                .bg(Color::Rgb(bg.0, bg.1, bg.2))
+                .fg(Color::Rgb(fg.0, fg.1, fg.2)),
+        )
+    };
+    // As Codex paints it: 16% toward white on dark, 2% toward black on light.
+    assert_eq!(
+        painted(Theme::Auto, Some(Rgb(0x10, 0x10, 0x10))),
+        fill((0x36, 0x36, 0x36), (0xd4, 0xd4, 0xd4))
+    );
+    assert_eq!(
+        painted(Theme::Auto, Some(Rgb(0xfa, 0xfa, 0xf5))),
+        fill((0xf5, 0xf5, 0xf0), (0x1e, 0x1e, 0x1e))
+    );
+    // A theme chosen shades the background the terminal gave, or its own
+    // where the terminal didn't say.
+    assert_eq!(
+        painted(Theme::Dark, Some(Rgb(0x10, 0x10, 0x10))),
+        fill((0x36, 0x36, 0x36), (0xd4, 0xd4, 0xd4))
+    );
+    assert_eq!(
+        painted(Theme::Dark, None),
+        fill((0x42, 0x42, 0x42), (0xd4, 0xd4, 0xd4))
+    );
+    assert_eq!(
+        painted(Theme::Light, None),
+        fill((0xfa, 0xfa, 0xfa), (0x1e, 0x1e, 0x1e))
+    );
+}
+
+#[test]
+fn the_terminals_own_colours_paint_no_message() {
+    assert_eq!(painted(Theme::Terminal, Some(Rgb(0x10, 0x10, 0x10))), None);
+    assert_eq!(painted(Theme::Auto, None), None);
+}
+
+#[test]
+fn without_colour_no_message_is_painted() {
+    mark::use_no_color();
+    assert_eq!(painted(Theme::Dark, Some(Rgb(0x10, 0x10, 0x10))), None);
+}
+
+#[test]
+fn without_24_bit_colour_a_message_takes_the_nearest_of_the_256() {
+    assert_eq!(
+        painted_at(Theme::Auto, Some(Rgb(0x10, 0x10, 0x10)), false),
+        Some(Style::new().bg(Color::Indexed(237)).fg(Color::Indexed(188)))
+    );
+    // On white, 2% toward black rounds back to white: the band is gone.
+    assert_eq!(
+        painted_at(Theme::Light, None, false).and_then(|fill| fill.bg),
+        Some(Color::Indexed(231))
+    );
+}
+
+#[test]
+fn every_theme_but_the_terminals_own_asks_the_terminal_for_its_background() {
+    for (theme, asks) in [
+        (Theme::Auto, true),
+        (Theme::Dark, true),
+        (Theme::Light, true),
+        (Theme::Terminal, false),
+    ] {
+        use_theme(theme, Overrides::new());
+        assert_eq!(asks_background(), asks, "{theme:?}");
+    }
+}
