@@ -145,3 +145,41 @@ fn ctrl_c_ctrl_d_and_esc_at_setup_return_to_the_session_unchanged() {
     assert_eq!(holding(&dir, PASTED), Vec::<PathBuf>::new());
     assert!(terminal.quit(), "the session ends cleanly");
 }
+
+#[test]
+fn setup_returns_to_auto_without_the_sandbox_where_clear_does_not() {
+    let dir = scratch("setup-no-sandbox");
+    let mut terminal = echo_session(&dir);
+    terminal.submit("/permissions auto --no-sandbox");
+    terminal.wait_for("The sandbox is off");
+    terminal.submit("/setup");
+    terminal.wait_for("Endpoints:");
+    terminal.send(b"\x1b");
+    let after = |text: &str, wanted: &str| {
+        let shown = terminal.shown();
+        shown
+            .rsplit_once(text)
+            .is_some_and(|(_, after)| after.contains(wanted))
+    };
+    until(
+        || after("nothing was saved", "auto (no sandbox)"),
+        "the same session in auto without the sandbox",
+        || terminal.shown(),
+    );
+    terminal.submit("/clear");
+    let headers = || {
+        records(&dir)
+            .iter()
+            .filter(|record| record["type"] == "header")
+            .count()
+    };
+    until(|| headers() == 2, "a second session", || terminal.shown());
+    // What the new session drew since its start.
+    until(
+        || after("OpenClank v", "ask · echo"),
+        "a new session as the program started",
+        || terminal.shown(),
+    );
+    assert!(!after("OpenClank v", "no sandbox"), "{}", terminal.shown());
+    assert!(terminal.quit(), "the session ends cleanly");
+}
