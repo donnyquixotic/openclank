@@ -41,6 +41,8 @@ mod keys;
 mod remote;
 #[path = "pty/resume.rs"]
 mod resume;
+#[path = "pty/setup.rs"]
+mod setup;
 #[path = "pty/start.rs"]
 mod start;
 #[path = "pty/stopping.rs"]

@@ -142,6 +142,27 @@ fn continue_takes_over_a_session_open_in_another_terminal_which_says_it_moved() 
 }
 
 #[test]
+fn a_session_opened_elsewhere_while_setup_runs_is_taken_back_without_asking() {
+    let (dir, mut holder) = holding("takeover-setup");
+    holder.submit("/setup");
+    holder.wait_for("Endpoints:");
+    // Setup holds no session, so another terminal opens it at once.
+    let mut other = Terminal::arguments(&dir, &["--continue"]);
+    opened(&other);
+    holder.send(b"\x1b");
+    other.wait_for(MOVED);
+    assert!(ended(&mut other), "the other terminal let it go as a quit");
+    holder.wait_for("nothing was saved");
+    assert!(
+        !holder.shown().contains("Take it over?"),
+        "it asked nothing"
+    );
+    not_copied(&holder);
+    assert_eq!(sessions(&dir), 1, "nothing was copied");
+    assert!(holder.quit(), "the session ends cleanly");
+}
+
+#[test]
 fn resume_asks_before_taking_over_a_session_open_in_another_terminal() {
     let (dir, mut holder) = holding("takeover-resume");
     let mut claimant = Terminal::bare(&dir);

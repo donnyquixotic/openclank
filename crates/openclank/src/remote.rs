@@ -151,6 +151,9 @@ struct On {
     computer: PublicKey,
     /// Where the remote's secrets are kept, as `[remote] secrets` records.
     kept: Option<Kept>,
+    /// The attachment updates went to last, and the last one's number,
+    /// which counts from 1 on each attachment, whichever session draws.
+    sent: (u64, u64),
 }
 
 /// The relay this process runs for a tunnel, in one place for the whole
@@ -329,6 +332,7 @@ impl Runner {
             room: identity.room,
             computer,
             kept: settings.kept,
+            sent: (0, 0),
         });
         Ok(())
     }
@@ -421,8 +425,18 @@ impl Remote for Runner {
         lock(&self.on.as_ref()?.desk).phone
     }
 
-    fn show(&mut self, attachment: u64, update: Update) {
+    fn show(&mut self, attachment: u64, mut update: Update) -> u64 {
+        let Some(on) = self.on.as_mut() else {
+            return 0;
+        };
+        if on.sent.0 != attachment {
+            on.sent = (attachment, 0);
+        }
+        on.sent.1 += 1;
+        let number = on.sent.1;
+        update.number = number;
         self.send(attachment, ToPhone::Update(update));
+        number
     }
 
     fn events(&mut self) -> Vec<(u64, Event)> {

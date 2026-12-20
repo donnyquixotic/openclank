@@ -63,8 +63,10 @@ pub trait Remote {
     fn phone(&self) -> Option<PhoneScreen>;
 
     /// Sends `update` of the phone's screen to the phone attached as
-    /// `attachment`; once another phone or none is, it's dropped.
-    fn show(&mut self, attachment: u64, update: Update);
+    /// `attachment`, numbered after the last update sent on that
+    /// connection, and returns its number; once another phone or none is
+    /// attached, it's dropped.
+    fn show(&mut self, attachment: u64, update: Update) -> u64;
 
     /// What the connected phone sent since the last call, each event with
     /// the attachment it came from; its size is [`Remote::phone`]'s.

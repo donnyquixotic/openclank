@@ -1,4 +1,5 @@
-//! Where setup talks to the user: the terminal, or a script in tests.
+//! Where setup talks to the user: the terminal, the terminal between two
+//! sessions, or a script in tests.
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
@@ -66,5 +67,21 @@ impl Console for Terminal {
         // answer would come before the caller could hold it.
         let quiet = rpassword::ConfigBuilder::new().output_discard().build();
         rpassword::read_password_with_config(quiet).map(Some)
+    }
+}
+
+/// The terminal between two sessions, where Ctrl+C, Ctrl+D and Esc end the
+/// input and a key is echoed as nothing at all.
+impl Console for openclank_tui::Questions<'_> {
+    fn say(&mut self, line: &str) -> io::Result<()> {
+        Self::say(self, line)
+    }
+
+    fn ask(&mut self, prompt: &str) -> io::Result<Option<String>> {
+        Self::ask(self, prompt, true)
+    }
+
+    fn ask_secret(&mut self, prompt: &str) -> io::Result<Option<String>> {
+        Self::ask(self, prompt, false)
     }
 }

@@ -127,35 +127,50 @@ enum KeyAnswer {
 
 /// Runs setup on the terminal and returns its exit code.
 pub(crate) fn main(then: Then) -> ExitCode {
-    let keychain = keys::os_keychain();
-    let variable = |name: &str| env::var_os(name);
+    let (done, redactor) = on(&mut Terminal, Redactor::new(), |cx| {
+        set_up(cx)?;
+        if then == Then::Exit {
+            cx.say(
+                "`openclank` in a repository opens a session there; `openclank doctor` checks the setup.",
+            )?;
+        }
+        Ok(())
+    });
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => failed(&error, &redactor),
+    }
+}
+
+/// Does `act` with `console`, the keychain, the environment and the
+/// network, redacting with `redactor`, which it returns holding every key
+/// read.
+pub(crate) fn on<T>(
+    console: &mut dyn Console,
+    redactor: Redactor,
+    act: impl FnOnce(&mut Context<'_>) -> Result<T, SetupError>,
+) -> (Result<T, SetupError>, Redactor) {
     let catalog = match models::load(paths::data_dir().as_deref(), Vec::new()) {
         Ok(catalog) => catalog,
-        Err(error) => return failed(&SetupError::from(error), &Redactor::new()),
+        Err(error) => return (Err(error.into()), redactor),
     };
     let Some(dir) = paths::config_dir() else {
-        return failed(&SetupError::NoConfigDir, &Redactor::new());
+        return (Err(SetupError::NoConfigDir), redactor);
     };
+    let keychain = keys::os_keychain();
+    let variable = |name: &str| env::var_os(name);
     let mut context = Context {
-        console: &mut Terminal,
+        console,
         catalog: &catalog,
         dir: &dir,
         keychain: keychain.as_ref(),
         variable: &variable,
         probe: &probe::probe,
         served: &probe::served,
-        redactor: Redactor::new(),
+        redactor,
     };
-    let done = set_up(&mut context).and_then(|()| match then {
-        Then::Exit => Ok(context.say(
-            "`openclank` in a repository opens a session there; `openclank doctor` checks the setup.",
-        )?),
-        Then::OpenSession => Ok(()),
-    });
-    match done {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => failed(&error, &context.redactor),
-    }
+    let done = act(&mut context);
+    (done, context.redactor)
 }
 
 /// What follows setup once it has saved.
@@ -190,14 +205,14 @@ pub(crate) fn set_up(cx: &mut Context<'_>) -> Result<(), SetupError> {
     Ok(())
 }
 
-/// Sets up one endpoint and model.
+/// Sets up one endpoint and model, and returns the model.
 ///
 /// # Errors
 ///
 /// Returns [`SetupError`] when the input ends, the configuration cannot
 /// take the change, the model cannot be used, the user declines to save
 /// after a failed try, or the key or the configuration cannot be saved.
-pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
+pub(crate) fn run(cx: &mut Context<'_>) -> Result<ModelRef, SetupError> {
     cx.say(
         "OpenClank setup. Pick an endpoint and a model; nothing is chosen for you, and one model per endpoint is marked as recommended.",
     )?;
@@ -244,7 +259,7 @@ pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
         })?;
     }
     cx.say(&format!("Saved {}.", committed.path.display()))?;
-    Ok(())
+    Ok(model)
 }
 
 /// Asks once whether to add Context7, yes by default; nothing reaches
