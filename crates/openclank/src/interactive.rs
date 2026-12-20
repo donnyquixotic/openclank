@@ -134,8 +134,9 @@ struct Ended {
     remote: Option<Box<dyn Remote>>,
 }
 
-/// Runs the session `opening` names, then each one `/resume` picks, until
-/// one ends without a pick or a signal ends the process.
+/// Runs the session `opening` names, then each one `/clear`, `/resume`,
+/// `/fork` or `/setup` opens next, until one ends with none to open or a
+/// signal ends the process.
 fn sessions(
     mut opening: Opening,
     flags: &Flags,
@@ -148,7 +149,8 @@ fn sessions(
     let signals = Signals::listen(&runtime).map_err(InteractiveError::Signal)?;
     let mut carried = Carried::default();
     loop {
-        let Some(ended) = run(opening, carried, flags, redactor, known, &runtime, &signals)? else {
+        let ended = run(opening, carried, flags, redactor, known, &runtime, &signals)?;
+        let Some(ended) = ended.filter(|_| !signals.quit.is_cancelled()) else {
             return Ok(());
         };
         carried = Carried {
@@ -175,6 +177,7 @@ fn sessions(
                 Opening::Resume(ended.session)
             }
         };
+        // A quit while setup asked.
         if signals.quit.is_cancelled() {
             return Ok(());
         }

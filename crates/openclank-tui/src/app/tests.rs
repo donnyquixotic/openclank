@@ -730,6 +730,11 @@ fn setup_runs_only_from_a_line_you_submit_while_nothing_runs() {
     assert_eq!(working.next(), None);
     let shown = screen(&working);
     assert!(shown.contains("then /setup again"), "{shown}");
+    // Nor while a message waits to be sent.
+    let mut waiting = self::app();
+    waiting.apply(&record(queued("after this")));
+    assert_eq!(submit(&mut waiting, "/setup"), None);
+    assert_eq!(waiting.next(), None);
 }
 
 #[test]

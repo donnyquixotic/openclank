@@ -81,8 +81,14 @@ impl Remote for Fake {
         self.0.borrow().phone
     }
 
-    fn show(&mut self, attachment: u64, update: Update) {
-        self.0.borrow_mut().shown.push((attachment, update));
+    /// Numbers `update` after the last one sent to `attachment`, as remote
+    /// does.
+    fn show(&mut self, attachment: u64, mut update: Update) -> u64 {
+        let mut seen = self.0.borrow_mut();
+        let sent = seen.shown.iter().filter(|(to, _)| *to == attachment);
+        update.number = u64::try_from(sent.count()).unwrap() + 1;
+        seen.shown.push((attachment, update));
+        seen.shown.last().unwrap().1.number
     }
 
     fn events(&mut self) -> Vec<(u64, Event)> {
@@ -579,6 +585,32 @@ fn setup_sent_from_the_phone_is_refused_and_the_session_goes_on() {
     let desk = app.key(KeyEvent::from(KeyCode::Enter));
     assert_eq!(desk, Some(Command::Quit));
     assert_eq!(app.next(), Some(&Next::Setup));
+}
+
+#[test]
+fn a_session_opened_again_on_the_same_connection_takes_no_key_the_last_one_was_sent() {
+    let seen = Rc::default();
+    let mut first = app(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 40, 16);
+    first.apply(&turn_started());
+    draw(&mut first, &mut phone, false).unwrap();
+    first.apply(&delta(1, "an answer"));
+    draw(&mut first, &mut phone, true).unwrap();
+    let last = sent(&seen, 1).last().unwrap().number;
+    // Sent once the first session had ended, and read by none.
+    seen.borrow_mut().events.push((1, key('y', last)));
+
+    // The same remote and connection, in the session opened next, with a
+    // question open.
+    let mut next = approving(&seen);
+    let mut phone = None;
+    draw(&mut next, &mut phone, false).unwrap();
+    assert!(sent(&seen, 1).last().unwrap().number > last, "numbered on");
+    assert_eq!(super::input(&mut next, &mut phone), None, "nothing queued");
+    // Sent before the page drew this session's screen.
+    let late = send(&mut next, &mut phone, &seen, 1, key('y', last));
+    assert_eq!(late, Vec::new(), "the question wasn't shown then");
 }
 
 #[test]
