@@ -148,7 +148,7 @@ impl Writer {
         let session = SessionId::generate();
         let dir = sessions.join(session.to_string());
         fs::create_dir_all(&dir)?;
-        let lock = lock(&dir)?.ok_or_else(|| io::Error::other("a new session was locked"))?;
+        let lock = hold(&dir)?.ok_or_else(|| io::Error::other("a new session was locked"))?;
         let file = OpenOptions::new()
             .append(true)
             .create_new(true)
@@ -356,18 +356,25 @@ pub fn fork(sessions: &Path, records: &[Record]) -> Result<SessionId, StoreError
 
 /// Takes the session's lock and writes this process's id in it, or `None`
 /// when another process holds it.
+fn hold(dir: &Path) -> io::Result<Option<File>> {
+    let Some(mut file) = lock(dir)? else {
+        return Ok(None);
+    };
+    file.set_len(0)?;
+    write!(file, "{}", std::process::id())?;
+    Ok(Some(file))
+}
+
+/// Takes the session's lock, leaving what its file says as it was, or
+/// `None` when another process holds it.
 fn lock(dir: &Path) -> io::Result<Option<File>> {
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(dir.join(LOCK))?;
     match file.try_lock() {
-        Ok(()) => {
-            file.set_len(0)?;
-            write!(file, "{}", std::process::id())?;
-            Ok(Some(file))
-        }
+        Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error),
     }
@@ -387,11 +394,12 @@ pub fn held(sessions: &Path, id: SessionId) -> bool {
 }
 
 /// Whether another process asked for the session `id` under `sessions`
-/// since it was opened. Only the name is looked at: the claim is neither
-/// read nor followed.
+/// since it was opened. The claim is neither read nor followed, and only a
+/// file counts as one.
 #[must_use]
 pub fn claimed(sessions: &Path, id: SessionId) -> bool {
-    fs::symlink_metadata(sessions.join(id.to_string()).join(CLAIM)).is_ok()
+    fs::symlink_metadata(sessions.join(id.to_string()).join(CLAIM))
+        .is_ok_and(|claim| claim.is_file())
 }
 
 /// Opens the session `id` under `sessions` as [`open`] does, asking the
@@ -408,23 +416,26 @@ pub fn take_over(
     redactor: &Arc<Redactor>,
     within: Duration,
 ) -> Result<Opened, OpenError> {
+    match open(sessions, id, Arc::clone(redactor)) {
+        Err(OpenError::InUse { .. }) => {}
+        opened => return opened,
+    }
     let claim = sessions.join(id.to_string()).join(CLAIM);
-    let io = |source| OpenError::Io { id, source };
     // `create_new` never follows a link at the name, and a claim already
     // there asks the same.
-    match OpenOptions::new().write(true).create_new(true).open(&claim) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(io(error)),
-        _ => {}
+    if let Err(source) = OpenOptions::new().write(true).create_new(true).open(&claim)
+        && source.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(OpenError::Io { id, source });
     }
     let deadline = Instant::now() + within;
     loop {
+        thread::sleep(Duration::from_millis(100));
         match open(sessions, id, Arc::clone(redactor)) {
-            Err(OpenError::InUse { .. }) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(100));
-            }
+            Err(OpenError::InUse { .. }) if Instant::now() < deadline => {}
             Ok(opened) => return Ok(opened),
             Err(error) => {
-                withdraw(&claim).map_err(io)?;
+                withdraw(&claim);
                 return Err(error);
             }
         }
@@ -432,12 +443,10 @@ pub fn take_over(
 }
 
 /// Removes the claim at `path`, if there is one; a link there goes, not
-/// what it names.
-fn withdraw(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
+/// what it names. Nothing fails for one left behind: a directory there is
+/// no claim, and a file only makes a later holder let go for nothing.
+fn withdraw(path: &Path) {
+    let _ = fs::remove_file(path);
 }
 
 /// Opens the session `id` under `sessions` for appending: takes its lock,
@@ -455,13 +464,13 @@ pub fn open(sessions: &Path, id: SessionId, redactor: Arc<Redactor>) -> Result<O
     if !path.is_file() {
         return Err(OpenError::NotFound(id));
     }
-    let Some(lock) = lock(&dir).map_err(io)? else {
+    let Some(lock) = hold(&dir).map_err(io)? else {
         return Err(OpenError::InUse {
             id,
             pid: holder(&dir),
         });
     };
-    withdraw(&dir.join(CLAIM)).map_err(io)?;
+    withdraw(&dir.join(CLAIM));
     let bytes = fs::read(&path).map_err(io)?;
     let complete = complete_lines(&bytes);
     let mut records = parse(id, &bytes[..complete])?;

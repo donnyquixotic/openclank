@@ -254,6 +254,17 @@ fn tick(
         false
     };
     phone::draw(app, phone, redraw)?;
+    // Once the session is handed over, what is typed is dropped.
+    if *taken_over {
+        if !ended && terminal_event::poll(TICK)? {
+            terminal_event::read()?;
+        }
+        return Ok(if ended {
+            Step::Finished
+        } else {
+            Step::Continue
+        });
+    }
     if let Some(commands) = phone::input(app, phone) {
         *changed = true;
         if !commands.is_empty() {

@@ -288,6 +288,36 @@ fn opening_a_session_removes_a_claim_left_from_before() {
 }
 
 #[test]
+fn only_a_file_is_a_claim_and_nothing_else_at_its_name_keeps_a_session_shut() {
+    let sessions = Scratch::new();
+    let id = session(&sessions, Vec::new());
+    fs::create_dir(sessions.join(id.to_string()).join("claim")).unwrap();
+    assert!(!claimed(&sessions, id));
+    drop(open(&sessions, id, redactor()).unwrap());
+    assert!(take_over(&sessions, id, &redactor(), Duration::ZERO).is_ok());
+}
+
+#[test]
+fn asking_whether_a_session_is_held_leaves_its_lock_as_it_was() {
+    let sessions = Scratch::new();
+    let id = session(&sessions, Vec::new());
+    let lock = sessions.join(id.to_string()).join("lock");
+    fs::write(&lock, "4242").unwrap();
+    assert!(!held(&sessions, id));
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "4242");
+}
+
+#[test]
+fn taking_over_a_missing_session_says_it_is_missing() {
+    let sessions = Scratch::new();
+    let missing = SessionId::generate();
+    assert!(matches!(
+        take_over(&sessions, missing, &redactor(), Duration::ZERO),
+        Err(OpenError::NotFound(id)) if id == missing
+    ));
+}
+
+#[test]
 fn the_list_names_each_sessions_workspace_and_first_input() {
     let sessions = Scratch::new();
     let first = session(

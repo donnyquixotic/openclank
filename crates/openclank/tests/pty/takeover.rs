@@ -92,6 +92,29 @@ fn still_running(terminal: &mut Terminal) -> bool {
     terminal.child.try_wait().unwrap().is_none()
 }
 
+/// Everything `terminal`'s process wrote, once it has ended and its last
+/// output has been read.
+fn all_written(terminal: &mut Terminal) -> String {
+    let reader = terminal.reader.take().unwrap();
+    until(
+        || reader.is_finished(),
+        "the last output",
+        || terminal.shown(),
+    );
+    reader.join().unwrap();
+    terminal.shown()
+}
+
+/// Asserts that `claimant` opened the session itself, not a copy, which it
+/// opens when the holder doesn't let go within three seconds.
+fn not_copied(claimant: &Terminal) {
+    assert!(
+        !claimant.shown().contains("a copy"),
+        "the holder didn't let go within three seconds, so this opened a copy: {}",
+        claimant.shown()
+    );
+}
+
 fn process(terminal: &Terminal) -> Pid {
     let id = terminal.child.process_id().unwrap();
     Pid::from_raw(i32::try_from(id).unwrap()).unwrap()
@@ -107,7 +130,7 @@ fn continue_takes_over_a_session_open_in_another_terminal_which_says_it_moved() 
     let shown = holder.shown();
     assert!(!shown.contains("openclank --continue"), "{shown}");
     assert!(holder.cooked(), "the terminal is back in its line mode");
-    assert!(!claimant.shown().contains("a copy"), "{}", claimant.shown());
+    not_copied(&claimant);
     assert!(!session_dir(&dir).join("claim").exists());
     claimant.submit("the second question");
     until(
@@ -134,6 +157,7 @@ fn resume_asks_before_taking_over_a_session_open_in_another_terminal() {
     );
     claimant.send(b"\r");
     opened(&claimant);
+    not_copied(&claimant);
     holder.wait_for(MOVED);
     assert!(ended(&mut holder));
     assert!(claimant.quit());
@@ -217,7 +241,8 @@ fn of_two_terminals_taking_over_at_once_one_has_the_session() {
     assert_eq!(
         holding_it,
         1,
-        "{}",
+        "one holds the session; none would mean the holder didn't let go within three \
+         seconds: {}",
         claimants.iter().map(Terminal::shown).collect::<String>()
     );
     for claimant in &mut claimants {
@@ -243,6 +268,19 @@ fn a_claim_left_from_before_does_not_end_a_later_session() {
     assert!(still_running(&mut terminal), "{}", terminal.shown());
     assert!(!session_dir(&dir).join("claim").exists());
     assert!(terminal.quit());
+    let shown = all_written(&mut terminal);
+    assert!(!shown.contains(MOVED), "a quit isn't a move: {shown}");
+}
+
+#[test]
+fn resuming_a_session_that_does_not_exist_says_so() {
+    let dir = scratch("takeover-missing");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal =
+        Terminal::arguments(&dir, &["--resume", "019a6d0e-7c00-7000-8000-000000000001"]);
+    terminal.trust();
+    terminal.wait_for("no session 019a6d0e-7c00-7000-8000-000000000001 in this data directory");
+    assert!(!ended(&mut terminal));
 }
 
 #[test]

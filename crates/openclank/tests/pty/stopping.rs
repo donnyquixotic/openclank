@@ -109,5 +109,9 @@ fn a_session_taken_over_mid_turn_stops_the_running_command_as_quitting_does() {
         assert!(has(&records, kind, field, &json!(value)), "{records:#?}");
     }
     claimant.wait_for("Wait.");
-    assert!(!claimant.shown().contains("a copy"), "{}", claimant.shown());
+    assert!(
+        !claimant.shown().contains("a copy"),
+        "the holder didn't let go within three seconds, so this opened a copy: {}",
+        claimant.shown()
+    );
 }
