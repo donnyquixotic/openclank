@@ -15,10 +15,11 @@ use openclank_noise::{Event, Update};
 use openclank_page::grid::Grid;
 use ratatui::backend::{Backend, TestBackend};
 use ratatui::buffer::{Buffer, Cell as BufferCell};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Size;
 
 use super::{Attached, Phone, draw};
-use crate::app::App;
+use crate::app::{App, Next};
 use crate::remote::{Asking, Offered, PhoneScreen, Remote, RemoteState};
 use crate::settings::Screen as Setting;
 use crate::terminal::tests::Scripted;
@@ -530,6 +531,54 @@ fn a_phone_key_answers_a_question_only_once_the_page_drew_an_update_showing_it()
         ),
         "{late:?}"
     );
+}
+
+#[test]
+fn setup_sent_from_the_phone_is_refused_and_the_session_goes_on() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 60, 16);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let prompted = send(
+        &mut app,
+        &mut phone,
+        &seen,
+        1,
+        Event::Prompt {
+            number: 1,
+            text: "/setup".to_owned(),
+        },
+    );
+    let mut typed = Vec::new();
+    for char in "/setup".chars() {
+        typed.extend(send(&mut app, &mut phone, &seen, 1, key(char, 0)));
+    }
+    let enter = Event::Key {
+        key: Key {
+            code: Code::Enter,
+            modifiers: 0,
+        },
+        seen: 0,
+    };
+    typed.extend(send(&mut app, &mut phone, &seen, 1, enter));
+    draw(&mut app, &mut phone, true).unwrap();
+
+    assert_eq!(prompted, Vec::new());
+    assert_eq!(typed, Vec::new());
+    assert_eq!(app.next(), None);
+    let screen = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+    assert_eq!(
+        screen.matches("/setup asks for a key").count(),
+        2,
+        "{screen}"
+    );
+    // The same line typed at the desk ends the session for setup.
+    app.paste("/setup");
+    let desk = app.key(KeyEvent::from(KeyCode::Enter));
+    assert_eq!(desk, Some(Command::Quit));
+    assert_eq!(app.next(), Some(&Next::Setup));
 }
 
 #[test]

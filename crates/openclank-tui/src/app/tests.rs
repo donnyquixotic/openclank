@@ -710,6 +710,29 @@ fn clear_ends_this_session_for_a_new_one() {
 }
 
 #[test]
+fn setup_runs_only_from_a_line_you_submit_while_nothing_runs() {
+    let mut app = app();
+    // What the model writes, what a session recorded and what's given back
+    // or pasted into the input never runs it.
+    app.apply(&delta(1, "/setup\n"));
+    app.apply(&record(RecordBody::UserInput(UserInput {
+        text: "/setup".to_owned(),
+        source: InputSource::Tui,
+        state: InputState::Immediate,
+    })));
+    app.apply(&record(returned("/setup")));
+    app.paste("\n/setup\n");
+    assert_eq!(app.next(), None);
+
+    let mut working = self::app();
+    working.apply(&turn_started());
+    assert_eq!(submit(&mut working, "/setup"), None);
+    assert_eq!(working.next(), None);
+    let shown = screen(&working);
+    assert!(shown.contains("then /setup again"), "{shown}");
+}
+
+#[test]
 fn help_and_cost_show_notes_and_send_nothing() {
     let mut app = app();
     assert_eq!(submit(&mut app, "/help"), None);

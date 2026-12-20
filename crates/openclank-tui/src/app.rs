@@ -179,6 +179,16 @@ pub struct App {
     menu: Menu,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
+    /// Where what the interface takes in now was typed.
+    keyboard: Keyboard,
+}
+
+/// Where a key or a line was typed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Keyboard {
+    #[default]
+    Desk,
+    Phone,
 }
 
 /// The session the program opens once this one has ended.
@@ -198,7 +208,13 @@ pub enum Next {
     },
     /// A new conversation, as `/clear` asks, leaving this one to `/resume`.
     New,
+    /// This session again, once setup has asked its questions at the
+    /// terminal, as `/setup` asks.
+    Setup,
 }
+
+/// What `/setup` says when the phone sends it.
+const SETUP_FROM_PHONE: &str = "/setup asks for a key at the computer's terminal; run it there.";
 
 /// What a second press of the same key does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -463,6 +479,53 @@ impl App {
     #[must_use]
     pub fn into_next(self) -> Option<Next> {
         self.next
+    }
+
+    /// The phone remote, which the session opened next keeps.
+    pub fn take_remote(&mut self) -> Option<Box<dyn Remote>> {
+        self.remote.take()
+    }
+
+    /// Shows `line` as the interface's own note.
+    pub fn notice(&mut self, line: &str) {
+        self.transcript.notice(&[line]);
+    }
+
+    /// Does `act`, taking in what the phone sent, as typed on the phone.
+    pub(crate) fn on_phone<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> T {
+        self.keyboard = Keyboard::Phone;
+        let done = act(self);
+        self.keyboard = Keyboard::Desk;
+        done
+    }
+
+    /// Whether a turn, an agent or a background command runs, or a message
+    /// waits to be sent, which `command` waits for, saying so.
+    fn busy(&mut self, command: &str) -> bool {
+        let busy = self.working()
+            || self.agents_running() > 0
+            || self.commands_running() > 0
+            || self.transcript.holds_input();
+        if busy {
+            self.transcript.notice(&[format!(
+                "Wait until no turn, agent or background command runs and no message waits to be sent, or stop them, then {command} again."
+            )]);
+        }
+        busy
+    }
+
+    /// `/setup`: ends this session for setup's questions at the terminal,
+    /// unless the phone sent it or something runs.
+    fn setup_command(&mut self) -> Option<Command> {
+        if self.keyboard == Keyboard::Phone {
+            self.transcript.notice(&[SETUP_FROM_PHONE]);
+            return None;
+        }
+        if self.busy("/setup") {
+            return None;
+        }
+        self.next = Some(Next::Setup);
+        Some(Command::Quit)
     }
 
     /// Whether the user sent anything in the session, which `--continue`
@@ -1236,6 +1299,7 @@ impl App {
                 self.next = Some(Next::New);
                 Some(Command::Quit)
             }
+            Typed::Setup => self.setup_command(),
             Typed::Help => {
                 self.transcript.notice(&command::help());
                 None

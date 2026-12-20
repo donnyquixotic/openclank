@@ -48,12 +48,14 @@ mod clipboard;
 mod fullscreen;
 mod guarded;
 mod phone;
+mod questions;
 mod trust;
 
 pub use clipboard::status as clipboard_status;
 use clipboard::{Copied, NoProgram};
 use fullscreen::{Conversation, Used};
 use guarded::Guarded;
+pub use questions::Questions;
 pub use trust::ask_trust;
 
 /// How long the loop waits for a key before it looks for engine events.

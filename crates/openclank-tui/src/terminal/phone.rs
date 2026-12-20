@@ -122,7 +122,7 @@ pub(super) fn input(app: &mut App, phone: &mut Option<Attached>) -> Option<Vec<C
             .as_mut()
             .filter(|attached| attached.attachment == attachment)
         {
-            commands.extend(attached.take(app, event));
+            commands.extend(app.on_phone(|app| attached.take(app, event)));
         }
     }
     Some(commands)

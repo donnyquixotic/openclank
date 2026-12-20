@@ -238,6 +238,43 @@ fn remote_turned_on_in_a_second_session_takes_the_relay_and_the_room_over() {
     assert!(first.quit(), "the first session ends cleanly");
 }
 
+#[test]
+fn remote_turned_on_stays_on_in_the_session_clear_opens_and_a_quit_turns_it_off() {
+    let dir = scratch("remote-carried");
+    let relay = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = format!(
+        "model = \"echo/echo\"\n[remote]\naddress = \"{PAGE}\"\nrelay = \"local\"\nport = {relay}\n"
+    );
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("○ ask · echo");
+    terminal.submit("/remote");
+    let serving = || TcpStream::connect(("127.0.0.1", relay)).is_ok();
+    until(serving, "the relay to serve", || terminal.shown());
+    let room = room(&dir).unwrap();
+    let joined = || {
+        (0..5).any(|_| {
+            thread::sleep(Duration::from_secs(1));
+            held(relay, &room)
+        })
+    };
+    assert!(joined(), "the session joined its room");
+    terminal.submit("/clear");
+    until(
+        || fs::read_dir(dir.join("data/sessions")).unwrap().count() == 2,
+        "the new session to open",
+        || terminal.shown(),
+    );
+    assert!(joined(), "the new session holds the same room");
+    assert!(terminal.quit(), "the session ends cleanly");
+    assert!(!serving(), "quitting stopped the relay");
+}
+
 /// A stream whose reply is `text`.
 fn reply(text: &str) -> String {
     let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]});

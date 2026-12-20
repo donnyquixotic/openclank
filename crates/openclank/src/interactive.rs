@@ -3,7 +3,8 @@
 //! one; the session ends when the user quits, the interface stops, or
 //! SIGTERM or SIGHUP asks the process to end, and what went wrong is said
 //! once the terminal is restored. A session picked with `/resume` opens
-//! once the current one has ended.
+//! once the current one has ended, and `/setup` asks its questions at the
+//! terminal between the session's end and its opening again.
 
 use std::env;
 use std::ffi::OsString;
@@ -15,16 +16,17 @@ use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread;
 
 use openclank_core::frontend::Command;
-use openclank_core::record::PermissionMode;
+use openclank_core::record::{PermissionMode, SessionId};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, SessionError};
-use openclank_tui::{App, Next};
+use openclank_tui::{App, Next, Questions, Remote};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::launch::{self, LaunchError, Mode, Opening, Sandboxing};
-use crate::{paths, report};
+use crate::connect::Connection;
+use crate::launch::{self, LaunchError, Mode, Opening, Place, Sandboxing};
+use crate::{paths, report, setup};
 
 /// Why the interactive session could not run.
 #[derive(Debug, thiserror::Error)]
@@ -101,15 +103,31 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
         })
 }
 
-/// What a session hands the next one `/clear`, `/resume` or `/fork` opens:
-/// the mode it ended in, not the one the program started in, and for a
-/// fork the message picked, for its input, and the reads outside the
-/// folder you allowed.
+/// What a session hands the next one `/clear`, `/resume`, `/fork` or
+/// `/setup` opens: the mode it ended in, not the one the program started
+/// in, and the phone remote; for a fork the message picked, for its input,
+/// and the reads outside the folder you allowed; after setup, the model it
+/// set up and what it says of it.
 #[derive(Default)]
 struct Carried {
     mode: Option<PermissionMode>,
+    /// The same remote, on or off, so a paired phone stays connected.
+    remote: Option<Box<dyn Remote>>,
     draft: Option<String>,
     reads: Vec<PathBuf>,
+    /// As `endpoint/model`, over the model the session names last.
+    model: Option<String>,
+    /// The note the session opens with.
+    said: Option<String>,
+}
+
+/// How a session ended that opens another.
+struct Ended {
+    next: Next,
+    /// The session that ended, which `/setup` opens again.
+    session: SessionId,
+    mode: Option<PermissionMode>,
+    remote: Option<Box<dyn Remote>>,
 }
 
 /// Runs the session `opening` names, then each one `/resume` picks, until
@@ -126,26 +144,78 @@ fn sessions(
     let signals = Signals::listen(&runtime).map_err(InteractiveError::Signal)?;
     let mut carried = Carried::default();
     loop {
-        match run(opening, carried, flags, redactor, known, &runtime, &signals)? {
-            Some(_) if signals.quit.is_cancelled() => return Ok(()),
-            Some((next, mode)) => {
-                carried = Carried {
-                    mode,
-                    ..Carried::default()
-                };
-                opening = match next {
-                    Next::Resume(picked) => Opening::Resume(picked),
-                    Next::Fork { fork, draft, reads } => {
-                        carried.draft = draft;
-                        carried.reads = reads;
-                        Opening::Resume(fork)
-                    }
-                    Next::New => Opening::New,
-                };
+        let Some(ended) = run(opening, carried, flags, redactor, known, &runtime, &signals)? else {
+            return Ok(());
+        };
+        carried = Carried {
+            mode: ended.mode,
+            remote: ended.remote,
+            ..Carried::default()
+        };
+        opening = match ended.next {
+            Next::Resume(picked) => Opening::Resume(picked),
+            Next::Fork { fork, draft, reads } => {
+                carried.draft = draft;
+                carried.reads = reads;
+                Opening::Resume(fork)
             }
-            None => return Ok(()),
+            Next::New => Opening::New,
+            Next::Setup => {
+                let (said, model) = set_up(redactor, known, &runtime, &signals);
+                carried.said = Some(said);
+                carried.model = model;
+                Opening::Resume(ended.session)
+            }
+        };
+        if signals.quit.is_cancelled() {
+            return Ok(());
         }
     }
+}
+
+/// Runs setup's questions at the terminal between two sessions, every key
+/// read joining `redactor`; until the next session publishes it, a panic
+/// writes its location alone. Returns what the next session says of it,
+/// and the model setup set up, which it runs on.
+fn set_up(
+    redactor: &mut Redactor,
+    known: &Known,
+    runtime: &Runtime,
+    signals: &Signals,
+) -> (String, Option<String>) {
+    if let Ok(mut held) = known.write() {
+        *held = None;
+    }
+    let stopped = || signals.quit.is_cancelled();
+    let set_up = asking(runtime, signals, || {
+        let mut questions = Questions::open(&stopped)?;
+        setup::in_session(&mut questions, redactor)
+    });
+    match set_up {
+        Ok(model) => (
+            format!("Set up {model}; this session now runs on it. /model switches back."),
+            Some(model.to_string()),
+        ),
+        Err(error) => (
+            redactor.redact(&format!("setup: {error}")).into_owned(),
+            None,
+        ),
+    }
+}
+
+/// Asks with `ask` at a terminal that, once closed, can keep it from seeing
+/// the hang-up, as the interface's thread can't, so a hang-up meanwhile
+/// ends the process. No session runs then that the exit would leave
+/// behind.
+fn asking<T>(runtime: &Runtime, signals: &Signals, ask: impl FnOnce() -> T) -> T {
+    let hung_up = signals.hung_up.clone();
+    let watcher = runtime.spawn(async move {
+        hung_up.cancelled().await;
+        end_hung_up(true);
+    });
+    let answer = ask();
+    watcher.abort();
+    answer
 }
 
 /// What ends the session from outside: SIGTERM or SIGHUP cancels `quit`,
@@ -266,9 +336,8 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
 }
 
 /// Runs one session on `runtime` to its end, a quit when `signals` say so,
-/// in the `kept` mode if the session before it left one, and returns the
-/// session `/clear` or `/resume` opens next, if any, with the mode this one
-/// ended in.
+/// with what the session before it `carried`, and returns how it ended if
+/// another session opens next.
 fn run(
     opening: Opening,
     carried: Carried,
@@ -277,9 +346,10 @@ fn run(
     known: &Known,
     runtime: &Runtime,
     signals: &Signals,
-) -> Result<Option<(Next, Option<PermissionMode>)>, InteractiveError> {
+) -> Result<Option<Ended>, InteractiveError> {
     let mut place = launch::place(opening)?;
-    let connection = launch::connection_at(&place, flags.model.as_deref(), redactor)?;
+    let model = carried.model.as_deref().or(flags.model.as_deref());
+    let connection = launch::connection_at(&place, model, redactor)?;
     let mode = carried
         .mode
         .unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
@@ -294,25 +364,13 @@ fn run(
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Published);
     openclank_tui::theme::use_theme(connection.theme, connection.colors.clone());
-    let mut app = App::new(Arc::clone(&connection.redactor));
-    if let Some(personal) = place.personal() {
-        app = app.with_personal(Box::new(personal));
-    }
-    if let Some(runner) = place.remote(runtime.handle().clone()) {
-        app = app.with_remote(Box::new(runner));
-    }
-    let app = app
-        .with_auto(sandboxing.auto(connection.network))
-        .with_models(connection.models.names())
-        .with_reasoning(connection.models.reasoning())
-        .with_model_names(connection.models.short_names())
-        .with_model_prices(connection.models.prices())
-        .with_model_details(connection.models.details())
-        .with_added_endpoints(connection.models.added(paths::config_dir()))
-        .with_view(connection.view)
-        .with_screen(connection.tui)
-        .with_usage(connection.usage)
-        .with_git_root(place.git_root().map(Path::to_owned));
+    let fresh_remote = carried.remote.is_none();
+    let remote = carried.remote.or_else(|| {
+        place
+            .remote(runtime.handle().clone())
+            .map(|runner| Box::new(runner) as Box<dyn Remote>)
+    });
+    let app = interface(&place, &connection, remote, sandboxing);
     let mut details = place.details();
     let prompts = place.prompts();
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
@@ -323,18 +381,9 @@ fn run(
         process_tests::on_event(&event);
         let _ = sink.send(event);
     });
-    // The trust question reads a terminal that, once closed, can keep it
-    // from seeing the hang-up, as the interface's thread can't, so a
-    // hang-up while it's open ends the process. Nothing has started yet
-    // that the exit would leave behind.
-    let hung_up = signals.hung_up.clone();
-    let watcher = runtime.spawn(async move {
-        hung_up.cancelled().await;
-        end_hung_up(true);
-    });
-    let trusted = launch::trust_folder(&mut place, &connection, sandboxing, &signals.quit);
-    watcher.abort();
-    trusted?;
+    asking(runtime, signals, || {
+        launch::trust_folder(&mut place, &connection, sandboxing, &signals.quit)
+    })?;
     let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
     details.push(crate::config::shown::project_guidance(
         &started.project_guidance,
@@ -343,7 +392,7 @@ fn run(
         .with_start(&started.start)
         .with_details(details)
         .with_sessions(Box::new(started.others));
-    if flags.remote {
+    if flags.remote && fresh_remote {
         app.start_remote();
     }
     // The project's history comes last, so its order wins over a resumed
@@ -353,7 +402,11 @@ fn run(
     if let Some(draft) = carried.draft {
         app.paste(&draft);
     }
+    if let Some(said) = carried.said {
+        app.notice(&said);
+    }
     let mut session = started.session;
+    let id = session.id();
     session.keep_reads(carried.reads);
     let runtime = runtime.handle().clone();
     let (quit, hung_up) = (signals.quit.clone(), signals.hung_up.clone());
@@ -383,7 +436,41 @@ fn run(
     shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
     let mode = handed_on(app.mode(), app.sandbox_off(), flags.sandboxing);
-    Ok(app.into_next().map(|next| (next, mode)))
+    // A session that ends with no other to open takes the remote with it.
+    let remote = app.take_remote();
+    Ok(app.into_next().map(|next| Ended {
+        next,
+        session: id,
+        mode,
+        remote,
+    }))
+}
+
+/// The interface for a session at `place` on `connection`, with `remote`.
+fn interface(
+    place: &Place,
+    connection: &Connection,
+    remote: Option<Box<dyn Remote>>,
+    sandboxing: Sandboxing,
+) -> App {
+    let mut app = App::new(Arc::clone(&connection.redactor));
+    if let Some(personal) = place.personal() {
+        app = app.with_personal(Box::new(personal));
+    }
+    if let Some(remote) = remote {
+        app = app.with_remote(remote);
+    }
+    app.with_auto(sandboxing.auto(connection.network))
+        .with_models(connection.models.names())
+        .with_reasoning(connection.models.reasoning())
+        .with_model_names(connection.models.short_names())
+        .with_model_prices(connection.models.prices())
+        .with_model_details(connection.models.details())
+        .with_added_endpoints(connection.models.added(paths::config_dir()))
+        .with_view(connection.view)
+        .with_screen(connection.tui)
+        .with_usage(connection.usage)
+        .with_git_root(place.git_root().map(Path::to_owned))
 }
 
 /// The mode a session hands the next one: not auto from one that turned
