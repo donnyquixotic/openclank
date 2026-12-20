@@ -5,7 +5,7 @@ use openclank_core::record::{
     Usage, UserInput,
 };
 
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 
 use super::Transcript;
 use crate::row::Row;
@@ -270,9 +270,7 @@ fn a_turn_ends_with_how_it_ended_its_time_its_files_and_its_cost_as_a4_draws_it(
     // Its word plain, or red, and its numbers dim.
     let dim = |reason, x| {
         let buffer = draw(&turn_end(reason, 0), 80);
-        buffer[(x, 0)]
-            .modifier
-            .contains(ratatui::style::Modifier::DIM)
+        buffer[(x, 0)].modifier.contains(Modifier::DIM)
     };
     assert!(!dim(TurnEnd::Completed, 2) && dim(TurnEnd::Completed, 9));
     assert!(!dim(TurnEnd::Error, 2) && dim(TurnEnd::Error, 11));
@@ -415,7 +413,7 @@ fn minimal_shows_a_line_per_edit_and_command_and_normal_their_diff_and_output() 
         [
             "● edit src/lib.rs (+1 -0)",
             "",
-            "● $ ls (exit 0)",
+            "$ ls (exit 0)",
             "",
             "Todo",
             "● one",
@@ -429,7 +427,7 @@ fn minimal_shows_a_line_per_edit_and_command_and_normal_their_diff_and_output() 
             "      a",
             "    + b",
             "",
-            "● $ ls",
+            "$ ls",
             "  └ lib.rs",
             "",
             "Todo",
@@ -489,16 +487,24 @@ fn a_queued_message_waits_dim_and_reads_as_sent_once_delivered() {
     transcript.apply(&input("also the changelog", InputState::Queued));
     assert_eq!(live(&transcript), ["○ also the changelog"]);
     let waiting = draw(&transcript.live().concat(), 80);
-    assert!(
-        waiting[(2, 0)]
-            .modifier
-            .contains(ratatui::style::Modifier::DIM)
-    );
+    assert!(waiting[(2, 0)].modifier.contains(Modifier::DIM));
     transcript.apply(&record(RecordBody::InputDelivered(InputDelivered {
         inputs: vec![Seq(1)],
     })));
     assert_eq!(live(&transcript), NONE);
     assert_eq!(finished(&mut transcript), ["❯ also the changelog"]);
+}
+
+#[test]
+fn a_command_of_the_sessions_own_is_led_by_its_dollar_in_the_marks_place() {
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ cargo test"));
+    transcript.apply(&tool_outcome(1, Some(0), "ok"));
+    let (shown, buffer) = finished_drawn(&mut transcript);
+    assert_eq!(shown, ["$ cargo test", "  └ ok"]);
+    assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+    assert!(!buffer[(2, 0)].modifier.contains(Modifier::BOLD));
 }
 
 #[test]
@@ -518,15 +524,15 @@ fn a_failed_step_ends_with_a_red_line_naming_it() {
         edit: None,
     })));
     let (shown, buffer) = finished_drawn(&mut transcript);
-    assert_eq!(shown, ["● $ false", "  └ exit 1", "● $ false failed"]);
+    assert_eq!(shown, ["$ false", "  └ exit 1", "● $ false failed"]);
     let color = Color::Red;
     assert_eq!(buffer[(0, 2)].fg, color);
     assert_eq!(buffer[(2, 2)].fg, color);
     // What the command printed reads as any output does, dim and upright.
     let output = &buffer[(4, 1)];
     assert_eq!(output.fg, Color::Reset);
-    assert!(output.modifier.contains(ratatui::style::Modifier::DIM));
-    assert!(!output.modifier.contains(ratatui::style::Modifier::ITALIC));
+    assert!(output.modifier.contains(Modifier::DIM));
+    assert!(!output.modifier.contains(Modifier::ITALIC));
     // A step as it starts has no color: scrollback can't turn it red.
     assert_eq!(buffer[(0, 0)].fg, Color::Reset);
 }
@@ -719,7 +725,7 @@ fn a_commands_short_output_shows_whole_without_how_it_ended() {
     assert_eq!(
         finished(&mut transcript),
         [
-            "● $ python3 -m unittest -q",
+            "$ python3 -m unittest -q",
             "  └ ------",
             "    Ran 8 tests in 0.000s",
             "",
@@ -954,7 +960,7 @@ fn a_commands_approval_or_line_ending_like_counts_stays_uncolored() {
         ran.apply(&event);
     }
     let rows: Vec<Row> = ran.take_finished().flatten().cloned().collect();
-    assert_eq!(rows[0].text(), "● $ seq +1 -2 (exit 0)");
+    assert_eq!(rows[0].text(), "$ seq +1 -2 (exit 0)");
     assert!(uncolored(&rows[0]));
 }
 
@@ -1014,7 +1020,7 @@ fn an_approved_command_that_fails_at_minimal_ends_with_its_named_failure() {
     use openclank_core::frontend::View;
     assert_eq!(
         approved_failing(View::Minimal, "make"),
-        ["● $ make", "  └ exit 2", "● $ make failed"]
+        ["$ make", "  └ exit 2", "● $ make failed"]
     );
 }
 
@@ -1065,7 +1071,7 @@ fn a_result_hangs_under_its_call_and_its_folded_rows_line_up() {
     assert_eq!(
         finished(&mut transcript),
         [
-            "● $ seq 6",
+            "$ seq 6",
             "  └ 1",
             "    2",
             "    3",
@@ -1083,7 +1089,7 @@ fn a_result_after_an_agents_request_keeps_its_blank_row_at_the_edge() {
     transcript.apply(&tool_outcome(1, Some(0), "built"));
     assert_eq!(
         finished(&mut transcript),
-        ["● $ make", "", "● worker-1: $ rm -rf target", "", "built"]
+        ["$ make", "", "● worker-1: $ rm -rf target", "", "built"]
     );
 }
 
@@ -1099,7 +1105,7 @@ fn a_call_stopped_by_esc_ends_under_it_and_nothing_hangs_under_the_turns_end() {
     let shown = finished(&mut stopped);
     assert_eq!(
         shown[..3],
-        ["● $ sleep 9", "  └ Stopped.", "● $ sleep 9 failed"]
+        ["$ sleep 9", "  └ Stopped.", "● $ sleep 9 failed"]
     );
     assert_eq!(shown[3], "", "{shown:?}");
 
@@ -1160,7 +1166,7 @@ fn a_replayed_session_hangs_results_as_a_live_one_and_never_under_your_message()
     live.approval(Seq(2), "$ make");
     live.apply(&record(ended(2, ToolStatus::Error, "no rule")));
     assert_eq!(asked, finished(&mut live));
-    assert_eq!(asked[2..], ["● $ make", "  └ no rule", "● $ make failed"]);
+    assert_eq!(asked[2..], ["$ make", "  └ no rule", "● $ make failed"]);
     // A call allowed without asking left no display in the records, so
     // what it returned stands on its own.
     let unasked = replayed(vec![
@@ -1217,7 +1223,7 @@ fn a_long_failure_folds_at_three_rows_and_keeps_its_closing_line() {
     assert_eq!(
         finished(&mut transcript),
         [
-            "● $ make",
+            "$ make",
             "  └ Exit code 2.",
             "    a",
             "    b",
@@ -1298,7 +1304,7 @@ fn only_a_calls_verb_is_bold() {
             .count()
     };
     assert_eq!(bold("edit a.rs (+1 -1)"), 4);
-    assert_eq!(bold("$ cargo test"), 1);
+    assert_eq!(bold("$ cargo test"), 0);
     assert_eq!(bold("worker-1: $ rm -rf target"), "worker-1: $".len());
     let mut transcript = transcript();
     transcript.apply(&delegate(1, "Add a route."));
@@ -1331,7 +1337,7 @@ fn a_calls_output_is_dim_and_upright_and_a_note_dim_and_italic() {
     transcript.apply(&tool_outcome(1, Some(0), "a.rs"));
     transcript.notice(&["a note"]);
     let (shown, buffer) = finished_drawn(&mut transcript);
-    assert_eq!(shown, ["● $ ls", "  └ a.rs", "", "a note"]);
+    assert_eq!(shown, ["$ ls", "  └ a.rs", "", "a note"]);
     let output = buffer[(4, 1)].modifier;
     assert!(output.contains(Modifier::DIM) && !output.contains(Modifier::ITALIC));
     let note = buffer[(0, 3)].modifier;
@@ -1372,7 +1378,7 @@ fn at_a_phones_width_a_call_its_result_and_a_diff_start_at_the_edge() {
             "  a",
             "+ b",
             "",
-            "● $ ls",
+            "$ ls",
             "a.rs"
         ]
     );
@@ -1412,13 +1418,10 @@ fn a_result_with_no_text_or_leading_blank_lines_draws_no_lone_corner() {
         transcript.apply(&record(ended(1, status, result)));
         finished(&mut transcript)
     };
-    assert_eq!(
-        shown(ToolStatus::Error, ""),
-        ["● $ make", "● $ make failed"]
-    );
+    assert_eq!(shown(ToolStatus::Error, ""), ["$ make", "● $ make failed"]);
     assert_eq!(
         shown(ToolStatus::Error, "\n\nno rule"),
-        ["● $ make", "", "", "  └ no rule", "● $ make failed"]
+        ["$ make", "", "", "  └ no rule", "● $ make failed"]
     );
 }
 
@@ -1430,11 +1433,11 @@ fn a_hung_result_stays_hung_as_ctrl_o_expands_and_collapses_it() {
     transcript.apply(&tool_outcome(1, Some(0), "1\n2\n3\n4\n5\n6\n"));
     let shown = |transcript: &Transcript| texts(&transcript.units().concat(), 80);
     let collapsed = shown(&transcript);
-    assert_eq!(collapsed[..2], ["● $ seq 6", "  └ 1"]);
+    assert_eq!(collapsed[..2], ["$ seq 6", "  └ 1"]);
     transcript.toggle_expanded();
     let whole = shown(&transcript);
     assert_eq!(whole.len(), 7, "{whole:?}");
-    assert_eq!(whole[..2], ["● $ seq 6", "  └ 1"]);
+    assert_eq!(whole[..2], ["$ seq 6", "  └ 1"]);
     assert_eq!(whole[6], "    6");
     transcript.toggle_expanded();
     assert_eq!(shown(&transcript), collapsed);

@@ -113,7 +113,7 @@ const HELP_REST: [&str; 17] = [
     "  Ctrl+O               show long output whole, or collapse it again",
     "  Ctrl+R               search what you sent earlier",
     "  Ctrl+F               search the full-screen view; /find does too",
-    "  Ctrl+T               /tasks",
+    "  Ctrl+T               /tasks; Enter there opens an agent's thread",
     "  Shift+Tab            switch to ask, allow, read or auto in turn",
     "  /                    the commands and skills; Tab completes, Enter runs",
     "  ?                    this list, when the input is empty",

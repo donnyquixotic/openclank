@@ -2828,7 +2828,7 @@ mod delegation {
         let (_, units) = app.thread_parts().unwrap();
         let thread: Vec<String> = units.concat().iter().map(crate::row::Row::text).collect();
         assert!(
-            thread.iter().any(|line| line == "● $ make build"),
+            thread.iter().any(|line| line == "$ make build"),
             "{thread:?}"
         );
     }
@@ -2881,7 +2881,7 @@ mod delegation {
         let thread: Vec<String> = units.concat().iter().map(crate::row::Row::text).collect();
         assert!(
             thread.ends_with(&[
-                "● $ make build".to_owned(),
+                "$ make build".to_owned(),
                 "The user declined.".to_owned(),
                 "● $ make build refused".to_owned(),
             ]),

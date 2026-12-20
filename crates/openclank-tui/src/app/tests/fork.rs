@@ -287,3 +287,50 @@ fn a_resumed_fork_has_only_its_own_agents_and_cost_and_shows_where_it_forked() {
         "{tasks}"
     );
 }
+
+#[test]
+fn a_copy_of_a_session_another_process_holds_says_so_in_place_of_forked_here() {
+    use openclank_core::record::{Forked, Header, SCHEMA};
+    let model = Binding {
+        endpoint: "local".to_owned(),
+        model: "qwen".to_owned(),
+        effort: None,
+    };
+    let header = RecordBody::Header(Header {
+        schema: SCHEMA,
+        workspace: "/work".to_owned(),
+        model: model.clone(),
+        openclank: "0.0.0".to_owned(),
+        forked: Some(Forked {
+            from: SessionId::generate(),
+            at: Seq(2),
+        }),
+    });
+    let records: Vec<Record> = [header, said("go on")]
+        .into_iter()
+        .zip(1..)
+        .map(|(body, seq)| Record {
+            seq: Seq(seq),
+            session: SessionId::generate(),
+            at: String::new(),
+            body,
+        })
+        .collect();
+    let mut app = app().with_start(&crate::Start {
+        folder: "/work".to_owned(),
+        model,
+        model_note: None,
+        offer_init: false,
+        skills: Vec::new(),
+        mcp: Vec::new(),
+        sandbox: crate::SandboxCheck::NotChecked,
+        copied: Some("That session is open in another OpenClank process".to_owned()),
+    });
+    app.history(&records);
+    let shown = finished(&mut app);
+    assert!(
+        shown.contains(&"That session is open in another OpenClank process".to_owned()),
+        "{shown:?}"
+    );
+    assert!(!shown.join(" ").contains("Forked here"), "{shown:?}");
+}

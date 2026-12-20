@@ -397,8 +397,12 @@ fn is_change(heading: &str) -> bool {
 
 /// A call's line: ●, then its verb bold, with the agent asking, if any,
 /// and a delegation's agent, then the rest plain, an edit's or a write's
-/// counts drawn as [`counted`] draws them.
+/// counts drawn as [`counted`] draws them; a command of the session's own
+/// as [`command_row`] draws it.
 fn call_row(text: &str) -> Row {
+    if let Some(command) = text.strip_prefix("$ ") {
+        return command_row(command, Style::new());
+    }
     let (agent, call) = asker(text);
     let verb = if call.starts_with("delegate ") {
         call.find(": ").map_or(call.len(), |at| at + 1)
@@ -416,10 +420,23 @@ fn call_row(text: &str) -> Row {
     row
 }
 
+/// A command of the session's own: its `$`, bold, in the mark's place and
+/// colour, then `command` in `style`.
+fn command_row(command: &str, style: Style) -> Row {
+    let lead = Span::styled("$ ", Mark::Step.style().add_modifier(Modifier::BOLD));
+    let mut row = Row::new(vec![lead], vec![Span::raw("  ")]);
+    row.push(command, style);
+    row
+}
+
 /// A step's row for `text` in `style`, whose counts are drawn as
-/// [`counted`] draws them when it's an edit's or a write's heading; any
-/// other call's text is left as it is.
+/// [`counted`] draws them when it's an edit's or a write's heading, and a
+/// command of the session's own as [`command_row`] draws it; any other
+/// call's text is left as it is.
 fn heading_row(text: &str, style: Style) -> Row {
+    if let Some(command) = text.strip_prefix("$ ") {
+        return command_row(command, style);
+    }
     if !is_change(text) {
         return marked(Mark::Step, text, style);
     }

@@ -169,6 +169,11 @@ fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
     );
     assert!(!terminal.cooked(), "raw mode again");
     assert!(
+        !terminal.written().contains("OpenClank is suspended"),
+        "a session leader isn't stopped: {}",
+        terminal.written()
+    );
+    assert!(
         !terminal.shown().contains("openclank --continue"),
         "{}",
         terminal.shown()

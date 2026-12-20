@@ -157,8 +157,12 @@ fn draw(
         Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(frame.area());
     let width = told.width;
     let dim = theme::style(Role::Dim);
+    // Drawn on its own backend, it takes the theme's text colour itself.
+    let heading = theme::bold_text()
+        .map_or_else(Style::new, |text| Style::new().fg(text))
+        .add_modifier(Modifier::BOLD);
     let mut lines = vec![
-        Line::styled("Folder access", Style::new().add_modifier(Modifier::BOLD)),
+        Line::styled("Folder access", heading),
         Line::raw(crate::row::sanitize(folder).into_owned()),
         Line::default(),
     ];

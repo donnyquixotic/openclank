@@ -3,9 +3,10 @@
 //! terminal gave at start. A preset's colours are 24-bit where `COLORTERM` says the
 //! terminal takes them and the nearest of 256 otherwise, and your
 //! `[colors]` recolour roles on top. In the dark and light ones the working
-//! mark fades from their working colour to a faint one and back. The
-//! background is set only behind your messages, in the dark and light
-//! ones, and `NO_COLOR` still wins.
+//! mark fades from their working colour to a faint one and back, and bold
+//! text without a colour of its own takes their text colour, so a
+//! terminal's bold colour can't. The background is set only behind your
+//! messages, in the dark and light ones, and `NO_COLOR` still wins.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -285,6 +286,19 @@ pub(crate) fn message_fill() -> Option<Style> {
                 .bg(depth(blend(under, toward, share), palette.truecolor))
                 .fg(depth(text, palette.truecolor)),
         )
+    })
+}
+
+/// The colour bold text without one of its own is drawn in: the dark or
+/// light theme's text colour, so a terminal's bold colour can't take it;
+/// `None` in the terminal's own colours or none.
+pub(crate) fn bold_text() -> Option<Color> {
+    with_palette(|palette| {
+        let preset = palette.preset().filter(|_| mark::colored())?;
+        Some(depth(
+            preset_colour(preset, Role::Working),
+            palette.truecolor,
+        ))
     })
 }
 
