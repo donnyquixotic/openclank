@@ -275,6 +275,37 @@ fn remote_turned_on_stays_on_in_the_session_clear_opens_and_a_quit_turns_it_off(
     assert!(!serving(), "quitting stopped the relay");
 }
 
+#[test]
+fn a_session_taken_over_by_another_terminal_turns_its_remote_off() {
+    let dir = scratch("remote-taken-over");
+    let relay = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = format!(
+        "model = \"echo/echo\"\n[remote]\naddress = \"{PAGE}\"\nrelay = \"local\"\nport = {relay}\n"
+    );
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let holder = Terminal::bare(&dir);
+    holder.trust();
+    holder.wait_for("○ ask · echo");
+    holder.submit("/remote");
+    let serving = || TcpStream::connect(("127.0.0.1", relay)).is_ok();
+    until(serving, "the relay to serve", || holder.shown());
+    holder.submit("a question");
+    until(
+        || has(&records(&dir), "turn_finished", "turn", &json!(1)),
+        "the turn",
+        || holder.shown(),
+    );
+    let mut claimant = Terminal::arguments(&dir, &["--continue"]);
+    holder.wait_for("moved to another terminal");
+    until(|| !serving(), "the relay to stop", || holder.shown());
+    claimant.wait_for("○ ask · echo");
+    assert!(claimant.quit(), "the claimant ends cleanly");
+}
+
 /// A stream whose reply is `text`.
 fn reply(text: &str) -> String {
     let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]});

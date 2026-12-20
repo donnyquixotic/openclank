@@ -1,5 +1,6 @@
-//! A signal that ends the interactive session stops what it started, as
-//! quitting does, and records the stop.
+//! A signal, or another terminal taking the session over, ends the
+//! interactive session as quitting does: what it started stops, and the
+//! stop is recorded.
 
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -78,4 +79,39 @@ fn a_closed_terminal_stops_the_running_command_and_the_stop_is_recorded() {
     terminal.hang_up();
     assert_ends_within_a_second(group);
     assert_stopped_and_recorded(&dir, &mut terminal);
+}
+
+#[test]
+fn a_session_taken_over_mid_turn_stops_the_running_command_as_quitting_does() {
+    let (dir, mut terminal, group) = running_a_long_command("takeover");
+    let claimant = Terminal::arguments(&dir, &["--continue"]);
+    let deadline = Instant::now() + PATIENCE;
+    while terminal.child.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the session did not end: {}",
+            terminal.shown()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_ends_within_a_second(group);
+    let shown = terminal.shown();
+    assert!(
+        shown.contains("This session moved to another terminal."),
+        "{shown}"
+    );
+    let records = records(&dir);
+    for (kind, field, value) in [
+        ("tool_outcome", "status", "cancelled"),
+        ("turn_finished", "reason", "cancelled"),
+        ("shutdown", "reason", "quit"),
+    ] {
+        assert!(has(&records, kind, field, &json!(value)), "{records:#?}");
+    }
+    claimant.wait_for("Wait.");
+    assert!(
+        !claimant.shown().contains("a copy"),
+        "the holder didn't let go within three seconds, so this opened a copy: {}",
+        claimant.shown()
+    );
 }
