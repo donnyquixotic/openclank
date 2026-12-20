@@ -314,8 +314,7 @@ impl Signals {
 fn watch_terminal(hung_up: CancellationToken) {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::io::Errno;
-    // Polling again each half second also sees a hang-up that a poll
-    // already waiting missed.
+    // A poll already waiting isn't always woken by the hang-up on macOS.
     let again = Timespec {
         tv_sec: 0,
         tv_nsec: 500_000_000,
