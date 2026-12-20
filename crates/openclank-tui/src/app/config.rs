@@ -17,12 +17,12 @@ use openclank_core::record::{Effort, PermissionMode};
 use openclank_core::tools::command::AutoRuns;
 use openclank_core::tools::mcp::CONTEXT7_OFFER;
 
-use super::{App, McpStart, Open, Picking, SandboxCheck};
+use super::{App, McpStart, Next, Open, Picking, SandboxCheck};
 use crate::mark;
 use crate::picker::Picker;
 use crate::settings::{
-    Change, Screen, Setting, UsageShown, effort_name, mode_name, screen_name, theme_name,
-    usage_name, view_name,
+    Change, Screen, ServersChanged, Setting, UsageShown, effort_name, mode_name, screen_name,
+    theme_name, usage_name, view_name,
 };
 use crate::theme::{self, Theme};
 
@@ -155,31 +155,91 @@ impl App {
             + 2;
         let mut lines: Vec<String> = if self.mcp.is_empty() {
             vec![
-                "None yet. Add one with: openclank mcp add <name> -- <command> [args...]"
-                    .to_owned(),
+                "None yet. Add one with: /mcp add <name> -- <command> [args...]".to_owned(),
+                "or, at an address:      /mcp add <name> --url <url>".to_owned(),
             ]
         } else {
             self.mcp
                 .iter()
-                .map(|(name, found)| {
-                    let found = match found {
-                        McpStart::Started(1) => "started, 1 tool".to_owned(),
-                        McpStart::Started(tools) => format!("started, {tools} tools"),
-                        McpStart::NotHere => {
-                            "not started here: its folders leave this one out".to_owned()
-                        }
-                        McpStart::Failed(why) => format!("didn't start: {why}"),
-                    };
-                    format!("{name:<width$}{found}")
-                })
+                .map(|(name, start)| format!("{name:<width$}{}", found(start)))
                 .collect()
         };
         if !self.mcp.iter().any(|(name, _)| name == "context7") {
             lines.push(CONTEXT7_OFFER.to_owned());
-            lines.push("Add it with: openclank mcp context7".to_owned());
+            lines.push("Add it with: /mcp context7".to_owned());
         }
         self.picker = Picker::new("MCP servers:", lines, 0)
             .map(|picker| Open::Picker(picker.read_only(), Picking::Mcp));
+    }
+
+    /// `/mcp` and the words after it, `None` when a quote among them isn't
+    /// closed: the list, or a change to it.
+    pub(super) fn mcp_command(&mut self, words: Option<Vec<String>>) -> Option<Command> {
+        match words {
+            Some(words) if words.is_empty() => {
+                self.list_mcp();
+                None
+            }
+            Some(words) => self.change_servers(&words),
+            None => {
+                self.transcript.notice(&[crate::command::MCP_USAGE]);
+                None
+            }
+        }
+    }
+
+    /// `/mcp` followed by `words`: changes your MCP servers, then ends this
+    /// session to open it again with them, unless something runs.
+    fn change_servers(&mut self, words: &[String]) -> Option<Command> {
+        if self.busy("/mcp") {
+            return None;
+        }
+        let changed = self.personal.as_ref().map_or_else(
+            || Err("There's no configuration directory to keep a server in.".to_owned()),
+            |personal| personal.change_servers(words),
+        );
+        match changed {
+            Ok(changed) => {
+                self.next = Some(Next::Reopen(changed));
+                Some(Command::Quit)
+            }
+            Err(why) => {
+                self.transcript.notice(&[why]);
+                None
+            }
+        }
+    }
+
+    /// Says what `changed` did, with what the start found of a server
+    /// added.
+    pub fn servers_changed(&mut self, changed: &ServersChanged) {
+        let mut line = match changed {
+            ServersChanged::Added { name, allowed } => {
+                let allowed = allowed
+                    .then_some(", and allowed its tools")
+                    .unwrap_or_default();
+                let listed = self.mcp.iter().find(|(listed, _)| listed == name);
+                match listed.map_or(&McpStart::NotHere, |(_, start)| start) {
+                    McpStart::Failed(why) => format!(
+                        "Added MCP server `{name}`{allowed}; it didn't start: {why}. /mcp remove {name} takes it out."
+                    ),
+                    start => format!("Added MCP server `{name}`{allowed}: {}.", found(start)),
+                }
+            }
+            ServersChanged::Removed { name, rule } => {
+                let rule = rule.then_some(", and the rule that allowed its tools");
+                format!("Removed MCP server `{name}`{}.", rule.unwrap_or_default())
+            }
+        };
+        let (ServersChanged::Added { name, .. } | ServersChanged::Removed { name, .. }) = changed;
+        let others_started = self
+            .mcp
+            .iter()
+            .any(|(listed, start)| listed != name && matches!(start, McpStart::Started(_)));
+        if others_started {
+            line.push_str(" The other MCP servers started again.");
+        }
+        self.transcript.notice(&[line]);
     }
 
     /// Lists the choices for `setting`, or goes back to the panel when it
@@ -362,6 +422,16 @@ impl App {
             Change::Theme(theme) => theme_name(*theme).to_owned(),
             Change::MaxAgents(count) => count.to_string(),
         }
+    }
+}
+
+/// What the start found of a server, as `/mcp` lists it.
+fn found(start: &McpStart) -> String {
+    match start {
+        McpStart::Started(1) => "started, 1 tool".to_owned(),
+        McpStart::Started(tools) => format!("started, {tools} tools"),
+        McpStart::NotHere => "not started here: its folders leave this one out".to_owned(),
+        McpStart::Failed(why) => format!("didn't start: {why}"),
     }
 }
 

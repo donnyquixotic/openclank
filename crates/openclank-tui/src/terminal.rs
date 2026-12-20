@@ -48,12 +48,14 @@ mod clipboard;
 mod fullscreen;
 mod guarded;
 mod phone;
+mod questions;
 mod trust;
 
 pub use clipboard::status as clipboard_status;
 use clipboard::{Copied, NoProgram};
 use fullscreen::{Conversation, Used};
 use guarded::Guarded;
+pub use questions::Questions;
 pub use trust::ask_trust;
 
 /// How long the loop waits for a key before it looks for engine events.
@@ -68,6 +70,13 @@ const QUIET: Duration = Duration::from_millis(75);
 
 /// Written on the main screen when a session in the fullscreen view ends.
 const CONTINUE: &str = "Continue this conversation with openclank --continue.";
+
+/// Written in place of [`CONTINUE`], in either view, once the screen is left,
+/// when another terminal took the session over.
+const MOVED: &str = "This session moved to another terminal.";
+
+/// How often the loop looks for another terminal's claim on the session.
+const CLAIM_CHECK: Duration = Duration::from_secs(1);
 
 /// Whether the real terminal shows the fullscreen view, for [`restore`].
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
@@ -96,21 +105,6 @@ pub fn run(
         return Ok(());
     };
     let (_restore, mut screen) = started?;
-    let result = drive(app, &mut screen, events, send);
-    // A session that opens another, as /clear and /resume do, leaves the
-    // line to the last one; one you sent nothing in, which `--continue`
-    // passes over, has none.
-    let line = (app.next().is_none() && app.sent()).then_some(CONTINUE);
-    let leave = activity::run(|| screen.leave(line)).unwrap_or(Ok(()));
-    result.and(leave)
-}
-
-fn drive(
-    app: &mut App,
-    screen: &mut Screen<CrosstermBackend<Stdout>>,
-    events: &Receiver<Event>,
-    send: &mut dyn FnMut(Command),
-) -> io::Result<()> {
     let mut drawn = Drawn {
         // Drawing renders the live rows again, so an idle tick draws
         // nothing.
@@ -119,9 +113,34 @@ fn drive(
         step: None,
         title: String::new(),
         phone: None,
+        claim_checked: Instant::now(),
+        taken_over: false,
     };
+    let result = drive(app, &mut screen, &mut drawn, events, send);
+    // A session that opens another, as /clear and /resume do, leaves the
+    // line to the last one; one you sent nothing in, which `--continue`
+    // passes over, has none.
+    let line = (!drawn.taken_over && app.next().is_none() && app.sent()).then_some(CONTINUE);
+    let leave = activity::run(|| {
+        screen.leave(line)?;
+        if drawn.taken_over {
+            write!(io::stdout(), "{MOVED}\r\n")?;
+        }
+        Ok(())
+    })
+    .unwrap_or(Ok(()));
+    result.and(leave)
+}
+
+fn drive(
+    app: &mut App,
+    screen: &mut Screen<CrosstermBackend<Stdout>>,
+    drawn: &mut Drawn,
+    events: &Receiver<Event>,
+    send: &mut dyn FnMut(Command),
+) -> io::Result<()> {
     loop {
-        let Some(step) = activity::run(|| tick(app, screen, events, &mut drawn)) else {
+        let Some(step) = activity::run(|| tick(app, screen, events, drawn)) else {
             return Ok(());
         };
         match step? {
@@ -167,6 +186,10 @@ struct Drawn {
     title: String,
     /// The connected phone's screen.
     phone: Option<phone::Attached>,
+    /// When the loop last looked for a claim on the session.
+    claim_checked: Instant,
+    /// Whether another terminal took the session over, which a quit ends.
+    taken_over: bool,
 }
 
 fn tick(
@@ -181,6 +204,8 @@ fn tick(
         step,
         title,
         phone,
+        claim_checked,
+        taken_over,
     } = drawn;
     let ended = loop {
         match events.try_recv() {
@@ -193,13 +218,20 @@ fn tick(
         }
     };
     signal(app, title)?;
+    let now = Instant::now();
+    if !*taken_over && now.duration_since(*claim_checked) >= CLAIM_CHECK {
+        *claim_checked = now;
+        if app.claimed() {
+            *taken_over = true;
+            return Ok(Step::Send(Command::Quit));
+        }
+    }
     if app.refresh_remote() {
         *changed = true;
     }
     if app.question() != *displayed {
         app.block_answers(true);
     }
-    let now = Instant::now();
     // A running turn's mark moves each 100 ms where it fades, and its mark
     // and time once a second elsewhere; nothing running, nothing redraws.
     let running = app.running_time(now).map(crate::mark::working_step);
@@ -224,6 +256,17 @@ fn tick(
         false
     };
     phone::draw(app, phone, redraw)?;
+    // Once the session is handed over, what is typed is dropped.
+    if *taken_over {
+        if !ended && terminal_event::poll(TICK)? {
+            terminal_event::read()?;
+        }
+        return Ok(if ended {
+            Step::Finished
+        } else {
+            Step::Continue
+        });
+    }
     if let Some(commands) = phone::input(app, phone) {
         *changed = true;
         if !commands.is_empty() {

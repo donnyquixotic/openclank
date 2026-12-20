@@ -34,6 +34,8 @@ pub(super) enum Point {
     Published,
     Foreground,
     Engine,
+    /// Inside `/setup`, after the session ended.
+    Setup,
 }
 
 impl Point {
@@ -43,11 +45,12 @@ impl Point {
             Self::Published => "published",
             Self::Foreground => "foreground",
             Self::Engine => "engine",
+            Self::Setup => "setup",
         }
     }
 
     const fn running(self) -> bool {
-        matches!(self, Self::Foreground | Self::Engine)
+        matches!(self, Self::Foreground | Self::Engine | Self::Setup)
     }
 }
 
@@ -159,6 +162,7 @@ fn child() {
         Point::Published,
         Point::Foreground,
         Point::Engine,
+        Point::Setup,
     ]
     .into_iter()
     .find(|point| point.name() == selected)
@@ -235,7 +239,11 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
             "the running interface must be in raw mode"
         );
         restore_start = terminal.output().len();
-        terminal.send(b"check\r");
+        terminal.send(if point == Point::Setup {
+            b"/setup\r"
+        } else {
+            b"check\r"
+        });
     }
     assert_eq!(
         line(&mut control, &mut terminal),
@@ -325,7 +333,7 @@ fn has(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn check_output(output: &[u8], diagnostic_start: usize, point: Point, key: &str, location: &str) {
-    let diagnostic = if point == Point::Unpublished {
+    let diagnostic = if matches!(point, Point::Unpublished | Point::Setup) {
         format!("openclank: panicked at {location}\r\n")
     } else {
         let verb = if key == "panicked" {
@@ -442,6 +450,11 @@ fn engine_restores_before_the_redacted_diagnostic() {
     for key in [KEY, "panicked", "unexpectedly"] {
         exercise(Point::Engine, key);
     }
+}
+
+#[test]
+fn setup_leaves_the_message_out_of_the_diagnostic() {
+    exercise(Point::Setup, KEY);
 }
 
 #[test]

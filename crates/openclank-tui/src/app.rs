@@ -36,7 +36,7 @@ use crate::remote::{Asking, Remote};
 use crate::resume::{Resumable, ResumeList, Sessions};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
-use crate::settings::{Personal, Prompts, Screen, Setting, UsageShown, Values};
+use crate::settings::{Personal, Prompts, Screen, ServersChanged, Setting, UsageShown, Values};
 use crate::status::{self, Price, Status};
 use crate::theme::{self, Role};
 use crate::transcript::{Transcript, counted, note_row, push_counted};
@@ -179,6 +179,16 @@ pub struct App {
     menu: Menu,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
+    /// Where what the interface takes in now was typed.
+    keyboard: Keyboard,
+}
+
+/// Where a key or a line was typed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Keyboard {
+    #[default]
+    Desk,
+    Phone,
 }
 
 /// The session the program opens once this one has ended.
@@ -198,7 +208,15 @@ pub enum Next {
     },
     /// A new conversation, as `/clear` asks, leaving this one to `/resume`.
     New,
+    /// This session again, once setup has asked its questions at the
+    /// terminal, as `/setup` asks.
+    Setup,
+    /// This session again, with its MCP servers as `/mcp` changed them.
+    Reopen(ServersChanged),
 }
+
+/// What `/setup` says when the phone sends it.
+const SETUP_FROM_PHONE: &str = "/setup asks for a key at the computer's terminal; run it there.";
 
 /// What a second press of the same key does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +274,8 @@ enum Picking {
     Remote,
     /// `/permissions`' Modes tab.
     Modes,
+    /// Whether to take over the session another terminal holds.
+    TakeOver(SessionId),
     /// `/permissions`' autonomy switches, each with whether it's on.
     Autonomy([(Autonomy, bool); 3]),
     /// `/permissions`' panel where no switch can be kept.
@@ -301,6 +321,9 @@ fn kind(requested: &ApprovalRequested, command: bool, fetch: bool, mcp: bool) ->
         None => Kind::Outside { read: false },
     }
 }
+
+/// What resuming a session another terminal holds offers, yes first.
+const TAKE_OVER_CHOICES: [&str; 2] = ["Yes, take it over", "No, stay here"];
 
 /// What `/undo`'s confirmation offers, yes first.
 const UNDO_CHOICES: [&str; 2] = ["Yes, undo", "No, cancel"];
@@ -463,6 +486,63 @@ impl App {
     #[must_use]
     pub fn into_next(self) -> Option<Next> {
         self.next
+    }
+
+    /// The phone remote, which the session opened next keeps.
+    pub fn take_remote(&mut self) -> Option<Box<dyn Remote>> {
+        self.remote.take()
+    }
+
+    /// Shows `line` as the interface's own note.
+    pub fn notice(&mut self, line: &str) {
+        self.transcript.notice(&[line]);
+    }
+
+    /// Does `act`, taking in what the phone sent, as typed on the phone.
+    pub(crate) fn on_phone<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> T {
+        self.keyboard = Keyboard::Phone;
+        let done = act(self);
+        self.keyboard = Keyboard::Desk;
+        done
+    }
+
+    /// Whether a turn, an agent or a background command runs, or a message
+    /// waits to be sent, which `command` waits for, saying so.
+    fn busy(&mut self, command: &str) -> bool {
+        let busy = self.working()
+            || self.agents_running() > 0
+            || self.commands_running() > 0
+            || self.transcript.holds_input();
+        if busy {
+            self.transcript.notice(&[format!(
+                "Wait until no turn, agent or background command runs and no message waits to be sent, or stop them, then {command} again."
+            )]);
+        }
+        busy
+    }
+
+    /// `/setup`: ends this session for setup's questions at the terminal,
+    /// unless the phone sent it or something runs.
+    fn setup_command(&mut self) -> Option<Command> {
+        if self.keyboard == Keyboard::Phone {
+            self.transcript.notice(&[SETUP_FROM_PHONE]);
+            return None;
+        }
+        if self.busy("/setup") {
+            return None;
+        }
+        self.next = Some(Next::Setup);
+        Some(Command::Quit)
+    }
+
+    /// Whether another terminal asked for the session since it opened,
+    /// while nothing else is to open next.
+    pub(crate) fn claimed(&self) -> bool {
+        self.next.is_none()
+            && self
+                .sessions
+                .as_ref()
+                .is_some_and(|sessions| sessions.claimed())
     }
 
     /// Whether the user sent anything in the session, which `--continue`
@@ -716,9 +796,10 @@ impl App {
         }
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),
-            (None, Some(Open::Picker(_, Picking::Undo(_) | Picking::Plan))) => {
-                Some(Question::Confirmation(self.confirmations))
-            }
+            (
+                None,
+                Some(Open::Picker(_, Picking::Undo(_) | Picking::Plan | Picking::TakeOver(_))),
+            ) => Some(Question::Confirmation(self.confirmations)),
             (None, _) => None,
         }
     }
@@ -1017,6 +1098,7 @@ impl App {
                 None
             }
             Picking::Modes => self.pick_mode(index),
+            Picking::TakeOver(id) => (index == 0).then(|| self.quit_to(id)),
             Picking::Autonomy(switches) => self.turn(switches, index),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
@@ -1113,7 +1195,7 @@ impl App {
                         .collect();
                 }
                 if let Some(&picked) = self.listed.get(*number - 1) {
-                    return Some(self.resume(picked));
+                    return self.resume(picked);
                 }
                 self.transcript.notice(&[format!(
                     "there's no session {number}; /resume alone lists this folder's others"
@@ -1167,13 +1249,34 @@ impl App {
             (Picked::Chosen(index), None) => {
                 let picked = self.listed.get(index).copied();
                 self.picker = None;
-                Some(self.resume(picked?))
+                self.resume(picked?)
             }
         }
     }
 
+    /// Ends this session to open `id` next, once you say to take it over
+    /// where another terminal holds it.
+    fn resume(&mut self, id: SessionId) -> Option<Command> {
+        if self
+            .sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.held(id))
+        {
+            let choices = TAKE_OVER_CHOICES.map(str::to_owned).to_vec();
+            self.confirmations += 1;
+            self.picker = Picker::new(
+                "That session is open in another terminal. Take it over?",
+                choices,
+                0,
+            )
+            .map(|picker| Open::Picker(picker, Picking::TakeOver(id)));
+            return None;
+        }
+        Some(self.quit_to(id))
+    }
+
     /// Ends this session to open `id` next.
-    fn resume(&mut self, id: SessionId) -> Command {
+    fn quit_to(&mut self, id: SessionId) -> Command {
         self.next = Some(Next::Resume(id));
         Command::Quit
     }
@@ -1224,10 +1327,7 @@ impl App {
                 self.pick_theme();
                 None
             }
-            Typed::Mcp => {
-                self.list_mcp();
-                None
-            }
+            Typed::Mcp(words) => self.mcp_command(words),
             Typed::Config => {
                 self.open_panel(Setting::Model);
                 None
@@ -1236,6 +1336,7 @@ impl App {
                 self.next = Some(Next::New);
                 Some(Command::Quit)
             }
+            Typed::Setup => self.setup_command(),
             Typed::Help => {
                 self.transcript.notice(&command::help());
                 None

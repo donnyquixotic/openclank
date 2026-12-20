@@ -59,7 +59,7 @@ impl Console for Script {
 
 /// What a run of setup left behind.
 struct Run {
-    result: Result<(), SetupError>,
+    result: Result<ModelRef, SetupError>,
     script: Script,
     dir: Scratch,
     /// Each model tried, and whether its connection withheld the key.

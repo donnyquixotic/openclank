@@ -12,9 +12,6 @@ use super::{App, Open, Picking};
 use crate::command;
 use crate::picker::Picker;
 
-/// What `/fork` says while something runs.
-const WAIT: &str = "Wait until no turn, agent or background command runs and no message waits to be sent, or stop them, then /fork again.";
-
 impl App {
     /// Notes a message of `record` that began a turn, which `/fork` can go
     /// back to, with what goes into the input then: the message as typed,
@@ -47,7 +44,7 @@ impl App {
     /// first; or says what to wait for while something runs. Nothing is
     /// sent until an item is picked.
     pub(super) fn open_fork(&mut self) -> Option<Command> {
-        if self.busy() {
+        if self.busy("/fork") {
             return None;
         }
         let messages = self.fork_points.iter().rev().map(|(_, text)| {
@@ -64,7 +61,7 @@ impl App {
     /// conversation, or up to before a message, which then waits in the
     /// new session's input.
     pub(super) fn fork_from(&mut self, index: usize) -> Option<Command> {
-        if self.busy() {
+        if self.busy("/fork") {
             return None;
         }
         let Some(back) = index.checked_sub(1) else {
@@ -74,18 +71,5 @@ impl App {
         let (at, text) = self.fork_points.iter().rev().nth(back)?.clone();
         self.fork_draft = Some(text);
         Some(Command::Fork { at: Some(at) })
-    }
-
-    /// Whether a turn, an agent or a background command runs, or a message
-    /// waits to be sent, which `/fork` waits for, saying so.
-    fn busy(&mut self) -> bool {
-        let busy = self.working()
-            || self.agents_running() > 0
-            || self.commands_running() > 0
-            || self.transcript.holds_input();
-        if busy {
-            self.transcript.notice(&[WAIT]);
-        }
-        busy
     }
 }

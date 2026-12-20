@@ -31,13 +31,13 @@ pub mod theme;
 mod transcript;
 
 pub use app::{App, McpStart, ModelDetails, Next, SandboxCheck, Start};
-pub use command::COMMANDS;
+pub use command::{COMMANDS, MCP_USAGE};
 pub use mark::{use_no_color, use_plain_forms};
 pub use remote::{Asking, Offered, PhoneScreen, Remote, RemoteState};
 pub use resume::{Resumable, Sessions};
 pub use row::inert;
 pub use status::Price;
-pub use terminal::{ask_trust, clipboard_status, restore, run};
+pub use terminal::{Questions, ask_trust, clipboard_status, restore, run};
 
 #[cfg(test)]
 mod testing;

@@ -41,10 +41,16 @@ mod keys;
 mod remote;
 #[path = "pty/resume.rs"]
 mod resume;
+#[path = "pty/servers.rs"]
+mod servers;
+#[path = "pty/setup.rs"]
+mod setup;
 #[path = "pty/start.rs"]
 mod start;
 #[path = "pty/stopping.rs"]
 mod stopping;
+#[path = "pty/takeover.rs"]
+mod takeover;
 
 /// Draws in scrollback, for a test that reads the conversation's text from
 /// what the session writes: scrollback writes each finished line whole,

@@ -23,9 +23,13 @@ const UNAVAILABLE: &str = "Remote needs a configuration folder to keep its setti
 const GOOD_FOR: &str = "It's good for five minutes and one phone; /remote makes another.";
 
 impl App {
-    /// The interface with `remote`, which `/remote` turns on and off.
+    /// The interface with `remote`, which `/remote` turns on and off; what
+    /// its phone sent before is dropped.
     #[must_use]
-    pub fn with_remote(mut self, remote: Box<dyn Remote>) -> Self {
+    pub fn with_remote(mut self, mut remote: Box<dyn Remote>) -> Self {
+        // What a phone sent while no session read it, during `/setup` say,
+        // isn't this session's.
+        remote.events();
         self.remote = Some(remote);
         self.refresh_remote();
         self
@@ -212,11 +216,11 @@ impl App {
     }
 
     /// Sends `update` of the phone's screen to the phone attached as
-    /// `attachment`.
-    pub(crate) fn show_phone(&mut self, attachment: u64, update: Update) {
-        if let Some(remote) = self.remote.as_mut() {
-            remote.show(attachment, update);
-        }
+    /// `attachment`, and returns the number remote gave it.
+    pub(crate) fn show_phone(&mut self, attachment: u64, update: Update) -> u64 {
+        self.remote
+            .as_mut()
+            .map_or(0, |remote| remote.show(attachment, update))
     }
 
     /// What the connected phone sent since the last look.

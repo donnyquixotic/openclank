@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use openclank_core::provider::ModelRef;
 use openclank_tui::settings::{
-    Change, Personal, Values, effort_name, mode_name, screen_name, theme_name, usage_name,
-    view_name,
+    Change, Personal, ServersChanged, Values, effort_name, mode_name, screen_name, theme_name,
+    usage_name, view_name,
 };
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
@@ -15,13 +15,17 @@ use super::{ConfigError, load, rewrite};
 /// Your `config.toml` in the configuration directory.
 pub(crate) struct PersonalFile {
     dir: PathBuf,
+    /// The data directory, whose projects' rules removing a server changes.
+    data: PathBuf,
 }
 
 impl PersonalFile {
-    /// The configuration file in `dir`, which need not exist yet.
-    pub(crate) fn new(dir: &Path) -> Self {
+    /// The configuration file in `dir`, which need not exist yet, beside
+    /// the data directory `data`.
+    pub(crate) fn new(dir: &Path, data: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
+            data: data.to_owned(),
         }
     }
 }
@@ -49,6 +53,10 @@ impl Personal for PersonalFile {
         rewrite(&self.dir, |document| set(document, change))
             .map(drop)
             .map_err(|error: ConfigError| error.to_string())
+    }
+
+    fn change_servers(&self, words: &[String]) -> Result<ServersChanged, String> {
+        crate::servers::change(&self.dir, &self.data, words)
     }
 }
 
