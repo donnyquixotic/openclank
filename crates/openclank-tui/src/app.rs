@@ -256,6 +256,8 @@ enum Picking {
     Remote,
     /// `/permissions`' Modes tab.
     Modes,
+    /// Whether to take over the session another terminal holds.
+    TakeOver(SessionId),
     /// `/permissions`' autonomy switches, each with whether it's on.
     Autonomy([(Autonomy, bool); 3]),
     /// `/permissions`' panel where no switch can be kept.
@@ -301,6 +303,9 @@ fn kind(requested: &ApprovalRequested, command: bool, fetch: bool, mcp: bool) ->
         None => Kind::Outside { read: false },
     }
 }
+
+/// What resuming a session another terminal holds offers, yes first.
+const TAKE_OVER_CHOICES: [&str; 2] = ["Yes, take it over", "No, stay here"];
 
 /// What `/undo`'s confirmation offers, yes first.
 const UNDO_CHOICES: [&str; 2] = ["Yes, undo", "No, cancel"];
@@ -463,6 +468,16 @@ impl App {
     #[must_use]
     pub fn into_next(self) -> Option<Next> {
         self.next
+    }
+
+    /// Whether another terminal asked for the session since it opened,
+    /// while nothing else is to open next.
+    pub(crate) fn claimed(&self) -> bool {
+        self.next.is_none()
+            && self
+                .sessions
+                .as_ref()
+                .is_some_and(|sessions| sessions.claimed())
     }
 
     /// Whether the user sent anything in the session, which `--continue`
@@ -716,9 +731,10 @@ impl App {
         }
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),
-            (None, Some(Open::Picker(_, Picking::Undo(_) | Picking::Plan))) => {
-                Some(Question::Confirmation(self.confirmations))
-            }
+            (
+                None,
+                Some(Open::Picker(_, Picking::Undo(_) | Picking::Plan | Picking::TakeOver(_))),
+            ) => Some(Question::Confirmation(self.confirmations)),
             (None, _) => None,
         }
     }
@@ -1017,6 +1033,7 @@ impl App {
                 None
             }
             Picking::Modes => self.pick_mode(index),
+            Picking::TakeOver(id) => (index == 0).then(|| self.quit_to(id)),
             Picking::Autonomy(switches) => self.turn(switches, index),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
@@ -1113,7 +1130,7 @@ impl App {
                         .collect();
                 }
                 if let Some(&picked) = self.listed.get(*number - 1) {
-                    return Some(self.resume(picked));
+                    return self.resume(picked);
                 }
                 self.transcript.notice(&[format!(
                     "there's no session {number}; /resume alone lists this folder's others"
@@ -1167,13 +1184,34 @@ impl App {
             (Picked::Chosen(index), None) => {
                 let picked = self.listed.get(index).copied();
                 self.picker = None;
-                Some(self.resume(picked?))
+                self.resume(picked?)
             }
         }
     }
 
+    /// Ends this session to open `id` next, once you say to take it over
+    /// where another terminal holds it.
+    fn resume(&mut self, id: SessionId) -> Option<Command> {
+        if self
+            .sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.held(id))
+        {
+            let choices = TAKE_OVER_CHOICES.map(str::to_owned).to_vec();
+            self.confirmations += 1;
+            self.picker = Picker::new(
+                "That session is open in another terminal. Take it over?",
+                choices,
+                0,
+            )
+            .map(|picker| Open::Picker(picker, Picking::TakeOver(id)));
+            return None;
+        }
+        Some(self.quit_to(id))
+    }
+
     /// Ends this session to open `id` next.
-    fn resume(&mut self, id: SessionId) -> Command {
+    fn quit_to(&mut self, id: SessionId) -> Command {
         self.next = Some(Next::Resume(id));
         Command::Quit
     }
