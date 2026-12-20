@@ -312,23 +312,26 @@ impl Signals {
 /// its reads then end at once and forever, which the interface can't see.
 #[cfg(unix)]
 fn watch_terminal(hung_up: CancellationToken) {
-    use rustix::event::{PollFd, PollFlags, poll};
-    use std::time::Duration;
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::io::Errno;
+    // Polling again each half second also sees a hang-up that a poll
+    // already waiting missed.
+    let again = Timespec {
+        tv_sec: 0,
+        tv_nsec: 500_000_000,
+    };
     thread::spawn(move || {
         let input = io::stdin();
         // Asking for the hang-up alone leaves input to the interface.
         let mut terminal = [PollFd::new(&input, PollFlags::HUP)];
         loop {
-            let polled = poll(&mut terminal, None);
+            let polled = poll(&mut terminal, Some(&again));
             let seen = terminal[0].revents();
             match polled {
-                Err(rustix::io::Errno::INTR) => {}
                 Ok(_) if seen.contains(PollFlags::HUP) => return hung_up.cancel(),
+                Ok(0) | Err(Errno::INTR) => {}
                 // A terminal poll can't watch has no hang-up to wait for.
-                Err(_) => return,
-                Ok(_) if seen.contains(PollFlags::NVAL) => return,
-                // macOS's poll also returns while input waits to be read.
-                Ok(_) => thread::sleep(Duration::from_millis(100)),
+                Ok(_) | Err(_) => return,
             }
         }
     });
