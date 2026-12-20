@@ -134,12 +134,12 @@ struct Typed {
 const USAGE: &str = "Use /mcp add <name> -- <command> [args...], /mcp add <name> --url <url>, /mcp remove <name> or /mcp context7.";
 
 /// Changes the servers in your configuration in `dir`, and the rules in it
-/// and in `data`, as `/mcp` with `words` asks, and says what changed.
+/// and in `data`, as `/mcp` with `words` asks.
 ///
 /// # Errors
 ///
-/// Returns why nothing changed, in words that never quote `words` beyond a
-/// server's name, since they may hold a variable's value.
+/// Returns why nothing changed, quoting none of `words`, which may hold a
+/// variable's value, but a server's name.
 pub(crate) fn change(dir: &Path, data: &Path, words: &[String]) -> Result<ServersChanged, String> {
     let typed = Typed::try_parse_from(words).map_err(|_| USAGE.to_owned())?;
     let changed = match typed.action {

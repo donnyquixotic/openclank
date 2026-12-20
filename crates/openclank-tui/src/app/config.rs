@@ -199,28 +199,20 @@ impl App {
     pub fn servers_changed(&mut self, changed: &ServersChanged) {
         let mut line = match changed {
             ServersChanged::Added { name, allowed } => {
-                let allowed = if *allowed {
-                    ", and allowed its tools"
-                } else {
-                    ""
-                };
-                match self.mcp.iter().find(|(found, _)| found == name) {
-                    Some((_, McpStart::Failed(why))) => format!(
+                let allowed = allowed
+                    .then_some(", and allowed its tools")
+                    .unwrap_or_default();
+                let listed = self.mcp.iter().find(|(listed, _)| listed == name);
+                match listed.map_or(&McpStart::NotHere, |(_, start)| start) {
+                    McpStart::Failed(why) => format!(
                         "Added MCP server `{name}`{allowed}; it didn't start: {why}. /mcp remove {name} takes it out."
                     ),
-                    Some((_, start)) => {
-                        format!("Added MCP server `{name}`{allowed}: {}.", found(start))
-                    }
-                    None => format!("Added MCP server `{name}`{allowed}."),
+                    start => format!("Added MCP server `{name}`{allowed}: {}.", found(start)),
                 }
             }
             ServersChanged::Removed { name, rule } => {
-                let rule = if *rule {
-                    ", and the rule that allowed its tools"
-                } else {
-                    ""
-                };
-                format!("Removed MCP server `{name}`{rule}.")
+                let rule = rule.then_some(", and the rule that allowed its tools");
+                format!("Removed MCP server `{name}`{}.", rule.unwrap_or_default())
             }
         };
         if self.mcp.len() > usize::from(matches!(changed, ServersChanged::Added { .. })) {
