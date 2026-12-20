@@ -49,6 +49,8 @@ mod setup;
 mod start;
 #[path = "pty/stopping.rs"]
 mod stopping;
+#[path = "pty/takeover.rs"]
+mod takeover;
 
 /// Draws in scrollback, for a test that reads the conversation's text from
 /// what the session writes: scrollback writes each finished line whole,

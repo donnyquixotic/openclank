@@ -160,6 +160,17 @@ impl Sandboxing {
     }
 }
 
+/// What opening a session another process holds does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IfHeld {
+    /// Asks the holder to let go, waits [`LET_GO`] for it, then copies.
+    TakeOver,
+    Copy,
+}
+
+/// How long a session another process holds is waited for once asked for.
+const LET_GO: Duration = Duration::from_secs(3);
+
 /// Which session a launch opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
@@ -367,6 +378,14 @@ impl openclank_tui::Sessions for FolderSessions {
         here.sort_by_key(|session| std::cmp::Reverse((session.used, session.id)));
         Ok(here)
     }
+
+    fn held(&self, id: SessionId) -> bool {
+        openclank_core::record::held(&self.sessions, id)
+    }
+
+    fn claimed(&self) -> bool {
+        openclank_core::record::claimed(&self.sessions, self.current)
+    }
 }
 
 /// The workspace as session headers name it.
@@ -467,14 +486,15 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
 
 /// Starts the session at `place`: refuses a workspace whose path holds a
 /// configured key, which its records could name only redacted, reads the
-/// rules, and creates the
-/// session or resumes it.
+/// rules, and creates the session or resumes it, as `if_held` says when
+/// another process holds it.
 pub(crate) fn start(
     place: Place,
     connection: Connection,
     mode: PermissionMode,
     sandboxing: Sandboxing,
     events: EventSink,
+    if_held: IfHeld,
 ) -> Result<Started, LaunchError> {
     let Place {
         data,
@@ -560,7 +580,8 @@ pub(crate) fn start(
     setup.mcp = mcp.map(|servers| Arc::new(servers) as Arc<dyn McpServers>);
     setup.skills = skills;
     setup.agents = agents;
-    let (session, history, copied) = open_session(&sessions, resume, setup, events, &redactor)?;
+    let (session, history, copied) =
+        open_session(&sessions, resume, if_held, setup, events, &redactor)?;
     start.copied = copied;
     let others = FolderSessions {
         sessions,
@@ -576,12 +597,13 @@ pub(crate) fn start(
     })
 }
 
-/// The session `resume` names under `sessions`, with the records it holds
-/// and, when it opened as a copy, what the copy says, or a new one under
-/// `setup`.
+/// The session `resume` names under `sessions`, opened as `if_held` says,
+/// with the records it holds and, when it opened as a copy, what the copy
+/// says, or a new one under `setup`.
 fn open_session(
     sessions: &Path,
     resume: Option<SessionId>,
+    if_held: IfHeld,
     setup: Setup,
     events: EventSink,
     redactor: &Arc<Redactor>,
@@ -590,29 +612,39 @@ fn open_session(
         let writer = Writer::create(sessions, Arc::clone(redactor))?;
         return Ok((Session::start(writer, setup, events)?, Vec::new(), None));
     };
-    let (opened, copied) = open_or_copy(sessions, id, redactor)?;
+    let (opened, copied) = open_or_copy(sessions, id, if_held, redactor)?;
     let (history, problems) = with_agents(sessions, &opened.records);
     interaction::left_out(&problems, redactor).map_err(LaunchError::Output)?;
     Ok((Session::resume(opened, setup, events)?, history, copied))
 }
 
-/// The session `id` under `sessions` opened, or, while another process
-/// holds it, a copy of it as `/fork` makes one, with what the copy says of
-/// that. The copy only reads the session's file.
+/// The session `id` under `sessions` opened, taken over as `if_held` says,
+/// or, while another process holds it still, a copy of it as `/fork` makes
+/// one, with what the copy says of that. The copy only reads the session's
+/// file.
 fn open_or_copy(
     sessions: &Path,
     id: SessionId,
+    if_held: IfHeld,
     redactor: &Arc<Redactor>,
 ) -> Result<(Opened, Option<String>), LaunchError> {
-    match openclank_core::record::open(sessions, id, Arc::clone(redactor)) {
+    let opened = match if_held {
+        IfHeld::TakeOver => openclank_core::record::take_over(sessions, id, redactor, LET_GO),
+        IfHeld::Copy => openclank_core::record::open(sessions, id, Arc::clone(redactor)),
+    };
+    match opened {
         Err(OpenError::InUse { pid, .. }) => {
             let records = openclank_core::record::read(sessions, id)?;
             let copy = openclank_core::record::fork(sessions, &records)?;
             let opened = openclank_core::record::open(sessions, copy, Arc::clone(redactor))?;
             let pid = pid.map_or_else(String::new, |pid| format!(" (pid {pid})"));
+            let held = match if_held {
+                IfHeld::TakeOver => " that didn't let go",
+                IfHeld::Copy => "",
+            };
             let copied = format!(
-                "That session is open in another OpenClank process{pid}, so this is a copy of \
-                 it. The original keeps its cost, /undo, agents and background commands; if you \
+                "That session is open in another OpenClank process{pid}{held}, so this is a copy \
+                 of it. The original keeps its cost, /undo, agents and background commands; if you \
                  suspended it, `fg` in its terminal brings it back."
             );
             Ok((opened, Some(copied)))
@@ -868,10 +900,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_session_another_process_holds_opens_as_a_copy_that_names_the_process() {
-        let sessions = crate::fixture::Scratch::created("sessions");
-        let mut writer = Writer::create(&sessions, Arc::default()).unwrap();
+    /// A session under `sessions` with one message in it, held by the
+    /// writer returned.
+    fn held_session(sessions: &Path) -> Writer {
+        let mut writer = Writer::create(sessions, Arc::default()).unwrap();
         writer
             .append(RecordBody::Header(Header {
                 schema: SCHEMA,
@@ -891,10 +923,17 @@ mod tests {
             state: InputState::Immediate,
         };
         writer.append(RecordBody::UserInput(input)).unwrap();
+        writer
+    }
+
+    #[test]
+    fn a_session_another_process_holds_opens_as_a_copy_that_names_the_process() {
+        let sessions = crate::fixture::Scratch::created("sessions");
+        let writer = held_session(&sessions);
         let id = writer.session();
         let file = sessions.join(id.to_string()).join("session.jsonl");
         let written = std::fs::read(&file).unwrap();
-        let (copy, copied) = open_or_copy(&sessions, id, &Arc::default()).unwrap();
+        let (copy, copied) = open_or_copy(&sessions, id, IfHeld::Copy, &Arc::default()).unwrap();
         let copied = copied.unwrap();
         assert!(copied.starts_with("That session is open in another OpenClank process"));
         // Windows keeps a held lock from being read.
@@ -907,8 +946,38 @@ mod tests {
         )));
         assert_eq!(std::fs::read(&file).unwrap(), written);
         drop(writer);
-        let (opened, copied) = open_or_copy(&sessions, id, &Arc::default()).unwrap();
+        let (opened, copied) = open_or_copy(&sessions, id, IfHeld::Copy, &Arc::default()).unwrap();
         assert_eq!((opened.writer.session(), copied), (id, None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_claims_name_is_never_followed() {
+        use std::os::unix::fs::symlink;
+        let sessions = crate::fixture::Scratch::created("sessions");
+        let outside = crate::fixture::Scratch::created("outside");
+        let writer = held_session(&sessions);
+        let id = writer.session();
+        let claim = sessions.join(id.to_string()).join("claim");
+        symlink(outside.join("made"), &claim).unwrap();
+        let refused = openclank_core::record::take_over(
+            &sessions,
+            id,
+            &Arc::default(),
+            Duration::from_millis(200),
+        );
+        assert!(matches!(refused, Err(OpenError::InUse { .. })));
+        assert!(!outside.join("made").exists(), "nothing made through it");
+        assert!(std::fs::symlink_metadata(&claim).is_err(), "withdrawn");
+        std::fs::write(outside.join("kept"), "kept").unwrap();
+        symlink(outside.join("kept"), &claim).unwrap();
+        drop(writer);
+        openclank_core::record::open(&sessions, id, Arc::default()).unwrap();
+        assert!(std::fs::symlink_metadata(&claim).is_err(), "the link went");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("kept")).unwrap(),
+            "kept"
+        );
     }
 
     #[test]

@@ -652,6 +652,14 @@ fn resumes_list_fits_80_by_24_and_44_by_14() {
             })
             .collect())
         }
+
+        fn held(&self, _: openclank_core::record::SessionId) -> bool {
+            false
+        }
+
+        fn claimed(&self) -> bool {
+            false
+        }
     }
 
     for (width, height) in [(80, 24), (44, 14)] {

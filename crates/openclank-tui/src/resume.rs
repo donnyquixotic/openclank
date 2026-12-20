@@ -44,6 +44,13 @@ pub trait Sessions {
     ///
     /// Returns why they can't be read.
     fn list(&self) -> io::Result<Vec<Resumable>>;
+
+    /// Whether another process holds the session `id`.
+    fn held(&self, id: SessionId) -> bool;
+
+    /// Whether another process asked for the session open here since it
+    /// opened.
+    fn claimed(&self) -> bool;
 }
 
 /// The open list. Each session keeps its number, from 1, while the filter

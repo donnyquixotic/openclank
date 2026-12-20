@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::connect::Connection;
-use crate::launch::{self, LaunchError, Mode, Opening, Place, Sandboxing};
+use crate::launch::{self, IfHeld, LaunchError, Mode, Opening, Place, Sandboxing};
 use crate::{paths, report, setup};
 
 /// Why the interactive session could not run.
@@ -388,7 +388,7 @@ fn run(
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
     let (sink, events) = std_mpsc::channel();
     // The interface may be gone when an event comes; the record holds it.
-    let events_sink: EventSink = Box::new(move |event| {
+    let emit: EventSink = Box::new(move |event| {
         #[cfg(all(test, unix))]
         process_tests::on_event(&event);
         let _ = sink.send(event);
@@ -396,7 +396,7 @@ fn run(
     asking(runtime, signals, || {
         launch::trust_folder(&mut place, &connection, sandboxing, &signals.quit)
     })?;
-    let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
+    let started = launch::start(place, connection, mode, sandboxing, emit, IfHeld::TakeOver)?;
     details.push(crate::config::shown::project_guidance(
         &started.project_guidance,
     ));
