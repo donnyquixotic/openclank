@@ -93,6 +93,9 @@ pub struct App {
     /// The sessions of the list `/resume` opened last, by their numbers,
     /// less one, which `/resume` and a number picks from.
     listed: Vec<SessionId>,
+    /// What the copy that opened in place of a held session says, until it
+    /// says it.
+    copied: Option<String>,
     /// What `/config`'s Status tab shows of the files and endpoints, one
     /// line each.
     details: Vec<String>,
@@ -496,7 +499,9 @@ impl App {
             }
         }
         if !copied.is_empty() {
-            self.transcript.notice(&[FORKED]);
+            let notice = self.copied.take();
+            self.transcript
+                .notice(&[notice.as_deref().unwrap_or(FORKED)]);
         }
         for record in own {
             self.command_record(record.session, record, None);
@@ -1108,7 +1113,7 @@ impl App {
                         .collect();
                 }
                 if let Some(&picked) = self.listed.get(*number - 1) {
-                    return self.resume(picked);
+                    return Some(self.resume(picked));
                 }
                 self.transcript.notice(&[format!(
                     "there's no session {number}; /resume alone lists this folder's others"
@@ -1162,25 +1167,15 @@ impl App {
             (Picked::Chosen(index), None) => {
                 let picked = self.listed.get(index).copied();
                 self.picker = None;
-                self.resume(picked?)
+                Some(self.resume(picked?))
             }
         }
     }
 
-    /// Ends this session to open `id` next, unless another terminal has it
-    /// open, which leaves you here.
-    fn resume(&mut self, id: SessionId) -> Option<Command> {
-        if self
-            .sessions
-            .as_ref()
-            .is_some_and(|sessions| sessions.open_elsewhere(id))
-        {
-            self.transcript
-                .notice(&["That session is open in another terminal."]);
-            return None;
-        }
+    /// Ends this session to open `id` next.
+    fn resume(&mut self, id: SessionId) -> Command {
         self.next = Some(Next::Resume(id));
-        Some(Command::Quit)
+        Command::Quit
     }
 
     /// `text` sent as Enter sends it typed into an empty input, as the

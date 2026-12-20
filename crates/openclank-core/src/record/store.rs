@@ -3,10 +3,10 @@
 //! beside it.
 //!
 //! One process writes a session at a time, under an advisory lock that dies
-//! with the process. Opening a session again cuts off a torn final line,
-//! which is all a crash mid-append can leave, and refuses a file another
-//! version wrote: one in another schema, or holding a record type this
-//! build doesn't know.
+//! with the process and names it. Opening a session again cuts off a torn
+//! final line, which is all a crash mid-append can leave, and refuses a file
+//! another version wrote: one in another schema, or holding a record type
+//! this build doesn't know.
 
 use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -45,9 +45,12 @@ pub enum StoreError {
 pub enum OpenError {
     #[error("no session {0} in this data directory")]
     NotFound(SessionId),
-    /// Another OpenClank process holds it.
-    #[error("session {0} is open in another terminal")]
-    InUse(SessionId),
+    #[error("session {id} is open in another OpenClank process")]
+    InUse {
+        id: SessionId,
+        /// That process's id, where its lock says.
+        pid: Option<u32>,
+    },
     #[error(
         "session {id} was written by another version of OpenClank, in record schema {schema}; \
          this build reads schema {SCHEMA}"
@@ -344,24 +347,30 @@ pub fn fork(sessions: &Path, records: &[Record]) -> Result<SessionId, StoreError
     Ok(writer.session)
 }
 
-/// Whether another process has the session `id` under `sessions` open.
-#[must_use]
-pub fn in_use(sessions: &Path, id: SessionId) -> bool {
-    matches!(lock(&sessions.join(id.to_string())), Ok(None))
-}
-
-/// Takes the session's lock, or `None` when another process holds it.
+/// Takes the session's lock and writes this process's id in it, or `None`
+/// when another process holds it.
 fn lock(dir: &Path) -> io::Result<Option<File>> {
-    let file = OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(dir.join(LOCK))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => {
+            file.set_len(0)?;
+            write!(file, "{}", std::process::id())?;
+            Ok(Some(file))
+        }
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error),
     }
+}
+
+/// The id of the process holding the lock in `dir`, as it wrote it there;
+/// `None` when it can't be read, as on Windows, where the lock keeps others
+/// from reading.
+fn holder(dir: &Path) -> Option<u32> {
+    fs::read_to_string(dir.join(LOCK)).ok()?.parse().ok()
 }
 
 /// Opens the session `id` under `sessions` for appending: takes its lock,
@@ -378,7 +387,12 @@ pub fn open(sessions: &Path, id: SessionId, redactor: Arc<Redactor>) -> Result<O
     if !path.is_file() {
         return Err(OpenError::NotFound(id));
     }
-    let lock = lock(&dir).map_err(io)?.ok_or(OpenError::InUse(id))?;
+    let Some(lock) = lock(&dir).map_err(io)? else {
+        return Err(OpenError::InUse {
+            id,
+            pid: holder(&dir),
+        });
+    };
     let bytes = fs::read(&path).map_err(io)?;
     let complete = complete_lines(&bytes);
     let mut records = parse(id, &bytes[..complete])?;

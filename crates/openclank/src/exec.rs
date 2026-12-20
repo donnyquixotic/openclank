@@ -225,6 +225,9 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         )
         .map_err(ExecError::Output)?;
     }
+    if let Some(copied) = &started.start.copied {
+        writeln!(io::stderr().lock(), "openclank: {copied}").map_err(ExecError::Output)?;
+    }
     let session = started.session.with_spend_limit(args.max_budget_usd);
     let completion = runtime.block_on(session.run(commands, Ending::Exec, quit));
     finish::run(completion, stopped.get().copied(), &output)

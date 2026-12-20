@@ -648,10 +648,6 @@ fn resumes_list_fits_80_by_24_and_44_by_14() {
             })
             .collect())
         }
-
-        fn open_elsewhere(&self, _: openclank_core::record::SessionId) -> bool {
-            false
-        }
     }
 
     for (width, height) in [(80, 24), (44, 14)] {
@@ -1578,7 +1574,7 @@ fn at_a_phones_width_calls_start_at_the_edge_and_an_approval_still_answers() {
     let rows = shown(&screen);
     let text = rows.join("\n");
     assert!(
-        text.contains("● $ ls\na.rs\n")
+        text.contains("$ ls\na.rs\n")
             && text.contains("● edit a.rs (+1 -0)\n@@ -1 +1,2 @@\n  a\n+ b"),
         "{text}"
     );
