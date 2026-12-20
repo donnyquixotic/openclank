@@ -96,7 +96,9 @@ impl Remote for Fake {
         None
     }
 
-    fn show(&mut self, _attachment: u64, _update: openclank_noise::Update) {}
+    fn show(&mut self, _attachment: u64, _update: openclank_noise::Update) -> u64 {
+        0
+    }
 
     fn events(&mut self) -> Vec<(u64, openclank_noise::Event)> {
         Vec::new()

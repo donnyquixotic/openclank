@@ -239,7 +239,7 @@ fn remote_turned_on_in_a_second_session_takes_the_relay_and_the_room_over() {
 }
 
 #[test]
-fn remote_turned_on_stays_on_in_the_session_clear_opens_and_a_quit_turns_it_off() {
+fn remote_turned_on_stays_on_in_the_sessions_clear_and_resume_open_and_a_quit_turns_it_off() {
     let dir = scratch("remote-carried");
     let relay = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -264,6 +264,12 @@ fn remote_turned_on_stays_on_in_the_session_clear_opens_and_a_quit_turns_it_off(
         })
     };
     assert!(joined(), "the session joined its room");
+    terminal.submit("a question");
+    until(
+        || has(&records(&dir), "turn_finished", "turn", &json!(1)),
+        "the turn",
+        || terminal.shown(),
+    );
     terminal.submit("/clear");
     until(
         || fs::read_dir(dir.join("data/sessions")).unwrap().count() == 2,
@@ -271,6 +277,17 @@ fn remote_turned_on_stays_on_in_the_session_clear_opens_and_a_quit_turns_it_off(
         || terminal.shown(),
     );
     assert!(joined(), "the new session holds the same room");
+    terminal.submit("/resume 1");
+    until(
+        || {
+            records(&dir)
+                .iter()
+                .any(|record| record["type"] == "resumed")
+        },
+        "the first session to open again",
+        || terminal.shown(),
+    );
+    assert!(joined(), "the resumed session holds the same room");
     assert!(terminal.quit(), "the session ends cleanly");
     assert!(!serving(), "quitting stopped the relay");
 }

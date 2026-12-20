@@ -18,7 +18,8 @@ fn echo_session(dir: &Path) -> Terminal {
 }
 
 /// Starts `/setup` for the `round`th time, from 0, and answers up to the
-/// model's question: a server on this computer, and [`PASTED`] as its key.
+/// model's question: a server on this computer, and [`PASTED`] pasted as
+/// its key.
 fn up_to_the_model(terminal: &Terminal, round: usize) {
     let asked = |question: &str| {
         until(
@@ -33,7 +34,7 @@ fn up_to_the_model(terminal: &Terminal, round: usize) {
     asked("Base URL");
     terminal.answer(&failing_server());
     asked("nothing for none");
-    terminal.answer(PASTED);
+    terminal.send(format!("\x1b[200~{PASTED}\x1b[201~\r").as_bytes());
     asked("Model, as the endpoint names it");
 }
 
@@ -110,6 +111,11 @@ fn setup_in_a_session_goes_on_in_it_on_the_model_set_up_and_shows_no_key() {
     assert!(config.contains("[endpoints.local]"), "{config}");
     assert!(!terminal.shown().contains(PASTED), "{}", terminal.shown());
     assert_eq!(holding(&dir.join("data"), PASTED), Vec::<PathBuf>::new());
+    assert_eq!(
+        holding(&dir.join("config"), PASTED).len(),
+        1,
+        "the key is kept"
+    );
     assert!(terminal.quit(), "the session ends cleanly");
 }
 

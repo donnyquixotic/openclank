@@ -1,8 +1,9 @@
 //! The connected phone's own screen: the fullscreen view of the same
 //! session at the size the phone's page reports, with its own scroll
-//! position, drawn into updates of cells that remote sends to the page. A
-//! new connection of a phone gets a new screen, so its first update is
-//! whole. The phone's keys, taps and scrolls take the desk's path on that
+//! position, drawn into updates of cells that remote sends to the page,
+//! numbering them per connection. A new connection of a phone gets a new
+//! screen, and so does a session opened again on the same one, so its
+//! first update is whole. The phone's keys, taps and scrolls take the desk's path on that
 //! screen, and its prompts are sent as Enter sends a line; a key answers a
 //! question only once the page has drawn an update showing it.
 
@@ -48,7 +49,7 @@ pub(super) struct Phone {
 pub(super) struct Attached {
     attachment: u64,
     screen: Screen<Phone>,
-    /// How many updates were sent, the last one's number.
+    /// The number remote gave the last update this screen sent.
     sent: u64,
     /// The question open when the phone was last drawn, and the first
     /// update that showed it.
@@ -92,10 +93,8 @@ pub(super) fn draw(app: &mut App, phone: &mut Option<Attached>, changed: bool) -
     }
     let question_shown = attached.screen.draw_phone(app)?;
     let updates = mem::take(&mut attached.screen.terminal.backend_mut().inner_mut().updates);
-    for mut update in updates {
-        attached.sent += 1;
-        update.number = attached.sent;
-        app.show_phone(attached.attachment, update);
+    for update in updates {
+        attached.sent = app.show_phone(attached.attachment, update);
     }
     // A question is shown only once drawn whole: not while answers wait,
     // when a placeholder stands in for it, nor when the input crowds it

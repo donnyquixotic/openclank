@@ -40,8 +40,8 @@ impl<'a> Questions<'a> {
         out.flush()
     }
 
-    /// Shows `prompt` and returns the line typed after it, echoed when
-    /// `shown`; `None` once Ctrl+C, Ctrl+D or Esc ends the input or the
+    /// Shows `prompt` and returns the line typed or pasted after it, echoed
+    /// when `shown`; `None` once Ctrl+C, Ctrl+D or Esc ends the input or the
     /// process is asked to end. A line not shown isn't ended either.
     ///
     /// # Errors
@@ -54,10 +54,20 @@ impl<'a> Questions<'a> {
             if !event::poll(TICK)? {
                 continue;
             }
-            let Event::Key(key) = event::read()? else {
-                continue;
+            let key = match event::read()? {
+                Event::Key(key) => key,
+                Event::Paste(text) => {
+                    answer.push_str(&text);
+                    if shown {
+                        self.say(&text)?;
+                    }
+                    continue;
+                }
+                _ => continue,
             };
-            let control = key.modifiers.contains(KeyModifiers::CONTROL);
+            // Windows reports AltGr, which types a character, as both.
+            let control = key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT);
             match key.code {
                 _ if key.kind == KeyEventKind::Release => {}
                 KeyCode::Enter => {
