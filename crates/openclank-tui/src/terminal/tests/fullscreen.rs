@@ -600,6 +600,10 @@ fn a_list_too_tall_to_draw_whole_keeps_its_selection_in_view() {
         fn save(&self, _: &crate::settings::Change) -> Result<(), String> {
             Ok(())
         }
+
+        fn change_servers(&self, _: &[String]) -> Result<crate::settings::ServersChanged, String> {
+            Err(String::new())
+        }
     }
 
     let (mut screen, app) = fullscreen(44, 14, &paragraphs(3));

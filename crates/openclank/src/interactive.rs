@@ -20,6 +20,7 @@ use openclank_core::frontend::Command;
 use openclank_core::record::{PermissionMode, SessionId};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, SessionError};
+use openclank_tui::settings::ServersChanged;
 use openclank_tui::{App, Next, Questions, Remote};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -104,11 +105,11 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
         })
 }
 
-/// What a session hands the next one `/clear`, `/resume`, `/fork` or
-/// `/setup` opens: the mode it ended in, not the one the program started
-/// in, and the phone remote; for a fork the message picked, for its input,
-/// and the reads outside the folder you allowed; after setup, the model it
-/// set up and what it says of it.
+/// What a session hands the next one `/clear`, `/resume`, `/fork`,
+/// `/setup` or `/mcp` opens: the mode it ended in, not the one the program
+/// started in, and the phone remote; for a fork the message picked, for its
+/// input, and the reads outside the folder you allowed; after setup, the
+/// model it set up and what it says of it; after `/mcp`, what changed.
 #[derive(Default)]
 struct Carried {
     mode: Option<PermissionMode>,
@@ -120,19 +121,21 @@ struct Carried {
     model: Option<String>,
     /// The note the session opens with.
     said: Option<String>,
+    /// What `/mcp` changed, which the session says.
+    servers: Option<ServersChanged>,
 }
 
 /// How a session ended that opens another.
 struct Ended {
     next: Next,
-    /// The session that ended, which `/setup` opens again.
+    /// The session that ended, which `/setup` and `/mcp` open again.
     session: SessionId,
     mode: Option<PermissionMode>,
     remote: Option<Box<dyn Remote>>,
 }
 
 /// Runs the session `opening` names, then each one `/clear`, `/resume`,
-/// `/fork` or `/setup` opens next, until one ends with none to open or a
+/// `/fork`, `/setup` or `/mcp` opens next, until one ends with none to open or a
 /// signal ends the process.
 fn sessions(
     mut opening: Opening,
@@ -163,6 +166,10 @@ fn sessions(
                 Opening::Resume(fork)
             }
             Next::New => Opening::New,
+            Next::Reopen(changed) => {
+                carried.servers = Some(changed);
+                Opening::Resume(ended.session)
+            }
             Next::Setup => {
                 let (said, model) = set_up(redactor, known, &runtime, &signals);
                 carried.said = Some(said);
@@ -412,6 +419,9 @@ fn run(
     }
     if let Some(said) = carried.said {
         app.notice(&said);
+    }
+    if let Some(changed) = carried.servers {
+        app.servers_changed(&changed);
     }
     let mut session = started.session;
     let id = session.id();

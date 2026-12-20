@@ -34,8 +34,10 @@ pub(crate) enum Typed {
     Config,
     /// `/effort`: pick how hard this session's model reasons.
     Effort,
-    /// `/mcp`: the MCP servers and what the start found of them.
-    Mcp,
+    /// `/mcp`, or `/mcp list`: the MCP servers and what the start found
+    /// of them; with other words after it, those words, which change them;
+    /// `None` when a quote among them isn't closed.
+    Mcp(Option<Vec<String>>),
     /// `/theme`: pick the colours, saved for later sessions.
     Theme,
     /// `/compact [focus]`: summarize the earlier turns, keeping what the
@@ -193,10 +195,43 @@ pub const COMMANDS: [&str; 23] = [
     "undo",
 ];
 
+/// How `/mcp` changes your servers, said in place of a line it can't read.
+pub const MCP_USAGE: &str = "Use /mcp add <name> -- <command> [args...], /mcp add <name> --url <url>, /mcp remove <name> or /mcp context7.";
+
 /// Whether `text` is `/remote` with a line after it, which may carry the
-/// relay's secret, so it's kept in no history.
+/// relay's secret, or `/mcp` with `--env`, or with `--url` and a `?` or an
+/// `@`, which may carry a variable's value or a token, so it's kept in no
+/// history.
 pub(crate) fn carries_a_secret(text: &str) -> bool {
-    matches!(command(text), Some(("remote", rest)) if !rest.trim().is_empty())
+    match command(text) {
+        Some(("remote", rest)) => !rest.trim().is_empty(),
+        Some(("mcp", rest)) => {
+            rest.contains("--env") || rest.contains("--url") && rest.contains(['?', '@'])
+        }
+        _ => false,
+    }
+}
+
+/// `rest` split into words at whitespace outside quotes: a part in single
+/// or double quotes joins the word it touches, and a backslash is kept as
+/// typed, as Windows paths need. `None` when a quote isn't closed.
+fn words(rest: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    for char in rest.chars() {
+        match quote {
+            Some(open) if char == open => quote = None,
+            None if matches!(char, '"' | '\'') => {
+                quote = Some(char);
+                word.get_or_insert_default();
+            }
+            None if char.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(char),
+        }
+    }
+    words.extend(word);
+    quote.is_none().then_some(words)
 }
 
 /// Reads one submitted line.
@@ -213,7 +248,10 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("setup", _)) => Typed::Setup,
         Some(("effort", _)) => Typed::Effort,
         Some(("theme", _)) => Typed::Theme,
-        Some(("mcp", _)) => Typed::Mcp,
+        Some(("mcp", rest)) => Typed::Mcp(match rest.trim() {
+            "" | "list" => Some(Vec::new()),
+            rest => words(rest),
+        }),
         Some(("compact", rest)) => Typed::Compact(rest.trim().to_owned()),
         Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,
@@ -467,6 +505,45 @@ mod tests {
             ),
         ] {
             assert_eq!(parse(text.to_owned()), typed, "{text}");
+        }
+    }
+
+    #[test]
+    fn mcp_splits_its_words_as_a_shell_would_but_keeps_a_backslash() {
+        let words = |list: &[&str]| Some(list.iter().map(|&word| word.to_owned()).collect());
+        for (text, split) in [
+            ("/mcp", Some(Vec::new())),
+            ("/mcp list", Some(Vec::new())),
+            (
+                r#"/mcp add q --env GREETING="hello" -- sh -c "echo hi" 'a b'"#,
+                words(&[
+                    "add",
+                    "q",
+                    "--env",
+                    "GREETING=hello",
+                    "--",
+                    "sh",
+                    "-c",
+                    "echo hi",
+                    "a b",
+                ]),
+            ),
+            (
+                r#"/mcp add files -- npx "C:\Program Files\server" '' x"#,
+                words(&[
+                    "add",
+                    "files",
+                    "--",
+                    "npx",
+                    r"C:\Program Files\server",
+                    "",
+                    "x",
+                ]),
+            ),
+            (r#"/mcp add q -- sh -c "echo hi"#, None),
+            ("/mcp add q -- sh -c 'it", None),
+        ] {
+            assert_eq!(parse(text.to_owned()), Typed::Mcp(split), "{text}");
         }
     }
 

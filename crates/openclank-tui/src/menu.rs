@@ -168,8 +168,8 @@ pub(crate) const ENTRIES: [Entry<'static>; 27] = [
     entry(
         Group::Settings,
         "mcp",
-        "",
-        "the MCP servers and whether they started",
+        "[add|remove]",
+        "the MCP servers and whether they started; add or remove one, or add Context7",
     ),
     entry(Group::Settings, "help", "", "the commands and keys"),
     entry(

@@ -226,7 +226,10 @@ impl Place {
     /// Your configuration file, which `/config`'s panel changes; `None`
     /// without a configuration directory.
     pub(crate) fn personal(&self) -> Option<PersonalFile> {
-        self.config.as_deref().map(PersonalFile::new)
+        let data = &self.data;
+        self.config
+            .as_deref()
+            .map(|config| PersonalFile::new(config, data))
     }
 
     /// The phone remote for a session here, run on `runtime`; `None` without

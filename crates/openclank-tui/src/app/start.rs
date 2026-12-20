@@ -219,7 +219,7 @@ mod tests {
                 "  notes  not started here: its folders leave this one out",
                 "  jira   didn't start: npx: not found",
                 "  Add Context7, up-to-date library documentation for agents? Your library questions are sent to Context7 (Upstash): https://upstash.com/privacy",
-                "  Add it with: openclank mcp context7",
+                "  Add it with: /mcp context7",
                 "Esc to close",
             ]
         );
@@ -247,10 +247,13 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &none.picker else {
             panic!("no list open")
         };
-        assert!(
-            picker.rows(80)[1]
-                .text()
-                .contains("openclank mcp add <name> -- <command>")
+        let rows: Vec<String> = picker.rows(100).iter().map(Row::text).collect();
+        assert_eq!(
+            rows[1..3],
+            [
+                "  None yet. Add one with: /mcp add <name> -- <command> [args...]",
+                "  or, at an address:      /mcp add <name> --url <url>",
+            ]
         );
     }
 

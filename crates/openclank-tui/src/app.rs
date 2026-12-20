@@ -36,7 +36,7 @@ use crate::remote::{Asking, Remote};
 use crate::resume::{Resumable, ResumeList, Sessions};
 use crate::row::Row;
 use crate::screen::{self, Fitted};
-use crate::settings::{Personal, Prompts, Screen, Setting, UsageShown, Values};
+use crate::settings::{Personal, Prompts, Screen, ServersChanged, Setting, UsageShown, Values};
 use crate::status::{self, Price, Status};
 use crate::theme::{self, Role};
 use crate::transcript::{Transcript, counted, note_row, push_counted};
@@ -211,6 +211,8 @@ pub enum Next {
     /// This session again, once setup has asked its questions at the
     /// terminal, as `/setup` asks.
     Setup,
+    /// This session again, with its MCP servers as `/mcp` changed them.
+    Reopen(ServersChanged),
 }
 
 /// What `/setup` says when the phone sends it.
@@ -1325,10 +1327,7 @@ impl App {
                 self.pick_theme();
                 None
             }
-            Typed::Mcp => {
-                self.list_mcp();
-                None
-            }
+            Typed::Mcp(words) => self.mcp_command(words),
             Typed::Config => {
                 self.open_panel(Setting::Model);
                 None
