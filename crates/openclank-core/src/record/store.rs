@@ -3,7 +3,9 @@
 //! beside it.
 //!
 //! One process writes a session at a time, under an advisory lock that dies
-//! with the process and names it. Opening a session again cuts off a torn
+//! with the process and names it. Another process asks the holder to let go
+//! by leaving an empty claim beside the lock, which the holder only looks
+//! for and the next open removes. Opening a session again cuts off a torn
 //! final line, which is all a crash mid-append can leave, and refuses a file
 //! another version wrote: one in another schema, or holding a record type
 //! this build doesn't know.
@@ -13,7 +15,8 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use serde_json::error::Category;
@@ -26,6 +29,10 @@ const RECORDS: &str = "session.jsonl";
 
 /// The file whose lock marks the session as open.
 const LOCK: &str = "lock";
+
+/// The file another process leaves beside the lock to ask the holder to
+/// let go.
+const CLAIM: &str = "claim";
 
 /// Why a record could not be written. The session stops after one, and the
 /// next open repairs whatever the failed append left.
@@ -373,8 +380,69 @@ fn holder(dir: &Path) -> Option<u32> {
     fs::read_to_string(dir.join(LOCK)).ok()?.parse().ok()
 }
 
+/// Whether another process holds the session `id` under `sessions`.
+#[must_use]
+pub fn held(sessions: &Path, id: SessionId) -> bool {
+    matches!(lock(&sessions.join(id.to_string())), Ok(None))
+}
+
+/// Whether another process asked for the session `id` under `sessions`
+/// since it was opened. Only the name is looked at: the claim is neither
+/// read nor followed.
+#[must_use]
+pub fn claimed(sessions: &Path, id: SessionId) -> bool {
+    fs::symlink_metadata(sessions.join(id.to_string()).join(CLAIM)).is_ok()
+}
+
+/// Opens the session `id` under `sessions` as [`open`] does, asking the
+/// process that holds it to let go and waiting `within` for it to. A
+/// claimant that gives up withdraws its claim before it returns, so the
+/// holder doesn't let go later for nothing.
+///
+/// # Errors
+///
+/// As [`open`], with [`OpenError::InUse`] once `within` has passed.
+pub fn take_over(
+    sessions: &Path,
+    id: SessionId,
+    redactor: &Arc<Redactor>,
+    within: Duration,
+) -> Result<Opened, OpenError> {
+    let claim = sessions.join(id.to_string()).join(CLAIM);
+    let io = |source| OpenError::Io { id, source };
+    // `create_new` never follows a link at the name, and a claim already
+    // there asks the same.
+    match OpenOptions::new().write(true).create_new(true).open(&claim) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(io(error)),
+        _ => {}
+    }
+    let deadline = Instant::now() + within;
+    loop {
+        match open(sessions, id, Arc::clone(redactor)) {
+            Err(OpenError::InUse { .. }) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Ok(opened) => return Ok(opened),
+            Err(error) => {
+                withdraw(&claim).map_err(io)?;
+                return Err(error);
+            }
+        }
+    }
+}
+
+/// Removes the claim at `path`, if there is one; a link there goes, not
+/// what it names.
+fn withdraw(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Opens the session `id` under `sessions` for appending: takes its lock,
-/// reads its records, and cuts off a torn final line, recording the repair.
+/// removes a claim meant for an earlier holder, reads its records, and cuts
+/// off a torn final line, recording the repair.
 ///
 /// # Errors
 ///
@@ -393,6 +461,7 @@ pub fn open(sessions: &Path, id: SessionId, redactor: Arc<Redactor>) -> Result<O
             pid: holder(&dir),
         });
     };
+    withdraw(&dir.join(CLAIM)).map_err(io)?;
     let bytes = fs::read(&path).map_err(io)?;
     let complete = complete_lines(&bytes);
     let mut records = parse(id, &bytes[..complete])?;

@@ -2,6 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -232,6 +233,58 @@ fn a_session_open_in_another_writer_cannot_be_opened_and_names_its_process() {
         open(&sessions, missing, redactor()),
         Err(OpenError::NotFound(_))
     ));
+}
+
+#[test]
+fn a_claimant_opens_the_session_once_its_holder_lets_go_and_its_claim_goes_with_it() {
+    let sessions = Scratch::new();
+    let id = session(&sessions, vec![input("fix the parser")]);
+    let holder = open(&sessions, id, redactor()).unwrap();
+    assert!(held(&sessions, id));
+    assert!(!claimed(&sessions, id));
+    let claimant = {
+        let sessions = sessions.to_path_buf();
+        std::thread::spawn(move || {
+            take_over(&sessions, id, &redactor(), Duration::from_secs(30))
+                .map(|opened| opened.records)
+        })
+    };
+    while !claimed(&sessions, id) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(holder);
+    let records = claimant.join().unwrap().unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|record| record.body == input("fix the parser"))
+    );
+    assert!(!claimed(&sessions, id), "the claim went with the open");
+}
+
+#[test]
+fn a_claimant_that_gives_up_withdraws_its_claim() {
+    let sessions = Scratch::new();
+    let id = session(&sessions, Vec::new());
+    let _holder = open(&sessions, id, redactor()).unwrap();
+    let started = Instant::now();
+    let refused = take_over(&sessions, id, &redactor(), Duration::from_millis(300));
+    assert!(matches!(refused, Err(OpenError::InUse { .. })));
+    assert!(started.elapsed() >= Duration::from_millis(300), "it waited");
+    assert!(!claimed(&sessions, id));
+}
+
+#[test]
+fn opening_a_session_removes_a_claim_left_from_before() {
+    let sessions = Scratch::new();
+    let id = session(&sessions, Vec::new());
+    fs::write(sessions.join(id.to_string()).join("claim"), "").unwrap();
+    assert!(!held(&sessions, id));
+    let _opened = open(&sessions, id, redactor()).unwrap();
+    assert!(
+        !claimed(&sessions, id),
+        "a later holder doesn't let go for it"
+    );
 }
 
 #[test]

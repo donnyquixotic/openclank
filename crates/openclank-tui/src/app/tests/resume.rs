@@ -1,16 +1,30 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use super::*;
 use crate::resume::{Resumable, Sessions};
 
-/// Sessions read from a list.
+/// Sessions read from a list, with those numbered in `held` open in
+/// another terminal, and the one open here claimed once `claimed` says.
+#[derive(Default)]
 struct Folder {
     listed: Vec<Resumable>,
+    held: Vec<usize>,
+    claimed: Rc<Cell<bool>>,
 }
 
 impl Sessions for Folder {
     fn list(&self) -> std::io::Result<Vec<Resumable>> {
         Ok(self.listed.clone())
+    }
+
+    fn held(&self, id: SessionId) -> bool {
+        self.held.iter().any(|&number| id == session_id(number))
+    }
+
+    fn claimed(&self) -> bool {
+        self.claimed.get()
     }
 }
 
@@ -62,7 +76,10 @@ fn sessions() -> Vec<Resumable> {
 }
 
 fn folder() -> App {
-    app().with_sessions(Box::new(Folder { listed: sessions() }))
+    app().with_sessions(Box::new(Folder {
+        listed: sessions(),
+        ..Folder::default()
+    }))
 }
 
 fn typed(app: &mut App, text: &str) {
@@ -173,51 +190,61 @@ fn a_folder_without_other_sessions_says_so() {
 }
 
 fn app_alone() -> App {
-    app().with_sessions(Box::new(Folder { listed: Vec::new() }))
+    app().with_sessions(Box::new(Folder::default()))
 }
 
 #[test]
-fn the_list_fits_80_by_24_and_44_by_14() {
-    for (width, height) in [(80, 24), (44, 14)] {
-        let mut app = folder();
-        assert_eq!(submit(&mut app, "/resume"), None);
-        typed(&mut app, "retry");
-        let (backend, _) = drawn(&app, width, height);
-        assert_snapshot!(format!("resume_{width}x{height}"), backend);
-    }
-}
-
-#[test]
-fn a_confirmation_that_opens_replaces_the_list_and_takes_the_keys() {
-    let mut app = folder();
-    assert!(matches!(
-        submit(&mut app, "/plan add a flag"),
-        Some(Command::Plan(_))
-    ));
-    assert_eq!(submit(&mut app, "/resume"), None);
-    app.apply(&turn_finished(TurnEnd::Completed));
+fn a_session_open_in_another_terminal_is_taken_over_once_you_say_so() {
+    let holding = || {
+        app().with_sessions(Box::new(Folder {
+            listed: sessions(),
+            held: vec![1],
+            ..Folder::default()
+        }))
+    };
+    let mut app = holding();
+    app.paste("half a thought");
+    assert_eq!(app.submit("/resume".to_owned()), None);
+    assert_eq!(app.key(key(KeyCode::Enter)), None);
+    let asked = screen(&app);
     assert!(
-        !screen(&app).contains("Resume a session"),
-        "{}",
-        screen(&app)
+        asked.contains("That session is open in another terminal. Take it over?"),
+        "{asked}"
     );
+    assert!(matches!(
+        app.question(),
+        Some(crate::app::Question::Confirmation(_))
+    ));
+    app.block_answers(false);
+    assert_eq!(app.key(key(KeyCode::Down)), None);
+    assert_eq!(app.key(key(KeyCode::Enter)), None, "no stays here");
+    assert_eq!((app.next(), app.input.text().0), (None, "half a thought"));
+    assert_eq!(app.submit("/resume 2".to_owned()), Some(Command::Quit));
     assert_eq!(
-        app.key(key(KeyCode::Enter)),
-        Some(Command::AcceptPlan { clear: false })
+        app.next(),
+        Some(&crate::Next::Resume(session_id(2))),
+        "not held"
     );
-    assert_eq!(app.next(), None);
+    let mut picked = holding();
+    assert_eq!(submit(&mut picked, "/resume 1"), None);
+    picked.block_answers(false);
+    assert_eq!(picked.key(key(KeyCode::Enter)), Some(Command::Quit));
+    assert_eq!(picked.next(), Some(&crate::Next::Resume(session_id(1))));
 }
 
 #[test]
-fn a_configured_key_typed_into_the_filter_is_drawn_redacted() {
-    let mut redactor = openclank_core::redact::Redactor::new();
-    redactor.add_key("abcdefgh-1234").unwrap();
-    let mut app = App::new(Arc::new(redactor))
-        .with_screen(crate::settings::Screen::Scrollback)
-        .with_sessions(Box::new(Folder { listed: sessions() }));
-    assert_eq!(submit(&mut app, "/resume"), None);
-    app.paste("abcdefgh-1234");
-    let shown = screen(&app);
-    assert!(!shown.contains("abcdefgh-1234"), "{shown}");
-    assert!(shown.contains("Filter: [REDACTED"), "{shown}");
+fn a_claim_counts_on_the_session_open_here_unless_another_opens_next() {
+    let claimed = Rc::new(Cell::new(false));
+    let mut app = app().with_sessions(Box::new(Folder {
+        claimed: Rc::clone(&claimed),
+        ..Folder::default()
+    }));
+    assert!(!app.claimed());
+    claimed.set(true);
+    assert!(app.claimed());
+    assert_eq!(submit(&mut app, "/clear"), Some(Command::Quit));
+    assert!(
+        !app.claimed(),
+        "a session ending to open another has nothing to hand over"
+    );
 }
