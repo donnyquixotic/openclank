@@ -107,12 +107,14 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
 
 /// What a session hands the next one `/clear`, `/resume`, `/fork`,
 /// `/setup` or `/mcp` opens: the mode it ended in, not the one the program
-/// started in, and the phone remote; for a fork the message picked, for its
+/// started in, whether the sandbox stays off, and the phone remote; for a fork the message picked, for its
 /// input, and the reads outside the folder you allowed; after setup, the
 /// model it set up and what it says of it; after `/mcp`, what changed.
 #[derive(Default)]
 struct Carried {
     mode: Option<PermissionMode>,
+    /// The sandbox stays off, as it was in the same session opened again.
+    sandbox_off: bool,
     /// The same remote, on or off, so a paired phone stays connected.
     remote: Option<Box<dyn Remote>>,
     draft: Option<String>,
@@ -131,6 +133,8 @@ struct Ended {
     /// The session that ended, which `/setup` and `/mcp` open again.
     session: SessionId,
     mode: Option<PermissionMode>,
+    /// Whether auto ran commands without the sandbox.
+    sandbox_off: bool,
     remote: Option<Box<dyn Remote>>,
 }
 
@@ -153,8 +157,11 @@ fn sessions(
         let Some(ended) = ended.filter(|_| !signals.quit.is_cancelled()) else {
             return Ok(());
         };
+        let (mode, sandbox_off) =
+            carried_over(&ended.next, ended.mode, ended.sandbox_off, flags.sandboxing);
         carried = Carried {
-            mode: ended.mode,
+            mode,
+            sandbox_off,
             remote: ended.remote,
             ..Carried::default()
         };
@@ -368,7 +375,11 @@ fn run(
     let mode = carried
         .mode
         .unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
-    let sandboxing = flags.sandboxing;
+    let sandboxing = if carried.sandbox_off {
+        Sandboxing::Off
+    } else {
+        flags.sandboxing
+    };
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
     // No key is read after this until the next session, so the hook's copy
@@ -453,13 +464,14 @@ fn run(
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
-    let mode = handed_on(app.mode(), app.sandbox_off(), flags.sandboxing);
+    let (mode, sandbox_off) = (app.mode(), app.sandbox_off());
     // A session that ends with no other to open takes the remote with it.
     let remote = app.take_remote();
     Ok(app.into_next().map(|next| Ended {
         next,
         session: id,
         mode,
+        sandbox_off,
         remote,
     }))
 }
@@ -491,6 +503,25 @@ fn interface(
         .with_git_root(place.git_root().map(Path::to_owned))
 }
 
+/// The mode and whether the sandbox stays off that a session ended in
+/// `mode`, with the sandbox off when `sandbox_off`, hands the one `next`
+/// opens: the same session, opened again by `/setup` or `/mcp`, keeps both,
+/// and another gets the mode [`handed_on`] says and the sandbox as the
+/// program started.
+fn carried_over(
+    next: &Next,
+    mode: Option<PermissionMode>,
+    sandbox_off: bool,
+    sandboxing: Sandboxing,
+) -> (Option<PermissionMode>, bool) {
+    match next {
+        Next::Setup | Next::Reopen(_) => (mode, sandbox_off),
+        Next::Resume(_) | Next::Fork { .. } | Next::New => {
+            (handed_on(mode, sandbox_off, sandboxing), false)
+        }
+    }
+}
+
 /// The mode a session hands the next one: not auto from one that turned
 /// the sandbox off without `--no-sandbox`, so the next starts as the
 /// program did.
@@ -506,11 +537,49 @@ fn handed_on(
 
 #[cfg(test)]
 mod tests {
-    use openclank_core::record::PermissionMode;
+    use openclank_core::record::{PermissionMode, SessionId};
     use openclank_core::redact::Redactor;
+    use openclank_tui::Next;
+    use openclank_tui::settings::ServersChanged;
 
-    use super::{handed_on, panic_line};
+    use super::{carried_over, handed_on, panic_line};
     use crate::launch::Sandboxing;
+
+    #[test]
+    fn only_the_same_session_opened_again_keeps_the_sandbox_off() {
+        let auto = Some(PermissionMode::Auto);
+        let changed = ServersChanged::Removed {
+            name: "files".to_owned(),
+            rule: false,
+        };
+        // `/setup` opens the same session again whether it saved, failed or
+        // was cancelled.
+        for same in [Next::Setup, Next::Reopen(changed)] {
+            assert_eq!(
+                carried_over(&same, auto, true, Sandboxing::On),
+                (auto, true)
+            );
+            assert_eq!(
+                carried_over(&same, auto, false, Sandboxing::On),
+                (auto, false)
+            );
+        }
+        let fork = Next::Fork {
+            fork: SessionId::generate(),
+            draft: None,
+            reads: Vec::new(),
+        };
+        for other in [Next::New, Next::Resume(SessionId::generate()), fork] {
+            assert_eq!(
+                carried_over(&other, auto, true, Sandboxing::On),
+                (None, false)
+            );
+            assert_eq!(
+                carried_over(&other, auto, false, Sandboxing::On),
+                (auto, false)
+            );
+        }
+    }
 
     #[test]
     fn auto_without_the_sandbox_is_not_handed_on_without_the_flag() {
