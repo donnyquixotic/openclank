@@ -20,6 +20,7 @@ use openclank_core::frontend::Command;
 use openclank_core::record::{PermissionMode, SessionId};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, SessionError};
+use openclank_tui::settings::ServersChanged;
 use openclank_tui::{App, Next, Questions, Remote};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -120,6 +121,8 @@ struct Carried {
     model: Option<String>,
     /// The note the session opens with.
     said: Option<String>,
+    /// What `/mcp` changed, which the session says.
+    servers: Option<ServersChanged>,
 }
 
 /// How a session ended that opens another.
@@ -161,6 +164,10 @@ fn sessions(
                 Opening::Resume(fork)
             }
             Next::New => Opening::New,
+            Next::Reopen(changed) => {
+                carried.servers = Some(changed);
+                Opening::Resume(ended.session)
+            }
             Next::Setup => {
                 let (said, model) = set_up(redactor, known, &runtime, &signals);
                 carried.said = Some(said);
@@ -409,6 +416,9 @@ fn run(
     }
     if let Some(said) = carried.said {
         app.notice(&said);
+    }
+    if let Some(changed) = carried.servers {
+        app.servers_changed(&changed);
     }
     let mut session = started.session;
     let id = session.id();

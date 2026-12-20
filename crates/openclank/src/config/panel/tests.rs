@@ -30,7 +30,7 @@ network = false # For now.
 fn holding(text: &str) -> (Scratch, PersonalFile) {
     let dir = Scratch::created("panel");
     fs::write(dir.join(FILE), text).unwrap();
-    let file = PersonalFile::new(&dir);
+    let file = PersonalFile::new(&dir, &dir);
     (dir, file)
 }
 
@@ -47,7 +47,10 @@ fn the_panel_reads_your_settings_and_their_defaults() {
         }
     );
     let empty = Scratch::created("panel");
-    assert_eq!(PersonalFile::new(&empty).read().unwrap(), Values::default());
+    assert_eq!(
+        PersonalFile::new(&empty, &empty).read().unwrap(),
+        Values::default()
+    );
 }
 
 #[test]

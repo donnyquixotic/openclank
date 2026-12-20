@@ -10,7 +10,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::App;
 use crate::row::Row;
-use crate::settings::{Change, Personal, Screen, Values};
+use crate::settings::{Change, Personal, Screen, ServersChanged, Values};
 use crate::testing::{OP, event, header, record};
 
 const MODEL: &str = "openrouter/vendor/model";
@@ -19,12 +19,14 @@ const NEXT: &str = "openrouter/vendor/next";
 const OTHER: &str = "openrouter/vendor/other";
 
 /// A configuration file in memory: what it holds, what was saved to it,
-/// and whether saving fails.
+/// whether saving fails, and the words each change to its servers was
+/// asked with.
 #[derive(Clone)]
 struct File {
     holds: Rc<RefCell<Result<Values, String>>>,
     saved: Rc<RefCell<Vec<Change>>>,
     refuses: Option<&'static str>,
+    servers: Rc<RefCell<Vec<Vec<String>>>>,
 }
 
 impl File {
@@ -33,6 +35,7 @@ impl File {
             holds: Rc::new(RefCell::new(Ok(values))),
             saved: Rc::default(),
             refuses: None,
+            servers: Rc::default(),
         }
     }
 
@@ -68,6 +71,19 @@ impl Personal for File {
             Change::Usage(usage) => values.usage = usage,
         }
         Ok(())
+    }
+
+    /// Adds the server the second word names, or refuses as
+    /// [`File::refuses`] says.
+    fn change_servers(&self, words: &[String]) -> Result<ServersChanged, String> {
+        self.servers.borrow_mut().push(words.to_vec());
+        match self.refuses {
+            Some(reason) => Err(reason.to_owned()),
+            None => Ok(ServersChanged::Added {
+                name: words[1].clone(),
+                allowed: false,
+            }),
+        }
     }
 }
 
@@ -483,4 +499,105 @@ fn the_selection_stays_in_view_at_44_by_14() {
             "{selected}: {rows:#?}"
         );
     }
+}
+
+/// What's kept for later sessions.
+struct Kept(Rc<RefCell<Vec<String>>>);
+
+impl crate::settings::Prompts for Kept {
+    fn keep(&self, text: &str) -> Result<(), String> {
+        self.0.borrow_mut().push(text.to_owned());
+        Ok(())
+    }
+}
+
+#[test]
+fn mcp_changes_your_servers_then_opens_this_session_again_keeping_an_env_line_nowhere() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    // What the model writes or what's given back to the input changes
+    // nothing.
+    app.apply(&crate::testing::delta(1, "/mcp add files -- run\n"));
+    app.apply(&record(RecordBody::InputReturned(
+        openclank_core::record::InputReturned {
+            inputs: Vec::new(),
+            text: "/mcp add files -- run".to_owned(),
+        },
+    )));
+    app.apply(&crate::testing::turn_started());
+    app.paste("\n");
+    assert_eq!(press(&mut app, KeyCode::Enter), None, "a turn runs");
+    assert!(file.servers.borrow().is_empty());
+
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let mut app = self::app(&file).with_prompts(Box::new(Kept(Rc::clone(&kept))), Vec::new());
+    app.paste("/mcp add files --env TOKEN=s3cret -- run");
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(Command::Quit));
+    assert_eq!(
+        *file.servers.borrow(),
+        [["add", "files", "--env", "TOKEN=s3cret", "--", "run"]]
+    );
+    let added = ServersChanged::Added {
+        name: "files".to_owned(),
+        allowed: false,
+    };
+    assert_eq!(app.next(), Some(&crate::app::Next::Reopen(added)));
+    assert!(kept.borrow().is_empty(), "{:?}", kept.borrow());
+    press(&mut app, KeyCode::Up);
+    assert!(!format!("{:?}", app.input.text()).contains("s3cret"));
+}
+
+#[test]
+fn mcp_says_why_nothing_changed_and_what_the_session_opened_again_found() {
+    let mut file = File::holding(Values::default());
+    file.refuses = Some("`--env` takes KEY=VALUE.");
+    let mut app = app(&file);
+    app.paste("/mcp add files --env TOKEN -- run");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(app.next(), None);
+    assert_eq!(notices(&mut app), ["`--env` takes KEY=VALUE."]);
+
+    let failed = crate::app::McpStart::Failed("npx: not found".to_owned());
+    let mut app = App::new(Arc::default()).with_start(&crate::app::Start {
+        folder: "~/src/demo".to_owned(),
+        model: openclank_core::record::Binding {
+            endpoint: "echo".to_owned(),
+            model: "echo".to_owned(),
+            effort: None,
+        },
+        model_note: None,
+        offer_init: false,
+        skills: Vec::new(),
+        mcp: vec![
+            ("files".to_owned(), crate::app::McpStart::Started(14)),
+            ("jira".to_owned(), failed),
+        ],
+        sandbox: crate::app::SandboxCheck::NotChecked,
+        copied: None,
+    });
+    app.take_finished(300);
+    let added = |name: &str| ServersChanged::Added {
+        name: name.to_owned(),
+        allowed: false,
+    };
+    app.servers_changed(&added("files"));
+    app.servers_changed(&added("jira"));
+    app.servers_changed(&ServersChanged::Removed {
+        name: "notes".to_owned(),
+        rule: true,
+    });
+    let said: Vec<String> = app
+        .take_finished(300)
+        .iter()
+        .map(ToString::to_string)
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Added MCP server `files`: started, 14 tools. The other MCP servers started again.",
+            "Added MCP server `jira`; it didn't start: npx: not found. /mcp remove jira takes it out. The other MCP servers started again.",
+            "Removed MCP server `notes`, and the rule that allowed its tools. The other MCP servers started again.",
+        ]
+    );
 }

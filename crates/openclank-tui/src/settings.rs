@@ -165,6 +165,24 @@ pub trait Personal {
     ///
     /// Returns why the change wasn't saved, naming the file.
     fn save(&self, change: &Change) -> Result<(), String>;
+
+    /// Changes the MCP servers in the file as `/mcp` followed by `words`
+    /// asks, as `openclank mcp` would.
+    ///
+    /// # Errors
+    ///
+    /// Returns why nothing changed, quoting none of `words` but a server's
+    /// name.
+    fn change_servers(&self, words: &[String]) -> Result<ServersChanged, String>;
+}
+
+/// What `/mcp` changed in your configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServersChanged {
+    /// With `allowed` when its tools were allowed too, as Context7's are.
+    Added { name: String, allowed: bool },
+    /// With `rule` when the rule that allowed its tools went too.
+    Removed { name: String, rule: bool },
 }
 
 /// The prompts you sent, kept for later sessions in the same project.

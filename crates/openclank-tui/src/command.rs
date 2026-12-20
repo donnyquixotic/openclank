@@ -34,8 +34,9 @@ pub(crate) enum Typed {
     Config,
     /// `/effort`: pick how hard this session's model reasons.
     Effort,
-    /// `/mcp`: the MCP servers and what the start found of them.
-    Mcp,
+    /// `/mcp`, or `/mcp list`: the MCP servers and what the start found
+    /// of them; with other words after it, those words, which change them.
+    Mcp(Vec<String>),
     /// `/theme`: pick the colours, saved for later sessions.
     Theme,
     /// `/compact [focus]`: summarize the earlier turns, keeping what the
@@ -194,9 +195,16 @@ pub const COMMANDS: [&str; 23] = [
 ];
 
 /// Whether `text` is `/remote` with a line after it, which may carry the
-/// relay's secret, so it's kept in no history.
+/// relay's secret, or `/mcp` with `--env`, which may carry a variable's
+/// value, so it's kept in no history.
 pub(crate) fn carries_a_secret(text: &str) -> bool {
-    matches!(command(text), Some(("remote", rest)) if !rest.trim().is_empty())
+    match command(text) {
+        Some(("remote", rest)) => !rest.trim().is_empty(),
+        Some(("mcp", rest)) => rest
+            .split_whitespace()
+            .any(|word| word.starts_with("--env")),
+        _ => false,
+    }
 }
 
 /// Reads one submitted line.
@@ -213,7 +221,10 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("setup", _)) => Typed::Setup,
         Some(("effort", _)) => Typed::Effort,
         Some(("theme", _)) => Typed::Theme,
-        Some(("mcp", _)) => Typed::Mcp,
+        Some(("mcp", rest)) => Typed::Mcp(match rest.trim() {
+            "" | "list" => Vec::new(),
+            words => words.split_whitespace().map(str::to_owned).collect(),
+        }),
         Some(("compact", rest)) => Typed::Compact(rest.trim().to_owned()),
         Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,

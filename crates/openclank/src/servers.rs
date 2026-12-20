@@ -1,6 +1,7 @@
 //! `openclank mcp`: adds an MCP server to your configuration, a program or an
-//! address, lists the ones there, and removes one, as `claude mcp` and
-//! `codex mcp` do. A server added starts with the next session.
+//! address, lists the ones there, and removes one. A server added starts
+//! with the next session; `/mcp` changes them the same way in a session,
+//! which then opens again with them.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,9 +13,11 @@ use std::process::ExitCode;
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table};
 
+use clap::Parser as _;
 use openclank_core::tools::mcp::{CONTEXT7_KEY, CONTEXT7_URL, PREFIX};
+use openclank_tui::settings::ServersChanged;
 
-use crate::config::{self, ConfigError, Transport};
+use crate::config::{self, ConfigError, Problem, Transport};
 use crate::paths;
 
 /// What `openclank mcp` does.
@@ -92,16 +95,12 @@ fn run(action: &Action, out: &mut impl Write) -> Result<(), ServersError> {
             bearer_token_env_var,
             command,
         } => {
-            let server = match url {
-                Some(url) => Added::Address {
-                    url,
-                    bearer: bearer_token_env_var.as_deref(),
-                },
-                None => Added::Program {
-                    command,
-                    env: variables(env)?,
-                },
-            };
+            let server = described(
+                env,
+                url.as_deref(),
+                bearer_token_env_var.as_deref(),
+                command,
+            )?;
             let path = add(&dir, name, &server)?;
             format!(
                 "Added MCP server `{name}` to {}; it starts with your next session.",
@@ -121,6 +120,81 @@ fn run(action: &Action, out: &mut impl Write) -> Result<(), ServersError> {
         Action::Context7 => add_context7(&dir, std::env::var_os(CONTEXT7_KEY).is_some())?,
     };
     writeln!(out, "{said}").map_err(ServersError::Output)
+}
+
+/// How `/mcp`'s changes are typed, after `/mcp`.
+#[derive(clap::Parser)]
+#[command(no_binary_name = true)]
+struct Typed {
+    #[command(subcommand)]
+    action: Action,
+}
+
+/// How `/mcp` is used, said in place of whatever it was given.
+const USAGE: &str = "Use /mcp add <name> -- <command> [args...], /mcp add <name> --url <url>, /mcp remove <name> or /mcp context7.";
+
+/// Changes the servers in your configuration in `dir`, and the rules in it
+/// and in `data`, as `/mcp` with `words` asks, and says what changed.
+///
+/// # Errors
+///
+/// Returns why nothing changed, in words that never quote `words` beyond a
+/// server's name, since they may hold a variable's value.
+pub(crate) fn change(dir: &Path, data: &Path, words: &[String]) -> Result<ServersChanged, String> {
+    let typed = Typed::try_parse_from(words).map_err(|_| USAGE.to_owned())?;
+    let changed = match typed.action {
+        Action::Add {
+            name,
+            env,
+            url,
+            bearer_token_env_var,
+            command,
+        } => described(
+            &env,
+            url.as_deref(),
+            bearer_token_env_var.as_deref(),
+            &command,
+        )
+        .and_then(|server| Ok(add(dir, &name, &server)?))
+        .map(|_| ServersChanged::Added {
+            name,
+            allowed: false,
+        }),
+        Action::Remove { name } => remove_with_rule(dir, Some(data), &name)
+            .map(|(_, rule)| ServersChanged::Removed { name, rule }),
+        Action::Context7 => add_context7(dir, std::env::var_os(CONTEXT7_KEY).is_some()).map(|_| {
+            ServersChanged::Added {
+                name: "context7".to_owned(),
+                allowed: true,
+            }
+        }),
+        Action::List => return Err(USAGE.to_owned()),
+    };
+    changed.map_err(|error| match error {
+        ServersError::Variable(_) => "`--env` takes KEY=VALUE.".to_owned(),
+        ServersError::Config(ConfigError::Invalid {
+            problem: Problem::McpUrl(name, _),
+            ..
+        }) => format!("MCP server `{name}`: the address must use https, or http to this machine."),
+        error => error.to_string(),
+    })
+}
+
+/// The server `add`'s arguments describe: at `url`, with its token in the
+/// variable `bearer`, or else started by `command` with `env` set.
+fn described<'a>(
+    env: &'a [String],
+    url: Option<&'a str>,
+    bearer: Option<&'a str>,
+    command: &'a [String],
+) -> Result<Added<'a>, ServersError> {
+    Ok(match url {
+        Some(url) => Added::Address { url, bearer },
+        None => Added::Program {
+            command,
+            env: variables(env)?,
+        },
+    })
 }
 
 /// Allows Context7's tools in your `rules.toml`, then adds it as
@@ -481,6 +555,59 @@ mod tests {
             variables(&args(&["NOVALUE"])),
             Err(ServersError::Variable(_))
         ));
+    }
+
+    #[test]
+    fn mcp_in_a_session_changes_your_servers_and_quotes_no_value_it_was_given() {
+        let dir = Scratch::created("servers-session");
+        let data = dir.join("data");
+        let change = |words: &[&str]| change(&dir, &data, &args(words));
+        for refused in [
+            &["add", "files", "--env", "=s3cret", "--", "run"][..],
+            &["add", "files", "--env=s3cret", "--", "run"],
+            &["add", "files", "--token", "s3cret", "--", "run"],
+            &["add", "web", "--url", "http://example.com/mcp?key=s3cret"],
+            &["s3cret"],
+            &["list"],
+        ] {
+            let said = change(refused).unwrap_err();
+            assert!(!said.contains("s3cret"), "{refused:?}: {said}");
+        }
+        assert!(!dir.join(config::FILE).exists(), "nothing was written");
+        assert_eq!(
+            change(&[
+                "add",
+                "files",
+                "--env",
+                "TOKEN=s3cret",
+                "--",
+                "run",
+                "--fast"
+            ]),
+            Ok(ServersChanged::Added {
+                name: "files".to_owned(),
+                allowed: false,
+            })
+        );
+        assert_eq!(list(&dir).unwrap(), "files: run --fast (env: TOKEN)");
+        let taken = change(&["add", "files", "--", "other"]).unwrap_err();
+        assert!(taken.contains("of that name is configured"), "{taken}");
+        assert_eq!(
+            change(&["context7"]),
+            Ok(ServersChanged::Added {
+                name: "context7".to_owned(),
+                allowed: true,
+            })
+        );
+        assert_eq!(
+            change(&["remove", "context7"]),
+            Ok(ServersChanged::Removed {
+                name: "context7".to_owned(),
+                rule: true,
+            })
+        );
+        assert!(change(&["remove", "context7"]).is_err());
+        assert_eq!(list(&dir).unwrap(), "files: run --fast (env: TOKEN)");
     }
 
     #[test]
