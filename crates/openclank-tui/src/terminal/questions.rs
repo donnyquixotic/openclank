@@ -1,7 +1,5 @@
-//! Questions asked at the terminal between two sessions, as `/setup`'s are:
-//! the terminal stays in raw mode while they're open, so Ctrl+C, Ctrl+D and
-//! Esc reach them as keys that end the input, never as the interrupt the
-//! session's process would take as a request to quit.
+//! Questions asked at the terminal between two sessions, in raw mode, so
+//! Ctrl+C, Ctrl+D and Esc end the input as keys, never as an interrupt.
 
 use std::io::{self, Write};
 use std::time::Duration;
@@ -11,8 +9,7 @@ use ratatui::crossterm::terminal;
 
 use super::activity;
 
-/// How long a wait for a key lasts before the questions look whether the
-/// process was asked to end.
+/// How often the questions look whether the process was asked to end.
 const TICK: Duration = Duration::from_millis(50);
 
 /// The terminal in raw mode until dropped, asking one question at a time.
@@ -43,10 +40,9 @@ impl<'a> Questions<'a> {
         out.flush()
     }
 
-    /// Shows `prompt` and returns the line typed after it, echoed as it's
-    /// typed when `shown`; `None` once Ctrl+C, Ctrl+D or Esc ends the input
-    /// or the process is asked to end. A line not shown is left without
-    /// its end, which the caller writes once it holds the answer.
+    /// Shows `prompt` and returns the line typed after it, echoed when
+    /// `shown`; `None` once Ctrl+C, Ctrl+D or Esc ends the input or the
+    /// process is asked to end. A line not shown isn't ended either.
     ///
     /// # Errors
     ///

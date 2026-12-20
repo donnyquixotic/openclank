@@ -9,6 +9,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::mem;
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
@@ -186,10 +187,14 @@ fn set_up(
     if let Ok(mut held) = known.write() {
         *held = None;
     }
+    #[cfg(all(test, unix))]
+    process_tests::at(process_tests::Point::Setup);
     let stopped = || signals.quit.is_cancelled();
     let set_up = asking(runtime, signals, || {
         let mut questions = Questions::open(&stopped)?;
-        setup::in_session(&mut questions, redactor)
+        let (done, read) = setup::on(&mut questions, mem::take(redactor), setup::run);
+        *redactor = read;
+        done
     });
     match set_up {
         Ok(model) => (

@@ -142,27 +142,10 @@ pub(crate) fn main(then: Then) -> ExitCode {
     }
 }
 
-/// Sets up one endpoint and model between two sessions, asking on
-/// `console`, with every key read joining `redactor`, and returns the model
-/// set up.
-///
-/// # Errors
-///
-/// As [`run`], and when the catalog or the configuration directory can't
-/// be found.
-pub(crate) fn in_session(
-    console: &mut dyn Console,
-    redactor: &mut Redactor,
-) -> Result<ModelRef, SetupError> {
-    let (done, read) = on(console, std::mem::take(redactor), run);
-    *redactor = read;
-    done
-}
-
 /// Does `act` with `console`, the keychain, the environment and the
 /// network, redacting with `redactor`, which it returns holding every key
 /// read.
-fn on<T>(
+pub(crate) fn on<T>(
     console: &mut dyn Console,
     redactor: Redactor,
     act: impl FnOnce(&mut Context<'_>) -> Result<T, SetupError>,

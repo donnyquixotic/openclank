@@ -17,17 +17,24 @@ fn echo_session(dir: &Path) -> Terminal {
     terminal
 }
 
-/// Starts `/setup` and answers up to the model's question: a server on
-/// this computer, and [`PASTED`] as its key.
-fn up_to_the_model(terminal: &Terminal) {
+/// Starts `/setup` for the `round`th time, from 0, and answers up to the
+/// model's question: a server on this computer, and [`PASTED`] as its key.
+fn up_to_the_model(terminal: &Terminal, round: usize) {
+    let asked = |question: &str| {
+        until(
+            || terminal.shown().matches(question).count() > round,
+            question,
+            || terminal.shown(),
+        );
+    };
     terminal.submit("/setup");
-    terminal.wait_for("Endpoints:");
+    asked("Endpoints:");
     terminal.answer("13");
-    terminal.wait_for("Base URL");
+    asked("Base URL");
     terminal.answer(&failing_server());
-    terminal.wait_for("nothing for none");
+    asked("nothing for none");
     terminal.answer(PASTED);
-    terminal.wait_for("Model, as the endpoint names it");
+    asked("Model, as the endpoint names it");
 }
 
 /// The files under `dir` that hold `text`.
@@ -81,7 +88,7 @@ fn setup_in_a_session_goes_on_in_it_on_the_model_set_up_and_shows_no_key() {
     let dir = scratch("setup-in-session");
     let mut terminal = echo_session(&dir);
     sent(&terminal, &dir, "the first question");
-    up_to_the_model(&terminal);
+    up_to_the_model(&terminal, 0);
     terminal.answer("qwen3-coder");
     terminal.wait_for("Save anyway?");
     terminal.answer("y");
@@ -112,7 +119,7 @@ fn ctrl_c_ctrl_d_and_esc_at_setup_return_to_the_session_unchanged() {
     let mut terminal = echo_session(&dir);
     let config = fs::read_to_string(dir.join("config/config.toml")).unwrap();
     for (ended, key) in [b"\x03", b"\x04", b"\x1b"].iter().enumerate() {
-        up_to_the_model(&terminal);
+        up_to_the_model(&terminal, ended);
         terminal.send(*key);
         until(
             || terminal.shown().matches("nothing was saved").count() > ended,
