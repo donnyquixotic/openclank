@@ -32,6 +32,10 @@ fn mcp_adds_a_server_this_session_starts_and_removes_it_again() {
     terminal.submit(&format!("/mcp add files -- python3 {}", script.display()));
     terminal.wait_for("Added MCP server `files`: started, 1 tool.");
     assert!(
+        !terminal.shown().contains("started again"),
+        "no other server"
+    );
+    assert!(
         fs::read_to_string(&config)
             .unwrap()
             .contains("[mcp_servers.files]")

@@ -15,9 +15,10 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Table};
 
 use clap::Parser as _;
 use openclank_core::tools::mcp::{CONTEXT7_KEY, CONTEXT7_URL, PREFIX};
+use openclank_tui::MCP_USAGE;
 use openclank_tui::settings::ServersChanged;
 
-use crate::config::{self, ConfigError, Problem, Transport};
+use crate::config::{self, ConfigError, Transport};
 use crate::paths;
 
 /// What `openclank mcp` does.
@@ -71,6 +72,8 @@ pub(crate) enum ServersError {
     Projects { path: PathBuf, source: io::Error },
     #[error("writing the output: {0}")]
     Output(io::Error),
+    #[error("{MCP_USAGE}")]
+    Usage,
 }
 
 /// Runs `action` on your configuration and says what it did.
@@ -130,9 +133,6 @@ struct Typed {
     action: Action,
 }
 
-/// How `/mcp` is used, said in place of whatever it was given.
-const USAGE: &str = "Use /mcp add <name> -- <command> [args...], /mcp add <name> --url <url>, /mcp remove <name> or /mcp context7.";
-
 /// Changes the servers in your configuration in `dir`, and the rules in it
 /// and in `data`, as `/mcp` with `words` asks.
 ///
@@ -141,42 +141,47 @@ const USAGE: &str = "Use /mcp add <name> -- <command> [args...], /mcp add <name>
 /// Returns why nothing changed, quoting none of `words`, which may hold a
 /// variable's value, but a server's name.
 pub(crate) fn change(dir: &Path, data: &Path, words: &[String]) -> Result<ServersChanged, String> {
-    let typed = Typed::try_parse_from(words).map_err(|_| USAGE.to_owned())?;
-    let changed = match typed.action {
+    let typed = Typed::try_parse_from(words).map_err(|_| MCP_USAGE.to_owned())?;
+    changed(dir, data, typed.action).map_err(|error| match error {
+        ServersError::Variable(_) => "`--env` takes KEY=VALUE.".to_owned(),
+        error => error.to_string(),
+    })
+}
+
+/// Does `action` to the servers in `dir`, and the rules in it and in
+/// `data`, and says what changed.
+fn changed(dir: &Path, data: &Path, action: Action) -> Result<ServersChanged, ServersError> {
+    Ok(match action {
         Action::Add {
             name,
             env,
             url,
             bearer_token_env_var,
             command,
-        } => described(
-            &env,
-            url.as_deref(),
-            bearer_token_env_var.as_deref(),
-            &command,
-        )
-        .and_then(|server| Ok(add(dir, &name, &server)?))
-        .map(|_| ServersChanged::Added {
-            name,
-            allowed: false,
-        }),
-        Action::Remove { name } => remove_with_rule(dir, Some(data), &name)
-            .map(|(_, rule)| ServersChanged::Removed { name, rule }),
-        Action::Context7 => add_context7(dir, std::env::var_os(CONTEXT7_KEY).is_some()).map(|_| {
+        } => {
+            let bearer = bearer_token_env_var.as_deref();
+            add(
+                dir,
+                &name,
+                &described(&env, url.as_deref(), bearer, &command)?,
+            )?;
+            ServersChanged::Added {
+                name,
+                allowed: false,
+            }
+        }
+        Action::Remove { name } => {
+            let (_, rule) = remove_with_rule(dir, Some(data), &name)?;
+            ServersChanged::Removed { name, rule }
+        }
+        Action::Context7 => {
+            add_context7(dir, std::env::var_os(CONTEXT7_KEY).is_some())?;
             ServersChanged::Added {
                 name: "context7".to_owned(),
                 allowed: true,
             }
-        }),
-        Action::List => return Err(USAGE.to_owned()),
-    };
-    changed.map_err(|error| match error {
-        ServersError::Variable(_) => "`--env` takes KEY=VALUE.".to_owned(),
-        ServersError::Config(ConfigError::Invalid {
-            problem: Problem::McpUrl(name, _),
-            ..
-        }) => format!("MCP server `{name}`: the address must use https, or http to this machine."),
-        error => error.to_string(),
+        }
+        Action::List => return Err(ServersError::Usage),
     })
 }
 

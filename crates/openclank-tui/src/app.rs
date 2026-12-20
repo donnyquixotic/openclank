@@ -1327,11 +1327,7 @@ impl App {
                 self.pick_theme();
                 None
             }
-            Typed::Mcp(words) if words.is_empty() => {
-                self.list_mcp();
-                None
-            }
-            Typed::Mcp(words) => self.change_servers(&words),
+            Typed::Mcp(words) => self.mcp_command(words),
             Typed::Config => {
                 self.open_panel(Setting::Model);
                 None

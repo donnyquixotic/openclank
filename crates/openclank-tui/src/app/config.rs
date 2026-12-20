@@ -172,9 +172,25 @@ impl App {
             .map(|picker| Open::Picker(picker.read_only(), Picking::Mcp));
     }
 
+    /// `/mcp` and the words after it, `None` when a quote among them isn't
+    /// closed: the list, or a change to it.
+    pub(super) fn mcp_command(&mut self, words: Option<Vec<String>>) -> Option<Command> {
+        match words {
+            Some(words) if words.is_empty() => {
+                self.list_mcp();
+                None
+            }
+            Some(words) => self.change_servers(&words),
+            None => {
+                self.transcript.notice(&[crate::command::MCP_USAGE]);
+                None
+            }
+        }
+    }
+
     /// `/mcp` followed by `words`: changes your MCP servers, then ends this
     /// session to open it again with them, unless something runs.
-    pub(super) fn change_servers(&mut self, words: &[String]) -> Option<Command> {
+    fn change_servers(&mut self, words: &[String]) -> Option<Command> {
         if self.busy("/mcp") {
             return None;
         }
@@ -215,7 +231,12 @@ impl App {
                 format!("Removed MCP server `{name}`{}.", rule.unwrap_or_default())
             }
         };
-        if self.mcp.len() > usize::from(matches!(changed, ServersChanged::Added { .. })) {
+        let (ServersChanged::Added { name, .. } | ServersChanged::Removed { name, .. }) = changed;
+        let others_started = self
+            .mcp
+            .iter()
+            .any(|(listed, start)| listed != name && matches!(start, McpStart::Started(_)));
+        if others_started {
             line.push_str(" The other MCP servers started again.");
         }
         self.transcript.notice(&[line]);

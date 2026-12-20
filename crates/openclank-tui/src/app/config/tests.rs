@@ -542,6 +542,8 @@ fn mcp_changes_your_servers_then_opens_this_session_again_keeping_an_env_line_no
         allowed: false,
     };
     assert_eq!(app.next(), Some(&crate::app::Next::Reopen(added)));
+    app.paste("/mcp add web --url https://mcp.example.com/mcp?token=s3cret");
+    press(&mut app, KeyCode::Enter);
     assert!(kept.borrow().is_empty(), "{:?}", kept.borrow());
     press(&mut app, KeyCode::Up);
     assert!(!format!("{:?}", app.input.text()).contains("s3cret"));
@@ -595,7 +597,7 @@ fn mcp_says_why_nothing_changed_and_what_the_session_opened_again_found() {
     assert_eq!(
         said,
         [
-            "Added MCP server `files`: started, 14 tools. The other MCP servers started again.",
+            "Added MCP server `files`: started, 14 tools.",
             "Added MCP server `jira`; it didn't start: npx: not found. /mcp remove jira takes it out. The other MCP servers started again.",
             "Removed MCP server `notes`, and the rule that allowed its tools. The other MCP servers started again.",
         ]

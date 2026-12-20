@@ -105,11 +105,11 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
         })
 }
 
-/// What a session hands the next one `/clear`, `/resume`, `/fork` or
-/// `/setup` opens: the mode it ended in, not the one the program started
-/// in, and the phone remote; for a fork the message picked, for its input,
-/// and the reads outside the folder you allowed; after setup, the model it
-/// set up and what it says of it.
+/// What a session hands the next one `/clear`, `/resume`, `/fork`,
+/// `/setup` or `/mcp` opens: the mode it ended in, not the one the program
+/// started in, and the phone remote; for a fork the message picked, for its
+/// input, and the reads outside the folder you allowed; after setup, the
+/// model it set up and what it says of it; after `/mcp`, what changed.
 #[derive(Default)]
 struct Carried {
     mode: Option<PermissionMode>,
@@ -128,14 +128,14 @@ struct Carried {
 /// How a session ended that opens another.
 struct Ended {
     next: Next,
-    /// The session that ended, which `/setup` opens again.
+    /// The session that ended, which `/setup` and `/mcp` open again.
     session: SessionId,
     mode: Option<PermissionMode>,
     remote: Option<Box<dyn Remote>>,
 }
 
 /// Runs the session `opening` names, then each one `/clear`, `/resume`,
-/// `/fork` or `/setup` opens next, until one ends with none to open or a
+/// `/fork`, `/setup` or `/mcp` opens next, until one ends with none to open or a
 /// signal ends the process.
 fn sessions(
     mut opening: Opening,
