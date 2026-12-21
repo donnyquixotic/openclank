@@ -70,6 +70,22 @@ fn lines(count: usize) -> String {
 }
 
 #[test]
+fn typing_closes_the_list_but_not_an_open_file() {
+    let mut app = app();
+    asking(submit(&mut app, "/diff"));
+    listed(&mut app);
+    asking(app.key(key(KeyCode::Enter)));
+    read(&mut app, ChangesRead::Shown(Shown::Binary(None)));
+    assert_eq!(app.key(key(KeyCode::Char('h'))), None);
+    assert!(app.picker.is_some(), "the file stays open");
+    assert_eq!(app.input.text().0, "");
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
+    assert_eq!(app.key(key(KeyCode::Char('h'))), None);
+    assert!(app.picker.is_none(), "the list closed");
+    assert_eq!(app.input.text().0, "h");
+}
+
+#[test]
 fn diff_reads_the_list_then_a_file_and_esc_goes_back_then_closes() {
     let mut app = app();
     assert_eq!(asking(submit(&mut app, "/diff")), None);
