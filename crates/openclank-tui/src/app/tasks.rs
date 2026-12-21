@@ -268,7 +268,8 @@ impl App {
         line.push(plain, Style::new());
         let hint = screen::width(HINT);
         let listed = !self.background.is_empty() || self.transcript.todo().is_some();
-        if listed && room >= hint + screen::width(GAP) {
+        // Ctrl+T opens nothing under a question.
+        if listed && self.question().is_none() && room >= hint + screen::width(GAP) {
             line.push(&" ".repeat(usize::from(room - hint)), Style::new());
             line.push(HINT, theme::style(Role::Dim));
         }
