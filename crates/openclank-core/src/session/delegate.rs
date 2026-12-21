@@ -162,8 +162,8 @@ impl Session {
     }
 
     /// The agent's session on `writer`, started by the call `op`, with the
-    /// session's mode, rules and session answers as they stand; it keeps
-    /// that mode while it runs.
+    /// session's mode, rules, session answers and fallback model as they
+    /// stand; it keeps that mode while it runs.
     fn child(
         &self,
         writer: Writer,
@@ -213,6 +213,7 @@ impl Session {
         child.limit.clone_from(&self.limit);
         child.outside_reads.clone_from(&self.outside_reads);
         child.ending = self.ending;
+        child.roles.fallback.clone_from(&self.roles.fallback);
         child.quit.clone_from(&self.quit);
         child.parent = Some(ChildOf {
             parent: self.writer.session(),

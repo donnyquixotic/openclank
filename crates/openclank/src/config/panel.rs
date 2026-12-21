@@ -41,6 +41,7 @@ impl Personal for PersonalFile {
             planner: config.roles.planner,
             reviewer: config.roles.reviewer,
             agents: config.roles.agents,
+            fallback: config.roles.fallback,
             network: config.network,
             screen: config.tui,
             usage: config.usage,
@@ -80,6 +81,7 @@ fn set(document: &mut DocumentMut, change: &Change) -> Result<(), &'static str> 
         Change::Planner(chosen) => put(roles(root)?, "planner", chosen.as_ref().map(model)),
         Change::Reviewer(chosen) => put(roles(root)?, "reviewer", chosen.as_ref().map(model)),
         Change::Agents(chosen) => put(roles(root)?, "agents", chosen.as_ref().map(model)),
+        Change::Fallback(chosen) => put(root, "fallback_model", chosen.as_ref().map(model)),
         Change::Network(network) => put(
             table(root, "sandbox").ok_or("`sandbox` is not a table")?,
             "network",

@@ -2653,6 +2653,30 @@ mod delegation {
         assert!(!format!("{backend:?}").contains("allow"));
     }
 
+    #[test]
+    fn an_agents_move_to_the_fallback_shows_as_a_note_naming_it() {
+        let mut app = app();
+        for event in delegating() {
+            app.apply(&event);
+        }
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::Error(openclank_core::record::EngineError {
+                class: openclank_core::frontend::FALLBACK.to_owned(),
+                message: "Retrying on fake/fallback, your fallback model, for this turn."
+                    .to_owned(),
+            }),
+        ));
+        let shown = finished(&mut app).join("\n");
+        assert!(
+            shown.contains(
+                "explorer: Retrying on fake/fallback, your fallback model, for this turn."
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains("error: explorer"), "{shown}");
+    }
+
     /// `child`'s request of `model` as op `op`, started and then done for
     /// a cent.
     pub(super) fn requested(child: &str, model: &str, op: u64) -> [Event; 2] {

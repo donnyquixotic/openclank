@@ -90,7 +90,7 @@ fn intent(op: u64) -> RecordBody {
 
 /// The session in `store` resumed on a model that answers with
 /// `responses`, with what it emitted.
-fn resume(store: &Store, responses: Vec<Vec<Scripted>>) -> Harness {
+pub(super) fn resume(store: &Store, responses: Vec<Vec<Scripted>>) -> Harness {
     let id = store
         .session_dir()
         .file_name()

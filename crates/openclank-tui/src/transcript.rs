@@ -13,7 +13,7 @@ use std::time::Duration;
 use std::{iter, mem};
 
 use openclank_core::frontend::{
-    Activity, Event, EventKind, Shown, View, command_output, hook_line,
+    Activity, Event, EventKind, FALLBACK, Shown, View, command_output, hook_line,
 };
 use openclank_core::provider::ContentBlock;
 use openclank_core::record::{
@@ -83,6 +83,10 @@ pub(crate) struct Transcript {
     /// The request failure shown last, so a retry that fails the same way
     /// isn't shown again.
     failed: Option<(Op, String)>,
+    /// The request the endpoint refused or kept limiting, under whose
+    /// failure the next record shows the way to another model, unless it
+    /// says the turn moves to the fallback model.
+    switch_hint: Option<Op>,
     /// The call of this session whose display is the last unit finished,
     /// so its result, coming next, hangs under it.
     parent: Option<Op>,
@@ -351,8 +355,7 @@ impl Transcript {
     }
 
     /// Shows how an attempt ended, `body` being its record: a failure once
-    /// however many attempts fail alike, and under one the endpoint refused
-    /// or kept limiting, the way to another model; then the tokens it took.
+    /// however many attempts fail alike, and the tokens it took.
     fn request_outcome(&mut self, outcome: &RequestOutcome, body: &RecordBody) {
         self.end_reply_of(outcome.op, outcome.attempt);
         if let Some(error) = &outcome.error {
@@ -362,9 +365,8 @@ impl Transcript {
                 self.failed = failed;
             }
             // Only a request's last attempt carries either class.
-            if matches!(error.class, ErrorClass::Refused | ErrorClass::Limited) {
-                self.push_unit(vec![note_row(SWITCH_MODEL)], None, true);
-            }
+            self.switch_hint = matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
+                .then_some(outcome.op);
         }
         // A request's tokens are a note, not a step.
         if let Some(Shown::Line(line)) = self.activity.record(body) {
@@ -376,12 +378,20 @@ impl Transcript {
     /// Takes in one record.
     fn record(&mut self, record: &Record) {
         let body = &record.body;
+        let fallback = matches!(body, RecordBody::Error(error) if error.class == FALLBACK);
+        if self.switch_hint.take().is_some() && !fallback {
+            self.push_unit(vec![note_row(SWITCH_MODEL)], None, true);
+        }
         match body {
             RecordBody::UserInput(input) => self.user_input(input),
             RecordBody::ModelOutput(output) => {
                 self.end_reply_of(output.op, output.attempt);
             }
             RecordBody::RequestOutcome(outcome) => self.request_outcome(outcome, body),
+            // Under the failure, at once, as the turn goes on.
+            RecordBody::Error(error) if fallback => {
+                self.push_unit(vec![note_row(&error.message)], None, true);
+            }
             // An engine error names a command it refused, or a step that
             // ends the turn; either way the reply is left whole.
             RecordBody::Error(error) => {

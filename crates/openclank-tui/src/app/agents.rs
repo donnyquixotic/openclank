@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::mem;
 use std::time::{Duration, Instant};
 
-use openclank_core::frontend::{Command, Event, EventKind, PromptAnswer};
+use openclank_core::frontend::{Command, Event, EventKind, FALLBACK, PromptAnswer};
 use openclank_core::record::{
     AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent, Usage,
 };
@@ -138,6 +138,10 @@ impl App {
         let mut asked = None;
         let mut answered = None;
         match body {
+            RecordBody::Error(error) if error.class == FALLBACK => {
+                self.transcript
+                    .notice(&[format!("{}: {}", agent.name, error.message)]);
+            }
             RecordBody::Error(error) => {
                 self.transcript
                     .agent_error(&format!("{}: {}", agent.name, error.message));
