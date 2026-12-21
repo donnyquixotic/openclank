@@ -8,6 +8,9 @@ fn no_variables(_: &str) -> Option<OsString> {
     None
 }
 
+/// Every endpoint answers.
+const REACHABLE: &Reach = &|_, _| Ok(());
+
 const ENDPOINTS: &str = r#"
 [endpoints.openrouter]
 protocol = "openai_compatible"
@@ -49,6 +52,7 @@ fn full_report(text: Option<&str>, model_variable: Option<&str>) -> Report {
         Ok(model_variable.map(|text| text.parse::<ModelRef>().unwrap())),
         &FakeKeychain::with("openrouter", KEY),
         &no_variables,
+        REACHABLE,
     )
 }
 
@@ -87,11 +91,11 @@ fn a_priced_model_on_usable_endpoints_passes() {
     );
     assert_eq!(
         line(&checks, "endpoint local").detail,
-        "http://127.0.0.1:8080/v1, no key"
+        "http://127.0.0.1:8080/v1, no key, reachable"
     );
     assert_eq!(
         line(&checks, "endpoint openrouter").detail,
-        "https://openrouter.ai/api/v1, key in the keychain"
+        "https://openrouter.ai/api/v1, key in the keychain, reachable"
     );
     assert_eq!(line(&checks, "keychain").detail, "available");
     assert!(line(&checks, "data").detail.ends_with("data"));
@@ -147,6 +151,7 @@ fn missing_or_broken_configuration_fails() {
         Ok(None),
         &FakeKeychain::default(),
         &no_variables,
+        REACHABLE,
     ));
     assert_eq!(line(&nowhere, "configuration").status, Status::Fail);
     assert_eq!(line(&nowhere, "data").status, Status::Fail);
@@ -176,6 +181,49 @@ base_url = "ftp://api.example"
     assert_eq!(line(&checks, "endpoint native-ftp").status, Status::Fail);
 }
 
+/// The report on `ENDPOINTS` and the local model, `model` chosen, where
+/// nothing answers at the local endpoint.
+fn local_unreached(model: &str) -> Vec<Check> {
+    let dir = config_dir(Some(&format!(
+        "model = \"{model}\"\n{ENDPOINTS}{LOCAL_MODEL}"
+    )));
+    let reach = |_: Protocol, base_url: &str| {
+        if base_url.contains("127.0.0.1") {
+            Err("nothing is listening at 127.0.0.1:8080; start the server there".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    checks_of(checks(
+        Some(&dir),
+        None,
+        Ok(None),
+        &FakeKeychain::with("openrouter", KEY),
+        &no_variables,
+        &reach,
+    ))
+}
+
+#[test]
+fn an_endpoint_that_cant_be_reached_fails_and_notes_its_model() {
+    let checks = local_unreached("local/qwen3-coder");
+    let local = line(&checks, "endpoint local");
+    assert_eq!(local.status, Status::Fail);
+    assert_eq!(
+        local.detail,
+        "nothing is listening at 127.0.0.1:8080; start the server there"
+    );
+    let model = line(&checks, "model");
+    assert_eq!(model.status, Status::Note);
+    assert_eq!(
+        model.detail,
+        "local/qwen3-coder: its endpoint can't be reached"
+    );
+    let elsewhere = local_unreached("openrouter/anthropic/claude-sonnet-5.5");
+    assert_eq!(line(&elsewhere, "model").status, Status::Ok);
+    assert_eq!(line(&elsewhere, "endpoint local").status, Status::Fail);
+}
+
 #[test]
 fn a_variable_that_is_not_text_fails_the_configuration() {
     let dir = config_dir(Some(ENDPOINTS));
@@ -185,6 +233,7 @@ fn a_variable_that_is_not_text_fails_the_configuration() {
         Err(ConfigError::ModelVariableNotText),
         &FakeKeychain::default(),
         &no_variables,
+        REACHABLE,
     ));
     let configuration = line(&checks, "configuration");
     assert_eq!(configuration.status, Status::Fail);
@@ -228,6 +277,7 @@ fn a_key_is_read_before_a_check_that_could_quote_it() {
         Ok(None),
         &FakeKeychain::default(),
         &variable,
+        REACHABLE,
     );
     let scheme = line(&report.checks, "endpoint scheme");
     assert_eq!(scheme.status, Status::Fail);
@@ -274,7 +324,14 @@ base_url = "https://work.example/v1"
 key = "file"
 "#;
     let dir = config_dir(Some(text));
-    checks_of(checks(Some(&dir), None, Ok(None), keychain, variable))
+    checks_of(checks(
+        Some(&dir),
+        None,
+        Ok(None),
+        keychain,
+        variable,
+        REACHABLE,
+    ))
 }
 
 #[test]
@@ -284,7 +341,7 @@ fn each_endpoint_reports_where_its_key_is_or_why_it_is_not() {
     assert_eq!(line(&checks, "endpoint openrouter").status, Status::Ok);
     assert_eq!(
         line(&checks, "endpoint ci").detail,
-        "https://ci.example/v1, key in $CI_KEY"
+        "https://ci.example/v1, key in $CI_KEY, reachable"
     );
     let work = line(&checks, "endpoint work");
     assert_eq!(work.status, Status::Fail);
