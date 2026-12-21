@@ -244,6 +244,7 @@ fn tick(
         || ended
         || app.answers_blocked()
         || screen.settled(now)
+        || screen.notice_ended(now)
         || screen.expanded != app.expanded();
     let shown = if redraw {
         *changed = false;
@@ -685,10 +686,18 @@ impl<B: Surface> Screen<B> {
 
     /// Whether the view shown has search open.
     fn searching(&self) -> bool {
+        self.shown_view().is_some_and(Conversation::searching)
+    }
+
+    /// Whether the notice of the view shown is due to go at `now`.
+    fn notice_ended(&self, now: Instant) -> bool {
+        self.shown_view().is_some_and(|view| view.notice_ended(now))
+    }
+
+    /// The fullscreen view shown: an open thread or the conversation.
+    fn shown_view(&self) -> Option<&Conversation> {
         let thread = self.thread.as_ref().map(|(_, thread)| thread);
-        thread
-            .or(self.conversation.as_ref())
-            .is_some_and(Conversation::searching)
+        thread.or(self.conversation.as_ref())
     }
 
     /// Opens search for `words` in the view shown, an open thread or the
@@ -732,7 +741,7 @@ impl<B: Surface> Screen<B> {
             (settings::Screen::Fullscreen, true) | (settings::Screen::Scrollback, false) => {}
         }
         if self.conversation.is_some() {
-            return self.update_fullscreen(app, size, rewrite).map(drop);
+            return self.update_fullscreen(app, size, rewrite, now).map(drop);
         }
         let previous = self.terminal.size()?;
         if size.width != previous.width {

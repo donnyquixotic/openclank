@@ -6,7 +6,10 @@
 //! until it is jumped or scrolled to the bottom or a message is sent. The
 //! `/` menu and a list opened from the input are drawn over the foot of the
 //! conversation, which stays where it is. A drag selects text, which is
-//! copied on release, and a right-click pastes.
+//! copied on release, and a right-click pastes; how either went shows over
+//! the status line for a moment.
+
+use std::time::{Duration, Instant};
 
 use ratatui::backend::{Backend, ClearType};
 use ratatui::buffer::CellWidth;
@@ -33,6 +36,9 @@ mod search;
 /// How many rows a notch of the wheel scrolls.
 const NOTCH: isize = 3;
 
+/// How long a notice shows.
+const NOTICE: Duration = Duration::from_secs(2);
+
 /// The foot row while the view is scrolled up.
 pub(super) const JUMP: &str = "Jump to bottom";
 
@@ -50,9 +56,9 @@ pub(super) struct Conversation {
     /// Where the last frame drew the conversation.
     area: Rect,
     selection: Option<Selection>,
-    /// A line in place of the foot row until the next key or mouse event,
-    /// such as how a copy went.
-    notice: Option<String>,
+    /// A line over the status row, such as how a copy went, and when it
+    /// goes: [`NOTICE`] after the first frame that shows it, or at a key.
+    notice: Option<(String, Option<Instant>)>,
     search: Option<search::Search>,
     /// The number of the first line, counted from the first the output ever
     /// had: a command's output drops its oldest lines.
@@ -145,10 +151,26 @@ impl Conversation {
         self.selection = selection;
     }
 
-    /// Says `notice` in place of the foot row until the next key or mouse
-    /// event.
+    /// Says `notice` over the status row for [`NOTICE`], or until a key.
     pub(super) fn notify(&mut self, notice: String) {
-        self.notice = Some(notice);
+        self.notice = Some((notice, None));
+    }
+
+    /// The notice shown at `now`, if it hasn't gone.
+    fn notice(&mut self, now: Instant) -> Option<&str> {
+        let (_, until) = self.notice.as_mut()?;
+        if *until.get_or_insert(now + NOTICE) <= now {
+            self.notice = None;
+        }
+        self.notice.as_ref().map(|(notice, _)| notice.as_str())
+    }
+
+    /// Whether a notice shown is due to go at `now`.
+    pub(super) fn notice_ended(&self, now: Instant) -> bool {
+        self.notice
+            .as_ref()
+            .and_then(|(_, until)| *until)
+            .is_some_and(|until| until <= now)
     }
 
     /// What `key` does to the view, with `reply` rows after the finished
@@ -192,7 +214,6 @@ impl Conversation {
     /// the bottom, a drag selects and its release copies, and a
     /// right-click pastes.
     pub(super) fn mouse(&mut self, mouse: MouseEvent, reply: &[Fitted]) -> Used {
-        self.notice = None;
         let at = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::ScrollUp => self.scroll(-NOTCH, reply.len()),
@@ -243,8 +264,8 @@ impl Conversation {
     }
 
     /// Draws the rows in view into `area` of `frame`, with `reply` below
-    /// the finished units, the selection reversed, and at its foot a
-    /// notice, or the jump row while scrolled up.
+    /// the finished units, the selection reversed, and at its foot search
+    /// or the jump row while scrolled up.
     pub(super) fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, reply: &[Fitted]) {
         self.area = area;
         self.search_again(reply);
@@ -263,10 +284,7 @@ impl Conversation {
             .take(room)
             .map(|(line, _)| line.clone())
             .collect();
-        let foot = self
-            .search_foot()
-            .or_else(|| self.notice.clone())
-            .or_else(|| self.top.map(|_| self.jump()));
+        let foot = self.search_foot().or_else(|| self.top.map(|_| self.jump()));
         let marked = Rect {
             height: area.height.saturating_sub(u16::from(foot.is_some())),
             ..area
@@ -353,9 +371,9 @@ impl Conversation {
     }
 
     /// How many rows of output the view shows: all of its rows but the foot
-    /// row, while search, a notice or the jump row takes it.
+    /// row, while search or the jump row takes it.
     fn room(&self) -> usize {
-        let foot = self.search.is_some() || self.notice.is_some() || self.top.is_some();
+        let foot = self.search.is_some() || self.top.is_some();
         usize::from(self.area.height).saturating_sub(usize::from(foot))
     }
 
@@ -497,14 +515,15 @@ impl<B: Surface> Screen<B> {
         self.terminal.backend_mut().clear_region(ClearType::All)
     }
 
-    /// Draws the conversation above the viewport's contents, at `size`;
-    /// a new width, or a `rewrite`, wraps every unit to it again. Returns
-    /// whether the question open, if any, was drawn whole.
+    /// Draws the conversation above the viewport's contents, at `size` and
+    /// `now`; a new width, or a `rewrite`, wraps every unit to it again.
+    /// Returns whether the question open, if any, was drawn whole.
     pub(super) fn update_fullscreen(
         &mut self,
         app: &App,
         size: Size,
         rewrite: bool,
+        now: Instant,
     ) -> Result<bool, B::Error> {
         if size != self.terminal.size()? {
             self.open_fullscreen(size)?;
@@ -548,17 +567,27 @@ impl<B: Surface> Screen<B> {
         let mut question_shown = false;
         self.terminal.draw(|frame| {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
-            match thread {
-                Some((head, view)) => {
-                    let [head_area, rest] =
-                        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(above);
-                    frame.render_widget(Paragraph::new(head), head_area);
-                    view.draw(frame, rest, &[]);
-                }
-                None => conversation.draw(frame, above, &reply),
-            }
+            let view = if let Some((head, view)) = thread {
+                let [head_area, rest] =
+                    Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(above);
+                frame.render_widget(Paragraph::new(head), head_area);
+                view.draw(frame, rest, &[]);
+                view
+            } else {
+                conversation.draw(frame, above, &reply);
+                conversation
+            };
             draw_over(frame, above, listed);
             question_shown = app.draw(frame, below, settings::Screen::Fullscreen);
+            if let Some(notice) = view.notice(now)
+                && let Some(status) = below.rows().next_back()
+            {
+                frame.render_widget(Clear, status);
+                frame.render_widget(
+                    Paragraph::new(notice).style(theme::style(Role::Dim)),
+                    status,
+                );
+            }
         })?;
         Ok(question_shown)
     }
