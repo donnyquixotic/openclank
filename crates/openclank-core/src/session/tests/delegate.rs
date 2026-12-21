@@ -358,7 +358,7 @@ fn the_built_in_agents_lack_the_edit_tools_and_an_agent_without_tools_lacks_only
 }
 
 #[test]
-fn the_readers_get_a_servers_tools_without_the_edit_tools_and_a_tools_list_gets_none() {
+fn the_readers_get_a_servers_tools_without_the_edit_tools_and_a_list_naming_none_gets_none() {
     let lister = agent("name: lister\ndescription: Lists.\ntools: Read", "List.");
     let served = "mcp__docs__find".to_owned();
     for (name, given) in [
@@ -669,6 +669,7 @@ fn run(turn: Turn<'_>) -> Asked {
     let ending = turn.ending;
     let answers = Mutex::new(turn.answers.into_iter());
     let reported = AtomicBool::new(false);
+    let delegated = AtomicBool::new(false);
     let rules_then = turn.rules_then.map(str::to_owned);
     let rules_file = d.root.join("config/rules.toml");
     let seen = Arc::clone(&d.events);
@@ -694,14 +695,18 @@ fn run(turn: Turn<'_>) -> Asked {
                     .unwrap();
             }
             RecordBody::Delegated(_) => {
+                delegated.store(true, Ordering::SeqCst);
                 if let Some(rules) = &rules_then {
                     fs::write(&rules_file, rules).unwrap();
                 }
             }
             RecordBody::AgentReport(_) => reported.store(true, Ordering::SeqCst),
             // Quitting stops the agent, so the run ends once its report's
-            // turn does.
-            RecordBody::TurnFinished(_) if !child && reported.load(Ordering::SeqCst) => {
+            // turn does, or the first turn when no agent started.
+            RecordBody::TurnFinished(_)
+                if !child
+                    && (reported.load(Ordering::SeqCst) || !delegated.load(Ordering::SeqCst)) =>
+            {
                 // A headless run's channel is closed already.
                 let _ = sender.try_send(Command::Quit);
             }
@@ -837,7 +842,7 @@ fn a_listed_mcp_tool_asks_in_the_session_under_the_agents_id_unless_a_rule_decid
                 RecordBody::Delegated(delegated) => Some(delegated.child),
                 _ => None,
             })
-            .unwrap();
+            .expect("the agent started");
         let prompts: Vec<_> = asked
             .events
             .iter()

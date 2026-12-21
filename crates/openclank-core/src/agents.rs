@@ -392,7 +392,9 @@ fn tools(listed: &Yaml<'_>) -> Option<(AgentTools, Vec<String>)> {
                 built_in.push(tool);
             }
         } else if let Some(entry) = mcp_entry(name) {
-            mcp.push(entry.to_owned());
+            if !mcp.iter().any(|listed| listed == entry) {
+                mcp.push(entry.to_owned());
+            }
         } else {
             dropped.push(name.to_owned());
         }
@@ -404,8 +406,11 @@ fn tools(listed: &Yaml<'_>) -> Option<(AgentTools, Vec<String>)> {
 /// `mcp__github__search`, or `mcp__github` also written `mcp__github__*`;
 /// `None` when it isn't shaped like one.
 fn mcp_entry(name: &str) -> Option<&str> {
-    let entry = name.strip_suffix("__*").unwrap_or(name);
-    let rest = entry.strip_prefix(PREFIX)?;
+    let rest = name.strip_prefix(PREFIX)?;
+    let rest = rest
+        .strip_suffix("__*")
+        .filter(|server| !server.contains("__"))
+        .unwrap_or(rest);
     let plain = |part: &str| {
         !part.is_empty()
             && part
@@ -416,7 +421,7 @@ fn mcp_entry(name: &str) -> Option<&str> {
         Some((server, tool)) => plain(server) && plain(tool),
         None => plain(rest),
     };
-    shaped.then_some(entry)
+    name.get(..PREFIX.len() + rest.len()).filter(|_| shaped)
 }
 
 #[cfg(test)]

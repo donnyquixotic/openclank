@@ -123,7 +123,7 @@ fn tools_may_list_mcp_entries_unknown_names_are_dropped_and_said_and_other_field
     let (_scratch, agents, problems) = found(&[(
         "user/a.md",
         &agent(
-            "name: a\ndescription: A.\ntools: [Read, Bash, web_fetch, mcp__github__search_issues, mcp__context7, mcp__docs__*, mcp__, mcp__*]\nmodel: inherit\npermissionMode: bypassPermissions",
+            "name: a\ndescription: A.\ntools: [Read, Bash, web_fetch, mcp__github__search_issues, mcp__context7, mcp__docs__*, mcp__docs, mcp__context7, mcp__, mcp__*, mcp__docs__find__*]\nmodel: inherit\npermissionMode: bypassPermissions",
             "",
         ),
     )]);
@@ -140,8 +140,11 @@ fn tools_may_list_mcp_entries_unknown_names_are_dropped_and_said_and_other_field
         }
     );
     assert_eq!(a.model, AgentModel::Inherit);
-    assert_eq!(problems.len(), 3, "{problems:?}");
-    for (problem, name) in problems.iter().zip(["Bash", "mcp__", "mcp__*"]) {
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    for (problem, name) in problems
+        .iter()
+        .zip(["Bash", "mcp__", "mcp__*", "mcp__docs__find__*"])
+    {
         assert!(
             problem.contains("the agent a in") && problem.contains(&format!("no tool {name} ")),
             "{problem}"
@@ -159,6 +162,7 @@ fn an_mcp_entry_offers_that_tool_exactly_or_every_tool_of_its_server() {
         ("read", true),
         ("grep", false),
         ("mcp__github__search", true),
+        ("mcp__GITHUB__search", false),
         ("mcp__github__search__delete", false),
         ("mcp__github__delete", false),
         ("mcp__docs__find", true),
