@@ -359,7 +359,7 @@ fn a_built_in_skill_sends_its_text_and_one_of_yours_replaces_it() {
         "{}",
         commit.text
     );
-    for name in ["pr", "review", "test"] {
+    for name in ["create-skill", "pr", "review", "test"] {
         let invoked = invoke(&skills, &format!("/{name}"));
         assert!(
             invoked.starts_with(&format!("The user invoked the built-in skill {name}:")),
@@ -391,4 +391,25 @@ fn the_built_in_skills_say_what_they_say() {
             all
         });
     insta::assert_snapshot!(all);
+}
+
+/// The frontmatter the built-in skill `name` shows as an example, as a
+/// file of its own.
+fn example(name: &str) -> String {
+    let (_, body) = BUILT_IN
+        .iter()
+        .find(|(built_in, _)| *built_in == name)
+        .unwrap();
+    let fields = body.split("\n---\n").nth(1).unwrap();
+    format!("---\n{fields}\n---\n")
+}
+
+#[test]
+fn create_skills_example_is_a_skill() {
+    let (_scratch, skills, problems) = found(&[(
+        "project/.openclank/skills/write-release-notes/SKILL.md",
+        &example("create-skill"),
+    )]);
+    assert_eq!(problems, Vec::<String>::new());
+    assert!(skills.get("write-release-notes").is_some());
 }

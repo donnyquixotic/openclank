@@ -54,7 +54,7 @@ impl Entry<'_> {
 }
 
 /// The interface's commands and the built-in skills, in the menu's order.
-pub(crate) const ENTRIES: [Entry<'static>; 28] = [
+pub(crate) const ENTRIES: [Entry<'static>; 29] = [
     entry(
         Group::Session,
         "plan",
@@ -207,6 +207,12 @@ pub(crate) const ENTRIES: [Entry<'static>; 28] = [
         "pr",
         "[text]",
         "push the branch and open a pull request",
+    ),
+    entry(
+        Group::Skills,
+        "create-skill",
+        "[text]",
+        "write a new skill for this project",
     ),
 ];
 
