@@ -179,7 +179,7 @@ impl Session {
             );
             let cost = self.cost(&ended.usage)?;
             self.count_spend(cost);
-            self.append(RecordBody::RequestOutcome(RequestOutcome {
+            self.append_outcome(RequestOutcome {
                 op,
                 attempt,
                 status: ended.status,
@@ -187,7 +187,7 @@ impl Session {
                 usage: ended.usage,
                 cost_usd: cost,
                 stop_reason: ended.stop.as_ref().map(Into::into),
-            }))?;
+            })?;
             let Some(delay) = ended.retry else {
                 break ended;
             };
@@ -222,18 +222,24 @@ impl Session {
     }
 
     /// What the next request needs of a window like `caps`'s: the context
-    /// the last completed request held, what the conversation gained since,
-    /// and the reply it asks for; `None` when nothing is known since the
-    /// last compaction.
+    /// the last completed request held, what the conversation and the
+    /// system prompt and tools gained since, and the reply it asks for;
+    /// `None` when nothing is known since the last compaction.
     pub(super) fn context_needed(&self, caps: &Capabilities) -> Result<Option<u64>, SessionError> {
         let folded = self.fold()?;
         if folded.context == 0 {
             return Ok(None);
         }
+        // Unmeasured after a resume until a request completes, the whole
+        // prefix counts: it may have grown since the context was recorded.
+        let prefix_gained = self
+            .prefix_tokens()
+            .saturating_sub(self.prefix_measured.unwrap_or(0));
         Ok(Some(
             folded
                 .context
                 .saturating_add(bound::tokens(folded.gained(), caps.max_context))
+                .saturating_add(prefix_gained)
                 .saturating_add(u64::from(self.reply_limit(caps))),
         ))
     }
@@ -305,11 +311,29 @@ impl Session {
     /// besides its messages: the system prompt, the running turn's tools,
     /// and the reply it asks for.
     fn prefix_and_reply(&self, caps: &Capabilities) -> u64 {
+        self.prefix_tokens()
+            .saturating_add(u64::from(self.reply_limit(caps)))
+    }
+
+    /// Writes a request attempt's `outcome`; for a completed one, whose
+    /// tokens become the context, keeps how many the system prompt and
+    /// tools took, which the next estimate counts any growth from.
+    pub(super) fn append_outcome(&mut self, outcome: RequestOutcome) -> Result<(), SessionError> {
+        if outcome.status == RequestStatus::Completed {
+            self.prefix_measured = Some(self.prefix_tokens());
+        }
+        self.append(RecordBody::RequestOutcome(outcome))?;
+        Ok(())
+    }
+
+    /// About how many tokens the system prompt and the running turn's tools
+    /// take.
+    fn prefix_tokens(&self) -> u64 {
         let tools = self
             .offering
             .as_ref()
             .map_or(&[][..], |offering| offering.specs());
-        bound::prefix_tokens(&self.prefix, tools).saturating_add(u64::from(self.reply_limit(caps)))
+        bound::prefix_tokens(&self.prefix, tools)
     }
 }
 

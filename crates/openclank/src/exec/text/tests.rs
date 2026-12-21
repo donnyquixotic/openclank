@@ -325,3 +325,23 @@ fn a_delegation_prints_one_line_until_verbose_prints_it_whole_with_its_note() {
         "{whole}"
     );
 }
+
+#[test]
+fn what_a_turn_found_of_skills_and_agents_goes_to_standard_error() {
+    let mut text = Text::new(
+        View::Normal,
+        Terminals {
+            out: false,
+            err: false,
+        },
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let found = EventKind::Found(vec!["skill notes added".to_owned()]);
+    text.print(&event(found), &Redactor::new(), &mut out, &mut err)
+        .unwrap();
+    assert_eq!(out, b"");
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "openclank: skill notes added\n"
+    );
+}

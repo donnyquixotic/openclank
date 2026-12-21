@@ -52,16 +52,16 @@ fn sandbox(workspace: &Path, own: Vec<PathBuf>) -> Sandbox {
         network: false.into(),
         drives: vec![r"C:\".to_owned()],
         dev_drives: Vec::new(),
+        lock: None,
     }
 }
 
 /// The sandbox for `workspace` on a host whose `V:` is a trusted Dev Drive.
 fn with_a_dev_drive(workspace: &Path) -> Sandbox {
-    Sandbox {
-        drives: readable(&host()),
-        dev_drives: dev_drives(&host()),
-        ..sandbox(workspace, Vec::new())
-    }
+    let mut sandbox = sandbox(workspace, Vec::new());
+    sandbox.drives = readable(&host());
+    sandbox.dev_drives = dev_drives(&host());
+    sandbox
 }
 
 /// What MXC says when Windows refuses a container over a drive.

@@ -206,17 +206,30 @@ impl Location {
     }
 }
 
-/// The nearest directory at or above `start` that holds a `.git`, a
-/// directory or a file as a linked worktree has.
+/// The nearest directory at or above `start` that holds a repository.
 fn git_root(start: &Path) -> io::Result<Option<PathBuf>> {
     for dir in start.ancestors() {
-        match fs::metadata(dir.join(".git")) {
-            Ok(_) => return Ok(Some(dir.to_owned())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        if holds_repository(dir)? {
+            return Ok(Some(dir.to_owned()));
         }
     }
     Ok(None)
+}
+
+/// Whether `dir` holds a repository of its own: a `.git` file, as a linked
+/// worktree has, or a `.git` directory with a `HEAD`, which, as to Git, the
+/// sandbox's empty one isn't.
+///
+/// # Errors
+///
+/// Returns why the `.git` there couldn't be read.
+pub fn holds_repository(dir: &Path) -> io::Result<bool> {
+    let git = dir.join(".git");
+    match fs::metadata(&git) {
+        Ok(found) => Ok(!found.is_dir() || git.join("HEAD").try_exists()?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// The most a `.git` file or a `HEAD` read for the branch may hold, in bytes.

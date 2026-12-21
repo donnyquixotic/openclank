@@ -126,15 +126,15 @@ fn skills_excluding(
     exclusions: &Exclusions,
 ) -> (openclank_core::skills::Skills, Vec<String>) {
     use openclank_core::redact::Redactor;
-    use openclank_core::skills::{Skills, Sources};
-    Skills::discover(&Sources {
-        user: Some(user),
+    use openclank_core::skills::{Folders, Skills};
+    let folders = Folders {
+        skills: Some(user.to_owned()),
+        agents: None,
         home: None,
-        project,
+        project: project.to_owned(),
         reserved: &[],
-        exclusions,
-        redactor: &Redactor::new(),
-    })
+    };
+    Skills::discover(&folders, exclusions, &Redactor::new())
 }
 
 fn write_skill(dir: &Path, name: &str) {

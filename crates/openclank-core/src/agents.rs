@@ -19,7 +19,7 @@ use saphyr::{LoadableYamlNode, Yaml};
 use crate::permissions::Exclusions;
 use crate::redact::Redactor;
 use crate::skills::{
-    MAX_BYTES, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, field, frontmatter, valid_name,
+    Folders, MAX_BYTES, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, field, frontmatter, valid_name,
 };
 
 /// The tools an agent can be given, by the names a model calls them: every
@@ -79,6 +79,29 @@ pub enum AgentModel {
     Named(String),
 }
 
+/// The tools an agent may use, by the names a model calls them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentTools {
+    /// Every one, a server's included.
+    All,
+    /// Every one but these.
+    AllBut(&'static [&'static str]),
+    /// Only these, from [`TOOLS`], so none of a server's.
+    Only(Vec<&'static str>),
+}
+
+impl AgentTools {
+    /// Whether the tool called `name` is among them.
+    #[must_use]
+    pub fn offer(&self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::AllBut(left_out) => !left_out.contains(&name),
+            Self::Only(listed) => listed.contains(&name),
+        }
+    }
+}
+
 /// One agent the model can delegate to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
@@ -86,10 +109,8 @@ pub struct Agent {
     pub name: String,
     /// What it is for, as the `delegate` tool lists it, redacted.
     pub description: String,
-    /// The tools it may use, from [`TOOLS`]; `None` for all of them. Empty
-    /// when none of the tools its file names exist, which no delegation
-    /// runs with.
-    pub tools: Option<Vec<&'static str>>,
+    /// The tools it may use.
+    pub tools: AgentTools,
     /// The model it runs on.
     pub model: AgentModel,
     /// Its system prompt, redacted.
@@ -104,37 +125,29 @@ pub struct Agents {
     agents: Vec<Agent>,
 }
 
-/// Where a session's agent files are found, and what they are read with.
-#[derive(Clone, Copy)]
-pub struct Sources<'a> {
-    /// Your agents directory.
-    pub user: Option<&'a Path>,
-    /// The project, whose agents are in `.openclank/agents/`.
-    pub project: &'a Path,
-    /// No agent file may be one these exclude.
-    pub exclusions: &'a Exclusions,
-    /// Applied to an agent's description and prompt.
-    pub redactor: &'a Redactor,
-}
-
 impl Agents {
-    /// The built-in agents and those `sources` hold, the project's before
+    /// The built-in agents and those `folders` hold, the project's before
     /// yours, with a sentence for each file left out and each tool name
     /// dropped. A file without a valid name and description, too large,
-    /// excluded as a secret or unreadable is left out, and so is a
+    /// one `exclusions` exclude or unreadable is left out, and so is a
     /// directory that cannot be read; a tool name this build doesn't have
-    /// is dropped and the agent still loads.
+    /// is dropped and the agent still loads. `redactor` applies to an
+    /// agent's description and prompt.
     #[must_use]
-    pub fn discover(sources: &Sources<'_>) -> (Self, Vec<String>) {
+    pub fn discover(
+        folders: &Folders,
+        exclusions: &Exclusions,
+        redactor: &Redactor,
+    ) -> (Self, Vec<String>) {
         let mut found = Self::default();
         let mut problems = Vec::new();
-        let dirs = iter::once(sources.project.join(".openclank/agents"))
-            .chain(sources.user.map(Path::to_owned));
+        let dirs =
+            iter::once(folders.project.join(".openclank/agents")).chain(folders.agents.clone());
         for dir in dirs {
             match files_in(&dir) {
                 Ok(files) => {
                     for path in files {
-                        match load(&path, sources.exclusions, sources.redactor) {
+                        match load(&path, exclusions, redactor) {
                             Ok((agent, _)) if found.get(&agent.name).is_some() => {}
                             Ok((agent, dropped)) => {
                                 problems.extend(dropped.iter().map(|tool| {
@@ -174,6 +187,12 @@ impl Agents {
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Agent> {
         self.agents.iter().find(|agent| agent.name == name)
+    }
+
+    /// Each agent, sorted by name.
+    #[must_use]
+    pub fn as_slice(&self) -> &[Agent] {
+        &self.agents
     }
 
     /// Whether there are none.
@@ -239,13 +258,11 @@ fn built_in(name: &str, description: &str, prompt: &str, writes: bool) -> Agent 
     Agent {
         name: name.to_owned(),
         description: description.to_owned(),
-        // A writer has every tool but `delegate`, as an agent naming none.
-        tools: (!writes).then(|| {
-            TOOLS
-                .into_iter()
-                .filter(|tool| !WRITING.contains(tool))
-                .collect()
-        }),
+        tools: if writes {
+            AgentTools::All
+        } else {
+            AgentTools::AllBut(&WRITING)
+        },
         model: AgentModel::Unset,
         prompt: prompt.to_owned(),
         path: None,
@@ -302,10 +319,10 @@ fn load(
         .filter(|description| !description.trim().is_empty())
         .ok_or("it has no description")?;
     let (tools, dropped) = match fields.as_mapping_get("tools") {
-        None => (None, Vec::new()),
+        None => (AgentTools::All, Vec::new()),
         Some(listed) => {
             let (tools, dropped) = tools(listed).ok_or("its tools are not a string or a list")?;
-            (Some(tools), dropped)
+            (AgentTools::Only(tools), dropped)
         }
     };
     let model = match fields.as_mapping_get("model") {

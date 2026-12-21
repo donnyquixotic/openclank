@@ -124,7 +124,7 @@ jobs:
             exit 1
           fi
           echo "$TARGET is signed with a Developer ID and notarized." >> "$GITHUB_STEP_SUMMARY"
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-about@0.9.3
       # The licences of the crates linked into the binary ask for their
@@ -253,7 +253,7 @@ jobs:
           sha256sum openclank-*.tar.gz openclank-*.zip > SHA256SUMS
           cat SHA256SUMS
           cp ../install.sh ../install.ps1 .
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: git-cliff@2.14.2
       - name: Write the release notes

@@ -24,12 +24,14 @@ fn found(files: &[(&str, &str)]) -> (Scratch, Agents, Vec<String>) {
 }
 
 fn discover(scratch: &Scratch, exclusions: &Exclusions) -> (Agents, Vec<String>) {
-    Agents::discover(&Sources {
-        user: Some(&scratch.join("user")),
-        project: &scratch.join("project"),
-        exclusions,
-        redactor: &redactor(),
-    })
+    let folders = Folders {
+        skills: None,
+        agents: Some(scratch.join("user")),
+        home: None,
+        project: scratch.join("project"),
+        reserved: &[],
+    };
+    Agents::discover(&folders, exclusions, &redactor())
 }
 
 #[test]
@@ -39,13 +41,13 @@ fn the_built_in_readers_lack_the_edit_tools_the_worker_has_every_one_and_all_run
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(agents.names(), "explorer, reviewer, worker");
     let worker = agents.get("worker").unwrap();
-    assert_eq!(worker.tools, None, "every tool but delegate");
+    assert_eq!(worker.tools, AgentTools::All, "every tool but delegate");
     assert_eq!(worker.model, AgentModel::Unset);
     for name in ["explorer", "reviewer"] {
         let agent = agents.get(name).unwrap();
-        let tools = agent.tools.as_ref().unwrap();
-        assert!(!tools.contains(&"edit") && !tools.contains(&"write"));
-        assert!(tools.contains(&"shell") && tools.contains(&"read"));
+        let tools = &agent.tools;
+        assert!(!tools.offer("edit") && !tools.offer("write"));
+        assert!(tools.offer("shell") && tools.offer("read") && tools.offer("mcp__docs__find"));
         assert_eq!(agent.model, AgentModel::Unset);
         assert_eq!(agent.path, None);
     }
@@ -80,7 +82,11 @@ fn agents_come_from_both_directories_and_the_project_wins_a_shared_name() {
     let fixer = agents.get("fixer").unwrap();
     assert_eq!(fixer.description, "The project's.");
     assert_eq!(fixer.prompt, "theirs");
-    assert_eq!(fixer.tools, None, "without tools it gets every one");
+    assert_eq!(
+        fixer.tools,
+        AgentTools::All,
+        "without tools it gets every one"
+    );
     assert_eq!(
         fixer.path.as_deref(),
         Some(&*scratch.join("project/.openclank/agents/fixer.md"))
@@ -101,7 +107,10 @@ fn a_file_named_like_a_built_in_replaces_it_with_its_own_tools_and_model() {
         ),
     )]);
     let reviewer = agents.get("reviewer").unwrap();
-    assert_eq!(reviewer.tools, Some(vec!["read", "grep", "edit"]));
+    assert_eq!(
+        reviewer.tools,
+        AgentTools::Only(vec!["read", "grep", "edit"])
+    );
     assert_eq!(reviewer.model, AgentModel::Named("other/strict".to_owned()));
     assert_eq!(reviewer.prompt, "be strict");
 }
@@ -116,7 +125,7 @@ fn tools_may_be_a_list_unknown_names_are_dropped_and_said_and_other_fields_ignor
         ),
     )]);
     let a = agents.get("a").unwrap();
-    assert_eq!(a.tools, Some(vec!["read", "web_fetch"]));
+    assert_eq!(a.tools, AgentTools::Only(vec!["read", "web_fetch"]));
     assert_eq!(a.model, AgentModel::Inherit);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(

@@ -407,6 +407,21 @@ fn drain_buffered<B: Surface>(
     Ok((commands, terminal_event::poll(Duration::ZERO)?))
 }
 
+/// `event` with Ctrl and Alt taken off a character that came with both and
+/// is no ASCII letter or digit: Windows reports `AltGr`, which types it, as
+/// both, while a Ctrl+Alt shortcut names a letter or digit.
+fn altgr_typed(mut event: TerminalEvent) -> TerminalEvent {
+    let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    if let TerminalEvent::Key(key) = &mut event
+        && let KeyCode::Char(typed) = key.code
+        && key.modifiers.contains(altgr)
+        && !typed.is_ascii_alphanumeric()
+    {
+        key.modifiers.remove(altgr);
+    }
+    event
+}
+
 /// Interprets a terminal event on `screen` under the current activation
 /// gate, its keys kept from answering when `blocked`: in the fullscreen
 /// view, the view takes its keys and the mouse first, and sending a
@@ -417,6 +432,7 @@ fn input<B: Surface>(
     event: TerminalEvent,
     blocked: bool,
 ) -> Option<Command> {
+    let event = altgr_typed(event);
     if let TerminalEvent::Key(key) = event
         && key.kind != KeyEventKind::Release
         && key.code == KeyCode::Char('f')

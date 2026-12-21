@@ -70,7 +70,7 @@ fn ten_entries_show_at_a_time_around_the_selected_one() {
     let last = shown(&menu, "/");
     assert_eq!(
         last[last.len() - 2],
-        "❯ /review            review it my way"
+        "❯ /review              review it my way"
     );
     assert_eq!(last[0], "Settings");
 }
@@ -180,4 +180,17 @@ fn doctors_line_fits_sixty_columns_in_the_menu_and_in_help() {
         "  /doctor              check the endpoints, keys and sandbox"
     );
     assert!(line.chars().count() <= 60, "{line}");
+}
+
+#[test]
+fn creates_line_fits_sixty_columns_in_the_menu_and_in_help() {
+    let menu = Menu::new(Vec::new());
+    let rows: Vec<String> = menu.rows("/cre", 60).0.iter().map(Row::text).collect();
+    assert_eq!(rows[1], "❯ /create skill|agent  write a new skill or agent");
+    let help = crate::command::help();
+    let line = help
+        .iter()
+        .find(|line| line.trim_start().starts_with("/create"))
+        .unwrap();
+    assert_eq!(line, "  /create skill|agent  write a new skill or agent");
 }

@@ -1,5 +1,6 @@
-//! A turn: it reloads the rules and freezes its offering when it starts,
-//! steps until it ends, and records how it ended.
+//! A turn: it reloads the rules, finds the skills and agents again and
+//! freezes its offering when it starts, steps until it ends, and records
+//! how it ended.
 
 use std::fs;
 use std::io;
@@ -35,6 +36,7 @@ impl Session {
         }
         if self.parent.is_none() {
             self.reload_rules()?;
+            self.find_again();
         }
         self.load_skills(&conversation.queued)?;
         self.load_guidance();
@@ -122,7 +124,7 @@ impl Session {
                     at_once: self.max_agents,
                 },
                 self.mode(),
-                self.agent_tools.as_deref(),
+                &self.agent_tools,
             )
         } else {
             None

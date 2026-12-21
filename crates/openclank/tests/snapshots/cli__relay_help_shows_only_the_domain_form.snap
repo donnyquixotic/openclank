@@ -1,0 +1,11 @@
+---
+source: crates/openclank/tests/cli.rs
+expression: "String::from_utf8(output.stdout).unwrap()"
+---
+Serves the relay a session and its phone's page connect through
+
+Usage: openclank relay [OPTIONS]
+
+Options:
+      --domain <DOMAIN>  Serves this domain on ports 443 and 80, with a certificate from Let's Encrypt
+  -h, --help             Print help

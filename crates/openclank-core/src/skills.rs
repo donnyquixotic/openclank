@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use saphyr::{LoadableYamlNode, Yaml};
 
+use crate::agents::Agents;
 use crate::permissions::Exclusions;
 use crate::redact::Redactor;
 
@@ -39,8 +40,9 @@ const ARGUMENTS: &str = "$ARGUMENTS";
 /// The built-in skills' names and texts. Like Claude Code's skills with
 /// side effects, they run only when you type them, so the prompt leaves
 /// them out.
-const BUILT_IN: [(&str, &str); 5] = [
+const BUILT_IN: [(&str, &str); 6] = [
     ("commit", include_str!("skills/built_in/commit.md")),
+    ("create", include_str!("skills/built_in/create.md")),
     ("fix", include_str!("skills/built_in/fix.md")),
     ("pr", include_str!("skills/built_in/pr.md")),
     ("review", include_str!("skills/built_in/review.md")),
@@ -88,48 +90,67 @@ pub struct Skills {
     roots: Vec<PathBuf>,
 }
 
-/// Where a session's skills are found, and what they are checked
-/// against.
-#[derive(Clone, Copy)]
-pub struct Sources<'a> {
+/// The folders a session's skills and agents come from.
+#[derive(Clone, Debug)]
+pub struct Folders {
     /// Your skills directory, whose links are yours to follow.
-    pub user: Option<&'a Path>,
+    pub skills: Option<PathBuf>,
+    /// Your agents directory.
+    pub agents: Option<PathBuf>,
     /// Your home folder, whose `.agents/skills/` is yours too.
-    pub home: Option<&'a Path>,
+    pub home: Option<PathBuf>,
     /// The project, whose skills are in `.openclank/skills/` and
-    /// `.agents/skills/` and must stay within it.
-    pub project: &'a Path,
+    /// `.agents/skills/` and must stay within it, and whose agents are in
+    /// `.openclank/agents/`.
+    pub project: PathBuf,
     /// The interface's own commands, which no skill may be named.
-    pub reserved: &'a [&'a str],
-    /// No skill's `SKILL.md` may be a file these exclude.
-    pub exclusions: &'a Exclusions,
-    /// Applied to a skill's text before anything is cut.
-    pub redactor: &'a Redactor,
+    pub reserved: &'static [&'static str],
+}
+
+impl Folders {
+    /// The skills and agents the folders hold, under `exclusions` and
+    /// redacted by `redactor`, and why each file left out was.
+    #[must_use]
+    pub fn find(
+        &self,
+        exclusions: &Exclusions,
+        redactor: &Redactor,
+    ) -> (Skills, Agents, Vec<String>) {
+        let (skills, mut left_out) = Skills::discover(self, exclusions, redactor);
+        let (agents, agents_left_out) = Agents::discover(self, exclusions, redactor);
+        left_out.extend(agents_left_out);
+        (skills, agents, left_out)
+    }
 }
 
 impl Skills {
-    /// The skills `sources` hold, yours first; a name both hold is yours,
+    /// The skills `folders` hold, yours first; a name both hold is yours,
     /// and within yours or the project's, the one in OpenClank's own
     /// directory. A skill without a valid name and description, too large,
-    /// named as a command, excluded as a secret, or from the project but
-    /// leading outside it is left out, and so is a directory that cannot be
-    /// read, each with a sentence saying why.
+    /// named as a command, its `SKILL.md` a file `exclusions` exclude, or
+    /// from the project but leading outside it is left out, and so is a
+    /// directory that cannot be read, each with a sentence saying why.
+    /// `redactor` applies to a skill's text before anything is cut.
     #[must_use]
-    pub fn discover(sources: &Sources<'_>) -> (Self, Vec<String>) {
+    pub fn discover(
+        folders: &Folders,
+        exclusions: &Exclusions,
+        redactor: &Redactor,
+    ) -> (Self, Vec<String>) {
         let mut found = Self::default();
         let mut problems = Vec::new();
-        let project = fs::canonicalize(sources.project).ok();
-        let yours = sources
-            .user
-            .map(Path::to_owned)
+        let project = fs::canonicalize(&folders.project).ok();
+        let yours = folders
+            .skills
+            .clone()
             .into_iter()
-            .chain(sources.home.map(|home| home.join(SHARED)))
+            .chain(folders.home.as_ref().map(|home| home.join(SHARED)))
             .map(|root| (root, None));
         let projects = project.iter().flat_map(|within| {
-            [PROJECT, SHARED].map(|dir| (sources.project.join(dir), Some(within.as_path())))
+            [PROJECT, SHARED].map(|dir| (folders.project.join(dir), Some(within.as_path())))
         });
         for (root, within) in yours.chain(projects) {
-            match found.load_root(&root, within, sources) {
+            match found.load_root(&root, within, folders.reserved, exclusions, redactor) {
                 Ok(left_out) => problems.extend(left_out),
                 Err(problem) => problems.push(format!(
                     "the skills in {} are left out: {problem}",
@@ -148,7 +169,9 @@ impl Skills {
         &mut self,
         root: &Path,
         within: Option<&Path>,
-        sources: &Sources<'_>,
+        reserved: &[&str],
+        exclusions: &Exclusions,
+        redactor: &Redactor,
     ) -> Result<Vec<String>, String> {
         // Entries keep the path as given, so an exclusion written for it
         // still matches when the directory is a link.
@@ -170,13 +193,7 @@ impl Skills {
         dirs.sort();
         let mut left_out = Vec::new();
         for dir in dirs {
-            match load(
-                &dir,
-                within,
-                sources.reserved,
-                sources.exclusions,
-                sources.redactor,
-            ) {
+            match load(&dir, within, reserved, exclusions, redactor) {
                 Ok((skill, _)) if self.get(&skill.name).is_some() => {}
                 Ok((skill, _)) => self.skills.push(skill),
                 Err(problem) => left_out.push(format!(

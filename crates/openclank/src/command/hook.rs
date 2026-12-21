@@ -55,7 +55,7 @@ impl Hooks {
         let (shell, _) = super::shell(std::env::var_os("PATH").as_deref(), workspace)?;
         Ok(Self {
             shell,
-            environment: Environment::new(std::env::vars_os(), excluded),
+            environment: Environment::new(std::env::vars_os(), excluded).in_workspace(workspace),
         })
     }
 }

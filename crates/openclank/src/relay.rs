@@ -34,11 +34,12 @@ pub(crate) struct Args {
         conflicts_with = "local"
     )]
     domain: Option<String>,
-    /// Serves only this machine, for a tunnel in front of it.
-    #[arg(long)]
+    /// Serves only this machine, for a tunnel in front of it; hidden, as a
+    /// session starts it with the secret it keeps.
+    #[arg(long, hide = true)]
     local: bool,
     /// The port `--local` serves.
-    #[arg(long, default_value_t = 7443, requires = "local")]
+    #[arg(long, default_value_t = 7443, requires = "local", hide = true)]
     port: u16,
 }
 
@@ -86,7 +87,7 @@ async fn run(args: &Args) -> Result<(), RelayError> {
         Some(domain) => format!("https://{}", checked(domain)?),
         None => format!("http://127.0.0.1:{}", args.port),
     };
-    let token = token_for(&dir, &address)?;
+    let token = token_for(&dir, args.domain.is_some().then_some(address.as_str()))?;
     let rooms = Arc::new(Rooms::new(token));
     if let Some(domain) = &args.domain {
         let secure = listen_public(443).await?;
@@ -100,15 +101,26 @@ async fn run(args: &Args) -> Result<(), RelayError> {
     }
 }
 
-/// The relay's token, made and shown once: a later start shows how to get
-/// a new one.
-fn token_for(dir: &Path, address: &str) -> Result<Token, RelayError> {
+/// The relay's token, made and shown once in a line with `address`: a later
+/// start shows how to get a new one. With no `address`, `--local`'s, it is
+/// never shown, as the session that starts that relay keeps its own secret.
+fn token_for(dir: &Path, address: Option<&str>) -> Result<Token, RelayError> {
     let path = dir.join(token::FILE);
     let failed = |error| RelayError::Token {
         path: path.clone(),
         error,
     };
-    if let Some(token) = Token::read(&path).map_err(failed)? {
+    let kept = Token::read(&path).map_err(failed)?;
+    let Some(address) = address else {
+        say(
+            "a session starts this relay itself: in the session, type /remote local https://<your tunnel's address>",
+        )?;
+        return match kept {
+            Some(token) => Ok(token),
+            None => Ok(Token::make(&path).map_err(failed)?.0),
+        };
+    };
+    if let Some(token) = kept {
         say(&format!(
             "its line was shown when it first started; delete {} and start it again for a new one",
             path.display()
