@@ -102,15 +102,25 @@ async fn run(args: &Args) -> Result<(), RelayError> {
 }
 
 /// The relay's token, made and shown once in a line with `address`: a later
-/// start shows how to get a new one. With no `address`, `--local`'s, nothing
-/// is shown, as the session that starts it keeps its own secret.
+/// start shows how to get a new one. With no `address`, `--local`'s, it is
+/// never shown, as the session that starts that relay keeps its own secret.
 fn token_for(dir: &Path, address: Option<&str>) -> Result<Token, RelayError> {
     let path = dir.join(token::FILE);
     let failed = |error| RelayError::Token {
         path: path.clone(),
         error,
     };
-    if let Some(token) = Token::read(&path).map_err(failed)? {
+    let kept = Token::read(&path).map_err(failed)?;
+    let Some(address) = address else {
+        say(
+            "a session starts this relay itself: in the session, type /remote local https://<your tunnel's address>",
+        )?;
+        return match kept {
+            Some(token) => Ok(token),
+            None => Ok(Token::make(&path).map_err(failed)?.0),
+        };
+    };
+    if let Some(token) = kept {
         say(&format!(
             "its line was shown when it first started; delete {} and start it again for a new one",
             path.display()
@@ -118,15 +128,8 @@ fn token_for(dir: &Path, address: Option<&str>) -> Result<Token, RelayError> {
         return Ok(token);
     }
     let (token, secret) = Token::make(&path).map_err(failed)?;
-    match address {
-        Some(address) => {
-            say("paste this line into /remote; it's shown only now:")?;
-            writeln!(io::stdout().lock(), "{address} {secret}")?;
-        }
-        None => say(
-            "a session starts this relay itself: in the session, type /remote local https://<your tunnel's address>",
-        )?,
-    }
+    say("paste this line into /remote; it's shown only now:")?;
+    writeln!(io::stdout().lock(), "{address} {secret}")?;
     Ok(token)
 }
 

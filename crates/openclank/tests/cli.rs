@@ -66,20 +66,20 @@ fn relay_help_shows_only_the_domain_form() {
     insta::assert_snapshot!(String::from_utf8(output.stdout).unwrap());
 }
 
-#[test]
-fn a_local_relay_started_by_hand_points_to_the_session_and_prints_no_line() {
+/// What a `--local` relay started by hand with the data directory `data`
+/// says on standard error before it serves, and what it prints.
+fn local_relay_by_hand(data: &Path) -> (Vec<String>, String) {
     use std::io::{BufRead as _, BufReader, Read as _};
 
-    let data = data_dir("relay-by-hand");
     let mut relay = binary()
         .args(["relay", "--local", "--port", "0"])
-        .env("OPENCLANK_DATA_DIR", &data)
+        .env("OPENCLANK_DATA_DIR", data)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let said: Vec<String> = BufReader::new(relay.stderr.take().unwrap())
+    let said = BufReader::new(relay.stderr.take().unwrap())
         .lines()
         .map(Result::unwrap)
         .take_while(|line| !line.contains("serving"))
@@ -93,12 +93,26 @@ fn a_local_relay_started_by_hand_points_to_the_session_and_prints_no_line() {
         .read_to_string(&mut printed)
         .unwrap();
     relay.wait().unwrap();
-    assert_eq!(
-        said,
-        [
-            "openclank relay: a session starts this relay itself: in the session, type /remote local https://<your tunnel's address>"
-        ]
-    );
+    (said, printed)
+}
+
+const STARTED_BY_A_SESSION: &str = "openclank relay: a session starts this relay itself: in the session, type /remote local https://<your tunnel's address>";
+
+#[test]
+fn a_local_relay_started_by_hand_points_to_the_session_and_prints_no_line() {
+    let data = data_dir("relay-by-hand");
+    let (said, printed) = local_relay_by_hand(&data);
+    assert_eq!(said, [STARTED_BY_A_SESSION]);
+    assert_eq!(printed, "");
+}
+
+#[test]
+fn a_local_relay_started_by_hand_after_a_session_points_to_the_session_too() {
+    let data = data_dir("relay-by-hand-after-a-session");
+    std::fs::create_dir_all(data.join("relay")).unwrap();
+    std::fs::write(data.join("relay").join("token-hash"), "7d".repeat(32)).unwrap();
+    let (said, printed) = local_relay_by_hand(&data);
+    assert_eq!(said, [STARTED_BY_A_SESSION]);
     assert_eq!(printed, "");
 }
 
