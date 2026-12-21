@@ -124,7 +124,7 @@ impl Session {
                     at_once: self.max_agents,
                 },
                 self.mode(),
-                self.agent_tools.as_deref(),
+                &self.agent_tools,
             )
         } else {
             None

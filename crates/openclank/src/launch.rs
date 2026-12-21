@@ -15,8 +15,8 @@ use openclank_core::hooks::HookRunner;
 use openclank_core::permissions::{RuleFiles, Rules};
 use openclank_core::provider::{Limits, ModelRefError};
 use openclank_core::record::{
-    Conversation, InputSource, OpenError, Opened, PermissionMode, Record, RecordBody, SessionId,
-    StoreError, Writer,
+    Binding, Conversation, InputSource, OpenError, Opened, PermissionMode, Record, RecordBody,
+    SessionId, StoreError, Writer,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
@@ -249,13 +249,12 @@ impl Place {
         self.workspace.git_root()
     }
 
-    /// The model the resumed session names last, when its records can be
-    /// read; opening it says why they cannot.
-    fn recorded_model(&self) -> Option<String> {
+    /// The model the resumed session names last, at its effort, when its
+    /// records can be read; opening it says why they cannot.
+    fn recorded_model(&self) -> Option<Binding> {
         let id = self.resume?;
         let records = openclank_core::record::read(&self.data.join("sessions"), id).ok()?;
-        let model = Conversation::of(&records).ok()?.model?;
-        Some(model.to_string())
+        Conversation::of(&records).ok()?.model
     }
 }
 
@@ -441,9 +440,10 @@ pub(crate) fn connection(
 }
 
 /// The connection for a session at `place`: the model `flag` names, or
-/// else the one a resumed session names last while it is still configured,
-/// or else the configured one. A recorded model that is configured but
-/// cannot be reached, for want of its key say, fails the launch.
+/// else the one a resumed session names last, at its effort, while it is
+/// still configured, or else the configured one. A recorded model that is
+/// configured but cannot be reached, for want of its key say, fails the
+/// launch.
 pub(crate) fn connection_at(
     place: &Place,
     flag: Option<&str>,
@@ -452,9 +452,14 @@ pub(crate) fn connection_at(
     if flag.is_none()
         && let Some(recorded) = place.recorded_model()
     {
-        match connection(Some(&recorded), redactor) {
+        match connection(Some(&recorded.to_string()), redactor) {
             Err(error) if no_longer_configured(&error) => {}
-            connected => return connected,
+            connected => {
+                return connected.map(|mut connection| {
+                    connection.binding.effort = recorded.effort;
+                    connection
+                });
+            }
         }
     }
     connection(flag, redactor)
@@ -489,7 +494,7 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
 /// Starts the session at `place`: refuses a workspace whose path holds a
 /// configured key, which its records could name only redacted, reads the
 /// rules, and creates the session or resumes it, as `if_held` says when
-/// another process holds it.
+/// another process holds it. MCP servers still starting stop on `quit`.
 pub(crate) fn start(
     place: Place,
     connection: Connection,
@@ -497,6 +502,7 @@ pub(crate) fn start(
     sandboxing: Sandboxing,
     events: EventSink,
     if_held: IfHeld,
+    quit: &CancellationToken,
 ) -> Result<Started, LaunchError> {
     let Place {
         data,
@@ -538,7 +544,7 @@ pub(crate) fn start(
     {
         return Err(LaunchError::Auto(why));
     }
-    let mcp = mcp_servers(&connection, workspace.root())?;
+    let mcp = mcp_servers(&connection, workspace.root(), quit)?;
     let mcp_found = mcp
         .as_ref()
         .map_or_else(Vec::new, crate::mcp::Servers::found);
@@ -796,6 +802,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
 fn mcp_servers(
     connection: &Connection,
     workspace: &Path,
+    quit: &CancellationToken,
 ) -> Result<Option<crate::mcp::Servers>, LaunchError> {
     if connection.mcp_servers.is_empty() {
         return Ok(None);
@@ -806,6 +813,7 @@ fn mcp_servers(
         &connection.excluded_variables,
         &connection.proxy,
         &connection.redactor,
+        quit,
     );
     interaction::left_out(&problems, &connection.redactor).map_err(LaunchError::Output)?;
     Ok(Some(servers))

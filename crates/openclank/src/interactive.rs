@@ -17,8 +17,8 @@ use std::process::{self, ExitCode};
 use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread;
 
-use openclank_core::frontend::Command;
-use openclank_core::record::{PermissionMode, SessionId};
+use openclank_core::frontend::{Command, Event};
+use openclank_core::record::{Effort, PermissionMode, SessionId};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, SessionError};
 use openclank_tui::settings::ServersChanged;
@@ -109,8 +109,8 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
 /// What a session hands the next one `/clear`, `/resume`, `/fork`,
 /// `/setup` or `/mcp` opens: the mode it ended in, not the one the program
 /// started in, whether the sandbox stays off, and the phone remote; for a fork the message picked, for its
-/// input, and the reads outside the folder you allowed; after setup, the
-/// model it set up and what it says of it; after `/mcp`, what changed.
+/// input, and the reads outside the folder you allowed; the model in force,
+/// or setup's, and what setup says; after `/mcp`, what changed.
 #[derive(Default)]
 struct Carried {
     mode: Option<PermissionMode>,
@@ -120,8 +120,8 @@ struct Carried {
     remote: Option<Box<dyn Remote>>,
     draft: Option<String>,
     reads: Vec<PathBuf>,
-    /// As `endpoint/model`, over the model the session names last.
-    model: Option<String>,
+    /// As `endpoint/model` with its effort, over the launch line's.
+    model: Option<(String, Option<Effort>)>,
     /// The note the session opens with.
     said: Option<String>,
     /// What `/mcp` changed, which the session says.
@@ -137,6 +137,8 @@ struct Ended {
     /// Whether auto ran commands without the sandbox.
     sandbox_off: bool,
     remote: Option<Box<dyn Remote>>,
+    /// The session model in force, as `endpoint/model`, and its effort.
+    model: Option<(String, Option<Effort>)>,
 }
 
 /// Runs the session `opening` names, then each one `/clear`, `/resume`,
@@ -164,6 +166,7 @@ fn sessions(
             mode,
             sandbox_off,
             remote: ended.remote,
+            model: model_kept(&ended.next, ended.model),
             ..Carried::default()
         };
         opening = match ended.next {
@@ -181,7 +184,8 @@ fn sessions(
             Next::Setup => {
                 let (said, model) = set_up(redactor, known, &runtime, &signals);
                 carried.said = Some(said);
-                carried.model = model;
+                let effort = carried.model.as_ref().and_then(|(_, effort)| *effort);
+                carried.model = model.map(|model| (model, effort)).or(carried.model);
                 Opening::Resume(ended.session)
             }
         };
@@ -404,8 +408,7 @@ fn run(
     signals: &Signals,
 ) -> Result<Option<Ended>, InteractiveError> {
     let mut place = launch::place(opening)?;
-    let model = carried.model.as_deref().or(flags.model.as_deref());
-    let connection = launch::connection_at(&place, model, redactor)?;
+    let connection = connection(&place, carried.model.as_ref(), flags, redactor)?;
     let mode = carried
         .mode
         .unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
@@ -434,17 +437,19 @@ fn run(
     let mut details = place.details();
     let prompts = place.prompts();
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
-    let (sink, events) = std_mpsc::channel();
-    // The interface may be gone when an event comes; the record holds it.
-    let emit: EventSink = Box::new(move |event| {
-        #[cfg(all(test, unix))]
-        process_tests::on_event(&event);
-        let _ = sink.send(event);
-    });
+    let (emit, events) = event_channel();
     asking(runtime, signals, || {
         launch::trust_folder(&mut place, &connection, sandboxing, &signals.quit)
     })?;
-    let started = launch::start(place, connection, mode, sandboxing, emit, IfHeld::TakeOver)?;
+    let started = launch::start(
+        place,
+        connection,
+        mode,
+        sandboxing,
+        emit,
+        IfHeld::TakeOver,
+        &signals.quit,
+    )?;
     details.push(crate::config::shown::project_guidance(
         &started.project_guidance,
     ));
@@ -500,7 +505,7 @@ fn run(
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
-    let (mode, sandbox_off) = (app.mode(), app.sandbox_off());
+    let (mode, sandbox_off, model) = (app.mode(), app.sandbox_off(), app.model());
     // A session that ends with no other to open takes the remote with it.
     let remote = app.take_remote();
     Ok(app.into_next().map(|next| Ended {
@@ -509,7 +514,37 @@ fn run(
         mode,
         sandbox_off,
         remote,
+        model,
     }))
+}
+
+/// The connection a session at `place` runs on: the model `kept`, at its
+/// effort, when the session before it kept one, or else as
+/// [`launch::connection_at`] finds it for the launch line's model.
+fn connection(
+    place: &Place,
+    kept: Option<&(String, Option<Effort>)>,
+    flags: &Flags,
+    redactor: &mut Redactor,
+) -> Result<Connection, LaunchError> {
+    let Some((model, effort)) = kept else {
+        return launch::connection_at(place, flags.model.as_deref(), redactor);
+    };
+    let mut connection = launch::connection_at(place, Some(model), redactor)?;
+    connection.binding.effort = *effort;
+    Ok(connection)
+}
+
+/// Where the session sends its events, and where the interface reads them.
+fn event_channel() -> (EventSink, std_mpsc::Receiver<Event>) {
+    let (sink, events) = std_mpsc::channel();
+    // The interface may be gone when an event comes; the record holds it.
+    let emit: EventSink = Box::new(move |event| {
+        #[cfg(all(test, unix))]
+        process_tests::on_event(&event);
+        let _ = sink.send(event);
+    });
+    (emit, events)
 }
 
 /// The interface for a session at `place` on `connection`, with `remote`.
@@ -558,6 +593,19 @@ fn carried_over(
     }
 }
 
+/// The session model and its effort that a session ended on, `model`,
+/// hands the one `next` opens: `/clear`, `/setup` and `/mcp` keep it, and a
+/// session resumed or forked runs on the one it names last, at its effort.
+fn model_kept(
+    next: &Next,
+    model: Option<(String, Option<Effort>)>,
+) -> Option<(String, Option<Effort>)> {
+    match next {
+        Next::New | Next::Setup | Next::Reopen(_) => model,
+        Next::Resume(_) | Next::Fork { .. } => None,
+    }
+}
+
 /// The mode a session hands the next one: not auto from one that turned
 /// the sandbox off without `--no-sandbox`, so the next starts as the
 /// program did.
@@ -573,12 +621,12 @@ fn handed_on(
 
 #[cfg(test)]
 mod tests {
-    use openclank_core::record::{PermissionMode, SessionId};
+    use openclank_core::record::{Effort, PermissionMode, SessionId};
     use openclank_core::redact::Redactor;
     use openclank_tui::Next;
     use openclank_tui::settings::ServersChanged;
 
-    use super::{carried_over, handed_on, panic_line};
+    use super::{carried_over, handed_on, model_kept, panic_line};
     use crate::launch::Sandboxing;
 
     #[test]
@@ -614,6 +662,26 @@ mod tests {
                 carried_over(&other, auto, false, Sandboxing::On),
                 (auto, false)
             );
+        }
+    }
+
+    #[test]
+    fn clear_setup_and_mcp_keep_the_model_in_force_and_a_resumed_session_runs_on_its_own() {
+        let model = Some(("local/qwen".to_owned(), Some(Effort::High)));
+        let changed = ServersChanged::Removed {
+            name: "files".to_owned(),
+            rule: false,
+        };
+        for kept in [Next::New, Next::Setup, Next::Reopen(changed)] {
+            assert_eq!(model_kept(&kept, model.clone()), model);
+        }
+        let fork = Next::Fork {
+            fork: SessionId::generate(),
+            draft: None,
+            reads: Vec::new(),
+        };
+        for own in [Next::Resume(SessionId::generate()), fork] {
+            assert_eq!(model_kept(&own, model.clone()), None);
         }
     }
 

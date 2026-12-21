@@ -79,6 +79,29 @@ pub enum AgentModel {
     Named(String),
 }
 
+/// The tools an agent may use, by the names a model calls them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentTools {
+    /// Every one, a server's included.
+    All,
+    /// Every one but these.
+    AllBut(&'static [&'static str]),
+    /// Only these, from [`TOOLS`], so none of a server's.
+    Only(Vec<&'static str>),
+}
+
+impl AgentTools {
+    /// Whether the tool called `name` is among them.
+    #[must_use]
+    pub fn offer(&self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::AllBut(left_out) => !left_out.contains(&name),
+            Self::Only(listed) => listed.contains(&name),
+        }
+    }
+}
+
 /// One agent the model can delegate to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
@@ -86,10 +109,8 @@ pub struct Agent {
     pub name: String,
     /// What it is for, as the `delegate` tool lists it, redacted.
     pub description: String,
-    /// The tools it may use, from [`TOOLS`]; `None` for all of them. Empty
-    /// when none of the tools its file names exist, which no delegation
-    /// runs with.
-    pub tools: Option<Vec<&'static str>>,
+    /// The tools it may use.
+    pub tools: AgentTools,
     /// The model it runs on.
     pub model: AgentModel,
     /// Its system prompt, redacted.
@@ -237,13 +258,11 @@ fn built_in(name: &str, description: &str, prompt: &str, writes: bool) -> Agent 
     Agent {
         name: name.to_owned(),
         description: description.to_owned(),
-        // A writer has every tool but `delegate`, as an agent naming none.
-        tools: (!writes).then(|| {
-            TOOLS
-                .into_iter()
-                .filter(|tool| !WRITING.contains(tool))
-                .collect()
-        }),
+        tools: if writes {
+            AgentTools::All
+        } else {
+            AgentTools::AllBut(&WRITING)
+        },
         model: AgentModel::Unset,
         prompt: prompt.to_owned(),
         path: None,
@@ -300,10 +319,10 @@ fn load(
         .filter(|description| !description.trim().is_empty())
         .ok_or("it has no description")?;
     let (tools, dropped) = match fields.as_mapping_get("tools") {
-        None => (None, Vec::new()),
+        None => (AgentTools::All, Vec::new()),
         Some(listed) => {
             let (tools, dropped) = tools(listed).ok_or("its tools are not a string or a list")?;
-            (Some(tools), dropped)
+            (AgentTools::Only(tools), dropped)
         }
     };
     let model = match fields.as_mapping_get("model") {

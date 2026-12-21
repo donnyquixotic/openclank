@@ -917,6 +917,25 @@ fn the_model_in_force_is_offered_even_when_no_switch_lists_it() {
 }
 
 #[test]
+fn the_model_in_force_is_the_one_its_records_name_last_effort_and_all() {
+    let mut app = app();
+    assert_eq!(app.model(), None);
+    let set = Binding {
+        endpoint: "openrouter".to_owned(),
+        model: "vendor/model".to_owned(),
+        effort: Some(openclank_core::record::Effort::High),
+    };
+    app.apply(&record(RecordBody::Model(ModelSet { model: set })));
+    assert_eq!(
+        app.model(),
+        Some((
+            "openrouter/vendor/model".to_owned(),
+            Some(openclank_core::record::Effort::High)
+        ))
+    );
+}
+
+#[test]
 fn model_names_an_endpoint_added_since_the_session_started_and_how_to_use_it() {
     let mut app = app()
         .with_models(vec!["local/qwen".parse().unwrap()])

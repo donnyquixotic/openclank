@@ -357,6 +357,31 @@ fn the_built_in_agents_lack_the_edit_tools_and_an_agent_without_tools_lacks_only
 }
 
 #[test]
+fn the_readers_get_a_servers_tools_without_the_edit_tools_and_a_tools_list_gets_none() {
+    let lister = agent("name: lister\ndescription: Lists.\ntools: Read", "List.");
+    let served = "mcp__docs__find".to_owned();
+    for (name, given) in [
+        ("explorer", true),
+        ("reviewer", true),
+        ("worker", true),
+        ("lister", false),
+    ] {
+        let (mut d, agent) = Delegation::new(
+            &[("user/lister.md", &lister)],
+            vec![delegating(name, "Look it up."), reply("Ok.")],
+            vec![reply("Found.")],
+        );
+        d.session.mcp = Some(Arc::new(mcp::named(&served, mcp::found)));
+        d.say("Look it up.");
+        d.finish_agents();
+        let tools = tools_of(&agent);
+        assert_eq!(tools.contains(&served), given, "{name}: {tools:?}");
+        let edits = tools.contains(&"edit".to_owned()) || tools.contains(&"write".to_owned());
+        assert_eq!(edits, name == "worker", "{name}: {tools:?}");
+    }
+}
+
+#[test]
 fn a_file_replacing_a_built_in_gets_the_tools_it_lists_and_its_own_model() {
     let other = Arc::new(FakeProvider::new(vec![reply("Strictly fine.")]));
     let models = FakeModels {
