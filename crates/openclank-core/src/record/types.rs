@@ -219,13 +219,17 @@ pub enum ErrorClass {
     Io,
     Timeout,
     Cancelled,
+    /// Another attempt follows, or the connection failed after the last.
     Retryable,
     Final,
     /// The request needs something the adapter or model lacks.
     Unsupported,
-    /// The endpoint refused the key, or doesn't serve the model: an
-    /// answer only you can fix.
+    /// The endpoint refused the key or the account's credit, or doesn't
+    /// serve the model: an answer only you can fix.
     Refused,
+    /// The endpoint was still limiting or failing after the last attempt,
+    /// or asked for a longer wait than is honored.
+    Limited,
 }
 
 /// A classified failure.
