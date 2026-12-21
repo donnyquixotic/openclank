@@ -334,3 +334,28 @@ fn a_program_gets_what_a_command_gets_and_its_own_variables() {
     seen.sort();
     assert_eq!(seen, ["HOME=/home/you", "ROOT=the server's"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_server_gets_the_git_setting_only_where_the_workspace_has_no_repository_of_its_own() {
+    for own in [false, true] {
+        let dir = Scratch::created("mcp");
+        if own {
+            fs::create_dir(dir.join(".git")).unwrap();
+            fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        let seen = dir.join("env");
+        let dump = McpServer {
+            transport: Transport::Stdio {
+                command: "/bin/sh".to_owned(),
+                args: vec!["-c".to_owned(), format!("env > {}", seen.display())],
+                env: BTreeMap::new(),
+                cwd: None,
+            },
+            ..server(&dir, "current")
+        };
+        started(&dir, &[("dump", dump)]);
+        let env = fs::read_to_string(&seen).unwrap();
+        assert_eq!(env.contains("=safe.bareRepository\n"), !own, "{env}");
+    }
+}
