@@ -399,7 +399,7 @@ impl Session {
             }
             _ => Vec::new(),
         };
-        self.append(RecordBody::RequestOutcome(RequestOutcome {
+        self.append_outcome(RequestOutcome {
             op,
             attempt,
             status: ended.status,
@@ -407,7 +407,7 @@ impl Session {
             usage: ended.usage,
             cost_usd: cost,
             stop_reason: ended.stop.as_ref().map(StopReason::from),
-        }))?;
+        })?;
         totals.add(ended.usage, cost)?;
         let folded = self.fold()?;
         self.emit(EventKind::Meter(folded.spent));

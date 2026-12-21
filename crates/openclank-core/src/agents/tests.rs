@@ -24,12 +24,14 @@ fn found(files: &[(&str, &str)]) -> (Scratch, Agents, Vec<String>) {
 }
 
 fn discover(scratch: &Scratch, exclusions: &Exclusions) -> (Agents, Vec<String>) {
-    Agents::discover(&Sources {
-        user: Some(&scratch.join("user")),
-        project: &scratch.join("project"),
-        exclusions,
-        redactor: &redactor(),
-    })
+    let folders = Folders {
+        skills: None,
+        agents: Some(scratch.join("user")),
+        home: None,
+        project: scratch.join("project"),
+        reserved: &[],
+    };
+    Agents::discover(&folders, exclusions, &redactor())
 }
 
 #[test]

@@ -579,7 +579,6 @@ fn mcp_says_why_nothing_changed_and_what_the_session_opened_again_found() {
         },
         model_note: None,
         offer_init: false,
-        skills: Vec::new(),
         mcp: vec![
             ("files".to_owned(), crate::app::McpStart::Started(14)),
             ("jira".to_owned(), failed),

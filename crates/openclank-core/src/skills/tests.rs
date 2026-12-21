@@ -37,14 +37,14 @@ fn redactor() -> Redactor {
 fn discover(scratch: &Scratch) -> (Skills, Vec<String>) {
     let redactor = redactor();
     fs::create_dir_all(scratch.join("project")).unwrap();
-    Skills::discover(&Sources {
-        user: Some(&scratch.join("user")),
-        home: Some(&scratch.join("home")),
-        project: &scratch.join("project"),
+    let folders = Folders {
+        skills: Some(scratch.join("user")),
+        agents: None,
+        home: Some(scratch.join("home")),
+        project: scratch.join("project"),
         reserved: &["model", "resume"],
-        exclusions: &Exclusions::default(),
-        redactor: &redactor,
-    })
+    };
+    Skills::discover(&folders, &Exclusions::default(), &redactor)
 }
 
 #[test]
