@@ -126,15 +126,16 @@ fn a_request_that_would_not_fit_the_window_compacts_first() {
     assert!(first_text(&turn_four.messages[0]).ends_with("Four, or a summary."));
 }
 
-#[test]
-fn skills_found_since_the_last_request_count() {
-    let (mut h, scratch) = on_a_million(vec![
+/// Three turns on a 1,000,000-token window, the third's request holding
+/// 850,000 tokens, then `skills` skills found, each listed in about 360
+/// tokens, and the rest of `responses`.
+fn skills_found_after(skills: usize, responses: Vec<Vec<Scripted>>) -> (Harness, Scratch) {
+    let script = [
         reply("One."),
         reply("Two."),
         reply_holding("Three.", 850_000),
-        reply("Four, or a summary."),
-        reply("Four, after a summary."),
-    ]);
+    ];
+    let (mut h, scratch) = on_a_million(script.into_iter().chain(responses).collect());
     h.session.folders = Some(Folders {
         skills: Some(scratch.join("skills")),
         agents: None,
@@ -145,14 +146,49 @@ fn skills_found_since_the_last_request_count() {
     for input in ["a", "b", "c"] {
         assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
     }
-    // 850,000 alone sends; listing these takes about 43,000 tokens more.
     let says = "x".repeat(1_000);
-    for at in 0..120 {
+    for at in 0..skills {
         let skill = format!("---\nname: s{at}\ndescription: {says}\n---\nDo it.\n");
         scratch.file(&format!("skills/s{at}/SKILL.md"), &skill);
     }
+    (h, scratch)
+}
+
+#[test]
+fn skills_found_since_the_last_request_count() {
+    // 850,000 alone sends; 120 skills listed take about 43,000 tokens more.
+    let more = vec![
+        reply("Four, or a summary."),
+        reply("Four, after a summary."),
+    ];
+    let (mut h, _scratch) = skills_found_after(120, more);
     assert_eq!(h.say("d").reason, TurnEnd::Completed);
     assert!(!compacted(&h).is_empty(), "the skills found compact first");
+}
+
+#[test]
+fn skills_found_still_count_after_a_request_that_failed() {
+    // 30 skills listed, about 11,000 tokens, still fit; 15,000 tokens of
+    // input after a failed request don't fit beside them.
+    let refused = crate::provider::ProviderError::Status {
+        code: 400,
+        retry_after: None,
+        body_excerpt: String::new(),
+        usage: crate::provider::UsageSeen::default(),
+    };
+    let more = vec![
+        fake::failing(refused),
+        reply("Five, or a summary."),
+        reply("Five, after a summary."),
+    ];
+    let (mut h, _scratch) = skills_found_after(30, more);
+    assert_eq!(h.say("d").reason, TurnEnd::Error);
+    assert!(compacted(&h).is_empty(), "the skills alone fit");
+    assert_eq!(h.say(&"y".repeat(45_000)).reason, TurnEnd::Completed);
+    assert!(
+        !compacted(&h).is_empty(),
+        "the input after them compacts first"
+    );
 }
 
 #[test]

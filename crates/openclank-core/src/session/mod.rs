@@ -223,8 +223,8 @@ pub struct Session {
     /// The running turn's prefix: the system prompt with its guidance.
     prefix: Vec<SystemBlock>,
     /// About how many tokens the system prompt and tools of the last
-    /// request a turn sent took; `None` before the first.
-    prefix_sent: Option<u64>,
+    /// completed request took; `None` before the first.
+    prefix_measured: Option<u64>,
     limits: Limits,
     tools: Registry,
     files: Option<Arc<FileTools>>,
@@ -409,7 +409,7 @@ impl Session {
             models: setup.models,
             next: None,
             prefix: setup.system.clone(),
-            prefix_sent: None,
+            prefix_measured: None,
             system: setup.system,
             limits: setup.limits,
             tools: registry(

@@ -254,7 +254,6 @@ impl Session {
         let caps = self.capabilities();
         let op = self.writer.next_seq();
         let mut request = self.request(self.fold()?.messages, &caps, op);
-        self.prefix_sent = Some(super::bound::prefix_tokens(&request.system, &request.tools));
         // The policy's delay is `None` past the last attempt, which bounds
         // this loop.
         let mut attempt = 1;
@@ -400,7 +399,7 @@ impl Session {
             }
             _ => Vec::new(),
         };
-        self.append(RecordBody::RequestOutcome(RequestOutcome {
+        self.append_outcome(RequestOutcome {
             op,
             attempt,
             status: ended.status,
@@ -408,7 +407,7 @@ impl Session {
             usage: ended.usage,
             cost_usd: cost,
             stop_reason: ended.stop.as_ref().map(StopReason::from),
-        }))?;
+        })?;
         totals.add(ended.usage, cost)?;
         let folded = self.fold()?;
         self.emit(EventKind::Meter(folded.spent));

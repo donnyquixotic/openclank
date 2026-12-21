@@ -179,7 +179,7 @@ impl Session {
             );
             let cost = self.cost(&ended.usage)?;
             self.count_spend(cost);
-            self.append(RecordBody::RequestOutcome(RequestOutcome {
+            self.append_outcome(RequestOutcome {
                 op,
                 attempt,
                 status: ended.status,
@@ -187,7 +187,7 @@ impl Session {
                 usage: ended.usage,
                 cost_usd: cost,
                 stop_reason: ended.stop.as_ref().map(Into::into),
-            }))?;
+            })?;
             let Some(delay) = ended.retry else {
                 break ended;
             };
@@ -231,8 +231,8 @@ impl Session {
             return Ok(None);
         }
         let prefix_gained = self
-            .prefix_sent
-            .map_or(0, |sent| self.prefix_tokens().saturating_sub(sent));
+            .prefix_measured
+            .map_or(0, |measured| self.prefix_tokens().saturating_sub(measured));
         Ok(Some(
             folded
                 .context
@@ -311,6 +311,17 @@ impl Session {
     fn prefix_and_reply(&self, caps: &Capabilities) -> u64 {
         self.prefix_tokens()
             .saturating_add(u64::from(self.reply_limit(caps)))
+    }
+
+    /// Writes a request attempt's `outcome`; for a completed one, whose
+    /// tokens become the context, keeps how many the system prompt and
+    /// tools took, which the next estimate counts any growth from.
+    pub(super) fn append_outcome(&mut self, outcome: RequestOutcome) -> Result<(), SessionError> {
+        if outcome.status == RequestStatus::Completed {
+            self.prefix_measured = Some(self.prefix_tokens());
+        }
+        self.append(RecordBody::RequestOutcome(outcome))?;
+        Ok(())
     }
 
     /// About how many tokens the system prompt and the running turn's tools
