@@ -186,7 +186,7 @@ fn panel(permissions: &Permissions) -> Vec<Row> {
         docs_row(),
         heading(
             "Rules",
-            "in auto, an allow rule also lets its command leave the sandbox unasked",
+            "in auto, allow rules let commands leave the sandbox",
         ),
     ];
     rows.extend(permissions.rules.iter().map(|rule| {

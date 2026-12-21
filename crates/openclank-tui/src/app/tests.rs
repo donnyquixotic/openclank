@@ -1727,15 +1727,22 @@ mod permissions {
         for line in [
             " Modes   Rules",
             "In full at https://openclank.ai/docs/permissions",
-            "Rules  in auto, an allow rule also lets its command leave the sandbox unasked",
+            "Rules  in auto, allow rules let commands leave the sandbox",
             "  ask    git push  built in",
             "  allow  cargo test  /work/config/rules.toml",
             "  /permissions add <words> adds an allow rule; remove <words> takes one out",
             "  ! /repo/.openclank/config.toml, line 2: unknown field `allow`",
-            "Tab switches, Esc to close",
+            "Tab switches, Esc or type to close",
         ] {
             assert!(shown.iter().any(|row| row == line), "{line}: {shown:#?}");
         }
+        // A phone's width keeps the heading on one row.
+        let (narrow, _) = drawn(&app, 60, 40);
+        assert!(
+            format!("{narrow:?}")
+                .contains("\"Rules  in auto, allow rules let commands leave the sandbox  \""),
+            "{narrow:?}"
+        );
         assert!(
             !shown.iter().any(|row| row.contains("Autonomy")),
             "none without a configuration directory"
@@ -3092,6 +3099,7 @@ mod remote;
 mod resume;
 mod review;
 mod tasks;
+mod typing;
 
 #[test]
 fn a_mode_or_a_session_number_that_isnt_one_is_named_in_the_answer() {
