@@ -9,6 +9,7 @@
 
 use std::io;
 use std::mem;
+use std::time::Instant;
 
 use openclank_core::frontend::Command;
 use openclank_noise::event::{ALT, CONTROL, Code, SHIFT};
@@ -245,7 +246,7 @@ impl Screen<Phone> {
     fn draw_phone(&mut self, app: &App) -> io::Result<bool> {
         let size = self.terminal.backend().measure()?;
         let rewrite = mem::replace(&mut self.expanded, app.expanded()) != app.expanded();
-        self.update_fullscreen(app, size, rewrite)
+        self.update_fullscreen(app, size, rewrite, Instant::now())
     }
 }
 
