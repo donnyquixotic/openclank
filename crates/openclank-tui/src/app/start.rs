@@ -150,7 +150,7 @@ mod tests {
 
     /// The version line as it reads in this build.
     fn version() -> String {
-        format!("OpenClank v{}", env!("CARGO_PKG_VERSION"))
+        format!("openclank v{}", env!("CARGO_PKG_VERSION"))
     }
 
     #[test]
@@ -165,8 +165,8 @@ mod tests {
         assert_eq!((0..11).map(bold).collect::<Vec<_>>(), wordmark_bold());
     }
 
-    /// Which of the first line's first eleven cells are bold: "Clank" alone,
-    /// not "Open" or the space and version after it.
+    /// Which of the first line's first eleven cells are bold: "clank" alone,
+    /// not "open" or the space and version after it.
     fn wordmark_bold() -> Vec<bool> {
         (0..11).map(|x| (4..9).contains(&x)).collect()
     }

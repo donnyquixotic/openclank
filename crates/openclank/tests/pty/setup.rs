@@ -176,10 +176,10 @@ fn setup_returns_to_auto_without_the_sandbox_where_clear_does_not() {
     until(|| headers() == 2, "a second session", || terminal.shown());
     // What the new session drew since its start.
     until(
-        || after("OpenClank v", "ask · echo"),
+        || after("openclank v", "ask · echo"),
         "a new session as the program started",
         || terminal.shown(),
     );
-    assert!(!after("OpenClank v", "no sandbox"), "{}", terminal.shown());
+    assert!(!after("openclank v", "no sandbox"), "{}", terminal.shown());
     assert!(terminal.quit(), "the session ends cleanly");
 }
