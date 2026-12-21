@@ -106,9 +106,11 @@ fn reach(protocol: Protocol, base_url: &str) -> Result<(), String> {
     let proxy = connect::proxy().map_err(|error| error.to_string())?;
     let runtime = launch::runtime().map_err(|error| error.to_string())?;
     let asked = openclank_providers::http::reach(protocol, base_url, &proxy, REACH_DEADLINE);
-    runtime
-        .block_on(asked)
-        .map_err(|unreached| unreached.to_string())
+    let reached = runtime.block_on(asked);
+    // A name lookup runs on a blocking thread that outlives the deadline;
+    // dropping the runtime would wait for it.
+    runtime.shutdown_background();
+    reached.map_err(|unreached| unreached.to_string())
 }
 
 /// `report` with a line for each hook the configuration in `dir` names,

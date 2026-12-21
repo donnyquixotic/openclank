@@ -153,7 +153,7 @@ fn a_refusal_on_loopback_says_nothing_is_listening_at_the_address() {
 fn any_answer_is_reachable_and_the_request_carries_no_key() {
     runtime().block_on(async {
         let (address, served) = answering("401 Unauthorized").await;
-        let base_url = format!("http://{address}/v1");
+        let base_url = format!("http://user:secret-0123456789@{address}/v1");
         reach(
             Protocol::OpenAiCompatible,
             &base_url,
@@ -167,6 +167,7 @@ fn any_answer_is_reachable_and_the_request_carries_no_key() {
         for header in ["authorization", "x-api-key", "api-key", "cookie"] {
             assert!(!head.contains(&format!("\n{header}:")), "{head}");
         }
+        assert!(!head.contains("secret-0123456789"), "{head}");
     });
 }
 
@@ -195,16 +196,12 @@ fn a_server_that_never_answers_fails_inside_the_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let deadline = Duration::from_millis(200);
-        let started = std::time::Instant::now();
-        let error = reach(
-            Protocol::OpenAiCompatible,
-            &format!("http://{address}/v1"),
-            &Proxy::default(),
-            deadline,
-        )
-        .await
-        .unwrap_err();
-        assert!(started.elapsed() < DEADLINE, "{:?}", started.elapsed());
+        let (base_url, proxy) = (format!("http://{address}/v1"), Proxy::default());
+        let asked = reach(Protocol::OpenAiCompatible, &base_url, &proxy, deadline);
+        let error = tokio::time::timeout(deadline * 5, asked)
+            .await
+            .expect("the deadline holds")
+            .unwrap_err();
         assert!(
             matches!(&error, Unreached::NoAnswer(named, _) if *named == address),
             "{error:?}"
@@ -214,7 +211,7 @@ fn a_server_that_never_answers_fails_inside_the_deadline() {
 }
 
 #[test]
-fn a_server_that_hangs_up_without_answering_is_not_called_absent() {
+fn a_server_that_hangs_up_without_answering_gave_no_answer() {
     runtime().block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
@@ -229,8 +226,35 @@ fn a_server_that_hangs_up_without_answering_is_not_called_absent() {
         .unwrap_err();
         hung_up.await.unwrap();
         assert!(
-            matches!(&error, Unreached::Unreachable(named, _) if *named == address),
+            matches!(&error, Unreached::BrokenOff(named, _) if *named == address),
             "{error:?}"
+        );
+    });
+}
+
+#[test]
+fn a_refusal_by_a_proxy_for_another_host_is_not_called_nothing_listening() {
+    runtime().block_on(async {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_url = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let proxy =
+            Proxy::from_variables(|name| (name == "http_proxy").then(|| proxy_url.clone().into()))
+                .unwrap();
+        let error = reach(
+            Protocol::OpenAiCompatible,
+            "http://endpoint.invalid/v1",
+            &proxy,
+            DEADLINE,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            Unreached::Unreachable(
+                "endpoint.invalid:80".to_owned(),
+                "connection refused".to_owned()
+            )
         );
     });
 }
