@@ -215,6 +215,23 @@ fn where_the_workspace_has_no_git_none_can_be_made_or_put_in_place_and_none_is_l
 }
 
 #[test]
+fn nothing_runs_where_no_empty_git_can_stand_in_for_a_missing_one() {
+    let fixture = Fixture::new();
+    let mode = |mode| fs::set_permissions(&fixture.workspace, fs::Permissions::from_mode(mode));
+    mode(0o555).unwrap();
+    let launched = fixture.sandbox.launch(
+        Path::new("/bin/sh"),
+        "chmod u+w . && git init --quiet",
+        &fixture.environment(),
+    );
+    mode(0o755).unwrap();
+    let Err(NotRun::NoGit { path, .. }) = launched else {
+        panic!("a command was launched without a `.git` in place");
+    };
+    assert_eq!(path, fixture.workspace.join(".git"));
+}
+
+#[test]
 fn in_a_subfolder_of_a_repository_git_finds_the_repository_inside_and_out() {
     let fixture = Fixture::new();
     let repository = fixture.workspace.parent().unwrap();

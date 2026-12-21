@@ -98,7 +98,8 @@ impl Sandbox {
     /// # Errors
     ///
     /// Returns [`NotRun::Linked`] when a protected folder is reached through
-    /// a link a command could change, and the failure to pass the filter on.
+    /// a link a command could change, [`NotRun::NoGit`] when a missing
+    /// `.git` can't be stood in for, and the failure to pass the filter on.
     pub(in crate::command) fn launch(
         &self,
         shell: &Path,

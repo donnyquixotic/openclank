@@ -126,9 +126,9 @@ impl Backend {
         )
         .and_then(|found| found.probe().map(|_| Placing::Sandbox(found)))
         .map_err(|error| match error {
-            sandbox::Unavailable::NotRun(linked @ sandbox::NotRun::Linked { .. }) => {
-                linked.to_string()
-            }
+            sandbox::Unavailable::NotRun(
+                unprotected @ (sandbox::NotRun::Linked { .. } | sandbox::NotRun::NoGit { .. }),
+            ) => unprotected.to_string(),
             #[cfg(windows)]
             sandbox::Unavailable::NotRun(movable @ sandbox::NotRun::Movable { .. }) => {
                 movable.to_string()
@@ -158,8 +158,9 @@ impl Backend {
                     unrun @ (sandbox::NotRun::Unicode(_)
                     | sandbox::NotRun::Request(_)
                     | sandbox::NotRun::Movable { .. }) => CommandError::NotRun(unrun.to_string()),
-                    linked @ sandbox::NotRun::Linked { .. } => {
-                        CommandError::NotRun(linked.to_string())
+                    unprotected @ (sandbox::NotRun::Linked { .. }
+                    | sandbox::NotRun::NoGit { .. }) => {
+                        CommandError::NotRun(unprotected.to_string())
                     }
                 }),
             (Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork, _) => Err(CommandError::Start(

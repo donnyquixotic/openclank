@@ -12,7 +12,6 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-#[cfg(target_os = "linux")]
 use std::io;
 use std::iter;
 use std::path::{Component, Path, PathBuf};
@@ -79,6 +78,13 @@ pub(crate) enum NotRun {
         link.display()
     )]
     Linked { path: PathBuf, link: PathBuf },
+    /// The workspace has no `.git`, and the empty one that stands in for it
+    /// couldn't be made.
+    #[error(
+        "Not run: the sandbox can't make `{}`, which keeps a command from making a repository there: {error}. Use another mode or `--no-sandbox`.",
+        path.display()
+    )]
+    NoGit { path: PathBuf, error: io::Error },
     #[cfg(target_os = "linux")]
     #[error("the sandbox could not take its socket filter: {0}")]
     Filter(#[from] io::Error),
@@ -199,14 +205,22 @@ impl Sandbox {
     /// names, its `.openclank`, and OpenClank's own directories, each where
     /// [`Sandbox::follow`] leads. A missing `.git` is first made as an
     /// empty folder, so that no command can make a repository there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotRun::NoGit`] when that folder can't be made, and
+    /// [`NotRun::Linked`] as [`Sandbox::follow`] does.
     fn protected(&self) -> Result<Vec<PathBuf>, NotRun> {
         let (git, project) = (
             self.workspace.join(".git"),
             self.workspace.join(".openclank"),
         );
-        // Git takes an empty `.git` for no repository. A workspace that can't
-        // hold one is left as it is.
-        fs::create_dir(&git).ok();
+        // Git takes an empty `.git` for no repository.
+        if let Err(error) = fs::create_dir(&git)
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(NotRun::NoGit { path: git, error });
+        }
         // Read only as a plain file no larger than Git reads, so that a pipe
         // or a huge file a command made in its place can't stall the launch.
         let file = fs::symlink_metadata(&git)
