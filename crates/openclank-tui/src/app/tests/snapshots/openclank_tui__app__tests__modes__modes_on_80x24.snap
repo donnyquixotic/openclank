@@ -12,7 +12,7 @@ a file outside the workspace. Deny rules always refuse.
     allow  Edits the workspace without asking; most commands still ask
     auto   Edits and runs commands in the sandbox unasked; asks to leave it
     auto (no sandbox)  Edits the workspace and runs commands as you, unasked
-↑↓ to move, Enter to pick, Tab switches, Esc to close
+↑↓ to move, Enter to pick, Tab switches, Esc or type to close
 
 
 

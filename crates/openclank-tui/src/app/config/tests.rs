@@ -126,7 +126,11 @@ fn pick(app: &mut App, down: usize) -> Option<Command> {
 /// The open list, as drawn.
 fn list(app: &App) -> Vec<String> {
     match &app.picker {
-        Some(super::Open::Picker(picker, _)) => picker.rows(80).iter().map(Row::text).collect(),
+        Some(super::Open::Picker(picker, _)) => picker
+            .rows(80, app.typing_reaches_input())
+            .iter()
+            .map(Row::text)
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -162,7 +166,7 @@ fn config_opens_its_config_tab_of_the_twelve_settings_ten_at_a_time_printing_not
             "  Sandbox network  off",
             "  Screen           fullscreen",
             "  Theme            auto",
-            "↑↓ to move, Enter to pick, Tab switches, Esc to close (1 of 12)",
+            "↑↓ to move, Enter to pick, Tab switches, Esc or type to close (1 of 12)",
         ]
     );
     assert_eq!(press(&mut app, KeyCode::End), None);
@@ -170,7 +174,7 @@ fn config_opens_its_config_tab_of_the_twelve_settings_ten_at_a_time_printing_not
     assert_eq!(shown[10], "❯ Agents at once   6");
     assert_eq!(
         shown[11],
-        "↑↓ to move, Enter to pick, Tab switches, Esc to close (12 of 12)"
+        "↑↓ to move, Enter to pick, Tab switches, Esc or type to close (12 of 12)"
     );
     assert_eq!(press(&mut app, KeyCode::Enter), None);
     assert_eq!(press(&mut app, KeyCode::Home), None);
@@ -196,7 +200,7 @@ fn a_picked_value_is_saved_and_shown_and_esc_closes_the_choices_then_the_panel()
             "❯ ask",
             "  allow",
             "  auto",
-            "↑↓ to move, Enter to pick, Esc to close",
+            "↑↓ to move, Enter to pick, Esc or type to close",
         ]
     );
     assert_eq!(
@@ -245,7 +249,10 @@ fn effort_offers_the_levels_of_a_model_that_reasons_and_applies_from_the_next_tu
     assert_eq!(pick(&mut app, 2), None);
     assert_eq!(
         list(&app)[1..],
-        ["❯ model default", "↑↓ to move, Enter to pick, Esc to close"]
+        [
+            "❯ model default",
+            "↑↓ to move, Enter to pick, Esc or type to close"
+        ]
     );
 }
 
@@ -281,7 +288,7 @@ fn theme_picks_from_the_files_theme_saves_the_choice_and_applies_it_at_once() {
             "    dark",
             "❯ ● light",
             "    terminal",
-            "↑↓ to move, Enter to pick, Esc to close"
+            "↑↓ to move, Enter to pick, Esc or type to close"
         ]
     );
     assert_eq!(press(&mut app, KeyCode::Down), None);

@@ -210,7 +210,7 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &app.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows(80).iter().map(Row::text).collect();
+        let rows: Vec<String> = picker.rows(80, true).iter().map(Row::text).collect();
         assert_eq!(
             rows,
             [
@@ -220,7 +220,7 @@ mod tests {
                 "  jira   didn't start: npx: not found",
                 "  Add Context7, up-to-date library documentation for agents? Your library questions are sent to Context7 (Upstash): https://upstash.com/privacy",
                 "  Add it with: /mcp context7",
-                "Esc to close",
+                "Esc or type to close",
             ]
         );
         // Once configured, Context7 isn't offered.
@@ -233,7 +233,7 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &offered.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows(80).iter().map(Row::text).collect();
+        let rows: Vec<String> = picker.rows(80, true).iter().map(Row::text).collect();
         assert!(
             !rows.iter().any(|row| row.contains("Add Context7")),
             "{rows:?}"
@@ -247,7 +247,7 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &none.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows(100).iter().map(Row::text).collect();
+        let rows: Vec<String> = picker.rows(100, true).iter().map(Row::text).collect();
         assert_eq!(
             rows[1..3],
             [
