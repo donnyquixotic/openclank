@@ -1691,7 +1691,7 @@ mod permissions {
         for line in [
             " Modes   Rules",
             "In full at https://openclank.ai/docs/permissions",
-            "Rules  in auto, an allow rule also lets its command leave the sandbox unasked",
+            "Rules  in auto, allow rules let commands leave the sandbox",
             "  ask    git push  built in",
             "  allow  cargo test  /work/config/rules.toml",
             "  ! /repo/.openclank/config.toml, line 2: unknown field `allow`",
@@ -1699,6 +1699,13 @@ mod permissions {
         ] {
             assert!(shown.iter().any(|row| row == line), "{line}: {shown:#?}");
         }
+        // A phone's width keeps the heading on one row.
+        let (narrow, _) = drawn(&app, 60, 40);
+        assert!(
+            format!("{narrow:?}")
+                .contains("\"Rules  in auto, allow rules let commands leave the sandbox  \""),
+            "{narrow:?}"
+        );
         assert!(
             !shown.iter().any(|row| row.contains("Autonomy")),
             "none without a configuration directory"
