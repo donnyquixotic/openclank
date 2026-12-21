@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use super::*;
+use crate::agents::{self, Agents, TOOLS};
 use crate::scratch::Scratch;
 
 fn skill(name: &str, description: &str, body: &str) -> String {
@@ -359,7 +360,7 @@ fn a_built_in_skill_sends_its_text_and_one_of_yours_replaces_it() {
         "{}",
         commit.text
     );
-    for name in ["create-skill", "pr", "review", "test"] {
+    for name in ["create-agent", "create-skill", "pr", "review", "test"] {
         let invoked = invoke(&skills, &format!("/{name}"));
         assert!(
             invoked.starts_with(&format!("The user invoked the built-in skill {name}:")),
@@ -412,4 +413,28 @@ fn create_skills_example_is_a_skill() {
     )]);
     assert_eq!(problems, Vec::<String>::new());
     assert!(skills.get("write-release-notes").is_some());
+}
+
+#[test]
+fn create_agents_example_is_an_agent_and_it_names_every_tool_an_agent_can_have() {
+    let scratch = Scratch::new();
+    scratch.file(
+        "project/.openclank/agents/example.md",
+        &example("create-agent"),
+    );
+    let (found, problems) = Agents::discover(&agents::Sources {
+        user: None,
+        project: &scratch.join("project"),
+        exclusions: &Exclusions::default(),
+        redactor: &Redactor::new(),
+    });
+    assert_eq!(problems, Vec::<String>::new());
+    assert!(found.get("migration-checker").unwrap().path.is_some());
+    let (last, rest) = TOOLS.split_last().unwrap();
+    let listed = format!("{} and {last}", rest.join(", "));
+    let (_, text) = BUILT_IN
+        .iter()
+        .find(|(name, _)| *name == "create-agent")
+        .unwrap();
+    assert!(text.contains(&listed), "{listed}");
 }
