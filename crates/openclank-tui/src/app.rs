@@ -13,8 +13,8 @@ use std::collections::{HashMap, VecDeque};
 
 use openclank_core::permissions::Autonomy;
 use openclank_core::record::{
-    ApprovalRequested, Binding, ForSession, InputSource, Op, PermissionMode, Record, RecordBody,
-    Seq, SessionId, TurnEnd, since_fork,
+    ApprovalRequested, Binding, Effort, ForSession, InputSource, Op, PermissionMode, Record,
+    RecordBody, Seq, SessionId, TurnEnd, since_fork,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::AutoRuns;
@@ -588,6 +588,12 @@ impl App {
     #[must_use]
     pub const fn mode(&self) -> Option<PermissionMode> {
         self.status.mode()
+    }
+
+    /// The session model in force, as `endpoint/model`, and its effort.
+    #[must_use]
+    pub fn model(&self) -> Option<(String, Option<Effort>)> {
+        Some((self.status.model()?.to_owned(), self.status.effort()))
     }
 
     /// Whether auto runs commands without the sandbox, as `--no-sandbox`

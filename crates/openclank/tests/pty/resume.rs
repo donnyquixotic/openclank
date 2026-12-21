@@ -140,6 +140,52 @@ fn a_delegated_agents_session_names_its_parent_instead() {
 }
 
 #[test]
+fn clear_keeps_the_model_and_effort_switched_to_over_the_launch_lines() {
+    let dir = scratch("clear-model");
+    // The fixture's endpoint is never asked.
+    let large = "\n[[models]]\nendpoint = \"fixture\"\nmodel = \"large\"\nreasoning = \"effort\"\n";
+    let config = format!("{}{large}", endpoint::fixture_config(1));
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let terminal = Terminal::arguments(&dir, &["--model", "fixture/small"]);
+    terminal.trust();
+    terminal.wait_for("○ ask · Small");
+    let named = |kind: &str| -> Vec<String> {
+        records(&dir)
+            .iter()
+            .filter(|record| record["type"] == kind)
+            .map(|record| record["model"].to_string())
+            .collect()
+    };
+    terminal.submit("/model fixture/large");
+    until(
+        || named("model").len() == 1,
+        "the switch",
+        || terminal.shown(),
+    );
+    terminal.submit("/effort");
+    terminal.wait_for("model default");
+    // Model default, low, medium, then high.
+    terminal.send(b"\x1b[B\x1b[B\x1b[B\r");
+    until(
+        || named("model").len() == 2,
+        "the effort",
+        || terminal.shown(),
+    );
+    terminal.submit("/clear");
+    until(
+        || named("header").len() == 2,
+        "a second session",
+        || terminal.shown(),
+    );
+    let large = r#"{"effort":"high","endpoint":"fixture","model":"large"}"#;
+    assert!(
+        named("header").contains(&large.to_owned()),
+        "{:?}",
+        named("header")
+    );
+}
+
+#[test]
 fn clear_opens_a_new_session_and_leaves_the_old_one_to_resume() {
     let dir = scratch("clear");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
