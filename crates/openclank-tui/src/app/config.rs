@@ -350,6 +350,7 @@ impl App {
             | Change::Planner(_)
             | Change::Reviewer(_)
             | Change::Agents(_)
+            | Change::Fallback(_)
             | Change::MaxAgents(_) => None,
         }
     }
@@ -371,6 +372,7 @@ impl App {
             Setting::Planner => roles().map(Change::Planner).collect(),
             Setting::Reviewer => roles().map(Change::Reviewer).collect(),
             Setting::Agents => roles().map(Change::Agents).collect(),
+            Setting::Fallback => roles().map(Change::Fallback).collect(),
             Setting::Network => [false, true].map(Change::Network).to_vec(),
             Setting::Screen => SCREENS.map(Change::Screen).to_vec(),
             Setting::Usage => USAGES.map(Change::Usage).to_vec(),
@@ -394,6 +396,7 @@ impl App {
             Setting::Planner => Change::Planner(values.planner.clone()),
             Setting::Reviewer => Change::Reviewer(values.reviewer.clone()),
             Setting::Agents => Change::Agents(values.agents.clone()),
+            Setting::Fallback => Change::Fallback(values.fallback.clone()),
             Setting::Network => Change::Network(values.network),
             Setting::Screen => Change::Screen(values.screen),
             Setting::Usage => Change::Usage(values.usage),
@@ -410,7 +413,8 @@ impl App {
             Change::Model(chosen)
             | Change::Planner(Some(chosen))
             | Change::Reviewer(Some(chosen))
-            | Change::Agents(Some(chosen)) => model(chosen),
+            | Change::Agents(Some(chosen))
+            | Change::Fallback(Some(chosen)) => model(chosen),
             Change::Reviewer(None) => match &self.values.agents {
                 Some(agents) => format!("use fallback: agents model ({})", model(agents)),
                 None => "use fallback: session model".to_owned(),
@@ -418,6 +422,7 @@ impl App {
             Change::Planner(None) | Change::Agents(None) => {
                 "use fallback: session model".to_owned()
             }
+            Change::Fallback(None) => "none".to_owned(),
             Change::Mode(mode) => mode_name(*mode).to_owned(),
             Change::Effort(None) => "model default".to_owned(),
             Change::Effort(Some(effort)) => effort_name(*effort).to_owned(),

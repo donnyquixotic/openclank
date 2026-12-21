@@ -65,6 +65,7 @@ impl Personal for File {
             Change::Planner(model) => values.planner = model,
             Change::Reviewer(model) => values.reviewer = model,
             Change::Agents(model) => values.agents = model,
+            Change::Fallback(model) => values.fallback = model,
             Change::Network(network) => values.network = network,
             Change::MaxAgents(count) => values.max_agents = count,
             Change::Screen(screen) => values.screen = screen,
@@ -145,7 +146,7 @@ fn notices(app: &mut App) -> Vec<String> {
 }
 
 #[test]
-fn config_opens_its_config_tab_of_the_twelve_settings_ten_at_a_time_printing_nothing() {
+fn config_opens_its_config_tab_of_the_thirteen_settings_ten_at_a_time_printing_nothing() {
     let file = File::holding(Values {
         model: Some(model(MODEL)),
         agents: Some(model(NEXT)),
@@ -165,10 +166,10 @@ fn config_opens_its_config_tab_of_the_twelve_settings_ten_at_a_time_printing_not
             "  Planner          use fallback: session model",
             "  Reviewer         use fallback: agents model (openrouter/vendor/next)",
             "  Agents           openrouter/vendor/next",
+            "  Fallback model   none",
             "  Sandbox network  off",
             "  Screen           fullscreen",
-            "  Theme            auto",
-            "↑↓ to move, Enter to pick, Tab switches, Esc or type to close (1 of 12)",
+            "↑↓ to move, Enter to pick, Tab switches, Esc or type to close (1 of 13)",
         ]
     );
     assert_eq!(press(&mut app, KeyCode::End), None);
@@ -176,7 +177,7 @@ fn config_opens_its_config_tab_of_the_twelve_settings_ten_at_a_time_printing_not
     assert_eq!(shown[10], "❯ Agents at once   6");
     assert_eq!(
         shown[11],
-        "↑↓ to move, Enter to pick, Tab switches, Esc or type to close (12 of 12)"
+        "↑↓ to move, Enter to pick, Tab switches, Esc or type to close (13 of 13)"
     );
     assert_eq!(press(&mut app, KeyCode::Enter), None);
     assert_eq!(press(&mut app, KeyCode::Home), None);
@@ -348,6 +349,21 @@ fn a_role_set_to_its_fallback_has_its_key_removed() {
 }
 
 #[test]
+fn the_fallback_model_is_none_until_one_is_picked() {
+    let file = File::holding(Values {
+        model: Some(model(MODEL)),
+        ..Values::default()
+    });
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 7), None);
+    assert_eq!(list(&app)[1..3], ["❯ none", "  openrouter/vendor/model"]);
+    assert_eq!(pick(&mut app, 1), None);
+    assert_eq!(file.saved(), [Change::Fallback(Some(model(MODEL)))]);
+    assert!(list(&app).contains(&"❯ Fallback model   openrouter/vendor/model".to_owned()));
+}
+
+#[test]
 fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line() {
     let file = File::holding(Values::default());
     let mut app = app(&file).with_auto(AutoRuns::Sandboxed);
@@ -355,7 +371,7 @@ fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line
         mode: PermissionMode::Auto,
     })));
     open(&mut app);
-    assert_eq!(pick(&mut app, 7), None);
+    assert_eq!(pick(&mut app, 8), None);
     assert_eq!(pick(&mut app, 1), Some(Command::SetNetwork(true)));
     assert_eq!(file.saved(), [Change::Network(true)]);
     assert!(
@@ -387,7 +403,7 @@ fn a_failed_save_changes_nothing_and_says_why() {
     let mut app = app(&file).with_auto(AutoRuns::Sandboxed);
     open(&mut app);
     notices(&mut app);
-    assert_eq!(pick(&mut app, 7), None);
+    assert_eq!(pick(&mut app, 8), None);
     assert_eq!(pick(&mut app, 1), None, "the network isn't turned on");
     assert_eq!(app.status.auto, AutoRuns::Sandboxed);
     assert_eq!(
@@ -414,7 +430,7 @@ fn the_screen_switches_at_once() {
     let file = File::holding(Values::default());
     let mut app = app(&file);
     open(&mut app);
-    assert_eq!(pick(&mut app, 8), None);
+    assert_eq!(pick(&mut app, 9), None);
     assert_eq!(pick(&mut app, 1), None);
     assert_eq!(file.saved(), [Change::Screen(Screen::Scrollback)]);
     assert_eq!(app.screen(), Screen::Scrollback);

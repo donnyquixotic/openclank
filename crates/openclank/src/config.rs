@@ -60,7 +60,8 @@ pub(crate) struct Config {
     /// Variables left out of every command's environment, besides the
     /// endpoints' key variables.
     pub(crate) env_exclude: Vec<String>,
-    /// The models for planning and for agents beside the session's own.
+    /// The models for planning and for agents beside the session's own,
+    /// and the top-level `fallback_model`.
     pub(crate) roles: Roles,
     /// How hard the session's model reasons, where it can be told; `None`
     /// for its own default.
@@ -322,6 +323,8 @@ pub(crate) enum Problem {
     Model(ModelRefError),
     #[error("`roles.{0}`: {1}")]
     Role(&'static str, ModelRefError),
+    #[error("`fallback_model`: {0}")]
+    Fallback(ModelRefError),
     #[error("the model names endpoint `{0}`, which is not configured")]
     ModelEndpoint(String),
     #[error("a model entry names endpoint `{0}`, which is not configured")]
@@ -357,6 +360,7 @@ pub(crate) enum Problem {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     model: Option<String>,
+    fallback_model: Option<String>,
     mode: Option<PermissionMode>,
     effort: Option<Effort>,
     output: Option<View>,
@@ -428,7 +432,8 @@ struct RawRoles {
 }
 
 impl RawRoles {
-    fn check(self) -> Result<Roles, Problem> {
+    /// The roles, with the top-level `fallback_model` as `fallback`.
+    fn check(self, fallback: Option<&str>) -> Result<Roles, Problem> {
         let parse = |role: &'static str, text: Option<String>| {
             text.as_deref()
                 .map(str::parse)
@@ -440,6 +445,10 @@ impl RawRoles {
             reviewer: parse("reviewer", self.reviewer)?,
             agents: parse("agents", self.agents)?,
             judge: parse("judge", self.judge)?,
+            fallback: fallback
+                .map(str::parse)
+                .transpose()
+                .map_err(Problem::Fallback)?,
         })
     }
 }
@@ -622,7 +631,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         endpoints,
         models: raw.models,
         env_exclude: raw.env_exclude,
-        roles: raw.roles.check()?,
+        roles: raw.roles.check(raw.fallback_model.as_deref())?,
         effort: raw.effort,
         view: raw.output.or(raw.view).unwrap_or_default(),
         tui: raw.tui,

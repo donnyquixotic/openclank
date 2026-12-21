@@ -21,6 +21,7 @@ mod compact;
 mod delegate;
 mod diff;
 mod fake;
+mod fallback;
 mod files;
 mod fork;
 mod found;

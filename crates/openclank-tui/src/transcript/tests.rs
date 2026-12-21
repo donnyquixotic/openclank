@@ -1,4 +1,4 @@
-use openclank_core::frontend::Event;
+use openclank_core::frontend::{Event, FALLBACK};
 use openclank_core::record::{
     EngineError, ErrorClass, ErrorInfo, FileAtEnd, InputSource, InputState, ModelOutput, Money,
     RecordBody, RequestOutcome, RequestStatus, Seq, Spending, TurnEnd, TurnFiles, TurnFinished,
@@ -220,21 +220,56 @@ fn a_refused_or_still_limited_request_hints_at_another_model() {
         for (attempt, &class) in (1..).zip(classes) {
             transcript.apply(&failed_attempt(attempt, class, "the endpoint said no"));
         }
+        transcript.apply(&turn_finished(TurnEnd::Error));
         finished(&mut transcript)
     };
     let hinted = [
         "error: the endpoint said no",
         "/model switches to another model.",
+        "",
+        "● failed · $0",
     ];
     assert_eq!(shown(&[Refused]), hinted);
     assert_eq!(shown(&[Retryable, Retryable, Limited]), hinted);
     for class in [Retryable, Final, Unsupported] {
         assert_eq!(
             shown(&[class]),
-            ["error: the endpoint said no"],
+            ["error: the endpoint said no", "", "● failed · $0"],
             "{class:?}"
         );
     }
+}
+
+#[test]
+fn a_move_to_the_fallback_shows_dim_in_the_hints_place_until_the_fallback_fails_too() {
+    let moved = "Retrying on openrouter/fallback, your fallback model, for this turn.";
+    let mut transcript = transcript();
+    transcript.apply(&turn_started());
+    transcript.apply(&failed_attempt(1, ErrorClass::Refused, "402 on mine"));
+    transcript.apply(&record(RecordBody::Error(EngineError {
+        class: FALLBACK.to_owned(),
+        message: moved.to_owned(),
+    })));
+    transcript.apply(&failed_attempt(
+        1,
+        ErrorClass::Refused,
+        "402 on the fallback",
+    ));
+    transcript.apply(&turn_finished(TurnEnd::Error));
+    let (rows, buffer) = finished_drawn(&mut transcript);
+    assert_eq!(
+        rows,
+        [
+            "error: 402 on mine",
+            moved,
+            "",
+            "error: 402 on the fallback",
+            "/model switches to another model.",
+            "",
+            "● failed · $0"
+        ]
+    );
+    assert!(buffer[(0, 1)].modifier.contains(Modifier::DIM));
 }
 
 /// What a turn shows as it ends for `reason`, 4m 12s after it started
