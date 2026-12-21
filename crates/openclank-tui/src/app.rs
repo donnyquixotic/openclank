@@ -26,8 +26,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::command::{
-    self, Completion, MODEL_USAGE, ModelCommand, PermissionCommand, RESUME_USAGE, ResumeCommand,
-    Typed,
+    self, Completion, MODEL_USAGE, ModelCommand, RESUME_USAGE, ResumeCommand, Typed,
 };
 use crate::input::{Edit, Input};
 use crate::menu::{Chose, Menu};
@@ -1349,21 +1348,7 @@ impl App {
             self.keep(&text);
         }
         match command::parse(text) {
-            Typed::Permissions(PermissionCommand::Show) => {
-                self.open_modes();
-                None
-            }
-            Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
-            Typed::Permissions(PermissionCommand::AutoWithoutSandbox) => {
-                Some(Command::AutoWithoutSandbox)
-            }
-            Typed::Permissions(PermissionCommand::Usage(word)) => {
-                self.transcript.notice(&[format!(
-                    "`{word}` isn't a mode; {}",
-                    command::PERMISSIONS_USAGE
-                )]);
-                None
-            }
+            Typed::Permissions(asked) => self.permissions_command(asked),
             Typed::Compact(focus) => Some(Command::Compact(focus)),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(self.open_changes()),

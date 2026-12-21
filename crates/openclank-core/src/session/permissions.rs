@@ -8,9 +8,12 @@ use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::frontend::{EventKind, ListedRule, Permissions};
 use crate::permissions::{
-    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, RuleFiles,
+    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, Rule, RuleFiles, disallow_in,
 };
 use crate::record::{ModeSet, PermissionMode, RecordBody};
+
+/// Why `/permissions add` refuses a wildcard or quotes.
+const NO_WILDCARD: &str = "Not a rule: a rule is a command prefix and needs no wildcard or quotes; `cargo` covers `cargo build`.";
 
 /// The docs' page that lists the hosts `web_fetch` reaches without asking.
 const DOCUMENTATION_HOSTS_PAGE: &str = "https://openclank.ai/docs/tools";
@@ -124,6 +127,25 @@ impl Session {
         Ok(())
     }
 
+    /// Adds the allow rule `text` to the project's rules file, or with `add`
+    /// false takes it out of that file and your global `rules.toml`; then
+    /// reads the rules again and shows them. Text that isn't a rule, a rule
+    /// neither file holds and a failure to change a file are refused, with
+    /// why.
+    pub(super) fn change_allow_rule(&mut self, text: &str, add: bool) -> Result<(), SessionError> {
+        let changed = self
+            .rule_files
+            .as_ref()
+            .map(|files| edit_allow_rule(files, text, add));
+        // A removal can change one file before failing on the next.
+        self.reload_rules()?;
+        if let Some(Err(why)) = changed {
+            return self.refuse(Refusal::Rules, &why);
+        }
+        self.show_permissions();
+        Ok(())
+    }
+
     /// Reads the rules files again, so a change to one applies from this
     /// turn on. The lasting answers any thread gave are taken first, so
     /// what the files say now wins over an "always" removed from them.
@@ -155,4 +177,42 @@ impl Session {
             created: &self.created,
         }
     }
+}
+
+/// Adds the allow rule `text` to `files`' project file, or takes it out of
+/// that file and the global one, leaving their deny and ask rules, their
+/// hosts and a repository's configuration as they are; `Err` says why it
+/// didn't, and what it did first.
+fn edit_allow_rule(files: &RuleFiles, text: &str, add: bool) -> Result<(), String> {
+    if add && text.contains(['*', '\'', '"']) {
+        return Err(NO_WILDCARD.to_owned());
+    }
+    let rule = Rule::parse(Decision::Allow, text, files.project())
+        .map_err(|invalid| format!("Not a rule: {invalid}"))?;
+    if add {
+        return files
+            .save(&[rule])
+            .map_err(|error| format!("The rule was not saved: {error}"));
+    }
+    let text = rule.to_string();
+    let mut removed = None;
+    for path in files.global().into_iter().chain([files.project()]) {
+        match disallow_in(path, &text) {
+            Ok(true) => removed = Some(path),
+            Ok(false) => {}
+            Err(error) => {
+                return Err(match removed {
+                    Some(done) => format!(
+                        "Took `{text}` out of {}, but not out of {}: {error}",
+                        done.display(),
+                        path.display()
+                    ),
+                    None => format!("The rule was not removed: {error}"),
+                });
+            }
+        }
+    }
+    removed
+        .map(drop)
+        .ok_or_else(|| format!("No allow rule of yours reads `{text}`."))
 }

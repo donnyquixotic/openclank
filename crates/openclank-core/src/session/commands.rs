@@ -319,6 +319,8 @@ impl Session {
                 Ok(())
             }
             Command::SetAutonomy { switch, on } => self.set_autonomy(switch, on),
+            Command::AddAllowRule(text) => self.change_allow_rule(&text, true),
+            Command::RemoveAllowRule(text) => self.change_allow_rule(&text, false),
             Command::Compact(focus) => {
                 self.compact_asked = Some(focus);
                 Ok(())

@@ -69,6 +69,12 @@ pub enum Command {
     /// Turns an autonomy switch on or off in your global `rules.toml`, then
     /// shows the rules again.
     SetAutonomy { switch: Autonomy, on: bool },
+    /// Adds this allow rule to the project's rules file, where "always"
+    /// saves one, then shows the rules again.
+    AddAllowRule(String),
+    /// Takes this allow rule out of the project's rules file and your
+    /// global `rules.toml`, whichever holds it, then shows the rules again.
+    RemoveAllowRule(String),
     /// Reads your folder's changes off the turn, as `/diff` asks: the list,
     /// or the change to `file`. A new read stops the one before.
     ReadChanges {

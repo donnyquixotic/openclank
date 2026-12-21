@@ -753,6 +753,40 @@ fn help_and_cost_show_notes_and_send_nothing() {
 }
 
 #[test]
+fn only_a_submitted_permissions_add_or_remove_line_changes_a_rule() {
+    let mut app = app();
+    // Pasted, it waits in the input until Enter sends it.
+    app.paste("/permissions add rm");
+    assert_eq!(app.key(key(KeyCode::End)), None);
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::AddAllowRule("rm".to_owned()))
+    );
+    // `allow` names the mode; with words after it, or `add` alone, the
+    // line is refused and says where to go.
+    for line in ["/permissions allow cargo build", "/permissions add"] {
+        assert_eq!(submit(&mut app, line), None, "{line}");
+        let said = finished(&mut app).join(" ");
+        assert!(
+            said.contains("add or remove an allow rule with /permissions add or remove <words>"),
+            "{said}"
+        );
+    }
+    assert_eq!(
+        submit(&mut app, "/permissions remove git add"),
+        Some(Command::RemoveAllowRule("git add".to_owned()))
+    );
+    let help = {
+        assert_eq!(submit(&mut app, "/help"), None);
+        finished(&mut app)
+    };
+    assert!(
+        help.contains(&"  /permissions [mode]  pick a mode; see, add or remove rules".to_owned()),
+        "{help:?}"
+    );
+}
+
+#[test]
 fn model_switches_the_session_model_through_the_engine() {
     let mut app = app();
     assert_eq!(
@@ -1694,6 +1728,7 @@ mod permissions {
             "Rules  in auto, allow rules let commands leave the sandbox",
             "  ask    git push  built in",
             "  allow  cargo test  /work/config/rules.toml",
+            "  /permissions add <words> adds an allow rule; remove <words> takes one out",
             "  ! /repo/.openclank/config.toml, line 2: unknown field `allow`",
             "Tab switches, Esc or type to close",
         ] {
