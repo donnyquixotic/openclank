@@ -13,6 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
 use super::{App, Open, Picking, SandboxCheck};
+use crate::command::{PERMISSIONS_USAGE, PermissionCommand};
 use crate::picker::Picker;
 use crate::row::Row;
 use crate::status::mode_name;
@@ -53,6 +54,26 @@ enum ModeChoice {
 }
 
 impl App {
+    /// What `/permissions` with `asked` does: opens the panel, switches
+    /// the mode, adds or removes an allow rule, or says how it is used.
+    pub(super) fn permissions_command(&mut self, asked: PermissionCommand) -> Option<Command> {
+        match asked {
+            PermissionCommand::Show => {
+                self.open_modes();
+                None
+            }
+            PermissionCommand::Switch(mode) => Some(Command::SetMode(mode)),
+            PermissionCommand::AutoWithoutSandbox => Some(Command::AutoWithoutSandbox),
+            PermissionCommand::Add(rule) => Some(Command::AddAllowRule(rule)),
+            PermissionCommand::Remove(rule) => Some(Command::RemoveAllowRule(rule)),
+            PermissionCommand::Usage(word) => {
+                self.transcript
+                    .notice(&[format!("`{word}` isn't a mode; {PERMISSIONS_USAGE}")]);
+                None
+            }
+        }
+    }
+
     /// Opens the Modes tab, the cursor on the mode in force. Auto shows
     /// why it can't be had once a switch to it was refused, and the
     /// selection passes over it; while the sandbox is on, a last row runs
