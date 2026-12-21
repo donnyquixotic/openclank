@@ -1307,6 +1307,10 @@ impl App {
             Typed::Permissions(PermissionCommand::AutoWithoutSandbox) => {
                 Some(Command::AutoWithoutSandbox)
             }
+            Typed::Permissions(PermissionCommand::Add(rule)) => Some(Command::AddAllowRule(rule)),
+            Typed::Permissions(PermissionCommand::Remove(rule)) => {
+                Some(Command::RemoveAllowRule(rule))
+            }
             Typed::Permissions(PermissionCommand::Usage(word)) => {
                 self.transcript.notice(&[format!(
                     "`{word}` isn't a mode; {}",

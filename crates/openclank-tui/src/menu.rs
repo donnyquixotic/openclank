@@ -156,8 +156,8 @@ pub(crate) const ENTRIES: [Entry<'static>; 27] = [
     entry(
         Group::Settings,
         "permissions",
-        "[mode]",
-        "pick a mode, see the rules, or switch to the mode named",
+        "[mode|add|remove]",
+        "pick a mode; see, allow or remove rules",
     ),
     entry(
         Group::Settings,

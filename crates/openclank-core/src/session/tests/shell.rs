@@ -17,6 +17,8 @@ use crate::tools::command::{AutoRuns, CommandBackend, CommandError, Shell};
 use crate::tools::{FileTools, MAX_TIMEOUT_S, ShellCall, Stop, Stopped};
 use crate::workspace::Workspace;
 
+mod allow_rules;
+
 /// Runs nothing: remembers each command it was asked to run and where,
 /// does to the files what `effect` does for it, prints `output` and ends as
 /// `end` says. Auto mode starts as `auto` says.

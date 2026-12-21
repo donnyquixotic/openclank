@@ -204,6 +204,12 @@ fn panel(permissions: &Permissions) -> Vec<Row> {
         );
         row
     }));
+    let mut hint = indented();
+    hint.push(
+        "  /permissions add <words> adds an allow rule; remove <words> takes one out",
+        dim(),
+    );
+    rows.push(hint);
     rows.extend(permissions.problems.iter().map(|problem| {
         let mut row = indented();
         row.push(&format!("  ! {problem}"), theme::style(Role::Failed));

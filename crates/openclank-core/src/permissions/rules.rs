@@ -422,6 +422,23 @@ impl RuleFiles {
         .map(drop)
     }
 
+    /// Takes the allow rule `rule` out of the project's file and your global
+    /// `rules.toml`, and says whether either held it. Their deny and ask
+    /// rules, their hosts and a repository's configuration stay as they
+    /// are.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to read, parse or write a file.
+    pub fn remove(&self, rule: &Rule) -> Result<bool, SaveError> {
+        let text = rule.to_string();
+        let mut held = false;
+        for path in self.global.iter().chain([&self.project]) {
+            held |= disallow_in(path, &text)?;
+        }
+        Ok(held)
+    }
+
     /// Adds `host` to the hosts the project's file lets `web_fetch` reach,
     /// as [`save`](Self::save) adds rules.
     ///

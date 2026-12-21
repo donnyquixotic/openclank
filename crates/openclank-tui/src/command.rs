@@ -88,7 +88,7 @@ pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 /// rest of what you can type, and the keys.
 pub(crate) fn help() -> Vec<String> {
     let commands = ENTRIES.iter().flat_map(|entry| {
-        let line = format!("  {:<21}{}", entry.label(), entry.says);
+        let line = format!("  {:<20} {}", entry.label(), entry.says);
         let undo = (entry.name == "undo").then(|| format!("  {:<21}{UNDO_KEEPS}", ""));
         iter::once(line).chain(undo)
     });
@@ -146,13 +146,17 @@ pub(crate) enum PermissionCommand {
     Switch(PermissionMode),
     /// `/permissions auto --no-sandbox`.
     AutoWithoutSandbox,
+    /// `/permissions add` and the words of an allow rule to add.
+    Add(String),
+    /// `/permissions remove` and the words of an allow rule to take out.
+    Remove(String),
     /// `/permissions` followed by this, which names no mode.
     Usage(String),
 }
 
-/// How `/permissions` switches the mode, for the note that teaches it.
-pub(crate) const PERMISSIONS_USAGE: &str =
-    "switch with /permissions read, ask, allow, auto or auto --no-sandbox";
+/// How `/permissions` switches the mode and changes a rule, for the note
+/// that teaches it.
+pub(crate) const PERMISSIONS_USAGE: &str = "switch with /permissions read, ask, allow, auto or auto --no-sandbox; add or remove an allow rule with /permissions add or remove <words>";
 
 /// What `/model` asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -282,6 +286,11 @@ fn command(text: &str) -> Option<(&str, &str)> {
 }
 
 fn permissions(rest: &str) -> PermissionCommand {
+    match rest.trim().split_once(char::is_whitespace) {
+        Some(("add", words)) => return PermissionCommand::Add(words.trim().to_owned()),
+        Some(("remove", words)) => return PermissionCommand::Remove(words.trim().to_owned()),
+        _ => {}
+    }
     match rest.split_whitespace().collect::<Vec<_>>()[..] {
         [] => PermissionCommand::Show,
         ["read"] => PermissionCommand::Switch(PermissionMode::Read),
@@ -567,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn permissions_shows_or_switches_and_other_spellings_stay_model_input() {
+    fn permissions_shows_switches_or_changes_a_rule_and_other_spellings_stay_model_input() {
         for text in ["/permissions", "/permissions ", "/permissions\n"] {
             assert_eq!(
                 parse(text.to_owned()),
@@ -585,9 +594,24 @@ mod tests {
                 Typed::Permissions(PermissionCommand::Switch(mode))
             );
         }
+        for (text, typed) in [
+            (
+                "/permissions add cargo build\n",
+                PermissionCommand::Add("cargo build".to_owned()),
+            ),
+            (
+                "/permissions  remove  git add",
+                PermissionCommand::Remove("git add".to_owned()),
+            ),
+        ] {
+            assert_eq!(parse(text.to_owned()), Typed::Permissions(typed), "{text}");
+        }
         for (text, word) in [
             ("/permissions --yes", "--yes"),
             ("/permissions ask now", "ask now"),
+            ("/permissions allow cargo build", "allow cargo build"),
+            ("/permissions add", "add"),
+            ("/permissions remove ", "remove"),
         ] {
             assert_eq!(
                 parse(text.to_owned()),

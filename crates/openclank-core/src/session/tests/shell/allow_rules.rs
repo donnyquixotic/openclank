@@ -1,0 +1,161 @@
+//! `/permissions add` and `remove`: your allow rules added and taken out
+//! from a line you submit, and nothing else changing them.
+
+use super::*;
+use crate::permissions::Autonomy;
+
+/// What a turn showed and refused when `before` reached the session first,
+/// with the model making each shell call of `commands`, none answered.
+fn after(project: &Project, before: &[Command], commands: &[&str]) -> Ran {
+    turn_with(
+        project,
+        PermissionMode::Ask,
+        Ending::Interactive,
+        commands,
+        Vec::new(),
+        before,
+        &|| {},
+        Backend::default(),
+    )
+}
+
+/// The messages of the refusals about rules.
+fn refused(ran: &Ran) -> Vec<&str> {
+    ran.bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::Error(error) if error.class == "rules" => Some(error.message.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn read(path: &Path) -> Vec<u8> {
+    fs::read(path).unwrap_or_default()
+}
+
+#[test]
+fn allow_saves_your_rule_in_the_projects_file_and_it_decides_at_once() {
+    let project = Project::new("");
+    let ran = after(
+        &project,
+        &[Command::AddAllowRule("cargo build".to_owned())],
+        &["cargo build --release"],
+    );
+    assert_eq!(project.saved(), "allow = [\"cargo build\"]\n");
+    assert_eq!(ran.commands, ["cargo build --release"]);
+    assert_eq!(ran.prompts(), Vec::<Vec<String>>::new());
+    let shown = ran.permissions()[0];
+    let listed = shown
+        .rules
+        .iter()
+        .find(|rule| rule.rule == "cargo build")
+        .unwrap();
+    assert_eq!(
+        (listed.decision, listed.source.as_deref()),
+        (
+            Decision::Allow,
+            Some(project.files.project().display().to_string().as_str())
+        )
+    );
+}
+
+#[test]
+fn allow_refuses_what_isnt_a_rule_with_the_parsers_words_and_changes_nothing() {
+    let project = Project::new("");
+    let yours = "# mine\nallow = [\"npm test\"]\n";
+    fs::create_dir_all(project.files.project().parent().unwrap()).unwrap();
+    fs::write(project.files.project(), yours).unwrap();
+    let ran = after(&project, &[Command::AddAllowRule("a && b".to_owned())], &[]);
+    assert_eq!(
+        refused(&ran),
+        ["a rule is a command prefix: plain words, no operators or assignments"]
+    );
+    assert_eq!(project.saved(), yours);
+    assert_eq!(ran.permissions().len(), 0);
+}
+
+#[test]
+fn remove_takes_a_switch_rule_out_of_your_global_file_and_the_switch_reads_off() {
+    let project = Project::new("");
+    project.files.switch(Autonomy::Git, true).unwrap();
+    let ran = after(
+        &project,
+        &[Command::RemoveAllowRule("git add".to_owned())],
+        &[],
+    );
+    assert_eq!(refused(&ran), Vec::<&str>::new());
+    let global = fs::read_to_string(project.files.global().unwrap()).unwrap();
+    assert!(!global.contains("\"git add\""), "{global}");
+    assert!(global.contains("\"git commit\""), "{global}");
+    let shown = ran.permissions()[0];
+    assert!(
+        shown.switches.contains(&(Autonomy::Git, false)),
+        "{:?}",
+        shown.switches
+    );
+}
+
+#[test]
+fn remove_leaves_deny_and_ask_rules_and_the_repository_configuration_and_says_so() {
+    let project = Project::new("deny = [\"make clean\"]\nask = [\"git add\"]\n");
+    let config = project.scratch.join("repo/.openclank/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "deny = [\"git add\"]\n").unwrap();
+    let global = read(project.files.global().unwrap());
+    let ran = after(
+        &project,
+        &[
+            Command::RemoveAllowRule("make clean".to_owned()),
+            Command::RemoveAllowRule("git add".to_owned()),
+        ],
+        &[],
+    );
+    assert_eq!(
+        refused(&ran),
+        [
+            "No allow rule of yours reads `make clean`.",
+            "No allow rule of yours reads `git add`.",
+        ]
+    );
+    assert_eq!(read(project.files.global().unwrap()), global);
+    assert_eq!(read(&config), b"deny = [\"git add\"]\n");
+    assert_eq!(ran.permissions().len(), 0);
+}
+
+#[test]
+fn text_naming_permissions_add_is_input_for_the_model_and_changes_no_rule() {
+    let project = Project::new("");
+    let line = "/permissions add rm";
+    let store = Store::new();
+    let provider = Arc::new(FakeProvider::new(vec![reply(line)]));
+    let mut setup = setup(provider, &PLAIN);
+    setup.rules = project.files.load();
+    setup.rule_files = Some(project.files.clone());
+    let (sender, receiver) = mpsc::channel(8);
+    let sink = move |event: Event| {
+        if let EventKind::Record(appended) = &event.kind
+            && matches!(appended.record.body, RecordBody::TurnFinished(_))
+        {
+            sender.try_send(Command::Quit).unwrap();
+        }
+    };
+    let mut session = Session::start(writer(&store), setup, Box::new(sink)).unwrap();
+    session.submit(line.to_owned(), InputSource::Tui).unwrap();
+    block_on(session.run(receiver, Ending::Interactive, CancellationToken::new())).unwrap();
+    let bodies = files::bodies_of(&store);
+    assert!(
+        bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::UserInput(input) if input.text == line))
+    );
+    assert_eq!(project.saved(), "");
+    assert!(
+        !project
+            .files
+            .load()
+            .rules()
+            .iter()
+            .any(|rule| rule.to_string() == "rm")
+    );
+}
