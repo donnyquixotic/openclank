@@ -445,7 +445,10 @@ fn creates_examples_are_a_skill_and_an_agent_and_it_names_every_tool_an_agent_ca
     assert_eq!(problems, Vec::<String>::new());
     assert!(agents.get("migration-checker").unwrap().path.is_some());
     let (last, rest) = TOOLS.split_last().unwrap();
-    let listed = format!("{} and {last}", rest.join(", "));
+    let listed = format!(
+        "{} and {last}, or `mcp__<server>__<tool>` and `mcp__<server>`",
+        rest.join(", ")
+    );
     assert!(
         BUILT_IN
             .iter()

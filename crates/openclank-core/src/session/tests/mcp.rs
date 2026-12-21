@@ -19,17 +19,17 @@ use crate::workspace::Workspace;
 
 const TOOL: &str = "mcp__github__search";
 
-/// One server with one tool, answering each call as `answer` says and
+/// Servers with these tools, answering each call as `answer` says and
 /// keeping the arguments it was called with.
 pub(super) struct FakeServers {
-    tool: ToolSpec,
+    tools: Vec<ToolSpec>,
     answer: fn() -> Result<McpResult, McpError>,
     called: Mutex<Vec<String>>,
 }
 
 impl McpServers for FakeServers {
     fn tools(&self) -> Vec<ToolSpec> {
-        vec![self.tool.clone()]
+        self.tools.clone()
     }
 
     fn call(&self, name: &str, args: &JsonObject, _stop: &Stop) -> Result<McpResult, McpError> {
@@ -72,7 +72,7 @@ fn call(
 ) -> Turned {
     let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![
-        calls(&[("c0", &servers.tool.name, r#"{"query":"bug"}"#)]),
+        calls(&[("c0", &servers.tools[0].name, r#"{"query":"bug"}"#)]),
         reply("done"),
     ]));
     let servers = Arc::new(servers);
@@ -140,12 +140,20 @@ fn servers(answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
 
 /// A server whose one tool is `name`.
 pub(super) fn named(name: &str, answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
+    serving(&[name], answer)
+}
+
+/// Servers whose tools are `names`.
+pub(super) fn serving(names: &[&str], answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
     FakeServers {
-        tool: ToolSpec {
-            name: name.to_owned(),
-            description: "Searches GitHub.".to_owned(),
-            parameters: serde_json::from_str(r#"{"type":"object"}"#).unwrap(),
-        },
+        tools: names
+            .iter()
+            .map(|name| ToolSpec {
+                name: (*name).to_owned(),
+                description: "Searches GitHub.".to_owned(),
+                parameters: serde_json::from_str(r#"{"type":"object"}"#).unwrap(),
+            })
+            .collect(),
         answer,
         called: Mutex::default(),
     }
@@ -339,7 +347,7 @@ fn always_saves_the_tools_rule_so_its_next_call_does_not_ask() {
     assert!(
         files
             .load()
-            .matching_tool(Decision::Allow, &servers.tool.name)
+            .matching_tool(Decision::Allow, &servers.tools[0].name)
             .is_some()
     );
 }

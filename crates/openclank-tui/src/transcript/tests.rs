@@ -159,21 +159,30 @@ fn a_new_attempt_finishes_the_text_of_the_one_before() {
     assert_eq!(live(&transcript), ["", "retried"]);
 }
 
-#[test]
-fn shows_a_failed_request_and_an_engine_error() {
-    let mut transcript = transcript();
-    transcript.apply(&record(RecordBody::RequestOutcome(RequestOutcome {
+/// A failed attempt of the request `OP`, classed `class`.
+fn failed_attempt(attempt: u32, class: ErrorClass, message: &str) -> Event {
+    record(RecordBody::RequestOutcome(RequestOutcome {
         op: OP,
-        attempt: 1,
+        attempt,
         status: RequestStatus::Error,
         error: Some(ErrorInfo {
-            class: ErrorClass::Final,
-            message: "the endpoint said no".to_owned(),
+            class,
+            message: message.to_owned(),
         }),
         usage: Usage::default(),
         cost_usd: None,
         stop_reason: None,
-    })));
+    }))
+}
+
+#[test]
+fn shows_a_failed_request_and_an_engine_error() {
+    let mut transcript = transcript();
+    transcript.apply(&failed_attempt(
+        1,
+        ErrorClass::Final,
+        "the endpoint said no",
+    ));
     transcript.apply(&record(RecordBody::Error(EngineError {
         class: "io".to_owned(),
         message: "the disk is full".to_owned(),
@@ -187,20 +196,7 @@ fn shows_a_failed_request_and_an_engine_error() {
 #[test]
 fn a_retry_that_fails_the_same_way_is_shown_once() {
     let mut transcript = transcript();
-    let failed = |attempt, message: &str| {
-        record(RecordBody::RequestOutcome(RequestOutcome {
-            op: OP,
-            attempt,
-            status: RequestStatus::Error,
-            error: Some(ErrorInfo {
-                class: ErrorClass::Retryable,
-                message: message.to_owned(),
-            }),
-            usage: Usage::default(),
-            cost_usd: None,
-            stop_reason: None,
-        }))
-    };
+    let failed = |attempt, message| failed_attempt(attempt, ErrorClass::Retryable, message);
     let refused = "couldn't connect to 127.0.0.1:9: nothing is listening there; start the server, or pick another model";
     transcript.apply(&failed(1, refused));
     transcript.apply(&failed(2, refused));
@@ -214,6 +210,31 @@ fn a_retry_that_fails_the_same_way_is_shown_once() {
             "error: the endpoint answered 503"
         ]
     );
+}
+
+#[test]
+fn a_refused_or_still_limited_request_hints_at_another_model() {
+    use ErrorClass::{Final, Limited, Refused, Retryable, Unsupported};
+    let shown = |classes: &[ErrorClass]| {
+        let mut transcript = transcript();
+        for (attempt, &class) in (1..).zip(classes) {
+            transcript.apply(&failed_attempt(attempt, class, "the endpoint said no"));
+        }
+        finished(&mut transcript)
+    };
+    let hinted = [
+        "error: the endpoint said no",
+        "/model switches to another model.",
+    ];
+    assert_eq!(shown(&[Refused]), hinted);
+    assert_eq!(shown(&[Retryable, Retryable, Limited]), hinted);
+    for class in [Retryable, Final, Unsupported] {
+        assert_eq!(
+            shown(&[class]),
+            ["error: the endpoint said no"],
+            "{class:?}"
+        );
+    }
 }
 
 /// What a turn shows as it ends for `reason`, 4m 12s after it started

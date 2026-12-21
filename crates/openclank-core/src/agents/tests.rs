@@ -109,30 +109,69 @@ fn a_file_named_like_a_built_in_replaces_it_with_its_own_tools_and_model() {
     let reviewer = agents.get("reviewer").unwrap();
     assert_eq!(
         reviewer.tools,
-        AgentTools::Only(vec!["read", "grep", "edit"])
+        AgentTools::Only {
+            built_in: vec!["read", "grep", "edit"],
+            mcp: Vec::new(),
+        }
     );
     assert_eq!(reviewer.model, AgentModel::Named("other/strict".to_owned()));
     assert_eq!(reviewer.prompt, "be strict");
 }
 
 #[test]
-fn tools_may_be_a_list_unknown_names_are_dropped_and_said_and_other_fields_ignored() {
+fn tools_may_list_mcp_entries_unknown_names_are_dropped_and_said_and_other_fields_ignored() {
     let (_scratch, agents, problems) = found(&[(
         "user/a.md",
         &agent(
-            "name: a\ndescription: A.\ntools: [Read, Bash, web_fetch]\nmodel: inherit\npermissionMode: bypassPermissions",
+            "name: a\ndescription: A.\ntools: [Read, Bash, web_fetch, mcp__github__search_issues, mcp__context7, mcp__docs__*, mcp__docs, mcp__context7, mcp__, mcp__*, mcp__docs__find__*]\nmodel: inherit\npermissionMode: bypassPermissions",
             "",
         ),
     )]);
     let a = agents.get("a").unwrap();
-    assert_eq!(a.tools, AgentTools::Only(vec!["read", "web_fetch"]));
-    assert_eq!(a.model, AgentModel::Inherit);
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(
-        problems[0].contains("the agent a in") && problems[0].contains("no tool Bash"),
-        "{}",
-        problems[0]
+    assert_eq!(
+        a.tools,
+        AgentTools::Only {
+            built_in: vec!["read", "web_fetch"],
+            mcp: vec![
+                "mcp__github__search_issues".to_owned(),
+                "mcp__context7".to_owned(),
+                "mcp__docs".to_owned(),
+            ],
+        }
     );
+    assert_eq!(a.model, AgentModel::Inherit);
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    for (problem, name) in problems
+        .iter()
+        .zip(["Bash", "mcp__", "mcp__*", "mcp__docs__find__*"])
+    {
+        assert!(
+            problem.contains("the agent a in") && problem.contains(&format!("no tool {name} ")),
+            "{problem}"
+        );
+    }
+}
+
+#[test]
+fn an_mcp_entry_offers_that_tool_exactly_or_every_tool_of_its_server() {
+    let tools = AgentTools::Only {
+        built_in: vec!["read"],
+        mcp: vec!["mcp__github__search".to_owned(), "mcp__docs".to_owned()],
+    };
+    for (name, offered) in [
+        ("read", true),
+        ("grep", false),
+        ("mcp__github__search", true),
+        ("mcp__GITHUB__search", false),
+        ("mcp__github__search__delete", false),
+        ("mcp__github__delete", false),
+        ("mcp__docs__find", true),
+        ("mcp__docs___private", true),
+        ("mcp__docsearch__find", false),
+        ("mcp__DOCS__find", false),
+    ] {
+        assert_eq!(tools.offer(name), offered, "{name}");
+    }
 }
 
 #[test]

@@ -122,9 +122,9 @@ impl Ended {
         let class = match error {
             ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
             ProviderError::Status {
-                code: 401 | 403 | 404,
-                ..
+                code: 401..=404, ..
             } => ErrorClass::Refused,
+            ProviderError::Status { .. } if retryable && retry.is_none() => ErrorClass::Limited,
             _ if retryable => ErrorClass::Retryable,
             _ => ErrorClass::Final,
         };

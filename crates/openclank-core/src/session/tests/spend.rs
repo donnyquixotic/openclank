@@ -103,10 +103,19 @@ fn a_failed_request_ends_the_turn_by_its_class() {
     assert_eq!(finished.reason, TurnEnd::Error);
     let attempts = outcomes(&h);
     assert_eq!(attempts.len(), 3);
-    for outcome in attempts {
-        assert_eq!(outcome.status, RequestStatus::Error);
-        assert_eq!(outcome.error.unwrap().class, ErrorClass::Retryable);
-    }
+    let classes: Vec<_> = attempts
+        .into_iter()
+        .inspect(|outcome| assert_eq!(outcome.status, RequestStatus::Error))
+        .map(|outcome| outcome.error.unwrap().class)
+        .collect();
+    assert_eq!(
+        classes,
+        [
+            ErrorClass::Retryable,
+            ErrorClass::Retryable,
+            ErrorClass::Limited
+        ]
+    );
     assert!(
         !h.bodies()
             .iter()

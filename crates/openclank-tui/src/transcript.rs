@@ -17,8 +17,8 @@ use openclank_core::frontend::{
 };
 use openclank_core::provider::ContentBlock;
 use openclank_core::record::{
-    CommandRan, Exit, Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op, Record,
-    RecordBody, TurnEnd, TurnFinished, Undone, UserInput, Verdict,
+    CommandRan, ErrorClass, Exit, Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op,
+    Record, RecordBody, RequestOutcome, TurnEnd, TurnFinished, Undone, UserInput, Verdict,
 };
 use openclank_core::tools::TodoArgs;
 use ratatui::style::{Modifier, Style};
@@ -30,6 +30,9 @@ use crate::markdown;
 use crate::row::{self, Row};
 use crate::status::{self, Price};
 use crate::theme::{self, Role};
+
+/// The hint under a request the endpoint refused or kept limiting.
+const SWITCH_MODEL: &str = "/model switches to another model.";
 
 /// Whether collapsed units are shown whole: as Ctrl+O sets, and while a
 /// search is open, whatever Ctrl+O set.
@@ -347,6 +350,29 @@ impl Transcript {
         }
     }
 
+    /// Shows how an attempt ended, `body` being its record: a failure once
+    /// however many attempts fail alike, and under one the endpoint refused
+    /// or kept limiting, the way to another model; then the tokens it took.
+    fn request_outcome(&mut self, outcome: &RequestOutcome, body: &RecordBody) {
+        self.end_reply_of(outcome.op, outcome.attempt);
+        if let Some(error) = &outcome.error {
+            let failed = Some((outcome.op, error.message.clone()));
+            if self.failed != failed {
+                self.error(&error.message);
+                self.failed = failed;
+            }
+            // Only a request's last attempt carries either class.
+            if matches!(error.class, ErrorClass::Refused | ErrorClass::Limited) {
+                self.push_unit(vec![note_row(SWITCH_MODEL)], None, true);
+            }
+        }
+        // A request's tokens are a note, not a step.
+        if let Some(Shown::Line(line)) = self.activity.record(body) {
+            self.end_reply();
+            self.finish(vec![note_row(&line)]);
+        }
+    }
+
     /// Takes in one record.
     fn record(&mut self, record: &Record) {
         let body = &record.body;
@@ -355,21 +381,7 @@ impl Transcript {
             RecordBody::ModelOutput(output) => {
                 self.end_reply_of(output.op, output.attempt);
             }
-            RecordBody::RequestOutcome(outcome) => {
-                self.end_reply_of(outcome.op, outcome.attempt);
-                if let Some(error) = &outcome.error {
-                    let failed = Some((outcome.op, error.message.clone()));
-                    if self.failed != failed {
-                        self.error(&error.message);
-                        self.failed = failed;
-                    }
-                }
-                // A request's tokens are a note, not a step.
-                if let Some(Shown::Line(line)) = self.activity.record(body) {
-                    self.end_reply();
-                    self.finish(vec![note_row(&line)]);
-                }
-            }
+            RecordBody::RequestOutcome(outcome) => self.request_outcome(outcome, body),
             // An engine error names a command it refused, or a step that
             // ends the turn; either way the reply is left whole.
             RecordBody::Error(error) => {
