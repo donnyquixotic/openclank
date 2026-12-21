@@ -5,7 +5,8 @@
 # setup offers, one catalog entry per line in the seed's own fields: prices
 # in dollars per million tokens, with a tier for each input size over which
 # they change, the context and output limits, whether the model takes images and tools, and
-# how its reasoning is set. Run it before a release and commit the result;
+# how its reasoning is set, and whether its endpoint caches it only when
+# asked. Run it before a release and commit the result;
 # the dataset's MIT licence sits beside the snapshot, in models_dev.LICENSE.
 #
 # Usage: ci/catalog_snapshot.sh [<api.json>]
@@ -49,6 +50,9 @@ jq -c '
           else "none" end),
       open_weight: (.open_weights == true)
     }
+    # OpenRouter caches the models of Anthropic only when the request asks.
+    + (if $endpoint == "openrouter" and (.id | startswith("anthropic/"))
+       then {cache_requested: true} else {} end)
 ' <<<"$source" | LC_ALL=C sort > "$out.tmp"
 mv "$out.tmp" "$out"
 printf 'wrote %s entries to %s\n' "$(wc -l < "$out")" "$out"
