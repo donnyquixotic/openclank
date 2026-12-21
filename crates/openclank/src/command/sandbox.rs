@@ -192,7 +192,14 @@ impl Sandbox {
         let name = ContentHash::of(self.workspace.as_os_str().as_encoded_bytes());
         let path = folder.join("locks").join(format!("{}.lock", name.as_str()));
         self.lock = fs::create_dir_all(folder.join("locks"))
-            .and_then(|()| File::options().append(true).create(true).open(&path))
+            // Windows locks only a file open for reading or writing.
+            .and_then(|()| {
+                File::options()
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(&path)
+            })
             .and_then(|file| file.lock_shared().map(|()| file))
             .ok();
     }
