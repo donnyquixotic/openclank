@@ -60,6 +60,49 @@ fn help_is_pinned() {
 }
 
 #[test]
+fn relay_help_shows_only_the_domain_form() {
+    let output = openclank(&["relay", "--help"]);
+    assert!(output.status.success());
+    insta::assert_snapshot!(String::from_utf8(output.stdout).unwrap());
+}
+
+#[test]
+fn a_local_relay_started_by_hand_points_to_the_session_and_prints_no_line() {
+    use std::io::{BufRead as _, BufReader, Read as _};
+
+    let data = data_dir("relay-by-hand");
+    let mut relay = binary()
+        .args(["relay", "--local", "--port", "0"])
+        .env("OPENCLANK_DATA_DIR", &data)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let said: Vec<String> = BufReader::new(relay.stderr.take().unwrap())
+        .lines()
+        .map(Result::unwrap)
+        .take_while(|line| !line.contains("serving"))
+        .collect();
+    relay.kill().unwrap();
+    let mut printed = String::new();
+    relay
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut printed)
+        .unwrap();
+    relay.wait().unwrap();
+    assert_eq!(
+        said,
+        [
+            "openclank relay: a session starts this relay itself: in the session, type /remote local https://<your tunnel's address>"
+        ]
+    );
+    assert_eq!(printed, "");
+}
+
+#[test]
 fn completion_prints_a_script_for_each_shell_bash_by_default() {
     let scripts = [
         (&["completion"][..], "_openclank()"),
