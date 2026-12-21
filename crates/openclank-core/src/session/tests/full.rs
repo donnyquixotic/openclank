@@ -35,13 +35,18 @@ pub(super) fn holding(mut script: Vec<Scripted>, input: u64) -> Vec<Scripted> {
 /// `h` with the file tools, and so `todo`, over a scratch directory.
 fn with_file_tools(mut h: Harness) -> (Harness, Scratch) {
     let scratch = Scratch::new();
-    h.session.files = Some(Arc::new(FileTools::new(
-        Workspace::open(&scratch, &[]).unwrap(),
+    h.session.files = Some(file_tools_over(&scratch));
+    (h, scratch)
+}
+
+/// The file tools over `scratch`.
+fn file_tools_over(scratch: &Scratch) -> Arc<FileTools> {
+    Arc::new(FileTools::new(
+        Workspace::open(scratch, &[]).unwrap(),
         None,
         &Exclusions::default(),
         Arc::default(),
-    )));
-    (h, scratch)
+    ))
 }
 
 /// A harness whose turns offer the file tools, and so `todo`.
@@ -127,24 +132,30 @@ fn a_request_that_would_not_fit_the_window_compacts_first() {
 }
 
 /// Three turns on a 1,000,000-token window, the third's request holding
-/// 850,000 tokens, then `skills` skills found, each listed in about 360
-/// tokens, and the rest of `responses`.
-fn skills_found_after(skills: usize, responses: Vec<Vec<Scripted>>) -> (Harness, Scratch) {
+/// 850,000 tokens, then, resumed first when `resume` says, `skills` skills
+/// found, each listed in about 360 tokens, and `responses`.
+fn skills_found_after(
+    skills: usize,
+    resume: bool,
+    responses: Vec<Vec<Scripted>>,
+) -> (Harness, Scratch) {
     let script = [
         reply("One."),
         reply("Two."),
         reply_holding("Three.", 850_000),
     ];
-    let (mut h, scratch) = on_a_million(script.into_iter().chain(responses).collect());
-    h.session.folders = Some(Folders {
-        skills: Some(scratch.join("skills")),
-        agents: None,
-        home: None,
-        project: scratch.to_path_buf(),
-        reserved: &[],
-    });
+    let (now, after_resume) = if resume {
+        (Vec::new(), responses)
+    } else {
+        (responses, Vec::new())
+    };
+    let (mut h, scratch) = on_a_million(script.into_iter().chain(now).collect());
+    finding_skills(&mut h, &scratch);
     for input in ["a", "b", "c"] {
         assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
+    }
+    if resume {
+        h = resumed(h, &scratch, after_resume);
     }
     let says = "x".repeat(1_000);
     for at in 0..skills {
@@ -154,41 +165,99 @@ fn skills_found_after(skills: usize, responses: Vec<Vec<Scripted>>) -> (Harness,
     (h, scratch)
 }
 
+/// Has `h` find skills in `scratch`'s `skills` at each turn's start.
+fn finding_skills(h: &mut Harness, scratch: &Scratch) {
+    h.session.folders = Some(Folders {
+        skills: Some(scratch.join("skills")),
+        agents: None,
+        home: None,
+        project: scratch.to_path_buf(),
+        reserved: &[],
+    });
+}
+
+/// `h`'s session resumed as [`on_a_million`] and [`finding_skills`] set it
+/// up over `scratch`, answering with `responses`.
+fn resumed(h: Harness, scratch: &Scratch, responses: Vec<Vec<Scripted>>) -> Harness {
+    let Harness { store, session, .. } = h;
+    drop(session);
+    let id = store
+        .session_dir()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
+    let provider = Arc::new(FakeProvider::seeing(responses).with_window(1_000_000, ASKED));
+    let setup = setup(Arc::clone(&provider), &PLAIN);
+    let session = Session::resume(opened, setup, Box::new(|_| {})).unwrap();
+    let mut h = Harness {
+        store,
+        provider,
+        events: Arc::default(),
+        waits: Arc::default(),
+        session,
+    };
+    h.session.limits.max_output_tokens = ASKED;
+    h.session.files = Some(file_tools_over(scratch));
+    finding_skills(&mut h, scratch);
+    h
+}
+
 #[test]
 fn skills_found_since_the_last_request_count() {
-    // 850,000 alone sends; 120 skills listed take about 43,000 tokens more.
-    let more = vec![
-        reply("Four, or a summary."),
-        reply("Four, after a summary."),
-    ];
-    let (mut h, _scratch) = skills_found_after(120, more);
+    let (mut h, _scratch) = skills_found_after(0, true, vec![reply("Four.")]);
     assert_eq!(h.say("d").reason, TurnEnd::Completed);
-    assert!(!compacted(&h).is_empty(), "the skills found compact first");
+    assert!(
+        compacted(&h).is_empty(),
+        "850,000 alone sends after a resume"
+    );
+    // 120 skills listed take about 43,000 tokens more, also when installed
+    // while the session was closed.
+    for resume in [false, true] {
+        let more = vec![
+            reply("Four, or a summary."),
+            reply("Four, after a summary."),
+        ];
+        let (mut h, _scratch) = skills_found_after(120, resume, more);
+        assert_eq!(h.say("d").reason, TurnEnd::Completed);
+        assert!(
+            !compacted(&h).is_empty(),
+            "they compact first, resumed: {resume}"
+        );
+    }
 }
 
 #[test]
 fn skills_found_still_count_after_a_request_that_failed() {
     // 30 skills listed, about 11,000 tokens, still fit; 15,000 tokens of
     // input after a failed request don't fit beside them.
-    let refused = crate::provider::ProviderError::Status {
-        code: 400,
-        retry_after: None,
-        body_excerpt: String::new(),
-        usage: crate::provider::UsageSeen::default(),
-    };
-    let more = vec![
-        fake::failing(refused),
-        reply("Five, or a summary."),
-        reply("Five, after a summary."),
-    ];
-    let (mut h, _scratch) = skills_found_after(30, more);
-    assert_eq!(h.say("d").reason, TurnEnd::Error);
-    assert!(compacted(&h).is_empty(), "the skills alone fit");
-    assert_eq!(h.say(&"y".repeat(45_000)).reason, TurnEnd::Completed);
-    assert!(
-        !compacted(&h).is_empty(),
-        "the input after them compacts first"
-    );
+    for resume in [false, true] {
+        let refused = crate::provider::ProviderError::Status {
+            code: 400,
+            retry_after: None,
+            body_excerpt: String::new(),
+            usage: crate::provider::UsageSeen::default(),
+        };
+        let more = vec![
+            fake::failing(refused),
+            reply("Five, or a summary."),
+            reply("Five, after a summary."),
+        ];
+        let (mut h, _scratch) = skills_found_after(30, resume, more);
+        assert_eq!(h.say("d").reason, TurnEnd::Error);
+        assert!(
+            compacted(&h).is_empty(),
+            "the skills alone fit, resumed: {resume}"
+        );
+        assert_eq!(h.say(&"y".repeat(45_000)).reason, TurnEnd::Completed);
+        assert!(
+            !compacted(&h).is_empty(),
+            "they compact first, resumed: {resume}"
+        );
+    }
 }
 
 #[test]

@@ -230,9 +230,11 @@ impl Session {
         if folded.context == 0 {
             return Ok(None);
         }
+        // Unmeasured after a resume until a request completes, the whole
+        // prefix counts: it may have grown since the context was recorded.
         let prefix_gained = self
-            .prefix_measured
-            .map_or(0, |measured| self.prefix_tokens().saturating_sub(measured));
+            .prefix_tokens()
+            .saturating_sub(self.prefix_measured.unwrap_or(0));
         Ok(Some(
             folded
                 .context

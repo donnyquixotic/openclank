@@ -27,6 +27,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::shown::project_guidance;
 use crate::connect::Connection;
 use crate::launch::{self, IfHeld, LaunchError, Mode, Opening, Place, Sandboxing};
 use crate::{paths, report, setup};
@@ -450,9 +451,7 @@ fn run(
         IfHeld::TakeOver,
         &signals.quit,
     )?;
-    details.push(crate::config::shown::project_guidance(
-        &started.project_guidance,
-    ));
+    details.push(project_guidance(&started.project_guidance));
     let mut app = app
         .with_start(&started.start)
         .with_skills(started.menu)
