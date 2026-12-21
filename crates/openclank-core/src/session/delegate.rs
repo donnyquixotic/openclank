@@ -13,7 +13,7 @@ use super::commands::Refusal;
 use super::compact::text_of;
 use super::model::{Active, Roles};
 use super::{Session, SessionError, Setup};
-use crate::agents::{Agent, AgentModel, Agents};
+use crate::agents::{Agent, AgentModel, AgentTools, Agents};
 use crate::behavior::agent_prompt;
 use crate::provider::{ModelRef, SystemBlock};
 use crate::record::{
@@ -51,7 +51,7 @@ impl Session {
                 let text = format!("The agent {} can't be used: {problem}.", call.agent);
                 return self.not_delegated(op, &text);
             }
-            Some(Ok(agent)) if agent.tools.as_ref().is_some_and(Vec::is_empty) => {
+            Some(Ok(agent)) if agent.tools == AgentTools::Only(Vec::new()) => {
                 let text = format!(
                     "The agent {} can't be used: none of the tools its file names exist.",
                     agent.name
