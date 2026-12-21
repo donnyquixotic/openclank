@@ -68,6 +68,8 @@ pub(super) enum Refusal {
     Budget,
     /// A fork whose copy couldn't be written.
     Fork,
+    /// A request that goes once more, on the fallback model.
+    Fallback,
 }
 
 impl Refusal {
@@ -88,6 +90,7 @@ impl Refusal {
             Self::Reply => "reply",
             Self::Budget => "budget",
             Self::Fork => "fork",
+            Self::Fallback => crate::frontend::FALLBACK,
         }
     }
 }

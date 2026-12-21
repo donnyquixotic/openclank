@@ -842,7 +842,7 @@ fn read_output_returns_any_part_of_a_saved_output_without_asking() {
     assert_eq!(outcomes[1].0, ToolStatus::Error);
     assert_eq!(
         outcomes[1].1,
-        "No output is saved for id 99: only a command whose result was cut, or a background command that printed something, has one."
+        "No output is saved for id 99: only a command or MCP tool whose result was cut, or a background command that printed something, has one."
     );
 }
 

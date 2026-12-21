@@ -1,7 +1,7 @@
-use openclank_core::frontend::{Event, EventKind, View};
+use openclank_core::frontend::{Event, EventKind, FALLBACK, View};
 use openclank_core::record::{
-    Appended, ErrorClass, ErrorInfo, Exit, HookRan, HookResult, Record, RecordBody, RequestOutcome,
-    RequestStatus, Seq, SessionId, ToolCall, ToolOutcome, ToolStatus, Usage,
+    Appended, EngineError, ErrorClass, ErrorInfo, Exit, HookRan, HookResult, Record, RecordBody,
+    RequestOutcome, RequestStatus, Seq, SessionId, ToolCall, ToolOutcome, ToolStatus, Usage,
 };
 use openclank_core::redact::Redactor;
 
@@ -205,22 +205,8 @@ fn a_line_on_standard_error_starts_on_its_own_after_the_answer_so_far() {
     );
 }
 
-#[test]
-fn a_retry_that_fails_the_same_way_is_printed_once() {
-    let failed = |attempt| {
-        record(RecordBody::RequestOutcome(RequestOutcome {
-            op: Seq(2),
-            attempt,
-            status: RequestStatus::Error,
-            error: Some(ErrorInfo {
-                class: ErrorClass::Retryable,
-                message: "couldn't connect to 127.0.0.1:9: nothing is listening there; start the server, or pick another model".to_owned(),
-            }),
-            usage: Usage::default(),
-            cost_usd: None,
-            stop_reason: None,
-        }))
-    };
+/// What the attempts failing as `classes` print on standard error.
+fn failed_attempts(classes: &[ErrorClass], message: &str) -> String {
     let mut text = Text::new(
         View::Normal,
         Terminals {
@@ -229,13 +215,67 @@ fn a_retry_that_fails_the_same_way_is_printed_once() {
         },
     );
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    for attempt in 1..=3 {
-        text.print(&failed(attempt), &Redactor::new(), &mut out, &mut err)
+    for (attempt, &class) in (1..).zip(classes) {
+        let failed = record(RecordBody::RequestOutcome(RequestOutcome {
+            op: Seq(2),
+            attempt,
+            status: RequestStatus::Error,
+            error: Some(ErrorInfo {
+                class,
+                message: message.to_owned(),
+            }),
+            usage: Usage::default(),
+            cost_usd: None,
+            stop_reason: None,
+        }));
+        text.print(&failed, &Redactor::new(), &mut out, &mut err)
             .unwrap();
     }
+    String::from_utf8(err).unwrap()
+}
+
+#[test]
+fn a_retry_that_fails_the_same_way_is_printed_once() {
+    let refused = "couldn't connect to 127.0.0.1:9: nothing is listening there; start the server, or pick another model";
+    assert_eq!(
+        failed_attempts(&[ErrorClass::Retryable; 3], refused),
+        format!("openclank: {refused}\n")
+    );
+}
+
+#[test]
+fn a_refused_or_still_limited_request_prints_no_hint() {
+    use ErrorClass::{Limited, Refused, Retryable};
+    let said = "the endpoint said no";
+    let printed = format!("openclank: {said}\n");
+    assert_eq!(failed_attempts(&[Refused], said), printed);
+    assert_eq!(
+        failed_attempts(&[Retryable, Retryable, Limited], said),
+        printed
+    );
+}
+
+#[test]
+fn a_move_to_the_fallback_model_is_said_on_standard_error() {
+    let moved = "Retrying on gw/spare, your fallback model, for this turn.";
+    let mut text = Text::new(
+        View::Normal,
+        Terminals {
+            out: false,
+            err: false,
+        },
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let said = record(RecordBody::Error(EngineError {
+        class: FALLBACK.to_owned(),
+        message: moved.to_owned(),
+    }));
+    text.print(&said, &Redactor::new(), &mut out, &mut err)
+        .unwrap();
+    assert_eq!(out, b"");
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "openclank: couldn't connect to 127.0.0.1:9: nothing is listening there; start the server, or pick another model\n"
+        format!("openclank: {moved}\n")
     );
 }
 
@@ -277,8 +317,7 @@ fn delegations(view: View) -> String {
             op: Seq(3),
             child: SessionId::generate(),
             agent: "worker".to_owned(),
-            label: Some("worker-2".to_owned()),
-            checkout: None,
+            label: "worker-2".to_owned(),
         })),
         outcome(3, ToolStatus::Ok, "Started worker-2 in the background."),
         call(4),

@@ -11,9 +11,7 @@ use tokio::sync::mpsc;
 use super::delegate::{Delegation, agent};
 use super::*;
 use crate::frontend::{Command, Submission};
-use crate::permissions::Exclusions;
 use crate::record::{AgentEnding, AgentReport, Sandbox, ShutdownReason, ToolOutcome, ToolStatus};
-use crate::workspace::Workspace;
 
 /// Runs `git` in `dir` as a test sets a repository up.
 fn git(dir: &Path, args: &[&str]) {
@@ -106,9 +104,7 @@ fn agent_outcomes(d: &Delegation, label: &str) -> Vec<ToolOutcome> {
     let child = parent
         .iter()
         .find_map(|record| match &record.body {
-            RecordBody::Delegated(delegated) if delegated.label.as_deref() == Some(label) => {
-                Some(delegated.child)
-            }
+            RecordBody::Delegated(delegated) if delegated.label == label => Some(delegated.child),
             _ => None,
         })
         .unwrap();
@@ -281,115 +277,8 @@ fn exec_waits_for_two_writers_and_ends_with_their_work_in_the_folder() {
     assert_eq!(fs::read_to_string(root.join("repo/a.txt")).unwrap(), "a\n");
     assert_eq!(fs::read_to_string(root.join("repo/b.txt")).unwrap(), "b\n");
     let records = crate::record::read(&store.0, id).unwrap();
-    let written = serde_json::to_string(&records).unwrap();
-    assert!(!written.contains("checkout"), "{written}");
     assert!(matches!(
         &records.last().unwrap().body,
         RecordBody::Shutdown(shutdown) if shutdown.reason == ShutdownReason::ExecDone
     ));
-}
-
-#[test]
-fn a_session_an_older_build_recorded_with_an_apply_and_a_discard_still_resumes() {
-    use crate::record::{
-        Applied, AppliedFile, ApplyStarted, Checkout, Delegated, Discarded, Header, SCHEMA,
-        SessionId, TurnStarted,
-    };
-    let store = Store::new();
-    let mut writer = writer(&store);
-    let id = writer.session();
-    let (worker, other) = (SessionId::generate(), SessionId::generate());
-    let delegated = |child, label: &str| {
-        RecordBody::Delegated(Delegated {
-            op: Seq(2),
-            child,
-            agent: "worker".to_owned(),
-            label: Some(label.to_owned()),
-            checkout: Some(Checkout {
-                path: format!("/work/proj/.openclank/worktrees/{label}-abcd"),
-                branch: format!("openclank/{label}-abcd"),
-                base: "0123456789abcdef".to_owned(),
-            }),
-        })
-    };
-    let report = |child, label: &str| {
-        RecordBody::AgentReport(AgentReport {
-            child,
-            label: label.to_owned(),
-            ending: AgentEnding::Finished,
-            text: "Done.".to_owned(),
-            files: vec!["a.txt".to_owned()],
-        })
-    };
-    for body in [
-        RecordBody::Header(Header {
-            schema: SCHEMA,
-            workspace: "/work/proj".to_owned(),
-            model: binding("fake"),
-            openclank: "0.0.0".to_owned(),
-            forked: None,
-        }),
-        delegated(worker, "worker-1"),
-        delegated(other, "worker-2"),
-        report(worker, "worker-1"),
-        report(other, "worker-2"),
-        // An apply was a turn of its own.
-        RecordBody::TurnStarted(TurnStarted {
-            turn: 1,
-            inputs: Vec::new(),
-            mode: PermissionMode::Ask,
-            model: binding("fake"),
-        }),
-        RecordBody::ApplyStarted(ApplyStarted {
-            child: worker,
-            label: "worker-1".to_owned(),
-            files: vec![AppliedFile {
-                op: Seq(8),
-                path: "a.txt".to_owned(),
-            }],
-        }),
-        RecordBody::Applied(Applied {
-            child: worker,
-            label: "worker-1".to_owned(),
-            files: vec!["a.txt".to_owned()],
-        }),
-        RecordBody::Discarded(Discarded { child: other }),
-    ] {
-        writer.append(body).unwrap();
-    }
-    drop(writer);
-    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
-    let provider = Arc::new(FakeProvider::new(vec![reply("Ok.")]));
-    let mut setup = setup(Arc::clone(&provider), &PLAIN);
-    // A workspace, so `/undo` looks at the records rather than stopping
-    // for want of file tools.
-    let root = Scratch::new();
-    root.file("a.txt", "applied\n");
-    setup.files = Some(Arc::new(FileTools::new(
-        Workspace::open(&root, &[]).unwrap(),
-        None,
-        &Exclusions::default(),
-        Arc::default(),
-    )));
-    let mut session = Session::resume(opened, setup, Box::new(|_| {})).unwrap();
-    // The apply isn't taken back: an undo reaches only this build's turns.
-    session.undo(None, false).unwrap();
-    session
-        .submit("Go on.".to_owned(), InputSource::Tui)
-        .unwrap();
-    block_on(session.run_turn(&CancellationToken::new())).unwrap();
-    let records = crate::record::read(&store.0, id).unwrap();
-    let errors: Vec<&str> = records
-        .iter()
-        .filter_map(|record| match &record.body {
-            RecordBody::Error(error) => Some(error.message.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(errors, ["Nothing to undo."]);
-    let request = format!("{:?}", provider.requests()[0].messages);
-    assert!(
-        request.contains("The user applied worker-1's changes to their folder"),
-        "{request}"
-    );
 }

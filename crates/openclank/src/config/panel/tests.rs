@@ -65,6 +65,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         Change::Output(View::Verbose),
         Change::Reviewer(Some("openrouter/vendor/model".parse().unwrap())),
         Change::Agents(Some("openrouter/vendor/model".parse().unwrap())),
+        Change::Fallback(Some("openrouter/vendor/model".parse().unwrap())),
         Change::Network(true),
         Change::Screen(Screen::Fullscreen),
         Change::Usage(UsageShown::Both),
@@ -88,6 +89,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         "effort = \"low\"",
         "output = \"verbose\"",
         "reviewer = \"openrouter/vendor/model\"",
+        "\nfallback_model = \"openrouter/vendor/model\"",
         "tui = \"fullscreen\"",
         "usage = \"both\"",
         "max_agents = 3",
@@ -101,6 +103,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
     assert_eq!(values.screen, Screen::Fullscreen);
     assert_eq!(values.usage, UsageShown::Both);
     assert_eq!(values.max_agents.get(), 3);
+    assert_eq!(values.fallback, values.agents);
 }
 
 #[test]

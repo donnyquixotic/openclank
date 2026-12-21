@@ -743,8 +743,7 @@ fn an_agents_thread_scrolls_in_the_conversations_place_under_its_name_and_esc_go
         op: Seq(5),
         child,
         agent: "explorer".to_owned(),
-        label: Some("explorer-1".to_owned()),
-        checkout: None,
+        label: "explorer-1".to_owned(),
     })));
     let lines: Vec<String> = (1..=40).map(|n| format!("thread line {n}")).collect();
     let mut said = delta(1, &lines.join("\n\n"));
@@ -799,8 +798,7 @@ fn ctrl_o_expands_and_collapses_a_long_result_in_a_thread() {
         op: Seq(5),
         child,
         agent: "explorer".to_owned(),
-        label: Some("explorer-1".to_owned()),
-        checkout: None,
+        label: "explorer-1".to_owned(),
     })));
     app.apply(&in_child(RecordBody::ToolCall(ToolCall {
         op: Seq(5),
@@ -867,8 +865,7 @@ fn agent(app: &mut App, child: SessionIdOf, name: &str, count: usize) {
         op: Seq(5),
         child,
         agent: "explorer".to_owned(),
-        label: Some(name.to_owned()),
-        checkout: None,
+        label: name.to_owned(),
     })));
     app.apply(&in_session(
         child,

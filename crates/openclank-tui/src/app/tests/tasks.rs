@@ -394,15 +394,15 @@ fn the_activity_line_leads_with_what_needs_you_and_never_leaves_it_out_as_a3_dra
     }
     assert_eq!(
         activity(&app, 80).unwrap(),
-        "• todo 4/5 · 2 agents                                               ctrl+t tasks",
-        "the approval open is on screen already"
+        "• todo 4/5 · 2 agents",
+        "the approval open is on screen already, and Ctrl+T opens nothing under it"
     );
     for event in asking(CHILD, "cargo test") {
         app.apply(&event);
     }
     assert_eq!(
         activity(&app, 80).unwrap(),
-        "● needs you 1 · todo 4/5 · 2 agents                                 ctrl+t tasks"
+        "● needs you 1 · todo 4/5 · 2 agents"
     );
     assert_eq!(activity(&app, 30).unwrap(), "● needs you 1 · todo 4/5");
     assert_eq!(activity(&app, 14).unwrap(), "● needs you 1");
@@ -912,68 +912,19 @@ fn esc_closes_a_tasks_list_a_question_opened_over_and_leaves_the_question_to_ans
 }
 
 #[test]
-fn writers_an_older_build_applied_and_discarded_replay_their_lines_and_show_as_finished() {
-    use openclank_core::record::{AgentEnding, AgentReport, Applied, Discarded};
-    let report = |child: &str, label: &str| {
-        in_session(
-            PARENT,
-            RecordBody::AgentReport(AgentReport {
-                child: id(child),
-                label: label.to_owned(),
-                ending: AgentEnding::Finished,
-                text: "Done.".to_owned(),
-                files: vec!["a.txt".to_owned()],
-            }),
-        )
-    };
-    let applied = in_session(
-        PARENT,
-        RecordBody::Applied(Applied {
-            child: id(WORKER),
-            label: "worker-1".to_owned(),
-            files: vec!["a.txt".to_owned(), "b.txt".to_owned()],
-        }),
-    );
-    let discarded = in_session(
-        PARENT,
-        RecordBody::Discarded(Discarded { child: id(SECOND) }),
-    );
-    let records: Vec<Record> = [
-        in_background(WORKER, "worker-1"),
-        in_background(SECOND, "worker-2"),
-        report(WORKER, "worker-1"),
-        report(SECOND, "worker-2"),
-        applied,
-        discarded,
-    ]
-    .into_iter()
-    .map(|event| match event.kind {
-        EventKind::Record(appended) => appended.record,
-        _ => unreachable!(),
-    })
-    .collect();
-    let mut app = app();
-    app.history(&records);
-    let shown = finished(&mut app).join("\n");
-    assert!(
-        shown.contains("Applied worker-1's changes to your folder: 2 files")
-            && shown.contains("Discarded worker-2's checkout and its changes"),
-        "{shown}"
-    );
-    assert!(
-        shown.contains("worker-1 finished") && shown.contains("1 file changed"),
-        "{shown}"
-    );
-    assert!(
-        !shown.contains("/tasks to apply") && !shown.contains("/undo"),
-        "{shown}"
-    );
-    app.open_tasks();
-    let rows = task_lines(&app);
-    assert!(
-        rows.iter()
-            .all(|row| row.contains("finished") && !row.contains("needs you")),
-        "{rows:?}"
-    );
-    assert_eq!(app.needs_you(), 0);
+fn ctrl_t_under_a_question_opens_no_list_and_esc_answers_the_question_no() {
+    let mut app = a5(Instant::now());
+    app.key(key(KeyCode::Esc));
+    for event in asking(REVIEWER, "npm run lint") {
+        app.apply(&event);
+    }
+    app.key(ctrl(KeyCode::Char('t')));
+    assert!(app.tasks.is_none(), "no list opens behind the question");
+    assert!(matches!(
+        app.key(key(KeyCode::Esc)),
+        Some(Command::Answer {
+            answer: openclank_core::frontend::PromptAnswer::No,
+            ..
+        })
+    ));
 }

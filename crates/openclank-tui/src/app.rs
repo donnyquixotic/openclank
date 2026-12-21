@@ -636,9 +636,6 @@ impl App {
                     self.delegated(delegated, record.millis(), None);
                 }
                 RecordBody::AgentReport(report) => self.reported(report, record.millis()),
-                body @ (RecordBody::Applied(_) | RecordBody::Discarded(_)) => {
-                    self.older_apply(body);
-                }
                 _ => {}
             }
             self.transcript.set_price(self.status.session_price());
@@ -1065,7 +1062,10 @@ impl App {
             }
             KeyCode::Char('d') if ctrl && self.input.is_empty() => Some(Command::Quit),
             KeyCode::Char('t') if ctrl => {
-                self.open_tasks();
+                // A question takes the list's place, so it would open unseen.
+                if self.question().is_none() {
+                    self.open_tasks();
+                }
                 None
             }
             KeyCode::Char('o') if ctrl => {

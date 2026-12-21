@@ -13,8 +13,9 @@ use super::commands::Refusal;
 use super::compact::text_of;
 use super::model::{Active, Roles};
 use super::{Session, SessionError, Setup};
-use crate::agents::{Agent, AgentModel, AgentTools, Agents};
+use crate::agents::{Agent, AgentModel, Agents};
 use crate::behavior::agent_prompt;
+use crate::frontend::FALLBACK;
 use crate::provider::{ModelRef, SystemBlock};
 use crate::record::{
     ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, Op, RecordBody, ToolIntent,
@@ -51,15 +52,25 @@ impl Session {
                 let text = format!("The agent {} can't be used: {problem}.", call.agent);
                 return self.not_delegated(op, &text);
             }
-            Some(Ok(agent)) if agent.tools == AgentTools::Only(Vec::new()) => {
-                let text = format!(
-                    "The agent {} can't be used: none of the tools its file names exist.",
-                    agent.name
-                );
-                return self.not_delegated(op, &text);
-            }
             Some(Ok(agent)) => agent,
         };
+        let served = self
+            .mcp
+            .as_ref()
+            .map(|servers| servers.tools())
+            .unwrap_or_default();
+        if let Some(named) = agent.tools.none_of(&served) {
+            let named = if named.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", named.join(", "))
+            };
+            let text = format!(
+                "The agent {} can't be used: none of the tools its file names exist in this session{named}.",
+                agent.name
+            );
+            return self.not_delegated(op, &text);
+        }
         if self.running() >= self.max_agents.get() {
             let text = format!(
                 "{} agents are running, the most at once; start this one after one of them reports.",
@@ -80,8 +91,7 @@ impl Session {
             op,
             child: writer.session(),
             agent: agent.name.clone(),
-            label: Some(label.clone()),
-            checkout: None,
+            label: label.clone(),
         }))?;
         let mut child = self.child(writer, &agent, model, op)?;
         child.submit(call.task, InputSource::Delegate)?;
@@ -108,7 +118,7 @@ impl Session {
             .iter()
             .filter(|record| {
                 matches!(&record.body, RecordBody::Delegated(delegated)
-                    if delegated.agent == agent && delegated.label.is_some())
+                    if delegated.agent == agent)
             })
             .count();
         format!("{agent}-{}", runs + 1)
@@ -162,8 +172,8 @@ impl Session {
     }
 
     /// The agent's session on `writer`, started by the call `op`, with the
-    /// session's mode, rules and session answers as they stand; it keeps
-    /// that mode while it runs.
+    /// session's mode, rules, session answers and fallback model as they
+    /// stand; it keeps that mode while it runs.
     fn child(
         &self,
         writer: Writer,
@@ -180,9 +190,11 @@ impl Session {
             provider: model.provider,
             prices: model.prices,
             models: Arc::clone(&self.models),
+            // Unmarked, so the guidance and skills each turn adds after the
+            // prompt fall inside the cached prefix too.
             system: vec![SystemBlock {
                 text: agent_prompt(&agent.prompt),
-                cache_boundary: true,
+                cache_boundary: false,
             }],
             limits: self.limits,
             files: self
@@ -213,6 +225,7 @@ impl Session {
         child.limit.clone_from(&self.limit);
         child.outside_reads.clone_from(&self.outside_reads);
         child.ending = self.ending;
+        child.roles.fallback.clone_from(&self.roles.fallback);
         child.quit.clone_from(&self.quit);
         child.parent = Some(ChildOf {
             parent: self.writer.session(),
@@ -248,7 +261,8 @@ fn final_message(child: &Session) -> Option<String> {
         .filter(|text| !text.trim().is_empty())
 }
 
-/// Why the agent's turn ended in an error, as its records say last.
+/// Why the agent's turn ended in an error, as its records say last; the
+/// line that it moved to the fallback model is no reason.
 fn failure(child: &Session) -> Option<&str> {
     child
         .records
@@ -258,7 +272,7 @@ fn failure(child: &Session) -> Option<&str> {
             RecordBody::RequestOutcome(outcome) => {
                 outcome.error.as_ref().map(|error| error.message.as_str())
             }
-            RecordBody::Error(error) => Some(error.message.as_str()),
+            RecordBody::Error(error) if error.class != FALLBACK => Some(error.message.as_str()),
             _ => None,
         })
 }

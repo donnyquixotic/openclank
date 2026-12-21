@@ -162,7 +162,6 @@ impl Session {
                 _ => None,
             })
             .filter_map(|delegated| {
-                let label = delegated.label.clone()?;
                 let reported = since_fork(&self.records).iter().any(|record| {
                     matches!(&record.body, RecordBody::AgentReport(report)
                         if report.child == delegated.child)
@@ -173,10 +172,9 @@ impl Session {
                 let running = self.commands_left(delegated.child);
                 Some(AgentReport {
                     child: delegated.child,
-                    label,
+                    label: delegated.label.clone(),
                     ending: AgentEnding::Interrupted,
                     text: format!("{}{running}", super::background::INTERRUPTED),
-                    files: Vec::new(),
                 })
             })
             .collect();

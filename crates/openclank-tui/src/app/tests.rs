@@ -2222,8 +2222,7 @@ mod delegation {
                     op: Seq(5),
                     child: id(CHILD),
                     agent: "explorer".to_owned(),
-                    label: None,
-                    checkout: None,
+                    label: "explorer".to_owned(),
                 }),
             ),
         ]
@@ -2335,8 +2334,7 @@ mod delegation {
                 op: Seq(5),
                 child: id(child),
                 agent: "explorer".to_owned(),
-                label: Some(label.to_owned()),
-                checkout: None,
+                label: label.to_owned(),
             }),
         )
     }
@@ -2566,7 +2564,6 @@ mod delegation {
                 label: "explorer-1".to_owned(),
                 ending: AgentEnding::Finished,
                 text: "In src/net.rs.".to_owned(),
-                files: Vec::new(),
             }),
         ));
         // Shown after the running turn's rows, as every notice is.
@@ -2595,7 +2592,6 @@ mod delegation {
                     label: "explorer-1".to_owned(),
                     ending,
                     text: String::new(),
-                    files: Vec::new(),
                 }),
             ));
             app.take_finished(80).pop().unwrap()
@@ -2651,6 +2647,30 @@ mod delegation {
         );
         let (backend, _) = drawn(&app, 80, 4);
         assert!(!format!("{backend:?}").contains("allow"));
+    }
+
+    #[test]
+    fn an_agents_move_to_the_fallback_shows_as_a_note_naming_it() {
+        let mut app = app();
+        for event in delegating() {
+            app.apply(&event);
+        }
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::Error(openclank_core::record::EngineError {
+                class: openclank_core::frontend::FALLBACK.to_owned(),
+                message: "Retrying on fake/fallback, your fallback model, for this turn."
+                    .to_owned(),
+            }),
+        ));
+        let shown = finished(&mut app).join("\n");
+        assert!(
+            shown.contains(
+                "explorer: Retrying on fake/fallback, your fallback model, for this turn."
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains("error: explorer"), "{shown}");
     }
 
     /// `child`'s request of `model` as op `op`, started and then done for
@@ -2731,7 +2751,6 @@ mod delegation {
                 label: "explorer-1".to_owned(),
                 ending: AgentEnding::Finished,
                 text: "Done.".to_owned(),
-                files: Vec::new(),
             }),
         ));
         let records: Vec<Record> = records
@@ -2763,7 +2782,6 @@ mod delegation {
                 label: label.to_owned(),
                 ending: AgentEnding::Finished,
                 text: "Done.".to_owned(),
-                files: Vec::new(),
             }),
         )
     }

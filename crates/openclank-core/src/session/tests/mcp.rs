@@ -12,6 +12,7 @@ use crate::frontend::{Command, PromptAnswer};
 use crate::permissions::{Decision, Rule, RuleFiles, Rules};
 use crate::provider::ToolSpec;
 use crate::record::{ApprovalRequested, JsonObject, ToolOutcome, ToolStatus};
+use crate::redact::MARKER;
 use crate::scratch::Scratch;
 use crate::tools::mcp::{McpError, McpResult, McpServers};
 use crate::tools::{Stop, Stopped};
@@ -19,17 +20,17 @@ use crate::workspace::Workspace;
 
 const TOOL: &str = "mcp__github__search";
 
-/// One server with one tool, answering each call as `answer` says and
+/// Servers with these tools, answering each call as `answer` says and
 /// keeping the arguments it was called with.
 pub(super) struct FakeServers {
-    tool: ToolSpec,
+    tools: Vec<ToolSpec>,
     answer: fn() -> Result<McpResult, McpError>,
     called: Mutex<Vec<String>>,
 }
 
 impl McpServers for FakeServers {
     fn tools(&self) -> Vec<ToolSpec> {
-        vec![self.tool.clone()]
+        self.tools.clone()
     }
 
     fn call(&self, name: &str, args: &JsonObject, _stop: &Stop) -> Result<McpResult, McpError> {
@@ -59,6 +60,7 @@ struct Turned {
     called: Vec<String>,
     /// The tool names the first request offered.
     offered: Vec<String>,
+    store: Store,
 }
 
 /// One turn in `mode` calling [`TOOL`] once, with `rules`, a prompt
@@ -72,7 +74,7 @@ fn call(
 ) -> Turned {
     let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![
-        calls(&[("c0", &servers.tool.name, r#"{"query":"bug"}"#)]),
+        calls(&[("c0", &servers.tools[0].name, r#"{"query":"bug"}"#)]),
         reply("done"),
     ]));
     let servers = Arc::new(servers);
@@ -131,6 +133,7 @@ fn call(
         prompts,
         called,
         offered,
+        store,
     }
 }
 
@@ -140,12 +143,20 @@ fn servers(answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
 
 /// A server whose one tool is `name`.
 pub(super) fn named(name: &str, answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
+    serving(&[name], answer)
+}
+
+/// Servers whose tools are `names`.
+pub(super) fn serving(names: &[&str], answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
     FakeServers {
-        tool: ToolSpec {
-            name: name.to_owned(),
-            description: "Searches GitHub.".to_owned(),
-            parameters: serde_json::from_str(r#"{"type":"object"}"#).unwrap(),
-        },
+        tools: names
+            .iter()
+            .map(|name| ToolSpec {
+                name: (*name).to_owned(),
+                description: "Searches GitHub.".to_owned(),
+                parameters: serde_json::from_str(r#"{"type":"object"}"#).unwrap(),
+            })
+            .collect(),
         answer,
         called: Mutex::default(),
     }
@@ -339,7 +350,7 @@ fn always_saves_the_tools_rule_so_its_next_call_does_not_ask() {
     assert!(
         files
             .load()
-            .matching_tool(Decision::Allow, &servers.tool.name)
+            .matching_tool(Decision::Allow, &servers.tools[0].name)
             .is_some()
     );
 }
@@ -386,4 +397,44 @@ fn an_allow_rule_asks_while_a_rules_file_cant_be_read() {
         None,
     );
     assert_eq!(called.prompts.len(), 1);
+}
+
+#[test]
+fn a_long_result_shows_its_start_and_end_redacted_and_saves_the_whole() {
+    let allowed = || rules(&[(Decision::Allow, TOOL)]);
+    let short = call(
+        PermissionMode::Auto,
+        allowed(),
+        PromptAnswer::Yes,
+        servers(found),
+        None,
+    );
+    assert_eq!(short.outcome.result, "Three issues.");
+    // A known key across where the start ends, and three-byte characters
+    // across where the end begins.
+    let called = call(
+        PermissionMode::Auto,
+        allowed(),
+        PromptAnswer::Yes,
+        servers(|| {
+            Ok(McpResult {
+                text: format!("{}ab{KNOWN}{}z", "€".repeat(4_999), "€".repeat(10_000)),
+                failed: false,
+            })
+        }),
+        None,
+    );
+    let op = called.outcome.op;
+    let euros = "€".repeat(4_999);
+    assert_eq!(
+        called.outcome.result,
+        format!(
+            "The whole output is saved; read_output with id {op} reads any part of it.\n{euros}ab[\n[15023 bytes of output omitted]\n{euros}z"
+        )
+    );
+    let saved = called.store.session_dir().join(format!("output/{op}.txt"));
+    assert_eq!(
+        std::fs::read_to_string(saved).unwrap(),
+        format!("{euros}ab{MARKER}{}z", "€".repeat(10_000))
+    );
 }

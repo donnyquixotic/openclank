@@ -22,6 +22,7 @@ pub enum Setting {
     Planner,
     Reviewer,
     Agents,
+    Fallback,
     Network,
     Screen,
     Theme,
@@ -31,7 +32,7 @@ pub enum Setting {
 
 impl Setting {
     /// Every line, in the panel's order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Model,
         Self::Mode,
         Self::Effort,
@@ -39,6 +40,7 @@ impl Setting {
         Self::Planner,
         Self::Reviewer,
         Self::Agents,
+        Self::Fallback,
         Self::Network,
         Self::Screen,
         Self::Theme,
@@ -56,6 +58,7 @@ impl Setting {
             Self::Planner => "Planner",
             Self::Reviewer => "Reviewer",
             Self::Agents => "Agents",
+            Self::Fallback => "Fallback model",
             Self::Network => "Sandbox network",
             Self::Screen => "Screen",
             Self::Theme => "Theme",
@@ -81,6 +84,8 @@ pub struct Values {
     pub planner: Option<ModelRef>,
     pub reviewer: Option<ModelRef>,
     pub agents: Option<ModelRef>,
+    /// `None` for no fallback.
+    pub fallback: Option<ModelRef>,
     pub network: bool,
     pub screen: Screen,
     pub theme: Theme,
@@ -100,6 +105,7 @@ impl Default for Values {
             planner: None,
             reviewer: None,
             agents: None,
+            fallback: None,
             network: false,
             screen: Screen::default(),
             theme: Theme::default(),
@@ -142,6 +148,7 @@ pub enum Change {
     Planner(Option<ModelRef>),
     Reviewer(Option<ModelRef>),
     Agents(Option<ModelRef>),
+    Fallback(Option<ModelRef>),
     Network(bool),
     Screen(Screen),
     Theme(Theme),

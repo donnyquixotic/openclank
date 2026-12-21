@@ -34,7 +34,8 @@ pub(super) fn problems(problems: &[String], redactor: &Redactor) -> io::Result<(
 }
 
 /// Says on standard error what is left out of the session, such as a
-/// skill, an agent or a tool an agent names, and why.
+/// skill, an agent or a tool an agent names, and why, and which skill
+/// replaces a built-in one.
 pub(super) fn left_out(skipped: &[String], redactor: &Redactor) -> io::Result<()> {
     let mut out = io::stderr().lock();
     for problem in skipped {

@@ -129,16 +129,8 @@ impl Session {
         timed_out: &str,
     ) -> Described {
         let (status, exit, class, mut heading) = ending_in(ended, sandbox, timed_out);
-        if let Some(saved) = &output.saved {
-            heading = match self.writer.save_output(op, saved) {
-                Ok(()) if output.saved_whole() => format!(
-                    "{heading} The whole output is saved; read_output with id {op} reads any part of it."
-                ),
-                Ok(()) => format!(
-                    "{heading} The first 8 MB of the output is saved; read_output with id {op} reads any part of it."
-                ),
-                Err(failure) => format!("{heading} The full output could not be saved: {failure}."),
-            };
+        if let Some(saved) = self.save_cut(op, output) {
+            heading = format!("{heading} {saved}");
         }
         let text = if output.shown.is_empty() {
             format!("{heading} No output.")
@@ -152,6 +144,21 @@ impl Session {
             heading,
             text,
         }
+    }
+
+    /// Saves `output` under `op` when it was cut, saying where it is saved
+    /// for `read_output`.
+    pub(super) fn save_cut(&self, op: Op, output: &CommandOutput) -> Option<String> {
+        let saved = output.saved.as_ref()?;
+        Some(match self.writer.save_output(op, saved) {
+            Ok(()) if output.saved_whole() => {
+                format!("The whole output is saved; read_output with id {op} reads any part of it.")
+            }
+            Ok(()) => format!(
+                "The first 8 MB of the output is saved; read_output with id {op} reads any part of it."
+            ),
+            Err(failure) => format!("The full output could not be saved: {failure}."),
+        })
     }
 
     /// Writes the outcome of a command that ran: how it ended, then its

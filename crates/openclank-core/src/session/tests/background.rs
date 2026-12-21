@@ -852,6 +852,15 @@ fn a_retry_is_not_sent_once_an_agent_spent_the_last_of_the_limit_meanwhile() {
     let (last, records, sent) = exec_within(d, submitted("Find it."), "0.006", |_| {});
     assert_eq!((last, sent), (Some(TurnEnd::Error), 2));
     assert!(stopped_at(&records, "0.006"));
+    // The limit, not the endpoint, ended the request.
+    let failed: Vec<_> = records
+        .iter()
+        .filter_map(|record| match &record.body {
+            RecordBody::RequestOutcome(outcome) => outcome.error.as_ref().map(|error| error.class),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed, [crate::record::ErrorClass::Retryable]);
 }
 
 #[test]

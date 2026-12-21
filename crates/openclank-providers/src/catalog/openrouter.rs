@@ -18,6 +18,9 @@ use crate::http::{Raced, Target, race};
 /// The endpoint the listed models are on.
 const ENDPOINT: &str = "openrouter";
 
+/// The models OpenRouter caches only when the request asks: Anthropic's.
+const CACHED_WHEN_ASKED: &str = "anthropic/";
+
 /// Where the list is.
 const BASE_URL: &str = "https://openrouter.ai/api/v1";
 
@@ -166,6 +169,7 @@ impl Listed {
     /// window. Without an output cap of its own, the window is its cap.
     fn entry(self, endpoint: &EndpointId) -> Option<CatalogEntry> {
         let model: ModelId = self.id.parse().ok()?;
+        let cache_requested = model.as_str().starts_with(CACHED_WHEN_ASKED);
         let context = self.context_length.filter(|&context| context > 0)?;
         let has = |parameter: &str| {
             self.supported_parameters
@@ -198,7 +202,7 @@ impl Listed {
             },
             open_weight: self.hugging_face_id.is_some_and(|id| !id.is_empty()),
             recommended: false,
-            cache_requested: false,
+            cache_requested,
             name: self.name,
         })
     }

@@ -90,7 +90,7 @@ fn intent(op: u64) -> RecordBody {
 
 /// The session in `store` resumed on a model that answers with
 /// `responses`, with what it emitted.
-fn resume(store: &Store, responses: Vec<Vec<Scripted>>) -> Harness {
+pub(super) fn resume(store: &Store, responses: Vec<Vec<Scripted>>) -> Harness {
     let id = store
         .session_dir()
         .file_name()
@@ -448,7 +448,7 @@ fn an_image_from_before_goes_to_a_model_that_takes_none_as_a_note() {
 }
 
 #[test]
-fn an_older_builds_agent_cut_with_its_call_names_the_commands_it_left_running() {
+fn an_agent_cut_before_its_call_was_answered_names_the_commands_it_left_running() {
     use crate::record::Delegated;
     let store = Store::new();
     // The agent's own session, with a background command it started.
@@ -475,8 +475,8 @@ fn an_older_builds_agent_cut_with_its_call_names_the_commands_it_left_running() 
         }))
         .unwrap();
     drop(child);
-    // The session, cut while its call waited on the agent, as an older
-    // build ran one.
+    // The session, cut after the agent started and before its call was
+    // answered.
     let mut parent = writer(&store);
     let id = parent.session();
     let mut append = |body| parent.append(body).unwrap();
@@ -507,8 +507,7 @@ fn an_older_builds_agent_cut_with_its_call_names_the_commands_it_left_running() 
         op: Seq(5),
         child: child_id,
         agent: "worker".to_owned(),
-        label: None,
-        checkout: None,
+        label: "worker-1".to_owned(),
     }));
     drop(parent);
     let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();

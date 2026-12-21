@@ -1,5 +1,5 @@
 //! `/goal`: you set a condition, its first turn starts with it, and after
-//! each turn a judge, the session's model or `roles.judge`, answers
+//! each turn a judge, `roles.judge` or the model the turn ended on, answers
 //! whether the conversation has met it. Not met, its reason starts the
 //! next turn; met or impossible, the goal ends. The goal pauses, kept for
 //! your next message, when eight turns in a row call no tool, when you stop

@@ -327,6 +327,22 @@ fn roles_name_models_as_model_does_and_nothing_else() {
 }
 
 #[test]
+fn the_fallback_model_is_named_at_the_top_as_model_is() {
+    assert_eq!(load_text("", None).unwrap().unwrap().roles.fallback, None);
+    let text = format!("fallback_model = \"gw/spare\"\n{}", endpoint("gw"));
+    let roles = load_text(&text, None).unwrap().unwrap().roles;
+    assert_eq!(roles.fallback, Some(model("gw", "spare")));
+    assert_eq!(
+        problem("fallback_model = \"spare\"\n").to_string(),
+        "`fallback_model`: `spare` is not `endpoint/model`"
+    );
+    assert!(matches!(
+        load_text("[roles]\nfallback = \"gw/spare\"\n", None),
+        Err(ConfigError::Parse { .. })
+    ));
+}
+
+#[test]
 fn effort_is_one_of_four_levels_or_left_to_the_model() {
     assert_eq!(load_text("", None).unwrap().unwrap().effort, None);
     let config = load_text("effort = \"max\"\n", None).unwrap().unwrap();

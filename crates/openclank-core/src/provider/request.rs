@@ -98,7 +98,8 @@ pub struct ModelRequest {
 pub struct SystemBlock {
     pub text: String,
     /// Set after the stable prefix, where a prefix cache may be split; an
-    /// adapter uses it or ignores it.
+    /// adapter uses it or ignores it. With none set, the whole system
+    /// prompt is the stable prefix.
     pub cache_boundary: bool,
 }
 

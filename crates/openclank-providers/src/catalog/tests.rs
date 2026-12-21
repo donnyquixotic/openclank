@@ -336,6 +336,7 @@ fn the_seed_asks_openrouter_to_cache_claude_and_leaves_openai_to_cache_itself() 
         "anthropic/claude-sonnet-5.5",
         "anthropic/claude-opus-5.5",
         "anthropic/claude-haiku-5.5",
+        "anthropic/claude-sonnet-4.6",
     ] {
         assert_eq!(cache("openrouter", claude), Cache::Requested, "{claude}");
     }
@@ -367,7 +368,7 @@ fn the_snapshot_fills_in_what_the_shortlist_leaves_out() {
         entry.check().unwrap();
         assert!(catalog.preset(&entry.model.endpoint).is_some());
     }
-    // The shortlist wins: OpenRouter's Claude is asked to cache only there.
+    // The shortlist wins: it recommends OpenRouter's Sonnet.
     let sonnet = catalog
         .entry(&model("openrouter", "anthropic/claude-sonnet-5.5"))
         .unwrap();
@@ -395,6 +396,28 @@ fn the_seeds_models_take_their_prices_from_the_snapshot() {
     }
     let carbon = catalog.entry(&model("google", "gemini-4-carbon")).unwrap();
     assert_eq!(carbon.max_output, 32768, "the seed's limit");
+}
+
+#[test]
+fn a_refresh_asks_openrouter_to_cache_the_claude_it_learns_and_nothing_else() {
+    let listing = r#"{"data": [
+        {"id": "anthropic/claude-brand-new", "name": "Claude", "context_length": 8192,
+         "pricing": {"prompt": "0.000003", "completion": "0.000015",
+                     "input_cache_read": "0.0000003"}},
+        {"id": "openai/brand-new", "name": "GPT", "context_length": 8192,
+         "pricing": {"prompt": "0.000003", "completion": "0.000015",
+                     "input_cache_read": "0.0000003"}}
+    ]}"#;
+    let catalog = Catalog::seed().unwrap().with_openrouter(listing).unwrap();
+    let cache = |name: &str| {
+        catalog
+            .entry(&model("openrouter", name))
+            .unwrap()
+            .capabilities()
+            .cache
+    };
+    assert_eq!(cache("anthropic/claude-brand-new"), Cache::Requested);
+    assert_eq!(cache("openai/brand-new"), Cache::Automatic);
 }
 
 #[test]

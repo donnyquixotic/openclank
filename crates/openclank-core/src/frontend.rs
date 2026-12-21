@@ -199,6 +199,10 @@ pub struct ContextUse {
 /// The class of the `error` record that refuses a switch of mode.
 pub const MODE_REFUSED: &str = "mode";
 
+/// The class of the `error` record that says the rest of a turn runs on
+/// your fallback model.
+pub const FALLBACK: &str = "fallback";
+
 /// What the interface and `exec` say when auto starts with the sandbox
 /// turned off.
 pub const SANDBOX_OFF: &str = "The sandbox is off: commands run as you, without asking.";

@@ -1,8 +1,9 @@
 //! One model step: the request a turn sends, the stream of each attempt
 //! through the assembler, and the records of what came back and what it
 //! cost. A failed attempt that accepted nothing is retried as the
-//! provider contract's policy allows, up to three attempts under one op; any
-//! other failure ends the turn.
+//! provider contract's policy allows, up to three attempts under one op; one
+//! the endpoint refused or kept limiting may go once more on the fallback
+//! model; any other failure ends the turn.
 
 use std::pin::pin;
 use std::sync::Arc;
@@ -122,9 +123,9 @@ impl Ended {
         let class = match error {
             ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
             ProviderError::Status {
-                code: 401 | 403 | 404,
-                ..
+                code: 401..=404, ..
             } => ErrorClass::Refused,
+            ProviderError::Status { .. } if retryable && retry.is_none() => ErrorClass::Limited,
             _ if retryable => ErrorClass::Retryable,
             _ => ErrorClass::Final,
         };
@@ -231,7 +232,9 @@ impl Session {
 
     /// Sends the turn's next request, retrying it as
     /// [`ProviderError::retryable`] allows, and
-    /// records what came of each attempt.
+    /// records what came of each attempt; one the endpoint refused or kept
+    /// limiting, with nothing accepted, is sent again by the next step, on
+    /// the fallback model when the turn can move to it.
     pub(super) async fn step(
         &mut self,
         cancel: &CancellationToken,
@@ -272,7 +275,15 @@ impl Session {
                 request.limits.max_output_tokens,
             );
             let retry = ended.retry;
+            // Only the last attempt is classed either way.
+            let refused = ended.completion.is_none()
+                && ended.error.as_ref().is_some_and(|error| {
+                    matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
+                });
             let (next, calls) = self.record_outcome(op, attempt, ended, totals)?;
+            if refused && !cancel.is_cancelled() && self.fall_back()? {
+                return Ok(Next::Continue);
+            }
             let ran = match calls {
                 Some(uses) => {
                     let stopping = !matches!(next, Next::Continue);

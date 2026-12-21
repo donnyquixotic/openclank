@@ -60,7 +60,7 @@ pub(crate) struct Flags {
     /// The mode to start in, over the configuration's.
     pub(crate) mode: Option<Mode>,
     /// The model, as `endpoint/model`, over the model variable and the
-    /// configuration's.
+    /// configuration's, for the session the command line opens.
     pub(crate) model: Option<String>,
     pub(crate) sandboxing: Sandboxing,
     /// `--remote`: remote is turned on as the session starts.
@@ -68,7 +68,8 @@ pub(crate) struct Flags {
 }
 
 /// Runs the interactive session `opening` names, then each one `/resume`
-/// picks, each as `flags` set it, and returns the exit code.
+/// picks, each as `flags` set it but the model, which is the first's
+/// alone, and returns the exit code.
 pub(crate) fn main(opening: Opening, flags: &Flags) -> ExitCode {
     // As in `exec`: every key read joins this redactor, and a failure is
     // redacted with what was known when it happened.
@@ -121,7 +122,7 @@ struct Carried {
     remote: Option<Box<dyn Remote>>,
     draft: Option<String>,
     reads: Vec<PathBuf>,
-    /// As `endpoint/model` with its effort, over the launch line's.
+    /// As `endpoint/model` with its effort.
     model: Option<(String, Option<Effort>)>,
     /// The note the session opens with.
     said: Option<String>,
@@ -156,11 +157,17 @@ fn sessions(
     let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
     let signals = Signals::listen(&runtime).map_err(InteractiveError::Signal)?;
     let mut carried = Carried::default();
+    let mut flags = flags.clone();
     loop {
-        let ended = run(opening, carried, flags, redactor, known, &runtime, &signals)?;
+        let ended = run(
+            opening, carried, &flags, redactor, known, &runtime, &signals,
+        )?;
         let Some(ended) = ended.filter(|_| !signals.quit.is_cancelled()) else {
             return Ok(());
         };
+        // The launch line's model is the first session's: one opened later
+        // runs on the model kept, or else on the one it names last.
+        flags.model = None;
         let (mode, sandbox_off) =
             carried_over(&ended.next, ended.mode, ended.sandbox_off, flags.sandboxing);
         carried = Carried {
@@ -519,7 +526,7 @@ fn run(
 
 /// The connection a session at `place` runs on: the model `kept`, at its
 /// effort, when the session before it kept one, or else as
-/// [`launch::connection_at`] finds it for the launch line's model.
+/// [`launch::connection_at`] finds it for `flags`' model.
 fn connection(
     place: &Place,
     kept: Option<&(String, Option<Effort>)>,

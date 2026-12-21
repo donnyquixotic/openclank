@@ -672,16 +672,12 @@ fn a_trusted_folder_is_not_asked_again_and_init_is_named_only_the_first_time() {
         "{shown}"
     );
     // The Status tab says the project has no instructions; a redraw writes
-    // only the cells that changed, so the words are matched without spaces.
+    // only the cells that changed, so the words are matched without spaces
+    // or the last letter, which the Config tab may have left there.
     second.submit("/config");
     second.send(b"\t");
     until(
-        || {
-            second
-                .shown()
-                .replace(' ', "")
-                .contains("instructions:none")
-        },
+        || second.shown().replace(' ', "").contains("instructions:non"),
         "the Status tab's project instructions",
         || second.shown(),
     );
