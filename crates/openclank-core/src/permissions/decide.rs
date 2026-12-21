@@ -276,9 +276,10 @@ fn decide_line(line: &CommandLine, context: &Context<'_>) -> Verdict {
 
 /// Decides `command` for a call that asks to leave the sandbox: as in ask
 /// mode, except that it runs without asking only when your allow rules
-/// cover every part of it. Nothing else does, not a built-in read-only
-/// command, a version check or a line with no command, since a sandboxed
-/// command could have replaced the program or shell they start.
+/// cover it. A built-in read-only part ask mode runs unasked is covered
+/// beside a part your rule covers, but nothing is alone: not such a part,
+/// a version check or a line with no command, since a sandboxed command
+/// could have replaced the program or shell they start.
 #[must_use]
 pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
     let asked = Context {
@@ -286,22 +287,18 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
         ..*context
     };
     let verdict = decide(command, &asked);
-    let covered = read(command, context.shell).is_some_and(|line| {
-        !line.parts().is_empty()
-            && line.all().all(|part| {
-                !part.words().is_empty() && context.matching(Decision::Allow, part).is_some()
-            })
-    });
-    if verdict.decision == Decision::Allow && !covered {
-        return asks("Only your allow rules run a command outside the sandbox without asking.");
-    }
-    if verdict.decision != Decision::Deny
-        && read(command, context.shell)
-            .is_some_and(|line| line.all().any(|part| context.runs_by_git(part)))
-    {
+    let Some(line) = read(command, context.shell) else {
+        return verdict;
+    };
+    if verdict.decision != Decision::Deny && line.all().any(|part| context.runs_by_git(part)) {
         return asks(GIT_RUNS);
     }
-    verdict
+    // Ask mode asks for any nested part, so a line it allows has none.
+    let uncovered = context.uncovered(&line);
+    if verdict.decision != Decision::Allow || (uncovered.is_empty() && !line.parts().is_empty()) {
+        return verdict;
+    }
+    context.leaving(command, &uncovered)
 }
 
 /// Combines what each part needs: the command runs only if every part does.
@@ -748,6 +745,15 @@ impl Context<'_> {
 
     /// A part that asks, with the rule "always" would save for it.
     fn asks(&self, part: &Part, reason: Option<&str>) -> Need {
+        Need::Asks {
+            reason: reason.map(str::to_owned),
+            rule: self.always_rule(part),
+        }
+    }
+
+    /// The allow rule "always" saves for `part`: its first two words, or
+    /// the whole command for a program that can run anything.
+    fn always_rule(&self, part: &Part) -> Option<Rule> {
         let words = part.words();
         let program = self.basename(part.program());
         let exact = EXACT.contains(&program)
@@ -758,9 +764,61 @@ impl Context<'_> {
         } else {
             words.len().min(2)
         };
-        Need::Asks {
-            reason: reason.map(str::to_owned),
-            rule: Rule::parse(Decision::Allow, &join(&words[..take]), self.project_rules).ok(),
+        Rule::parse(Decision::Allow, &join(&words[..take]), self.project_rules).ok()
+    }
+
+    /// The top-level parts of `line` no allow rule of yours covers outside
+    /// the sandbox. A built-in read-only part rides with a part your rule
+    /// covers, unless it changes the directory: your rule's command would
+    /// then run where a sandboxed command could have put a repository's
+    /// hooks.
+    fn uncovered<'l>(&self, line: &'l CommandLine) -> Vec<&'l Part> {
+        let yours = |part: &Part| {
+            !part.words().is_empty() && self.matching(Decision::Allow, part).is_some()
+        };
+        let any_yours = line.parts().iter().any(yours);
+        let changes_directory = line.parts().iter().any(|part| self.changes_directory(part));
+        let rides = |part: &Part| {
+            any_yours && !self.changes_directory(part) && self.reads(part, changes_directory)
+        };
+        line.parts()
+            .iter()
+            .filter(|part| !yours(part) && !rides(part))
+            .collect()
+    }
+
+    /// The question for a call leaving the sandbox that ask mode would run,
+    /// naming the `uncovered` parts, with "always" for them.
+    fn leaving(&self, command: &str, uncovered: &[&Part]) -> Verdict {
+        let named = if uncovered.is_empty() {
+            format!("`{}`", command.trim())
+        } else {
+            let parts: Vec<String> = uncovered
+                .iter()
+                .map(|part| format!("`{}`", part.written()))
+                .collect();
+            parts.join(" and ")
+        };
+        let has = if uncovered.len() > 1 { "have" } else { "has" };
+        let mut always = Vec::new();
+        let rules: Option<Vec<Rule>> = uncovered
+            .iter()
+            .map(|part| self.always_rule(part))
+            .collect();
+        for rule in rules.into_iter().flatten() {
+            if !always.contains(&rule) {
+                always.push(rule);
+            }
+        }
+        if always.len() > MAX_ALWAYS_RULES {
+            always.clear();
+        }
+        Verdict {
+            decision: Decision::Ask,
+            reason: format!(
+                "The model asked to leave the sandbox. {named} {has} no allow rule of yours; only those leave it without asking. /permissions lists them."
+            ),
+            always,
         }
     }
 

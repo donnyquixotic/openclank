@@ -1691,7 +1691,7 @@ mod permissions {
         for line in [
             " Modes   Rules",
             "In full at https://openclank.ai/docs/permissions",
-            "Rules",
+            "Rules  in auto, an allow rule also lets its command leave the sandbox unasked",
             "  ask    git push  built in",
             "  allow  cargo test  /work/config/rules.toml",
             "  ! /repo/.openclank/config.toml, line 2: unknown field `allow`",

@@ -182,7 +182,13 @@ fn docs_row() -> Row {
 /// The Rules tab's rows: where the docs say it in full, the rules, the
 /// problems, then the switches.
 fn panel(permissions: &Permissions) -> Vec<Row> {
-    let mut rows = vec![docs_row(), heading("Rules", "")];
+    let mut rows = vec![
+        docs_row(),
+        heading(
+            "Rules",
+            "in auto, an allow rule also lets its command leave the sandbox unasked",
+        ),
+    ];
     rows.extend(permissions.rules.iter().map(|rule| {
         let decision = match rule.decision {
             Decision::Allow => "allow",
