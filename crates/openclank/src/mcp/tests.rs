@@ -302,5 +302,14 @@ fn a_program_gets_what_a_command_gets_and_its_own_variables() {
         .map(str::to_owned)
         .collect();
     seen.sort();
-    assert_eq!(seen, ["HOME=/home/you", "ROOT=the server's"]);
+    assert_eq!(
+        seen,
+        [
+            "GIT_CONFIG_COUNT=1",
+            "GIT_CONFIG_KEY_0=safe.bareRepository",
+            "GIT_CONFIG_VALUE_0=explicit",
+            "HOME=/home/you",
+            "ROOT=the server's"
+        ]
+    );
 }

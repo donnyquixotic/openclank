@@ -1,10 +1,16 @@
 //! The environment a command gets: yours, unchanged, except OpenClank's
 //! own provider keys, its `OPENCLANK_*` variables and the names `env_exclude`
-//! lists in `config.toml`. On Windows, where a variable's name has no case,
-//! names are compared without it.
+//! lists in `config.toml`, with one Git setting added after yours. On
+//! Windows, where a variable's name has no case, names are compared without
+//! it.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+
+/// The setting a command's Git gets after yours: no bare repository it
+/// finds by itself, which a sandboxed command could write in the workspace,
+/// only one `--git-dir` or `GIT_DIR` names.
+const GIT_SETTING: [&str; 2] = ["safe.bareRepository", "explicit"];
 
 /// The variables a command gets.
 #[derive(Clone)]
@@ -14,12 +20,12 @@ pub(crate) struct Environment {
 
 impl Environment {
     /// `variables` without the names `excluded` lists and the `OPENCLANK_*`
-    /// ones.
+    /// ones, with [`GIT_SETTING`].
     pub(crate) fn new(
         variables: impl IntoIterator<Item = (OsString, OsString)>,
         excluded: &[String],
     ) -> Self {
-        let variables = variables
+        let mut variables = variables
             .into_iter()
             .filter(|(name, _)| {
                 name.to_str().is_none_or(|name| {
@@ -30,6 +36,7 @@ impl Environment {
                 })
             })
             .collect();
+        add_git_setting(&mut variables);
         Self { variables }
     }
 
@@ -45,6 +52,21 @@ impl Environment {
     pub(crate) const fn variables(&self) -> &BTreeMap<OsString, OsString> {
         &self.variables
     }
+}
+
+/// Adds [`GIT_SETTING`] after the settings `GIT_CONFIG_COUNT` gives Git;
+/// a count Git can't read is left for Git to refuse.
+fn add_git_setting(variables: &mut BTreeMap<OsString, OsString>) {
+    let Some(count) = variables
+        .get(OsStr::new("GIT_CONFIG_COUNT"))
+        .map_or(Some(0), |count| count.to_str()?.parse::<usize>().ok())
+    else {
+        return;
+    };
+    let [key, value] = GIT_SETTING;
+    variables.insert(format!("GIT_CONFIG_KEY_{count}").into(), key.into());
+    variables.insert(format!("GIT_CONFIG_VALUE_{count}").into(), value.into());
+    variables.insert("GIT_CONFIG_COUNT".into(), (count + 1).to_string().into());
 }
 
 /// Whether two variable names are the same.
@@ -82,7 +104,42 @@ mod tests {
             .keys()
             .filter_map(|name| name.to_str())
             .collect();
-        assert_eq!(names, ["GITHUB_TOKEN", "PATH", "SSH_AUTH_SOCK"]);
+        assert_eq!(
+            names,
+            [
+                "GITHUB_TOKEN",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_KEY_0",
+                "GIT_CONFIG_VALUE_0",
+                "PATH",
+                "SSH_AUTH_SOCK"
+            ]
+        );
+    }
+
+    #[test]
+    fn git_opens_no_bare_repository_it_finds_and_your_git_settings_stay() {
+        let variable = |environment: &Environment, name: &str| {
+            environment.variables()[OsStr::new(name)]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        let yours = Environment::new(
+            [
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "maintenance.auto"),
+                ("GIT_CONFIG_VALUE_0", "false"),
+            ]
+            .map(|(name, value)| (name.into(), value.into())),
+            &[],
+        );
+        assert_eq!(variable(&yours, "GIT_CONFIG_COUNT"), "2");
+        assert_eq!(variable(&yours, "GIT_CONFIG_KEY_0"), "maintenance.auto");
+        assert_eq!(variable(&yours, "GIT_CONFIG_KEY_1"), "safe.bareRepository");
+        assert_eq!(variable(&yours, "GIT_CONFIG_VALUE_1"), "explicit");
+        let unreadable = Environment::new([("GIT_CONFIG_COUNT".into(), "x".into())], &[]);
+        assert_eq!(unreadable.variables().len(), 1);
     }
 
     #[cfg(windows)]
@@ -103,7 +160,16 @@ mod tests {
             .keys()
             .filter_map(|name| name.to_str())
             .collect();
-        assert_eq!(names, ["Path", "TEMP"]);
+        assert_eq!(
+            names,
+            [
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_KEY_0",
+                "GIT_CONFIG_VALUE_0",
+                "Path",
+                "TEMP"
+            ]
+        );
         assert_eq!(environment.path(), Some(OsStr::new(r"C:\bin")));
     }
 
@@ -122,6 +188,16 @@ mod tests {
             &["SECRET_EXTRA".to_owned()],
         );
         let names: Vec<&OsString> = environment.variables().keys().collect();
-        assert_eq!(names, [&raw(b"DATA"), &raw(b"LANG_\xff"), &raw(b"PATH")]);
+        assert_eq!(
+            names,
+            [
+                &raw(b"DATA"),
+                &raw(b"GIT_CONFIG_COUNT"),
+                &raw(b"GIT_CONFIG_KEY_0"),
+                &raw(b"GIT_CONFIG_VALUE_0"),
+                &raw(b"LANG_\xff"),
+                &raw(b"PATH")
+            ]
+        );
     }
 }

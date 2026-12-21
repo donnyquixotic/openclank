@@ -28,6 +28,7 @@ fn sandboxed(shell: &Path, work: &Path, runs: AutoRuns) -> Backend {
         network: (runs == AutoRuns::SandboxedWithNetwork).into(),
         #[cfg(unix)]
         own: Vec::new(),
+        data: work.join("../data"),
         #[cfg(unix)]
         temp: TempDir::create().unwrap(),
         auto: OnceLock::new(),
@@ -181,7 +182,7 @@ fn what_a_sandboxed_command_writes_to_tmpdir_is_inside_the_workspace_the_file_to
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
     let mut workspace = Workspace::open(&work, &[]).unwrap();
-    let backend = open(&mut workspace, &[], AutoRuns::Sandboxed, &[]).unwrap();
+    let backend = open(&mut workspace, &[], AutoRuns::Sandboxed, &[], &root).unwrap();
     assert_eq!(backend.auto(), Ok(AutoRuns::Sandboxed));
     let call = ShellCall::new(
         "echo x > \"$TMPDIR/made\" && printf %s \"$TMPDIR\"".to_owned(),

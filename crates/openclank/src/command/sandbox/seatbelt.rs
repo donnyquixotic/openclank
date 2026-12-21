@@ -77,6 +77,7 @@ impl Sandbox {
             temp: real(temp),
             own: own.to_vec(),
             network: network.into(),
+            lock: None,
         })
     }
 

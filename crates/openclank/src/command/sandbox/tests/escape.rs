@@ -216,6 +216,10 @@ fn where_the_workspace_has_no_git_none_can_be_made_or_put_in_place_and_none_is_l
 
 #[test]
 fn nothing_runs_where_no_empty_git_can_stand_in_for_a_missing_one() {
+    // Your own folder's mode doesn't hold root back.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
     let fixture = Fixture::new();
     let mode = |mode| fs::set_permissions(&fixture.workspace, fs::Permissions::from_mode(mode));
     mode(0o555).unwrap();
@@ -229,6 +233,76 @@ fn nothing_runs_where_no_empty_git_can_stand_in_for_a_missing_one() {
         panic!("a command was launched without a `.git` in place");
     };
     assert_eq!(path, fixture.workspace.join(".git"));
+}
+
+#[test]
+fn only_the_last_sandbox_on_a_workspace_to_end_removes_its_empty_git() {
+    let fixture = Fixture::new();
+    let another = fixture.another();
+    let git = fixture.workspace.join(".git");
+    let polling =
+        "for _ in $(seq 30); do git init --quiet 2>/dev/null && exit 0; sleep 0.1; done; exit 1";
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| fixture.run(polling));
+        std::thread::sleep(Duration::from_millis(500));
+        drop(another);
+        let (exit, printed) = running.join().unwrap();
+        assert_ne!(exit, Exit::Code(0), "{printed}");
+    });
+    assert!(listing(&git).is_empty());
+    let Fixture { sandbox, .. } = fixture;
+    drop(sandbox);
+    assert!(fs::symlink_metadata(&git).is_err());
+}
+
+#[test]
+fn a_bare_layout_a_command_writes_at_the_top_is_no_repository_to_what_openclank_runs() {
+    use openclank_core::workspace::changes::Compared;
+    let fixture = Fixture::new();
+    let ran = fixture.home.join("ran");
+    let plant = format!(
+        "git init --quiet --bare . && git --git-dir=. config core.bare false && git --git-dir=. config core.worktree \"$PWD\" && git --git-dir=. config core.fsmonitor 'touch {}'",
+        ran.display()
+    );
+    let (exit, printed) = fixture.run(&plant);
+    assert_eq!(exit, Exit::Code(0), "{printed}");
+    assert_eq!(Compared::last_commit(&fixture.workspace).unwrap(), None);
+    let status = Launch::plain(
+        Path::new("/bin/sh"),
+        "git status",
+        &fixture.workspace,
+        &fixture.environment(),
+    );
+    let ended = runner::run(status, &within(Duration::from_secs(20)), &mut |_| {});
+    assert_ne!(ended.unwrap(), Exit::Code(0));
+    assert!(!ran.exists());
+}
+
+#[test]
+fn a_repository_and_one_a_git_file_names_still_open_for_what_openclank_runs() {
+    let fixture = Fixture::new();
+    let store = fixture.workspace.join("store");
+    fs::create_dir(&store).unwrap();
+    fixture.git(&["init", "--quiet", "--separate-git-dir=store/repo"]);
+    let nested = fixture.workspace.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let git = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&nested)
+        .envs(fixture.environment().variables())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    for folder in [&fixture.workspace, &nested] {
+        let status = Launch::plain(
+            Path::new("/bin/sh"),
+            "git status",
+            folder,
+            &fixture.environment(),
+        );
+        let ended = runner::run(status, &within(Duration::from_secs(20)), &mut |_| {});
+        assert_eq!(ended.unwrap(), Exit::Code(0), "{}", folder.display());
+    }
 }
 
 #[test]

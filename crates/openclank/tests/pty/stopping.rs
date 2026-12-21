@@ -179,3 +179,17 @@ fn closing_a_terminal_that_sends_no_sighup_at_the_trust_question_ends_the_proces
     assert!(!ended_promptly(&mut terminal).success());
     assert_eq!(records(&dir), Vec::<Value>::new());
 }
+
+#[test]
+fn a_closed_terminal_leaves_no_empty_git_behind_auto_in_a_plain_folder() {
+    let dir = scratch("hang-up-git");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "auto"]);
+    terminal.trust();
+    terminal.wait_for("· echo");
+    let git = dir.join("work/.git");
+    assert!(git.is_dir(), "auto made no empty .git");
+    terminal.hang_up();
+    ended_promptly(&mut terminal);
+    assert!(fs::symlink_metadata(&git).is_err(), "the empty .git stayed");
+}

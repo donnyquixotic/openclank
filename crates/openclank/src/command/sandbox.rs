@@ -4,18 +4,21 @@
 //! OpenClank's own files stay read-only, so a Git command that writes `.git`
 //! has to run outside. A command doesn't run when the path to one of these
 //! goes through a link inside the writable places, which a command could
-//! change. Where the workspace has no `.git`, an empty one stands in while
-//! the sandbox lasts, so a command can't make one. Commands reach no network
+//! change. Where the workspace has no `.git`, the first launch, auto's
+//! start, makes an empty one, which stays until the last sandbox on the
+//! workspace ends, so a command can't make one. Commands reach no network
 //! unless your configuration shares yours, and no other program's socket
 //! either way.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::iter;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use openclank_core::hash::ContentHash;
 
 use super::temp::TempDir;
 
@@ -65,6 +68,9 @@ pub(crate) struct Sandbox {
     /// The trusted Dev Drives among `drives`, which a failed probe names.
     #[cfg(windows)]
     dev_drives: Vec<String>,
+    /// A shared lock on the workspace's file in OpenClank's data directory,
+    /// held while the sandbox lasts; without it the empty `.git` stays.
+    lock: Option<File>,
 }
 
 /// Why a command didn't run in the sandbox.
@@ -78,10 +84,9 @@ pub(crate) enum NotRun {
         link.display()
     )]
     Linked { path: PathBuf, link: PathBuf },
-    /// The workspace has no `.git`, and the empty one that stands in for it
-    /// couldn't be made.
+    /// The empty `.git` couldn't be made, for a reason a command could undo.
     #[error(
-        "Not run: the sandbox can't make `{}`, which keeps a command from making a repository there: {error}. Use another mode or `--no-sandbox`.",
+        "The sandbox can't make an empty `{}`, which keeps commands from making a repository there ({error}). Make the folder writable for you, or use another mode.",
         path.display()
     )]
     NoGit { path: PathBuf, error: io::Error },
@@ -180,6 +185,18 @@ impl Sandbox {
         self.network.store(network, Ordering::Relaxed);
     }
 
+    /// Holds the workspace's lock in `folder`, OpenClank's data directory,
+    /// shared with any other sandbox on the workspace, so that only the last
+    /// to end removes the empty `.git`.
+    pub(in crate::command) fn share_lock(&mut self, folder: &Path) {
+        let name = ContentHash::of(self.workspace.as_os_str().as_encoded_bytes());
+        let path = folder.join("locks").join(format!("{}.lock", name.as_str()));
+        self.lock = fs::create_dir_all(folder.join("locks"))
+            .and_then(|()| File::options().append(true).create(true).open(&path))
+            .and_then(|file| file.lock_shared().map(|()| file))
+            .ok();
+    }
+
     /// Whether commands share your network now.
     fn network(&self) -> bool {
         self.network.load(Ordering::Relaxed)
@@ -205,22 +222,13 @@ impl Sandbox {
     /// names, its `.openclank`, and OpenClank's own directories, each where
     /// [`Sandbox::follow`] leads. A missing `.git` is first made as an
     /// empty folder, so that no command can make a repository there.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`NotRun::NoGit`] when that folder can't be made, and
-    /// [`NotRun::Linked`] as [`Sandbox::follow`] does.
     fn protected(&self) -> Result<Vec<PathBuf>, NotRun> {
         let (git, project) = (
             self.workspace.join(".git"),
             self.workspace.join(".openclank"),
         );
         // Git takes an empty `.git` for no repository.
-        if let Err(error) = fs::create_dir(&git)
-            && error.kind() != io::ErrorKind::AlreadyExists
-        {
-            return Err(NotRun::NoGit { path: git, error });
-        }
+        stood_in(fs::create_dir(&git), &git)?;
         // Read only as a plain file no larger than Git reads, so that a pipe
         // or a huge file a command made in its place can't stall the launch.
         let file = fs::symlink_metadata(&git)
@@ -308,15 +316,33 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     /// Removes the workspace's `.git` when it is an empty folder, as
-    /// [`Sandbox::protected`] makes one, a crash's included. Every command
-    /// borrows the sandbox while it runs, so none is left to lose it.
+    /// [`Sandbox::protected`] makes one or a crash left, unless another
+    /// sandbox shares the lock. Every command borrows its sandbox while it
+    /// runs, so none is left to lose it.
     fn drop(&mut self) {
         let git = self.workspace.join(".git");
         // Not through a link, which Windows would remove in its place.
-        if fs::symlink_metadata(&git).is_ok_and(|found| found.is_dir()) {
+        if let Some(lock) = self.lock.take()
+            && lock.unlock().is_ok()
+            && lock.try_lock().is_ok()
+            && fs::symlink_metadata(&git).is_ok_and(|found| found.is_dir())
+        {
             fs::remove_dir(git).ok();
         }
     }
+}
+
+/// Whether a command may run once making the empty `.git` gave `made`: when
+/// it was made, something is there already, or the file system is
+/// read-only, where a command can't make one either.
+fn stood_in(made: io::Result<()>, git: &Path) -> Result<(), NotRun> {
+    made.or_else(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists | io::ErrorKind::ReadOnlyFilesystem => Ok(()),
+        _ => Err(NotRun::NoGit {
+            path: git.to_owned(),
+            error,
+        }),
+    })
 }
 
 /// The path a `.git` file names, from its bytes.

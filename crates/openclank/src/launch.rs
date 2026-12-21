@@ -538,6 +538,7 @@ pub(crate) fn start(
         &connection.excluded_variables,
         sandboxing.auto(connection.network),
         &own,
+        &data,
     )
     .map_err(LaunchError::Commands)?;
     if mode == PermissionMode::Auto

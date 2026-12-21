@@ -32,6 +32,8 @@ pub(super) struct Backend {
     pub(super) network: AtomicBool,
     /// OpenClank's configuration and data directories.
     pub(super) own: Vec<PathBuf>,
+    /// OpenClank's data directory, where the sandbox keeps its lock.
+    pub(super) data: PathBuf,
     /// The session's temp directory, where sandboxed commands write.
     pub(super) temp: TempDir,
     /// How auto runs commands, settled the first time it starts.
@@ -46,9 +48,9 @@ pub(super) enum Placing {
 
 /// The backend for commands in `workspace`: the shell found on the `PATH`,
 /// your environment without the variables `excluded` names, and for
-/// auto as `runs` says, with a sandbox that keeps `own` read-only. The
-/// session's temp directory, where sandboxed commands write, becomes part of
-/// `workspace`.
+/// auto as `runs` says, with a sandbox that keeps `own` read-only and its
+/// lock in `data`. The session's temp directory, where sandboxed commands
+/// write, becomes part of `workspace`.
 ///
 /// # Errors
 ///
@@ -59,6 +61,7 @@ pub(crate) fn open(
     excluded: &[String],
     runs: AutoRuns,
     own: &[PathBuf],
+    data: &Path,
 ) -> io::Result<Arc<dyn CommandBackend>> {
     let temp = TempDir::create()?;
     workspace.add_temp(temp.path())?;
@@ -71,6 +74,7 @@ pub(crate) fn open(
         unsandboxed: (runs == AutoRuns::Unsandboxed).into(),
         network: (runs == AutoRuns::SandboxedWithNetwork).into(),
         own: own.to_vec(),
+        data: data.to_owned(),
         temp,
         auto: OnceLock::new(),
     }))
@@ -124,7 +128,10 @@ impl Backend {
             &self.own,
             network,
         )
-        .and_then(|found| found.probe().map(|_| Placing::Sandbox(found)))
+        .and_then(|mut found| {
+            found.share_lock(&self.data);
+            found.probe().map(|_| Placing::Sandbox(found))
+        })
         .map_err(|error| match error {
             sandbox::Unavailable::NotRun(
                 unprotected @ (sandbox::NotRun::Linked { .. } | sandbox::NotRun::NoGit { .. }),

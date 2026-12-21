@@ -52,6 +52,7 @@ fn sandbox(workspace: &Path, own: Vec<PathBuf>) -> Sandbox {
         network: false.into(),
         drives: vec![r"C:\".to_owned()],
         dev_drives: Vec::new(),
+        lock: None,
     }
 }
 
