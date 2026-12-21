@@ -213,6 +213,7 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         printer(args, view, output.clone(), lines, unpriced),
         // A script never takes a session from the terminal it's open in.
         launch::IfHeld::Copy,
+        &quit,
     )?;
     if let Some(note) = &started.start.model_note {
         writeln!(

@@ -6,6 +6,7 @@ use openclank_core::frontend::{Command, EventKind, View};
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, ModeSet, PermissionMode, RecordBody};
 use openclank_core::tools::command::AutoRuns;
+use openclank_core::tools::mcp::CONTEXT7_KEY_HINT;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::App;
@@ -82,6 +83,7 @@ impl Personal for File {
             None => Ok(ServersChanged::Added {
                 name: words[1].clone(),
                 allowed: false,
+                note: None,
             }),
         }
     }
@@ -547,6 +549,7 @@ fn mcp_changes_your_servers_then_opens_this_session_again_keeping_an_env_line_no
     let added = ServersChanged::Added {
         name: "files".to_owned(),
         allowed: false,
+        note: None,
     };
     assert_eq!(app.next(), Some(&crate::app::Next::Reopen(added)));
     app.paste("/mcp add web --url https://mcp.example.com/mcp?token=s3cret");
@@ -588,6 +591,7 @@ fn mcp_says_why_nothing_changed_and_what_the_session_opened_again_found() {
     let added = |name: &str| ServersChanged::Added {
         name: name.to_owned(),
         allowed: false,
+        note: None,
     };
     app.servers_changed(&added("files"));
     app.servers_changed(&added("jira"));
@@ -608,5 +612,22 @@ fn mcp_says_why_nothing_changed_and_what_the_session_opened_again_found() {
             "Added MCP server `jira`; it didn't start: npx: not found. /mcp remove jira takes it out. The other MCP servers started again.",
             "Removed MCP server `notes`, and the rule that allowed its tools. The other MCP servers started again.",
         ]
+    );
+}
+
+#[test]
+fn mcp_context7_without_a_key_says_where_the_key_goes() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    app.servers_changed(&ServersChanged::Added {
+        name: "context7".to_owned(),
+        allowed: true,
+        note: Some(CONTEXT7_KEY_HINT),
+    });
+    let said = notices(&mut app).join(" ");
+    assert!(
+        said.starts_with("Added MCP server `context7`, and allowed its tools")
+            && said.ends_with(&format!(" {CONTEXT7_KEY_HINT}")),
+        "{said}"
     );
 }

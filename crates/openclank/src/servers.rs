@@ -4,7 +4,6 @@
 //! which then opens again with them.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
 use std::iter;
@@ -14,7 +13,7 @@ use std::process::ExitCode;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table};
 
 use clap::Parser as _;
-use openclank_core::tools::mcp::{CONTEXT7_KEY, CONTEXT7_URL, PREFIX};
+use openclank_core::tools::mcp::{CONTEXT7_KEY, CONTEXT7_KEY_HINT, CONTEXT7_URL, PREFIX};
 use openclank_tui::MCP_USAGE;
 use openclank_tui::settings::ServersChanged;
 
@@ -168,6 +167,7 @@ fn changed(dir: &Path, data: &Path, action: Action) -> Result<ServersChanged, Se
             ServersChanged::Added {
                 name,
                 allowed: false,
+                note: None,
             }
         }
         Action::Remove { name } => {
@@ -175,10 +175,12 @@ fn changed(dir: &Path, data: &Path, action: Action) -> Result<ServersChanged, Se
             ServersChanged::Removed { name, rule }
         }
         Action::Context7 => {
-            add_context7(dir, std::env::var_os(CONTEXT7_KEY).is_some())?;
+            let keyed = std::env::var_os(CONTEXT7_KEY).is_some();
+            add_context7(dir, keyed)?;
             ServersChanged::Added {
                 name: "context7".to_owned(),
                 allowed: true,
+                note: (!keyed).then_some(CONTEXT7_KEY_HINT),
             }
         }
         Action::List => return Err(ServersError::Usage),
@@ -229,11 +231,8 @@ pub(crate) fn add_context7(dir: &Path, keyed: bool) -> Result<String, ServersErr
         path.display()
     );
     if !keyed {
-        // Writing to a `String` cannot fail.
-        let _ = write!(
-            said,
-            " For higher limits, get a key from context7.com, set {CONTEXT7_KEY}, and add `bearer_token_env_var = \"{CONTEXT7_KEY}\"` to its table."
-        );
+        said.push(' ');
+        said.push_str(CONTEXT7_KEY_HINT);
     }
     Ok(said)
 }
@@ -592,6 +591,7 @@ mod tests {
             Ok(ServersChanged::Added {
                 name: "files".to_owned(),
                 allowed: false,
+                note: None,
             })
         );
         assert_eq!(list(&dir).unwrap(), "files: run --fast (env: TOKEN)");
@@ -602,6 +602,9 @@ mod tests {
             Ok(ServersChanged::Added {
                 name: "context7".to_owned(),
                 allowed: true,
+                note: std::env::var_os(CONTEXT7_KEY)
+                    .is_none()
+                    .then_some(CONTEXT7_KEY_HINT),
             })
         );
         assert_eq!(

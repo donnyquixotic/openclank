@@ -21,7 +21,7 @@ const TOOL: &str = "mcp__github__search";
 
 /// One server with one tool, answering each call as `answer` says and
 /// keeping the arguments it was called with.
-struct FakeServers {
+pub(super) struct FakeServers {
     tool: ToolSpec,
     answer: fn() -> Result<McpResult, McpError>,
     called: Mutex<Vec<String>>,
@@ -45,7 +45,7 @@ impl McpServers for FakeServers {
     clippy::unnecessary_wraps,
     reason = "the answer every fake server gives has the call's type"
 )]
-fn found() -> Result<McpResult, McpError> {
+pub(super) fn found() -> Result<McpResult, McpError> {
     Ok(McpResult {
         text: "Three issues.".to_owned(),
         failed: false,
@@ -139,7 +139,7 @@ fn servers(answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
 }
 
 /// A server whose one tool is `name`.
-fn named(name: &str, answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
+pub(super) fn named(name: &str, answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
     FakeServers {
         tool: ToolSpec {
             name: name.to_owned(),

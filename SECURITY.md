@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report a vulnerability privately through [GitHub's private vulnerability reporting](https://github.com/donnyquixotic/openclank/security/advisories/new) for this repository, or by email to security@openclank.ai. Do not open a public issue for a security problem. Reports are acknowledged within three days; confirmed reports get a fix or a mitigation plan within thirty days.
+Report a vulnerability privately through [GitHub's private vulnerability reporting](https://github.com/donnyquixotic/openclank/security/advisories/new) for this repository, or by email to security@openclank.ai. Do not open a public issue for a security problem. Include the version or commit, your operating system, the steps that reproduce the problem and what it lets an attacker do. Reports are acknowledged within three days; confirmed reports get a fix or a mitigation plan within thirty days.
 
 ## Supported versions
 
