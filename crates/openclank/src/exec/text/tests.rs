@@ -214,7 +214,7 @@ fn a_retry_that_fails_the_same_way_is_printed_once() {
             status: RequestStatus::Error,
             error: Some(ErrorInfo {
                 class: ErrorClass::Retryable,
-                message: "couldn't connect to 127.0.0.1:9: connection refused".to_owned(),
+                message: "couldn't connect to 127.0.0.1:9: nothing is listening there; start the server, or pick another model".to_owned(),
             }),
             usage: Usage::default(),
             cost_usd: None,
@@ -235,7 +235,7 @@ fn a_retry_that_fails_the_same_way_is_printed_once() {
     }
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "openclank: couldn't connect to 127.0.0.1:9: connection refused\n"
+        "openclank: couldn't connect to 127.0.0.1:9: nothing is listening there; start the server, or pick another model\n"
     );
 }
 

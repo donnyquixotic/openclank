@@ -270,6 +270,63 @@ fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
     );
 }
 
+/// The status row, the screen's last.
+fn status_row(screen: &Screen<TestBackend>) -> String {
+    shown(screen).pop().unwrap()
+}
+
+#[test]
+fn a_copy_says_so_on_the_status_row_and_leaves_the_conversation_where_it_was() {
+    let (mut screen, mut app) = fullscreen(40, 9, &paragraphs(6));
+    let before = shown(&screen);
+    drag(&mut app, &mut screen, (0, 1), (5, 2));
+    let after = shown(&screen);
+    let status = after.len() - 1;
+    assert_eq!(after[0], before[0], "the conversation scrolled");
+    assert_eq!(after[..status], before[..status]);
+    assert_eq!(after[status], "Copied with test-copy");
+}
+
+#[test]
+fn the_mouse_moving_right_after_a_copy_leaves_the_notice_shown() {
+    let (mut screen, mut app) = fullscreen(40, 9, &paragraphs(6));
+    drag(&mut app, &mut screen, (0, 1), (5, 2));
+    mouse(&mut app, &mut screen, MouseEventKind::Moved, (10, 3));
+    assert_eq!(status_row(&screen), "Copied with test-copy");
+}
+
+#[test]
+fn the_notice_goes_two_seconds_after_it_shows_with_one_redraw() {
+    let (mut screen, mut app) = fullscreen(40, 9, &paragraphs(6));
+    let status = status_row(&screen);
+    drag(&mut app, &mut screen, (0, 1), (5, 2));
+    assert!(!screen.notice_ended(after(1900)));
+    screen.draw(&mut app, after(1900)).unwrap();
+    assert_eq!(status_row(&screen), "Copied with test-copy");
+    assert!(screen.notice_ended(after(2100)));
+    screen.draw(&mut app, after(2100)).unwrap();
+    assert_eq!(status_row(&screen), status);
+    assert!(!screen.notice_ended(after(2200)), "it redraws again");
+}
+
+#[test]
+fn a_notice_that_asks_for_an_install_stays_six_seconds() {
+    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+    CLIPBOARD.with(|clipboard| clipboard.replace(None));
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Down(MouseButton::Right),
+        (2, 3),
+    );
+    let notice = "Couldn't paste: install wl-clipboard, or paste with Ctrl+Shift+V";
+    screen.draw(&mut app, after(5900)).unwrap();
+    assert_eq!(status_row(&screen), notice);
+    screen.draw(&mut app, after(6100)).unwrap();
+    assert_ne!(status_row(&screen), notice);
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+}
+
 #[test]
 fn a_copy_joins_the_rows_a_line_was_wrapped_into_and_keeps_real_breaks() {
     let line = "git commit --message 'a message long enough to wrap twice'";
