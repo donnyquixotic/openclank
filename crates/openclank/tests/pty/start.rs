@@ -24,7 +24,7 @@ fn started(name: &str, args: &[&str]) -> Terminal {
 #[test]
 fn a_start_shows_the_version_alone_and_the_trust_screen_tells_of_no_sandbox() {
     let mut terminal = started("start-ask", &[]);
-    terminal.wait_for(&format!("OpenClank v{}", env!("CARGO_PKG_VERSION")));
+    terminal.wait_for(&format!("openclank v{}", env!("CARGO_PKG_VERSION")));
     let shown = terminal.shown();
     for gone in [
         "● model",
