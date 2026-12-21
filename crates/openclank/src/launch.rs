@@ -15,8 +15,8 @@ use openclank_core::hooks::HookRunner;
 use openclank_core::permissions::{RuleFiles, Rules};
 use openclank_core::provider::{Limits, ModelRefError};
 use openclank_core::record::{
-    Conversation, InputSource, OpenError, Opened, PermissionMode, Record, RecordBody, SessionId,
-    StoreError, Writer,
+    Binding, Conversation, InputSource, OpenError, Opened, PermissionMode, Record, RecordBody,
+    SessionId, StoreError, Writer,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
@@ -249,13 +249,12 @@ impl Place {
         self.workspace.git_root()
     }
 
-    /// The model the resumed session names last, when its records can be
-    /// read; opening it says why they cannot.
-    fn recorded_model(&self) -> Option<String> {
+    /// The model the resumed session names last, at its effort, when its
+    /// records can be read; opening it says why they cannot.
+    fn recorded_model(&self) -> Option<Binding> {
         let id = self.resume?;
         let records = openclank_core::record::read(&self.data.join("sessions"), id).ok()?;
-        let model = Conversation::of(&records).ok()?.model?;
-        Some(model.to_string())
+        Conversation::of(&records).ok()?.model
     }
 }
 
@@ -439,9 +438,10 @@ pub(crate) fn connection(
 }
 
 /// The connection for a session at `place`: the model `flag` names, or
-/// else the one a resumed session names last while it is still configured,
-/// or else the configured one. A recorded model that is configured but
-/// cannot be reached, for want of its key say, fails the launch.
+/// else the one a resumed session names last, at its effort, while it is
+/// still configured, or else the configured one. A recorded model that is
+/// configured but cannot be reached, for want of its key say, fails the
+/// launch.
 pub(crate) fn connection_at(
     place: &Place,
     flag: Option<&str>,
@@ -450,9 +450,14 @@ pub(crate) fn connection_at(
     if flag.is_none()
         && let Some(recorded) = place.recorded_model()
     {
-        match connection(Some(&recorded), redactor) {
+        match connection(Some(&recorded.to_string()), redactor) {
             Err(error) if no_longer_configured(&error) => {}
-            connected => return connected,
+            connected => {
+                return connected.map(|mut connection| {
+                    connection.binding.effort = recorded.effort;
+                    connection
+                });
+            }
         }
     }
     connection(flag, redactor)

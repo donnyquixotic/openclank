@@ -331,13 +331,36 @@ fn exec_keyed(data: &Path, args: &[&str], key: Option<&str>) -> Output {
 }
 
 #[test]
-fn a_resumed_session_keeps_its_model_unless_that_model_is_no_longer_configured() {
+fn a_resumed_session_keeps_its_model_and_effort_unless_that_model_is_no_longer_configured() {
     let data = data_dir("exec-continue-model");
     std::fs::create_dir_all(data.join("config")).unwrap();
-    std::fs::write(data.join("config/config.toml"), UNREACHABLE).unwrap();
-    // The request fails, but the session is recorded on its model.
+    let configure = |effort: &str, endpoint: &str| {
+        let text = format!("effort = \"{effort}\"\n{UNREACHABLE}").replace("fixture", endpoint);
+        std::fs::write(data.join("config/config.toml"), text).unwrap();
+    };
+    let switched = || -> Vec<Value> {
+        session_lines(&data)
+            .iter()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|record| record["type"] == "model")
+            .map(|record| record["model"].clone())
+            .collect()
+    };
+    // Each request fails, but the session is recorded on its model.
+    configure("high", "fixture");
     let first = exec_keyed(&data, &["First."], Some(KEY));
     assert_eq!(first.status.code(), Some(1), "{first:?}");
+    // Resumed at the effort it ran at, not the one configured now.
+    configure("low", "fixture");
+    let resumed = exec_keyed(&data, &["--continue", "Second."], Some(KEY));
+    assert_eq!(resumed.status.code(), Some(1), "{resumed:?}");
+    assert_eq!(switched(), Vec::<Value>::new());
+    // The launch line's model runs at the configured effort.
+    let named = ["--continue", "--model", "fixture/small", "Third."];
+    let named = exec_keyed(&data, &named, Some(KEY));
+    assert_eq!(named.status.code(), Some(1), "{named:?}");
+    let low = serde_json::json!({"endpoint": "fixture", "model": "small", "effort": "low"});
+    assert_eq!(switched(), std::slice::from_ref(&low));
     let lines = session_lines(&data).len();
     // Still configured, but its key is missing: the resume fails, on no
     // other model.
@@ -349,17 +372,13 @@ fn a_resumed_session_keeps_its_model_unless_that_model_is_no_longer_configured()
             .contains("OPENCLANK_TEST_KEY")
     );
     assert_eq!(session_lines(&data).len(), lines);
-    // No longer configured: the configured model takes over.
-    std::fs::write(data.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
-    let moved = exec_keyed(&data, &["--continue", "Second."], None);
-    assert!(moved.status.success(), "{moved:?}");
-    let switched: Vec<Value> = session_lines(&data)
-        .iter()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|record| record["type"] == "model")
-        .collect();
-    assert_eq!(switched.len(), 1);
-    assert_eq!(switched[0]["model"]["endpoint"], "echo");
+    // No longer configured: the configured model takes over, at the
+    // configured effort.
+    configure("medium", "moved");
+    let moved = exec_keyed(&data, &["--continue", "Fourth."], Some(KEY));
+    assert_eq!(moved.status.code(), Some(1), "{moved:?}");
+    let medium = serde_json::json!({"endpoint": "moved", "model": "small", "effort": "medium"});
+    assert_eq!(switched(), [low, medium]);
 }
 
 #[test]
