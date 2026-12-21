@@ -296,8 +296,7 @@ fn the_agent_runs_in_its_own_session_linked_both_ways_and_listed_as_a_child() {
             op: call,
             child: child[0].session,
             agent: "worker".to_owned(),
-            label: Some("worker-1".to_owned()),
-            checkout: None,
+            label: "worker-1".to_owned(),
         }
     );
     assert!(matches!(child[0].body, RecordBody::Header(_)));

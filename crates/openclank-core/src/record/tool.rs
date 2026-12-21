@@ -44,14 +44,12 @@ pub struct ApprovalRequested {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside_sandbox: bool,
     /// Why it asks, which the question shows while it's open; empty when
-    /// nothing says why, and in records written before it, whose display
-    /// may end with it.
+    /// nothing says why.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
     /// A digest of the call's tool and arguments, equal for the same call
     /// in this run, so a front-end can tell two requests for one call from
-    /// two that only display alike; 0 in records written before it.
-    #[serde(default)]
+    /// two that only display alike.
     pub call: u64,
 }
 

@@ -224,8 +224,7 @@ fn a_resumed_fork_has_only_its_own_agents_and_cost_and_shows_where_it_forked() {
             op: Seq(2),
             child: id(child),
             agent: "explorer".to_owned(),
-            label: Some(label.to_owned()),
-            checkout: None,
+            label: label.to_owned(),
         })
     };
     let tasked = RecordBody::UserInput(UserInput {

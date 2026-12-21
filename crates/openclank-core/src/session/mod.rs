@@ -135,8 +135,9 @@ pub struct Setup {
     pub agents: Agents,
     /// Where each turn finds the skills and agents again.
     pub folders: Option<Folders>,
-    /// Why each file was left out of the skills and agents given, as said
-    /// already; a turn notes only new ones.
+    /// Why each file was left out of the skills and agents given, and which
+    /// skill replaces a built-in one, as said already; a turn notes only new
+    /// ones.
     pub left_out: Vec<String>,
     /// The models for planning and for agents beside the session's own.
     pub roles: Roles,

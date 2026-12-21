@@ -207,6 +207,28 @@ fn a_resumed_session_sends_the_request_the_live_one_does() {
 }
 
 #[test]
+fn a_resumed_session_with_one_turn_near_the_window_sends_the_next_without_a_note() {
+    let (mut h, root) = project(vec![holding(reply("One."), 25_000)]);
+    h.say("a");
+    let Harness { store, session, .. } = h;
+    drop(session);
+    let mut h = resumed(store, &root, vec![reply("Two.")]);
+    assert_eq!(h.say("b").reason, TurnEnd::Completed);
+    assert_eq!(errors(&h), [] as [String; 0]);
+    assert_eq!(compacted(&h), []);
+}
+
+#[test]
+fn a_first_turn_over_the_window_with_nothing_to_summarize_stops_on_the_second_try() {
+    let read_kept = |id| holding(calls(&[(id, "read", r#"{"path":"kept.txt"}"#)]), 27_000);
+    let (mut h, _root) = project(vec![read_kept("k1"), read_kept("k2"), reply("Never sent.")]);
+    assert_eq!(h.say("read it").reason, TurnEnd::Error);
+    assert_eq!(h.provider.requests().len(), 2);
+    assert_eq!(errors(&h), [STILL_FULL]);
+    assert_eq!(compacted(&h), []);
+}
+
+#[test]
 fn undo_after_a_cut_restores_a_file_a_summarized_step_changed() {
     let read_kept = ("k", "read", r#"{"path":"kept.txt"}"#);
     let edit = r#"{"path":"kept.txt","old_string":"one","new_string":"two"}"#;
