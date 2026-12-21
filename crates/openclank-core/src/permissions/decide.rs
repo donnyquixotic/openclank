@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 mod options;
+mod outside;
 
 use super::command::{CommandLine, Part, Word, join, patterned, values};
 use super::powershell;
@@ -18,6 +19,8 @@ use crate::hash::ContentHash;
 use crate::record::PermissionMode;
 use crate::tools::command::Shell;
 use crate::workspace::Workspace;
+
+pub use outside::decide_outside_sandbox;
 
 /// Whether a call runs, asks first or is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -272,36 +275,6 @@ fn decide_line(line: &CommandLine, context: &Context<'_>) -> Verdict {
         )
     });
     verdict(needs, context.mode)
-}
-
-/// Decides `command` for a call that asks to leave the sandbox: as in ask
-/// mode, except that it runs without asking only when your allow rules
-/// cover every part of it. Nothing else does, not a built-in read-only
-/// command, a version check or a line with no command, since a sandboxed
-/// command could have replaced the program or shell they start.
-#[must_use]
-pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
-    let asked = Context {
-        mode: PermissionMode::Ask,
-        ..*context
-    };
-    let verdict = decide(command, &asked);
-    let covered = read(command, context.shell).is_some_and(|line| {
-        !line.parts().is_empty()
-            && line.all().all(|part| {
-                !part.words().is_empty() && context.matching(Decision::Allow, part).is_some()
-            })
-    });
-    if verdict.decision == Decision::Allow && !covered {
-        return asks("Only your allow rules run a command outside the sandbox without asking.");
-    }
-    if verdict.decision != Decision::Deny
-        && read(command, context.shell)
-            .is_some_and(|line| line.all().any(|part| context.runs_by_git(part)))
-    {
-        return asks(GIT_RUNS);
-    }
-    verdict
 }
 
 /// Combines what each part needs: the command runs only if every part does.
@@ -748,6 +721,15 @@ impl Context<'_> {
 
     /// A part that asks, with the rule "always" would save for it.
     fn asks(&self, part: &Part, reason: Option<&str>) -> Need {
+        Need::Asks {
+            reason: reason.map(str::to_owned),
+            rule: self.always_rule(part),
+        }
+    }
+
+    /// The allow rule "always" saves for `part`: its first two words, or
+    /// the whole command for a program that can run anything.
+    fn always_rule(&self, part: &Part) -> Option<Rule> {
         let words = part.words();
         let program = self.basename(part.program());
         let exact = EXACT.contains(&program)
@@ -758,10 +740,7 @@ impl Context<'_> {
         } else {
             words.len().min(2)
         };
-        Need::Asks {
-            reason: reason.map(str::to_owned),
-            rule: Rule::parse(Decision::Allow, &join(&words[..take]), self.project_rules).ok(),
-        }
+        Rule::parse(Decision::Allow, &join(&words[..take]), self.project_rules).ok()
     }
 
     /// The name a version check of `part` looks for on the `PATH`.
