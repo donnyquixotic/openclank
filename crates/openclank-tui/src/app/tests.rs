@@ -1695,7 +1695,7 @@ mod permissions {
             "  ask    git push  built in",
             "  allow  cargo test  /work/config/rules.toml",
             "  ! /repo/.openclank/config.toml, line 2: unknown field `allow`",
-            "Tab switches, Esc to close",
+            "Tab switches, Esc or type to close",
         ] {
             assert!(shown.iter().any(|row| row == line), "{line}: {shown:#?}");
         }
@@ -3055,6 +3055,7 @@ mod remote;
 mod resume;
 mod review;
 mod tasks;
+mod typing;
 
 #[test]
 fn a_mode_or_a_session_number_that_isnt_one_is_named_in_the_answer() {
