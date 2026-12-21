@@ -80,8 +80,7 @@ impl Session {
             op,
             child: writer.session(),
             agent: agent.name.clone(),
-            label: Some(label.clone()),
-            checkout: None,
+            label: label.clone(),
         }))?;
         let mut child = self.child(writer, &agent, model, op)?;
         child.submit(call.task, InputSource::Delegate)?;
@@ -108,7 +107,7 @@ impl Session {
             .iter()
             .filter(|record| {
                 matches!(&record.body, RecordBody::Delegated(delegated)
-                    if delegated.agent == agent && delegated.label.is_some())
+                    if delegated.agent == agent)
             })
             .count();
         format!("{agent}-{}", runs + 1)

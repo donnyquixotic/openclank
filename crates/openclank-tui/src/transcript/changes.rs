@@ -65,10 +65,8 @@ impl Transcript {
 
     /// Names a delegation's agent by its label once it started.
     pub(super) fn delegated(&mut self, delegated: &Delegated) {
-        if let Some(delegation) = self.delegations.get_mut(&delegated.op)
-            && let Some(label) = &delegated.label
-        {
-            label.clone_into(&mut delegation.agent);
+        if let Some(delegation) = self.delegations.get_mut(&delegated.op) {
+            delegated.label.clone_into(&mut delegation.agent);
         }
     }
 
