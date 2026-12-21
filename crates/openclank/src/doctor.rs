@@ -10,11 +10,16 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::Duration;
 
 use openclank_core::provider::{EndpointId, ModelRef, Protocol};
 use openclank_core::redact::{RedactError, Redactor};
 use openclank_core::workspace::Workspace;
+use openclank_tui::McpStart;
+use url::{Position, Url};
 
 use crate::config::{self, Config, ConfigError, EndpointConfig, check_endpoint};
 use crate::connect;
@@ -71,24 +76,8 @@ impl fmt::Display for Check {
 
 /// Runs the checks, prints them, and returns the exit code.
 pub(crate) fn main() -> ExitCode {
-    let variable = |name: &str| env::var_os(name);
-    let keychain = keys::os_keychain();
-    let report = checks(
-        paths::config_dir().as_deref(),
-        paths::data_dir().as_deref(),
-        config::model_variable(),
-        keychain.as_ref(),
-        &variable,
-        &reach,
-    );
-    let mut report = with_file_tools(report);
-    report.checks.push(Check::new(
-        Status::Note,
-        "clipboard",
-        openclank_tui::clipboard_status(),
-    ));
-    let report = with_mcp_servers(report, paths::config_dir().as_deref());
-    let report = with_hooks(report, paths::config_dir().as_deref());
+    let dir = paths::config_dir();
+    let report = with_hooks(with_mcp_servers(report(), dir.as_deref()), dir.as_deref());
     let failed = report
         .checks
         .iter()
@@ -111,6 +100,69 @@ fn reach(protocol: Protocol, base_url: &str) -> Result<(), String> {
     // dropping the runtime would wait for it.
     runtime.shutdown_background();
     reached.map_err(|unreached| unreached.to_string())
+}
+
+/// What starts the report a session's `/doctor` shows, on a thread of its
+/// own, and gives back where its lines arrive, redacted. The MCP servers'
+/// lines say what the session's start found of them, `mcp`: starting them
+/// again would run a second copy of each.
+pub(crate) fn in_session(mcp: Vec<(String, McpStart)>) -> impl Fn() -> Receiver<Vec<String>> {
+    let mcp = Arc::new(mcp);
+    move || {
+        let (sender, lines) = mpsc::channel();
+        let mcp = Arc::clone(&mcp);
+        thread::spawn(move || {
+            let dir = paths::config_dir();
+            // The session may have ended, and no one waits for the lines.
+            let _ = sender.send(session_lines(report(), &mcp, dir.as_deref()));
+        });
+        lines
+    }
+}
+
+/// Every check but the MCP servers' and the hooks'.
+fn report() -> Report {
+    let variable = |name: &str| env::var_os(name);
+    let keychain = keys::os_keychain();
+    let report = checks(
+        paths::config_dir().as_deref(),
+        paths::data_dir().as_deref(),
+        config::model_variable(),
+        keychain.as_ref(),
+        &variable,
+        &reach,
+    );
+    let mut report = with_file_tools(report);
+    report.checks.push(Check::new(
+        Status::Note,
+        "clipboard",
+        openclank_tui::clipboard_status(),
+    ));
+    report
+}
+
+/// `report`'s lines, redacted, with a line for each MCP server as `mcp`
+/// says the session's start found it, then the hooks' in `dir`.
+fn session_lines(
+    mut report: Report,
+    mcp: &[(String, McpStart)],
+    dir: Option<&Path>,
+) -> Vec<String> {
+    let started = mcp.iter().map(|(name, start)| {
+        let subject = format!("mcp {name}");
+        match start {
+            McpStart::Started(1) => Check::new(Status::Ok, subject, "started, 1 tool"),
+            McpStart::Started(tools) => {
+                Check::new(Status::Ok, subject, format!("started, {tools} tools"))
+            }
+            McpStart::NotHere => {
+                Check::new(Status::Ok, subject, "not started here: outside its folders")
+            }
+            McpStart::Failed(why) => Check::new(Status::Fail, subject, why.as_str()),
+        }
+    });
+    report.checks.extend(started);
+    lines(&with_hooks(report, dir))
 }
 
 /// `report` with a line for each hook the configuration in `dir` names,
@@ -195,14 +247,22 @@ fn file_tools() -> Check {
     }
 }
 
-/// Writes the report's checks to `out`, one line each, redacted by its
-/// redactor, since a line can quote a URL or a value from the
-/// configuration, and any of those can hold a key.
+/// Writes the report's lines to `out`.
 fn print(out: &mut impl Write, report: &Report) -> io::Result<()> {
-    for check in &report.checks {
-        writeln!(out, "{}", report.redactor.redact(&check.to_string()))?;
-    }
-    Ok(())
+    lines(report)
+        .iter()
+        .try_for_each(|line| writeln!(out, "{line}"))
+}
+
+/// The report's checks, one line each, redacted by its redactor, since a
+/// line can quote a URL or a value from the configuration, and any of
+/// those can hold a key.
+fn lines(report: &Report) -> Vec<String> {
+    report
+        .checks
+        .iter()
+        .map(|check| report.redactor.redact(&check.to_string()).into_owned())
+        .collect()
 }
 
 /// Every check, given where the configuration and the data live, the value
@@ -308,6 +368,21 @@ fn creatable(dir: &Path) -> Check {
 /// Whether an endpoint speaking a protocol answers at a base URL; why not,
 /// in words, when it doesn't.
 type Reach = dyn Fn(Protocol, &str) -> Result<(), String>;
+
+/// `base_url` as a line shows it: its scheme, host, port and path, without
+/// the user information or the query, either of which can hold a key.
+fn shown(base_url: &str) -> String {
+    Url::parse(base_url).map_or_else(
+        |_| String::new(),
+        |url| {
+            format!(
+                "{}://{}",
+                url.scheme(),
+                &url[Position::BeforeHost..Position::AfterPath]
+            )
+        },
+    )
+}
 
 /// Where the checks read keys from.
 struct KeyReader<'a> {
@@ -449,7 +524,11 @@ fn endpoint(
     };
     Ok(
         match check_endpoint(id, endpoint.protocol, &endpoint.base_url) {
-            Ok(()) => Check::new(Status::Ok, subject, format!("{}, {key}", endpoint.base_url)),
+            Ok(()) => Check::new(
+                Status::Ok,
+                subject,
+                format!("{}, {key}", shown(&endpoint.base_url)),
+            ),
             Err(error) => Check::new(Status::Fail, subject, error.to_string()),
         },
     )
