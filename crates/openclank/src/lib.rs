@@ -26,7 +26,7 @@ mod setup;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use openclank_core::record::SessionId;
 
@@ -40,6 +40,7 @@ use crate::launch::{Mode, Opening, Sandboxing};
     name = "openclank",
     bin_name = "openclank",
     version,
+    disable_version_flag = true,
     about,
     args_conflicts_with_subcommands = true
 )]
@@ -64,6 +65,9 @@ struct Cli {
     /// Turns remote on as the session starts, for your phone.
     #[arg(long)]
     remote: bool,
+    /// Print version.
+    #[arg(short = 'v', short_alias = 'V', long, action = ArgAction::Version)]
+    version: (),
     #[command(subcommand)]
     command: Option<Commands>,
 }
