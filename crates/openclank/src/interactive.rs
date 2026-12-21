@@ -451,7 +451,7 @@ fn run(
     let mut app = app
         .with_start(&started.start)
         .with_details(details)
-        .with_doctor(crate::doctor::in_session(started.start.mcp.clone()))
+        .with_doctor(crate::doctor::in_session(started.start.mcp))
         .with_sessions(Box::new(started.others));
     if flags.remote && fresh_remote {
         app.start_remote();

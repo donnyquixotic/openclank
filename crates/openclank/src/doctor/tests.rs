@@ -463,6 +463,7 @@ fn the_in_session_report_is_redacted_and_says_what_the_session_started() {
     ));
     let mcp = [
         ("files".to_owned(), McpStart::Started(2)),
+        ("one".to_owned(), McpStart::Started(1)),
         ("elsewhere".to_owned(), McpStart::NotHere),
         (
             "leaky".to_owned(),
@@ -474,6 +475,7 @@ fn the_in_session_report_is_redacted_and_says_what_the_session_started() {
         [
             "ok    endpoint mirror      https://a.example/[REDACTED:credential]/v1",
             "ok    mcp files            started, 2 tools",
+            "ok    mcp one              started, 1 tool",
             "ok    mcp elsewhere        not started here: outside its folders",
             "fail  mcp leaky            rejected [REDACTED:credential]",
         ]
@@ -493,4 +495,18 @@ fn the_in_session_report_starts_no_mcp_server() {
     let lines = session_lines(empty(), &[], Some(&dir));
     assert!(!started.exists(), "the server ran");
     assert!(lines.is_empty(), "{lines:?}");
+}
+
+#[test]
+fn an_endpoints_line_leaves_out_the_user_information_and_the_query() {
+    let text = "[endpoints.local]\nprotocol = \"openai_compatible\"\nbase_url = \"http://user:pw-secret-0123@127.0.0.1:8080/v1?api_key=query-secret-0123\"\n";
+    let report = full_report(Some(text), None);
+    assert_eq!(
+        line(&report.checks, "endpoint local").detail,
+        "http://127.0.0.1:8080/v1, no key, reachable"
+    );
+    let shown = printed(&report);
+    for secret in ["pw-secret-0123", "query-secret-0123"] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
 }

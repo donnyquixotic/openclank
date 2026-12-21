@@ -19,6 +19,7 @@ use openclank_core::provider::{EndpointId, ModelRef, Protocol};
 use openclank_core::redact::{RedactError, Redactor};
 use openclank_core::workspace::Workspace;
 use openclank_tui::McpStart;
+use url::{Position, Url};
 
 use crate::config::{self, Config, ConfigError, EndpointConfig, check_endpoint};
 use crate::connect;
@@ -150,6 +151,7 @@ fn session_lines(
     let started = mcp.iter().map(|(name, start)| {
         let subject = format!("mcp {name}");
         match start {
+            McpStart::Started(1) => Check::new(Status::Ok, subject, "started, 1 tool"),
             McpStart::Started(tools) => {
                 Check::new(Status::Ok, subject, format!("started, {tools} tools"))
             }
@@ -367,6 +369,21 @@ fn creatable(dir: &Path) -> Check {
 /// in words, when it doesn't.
 type Reach = dyn Fn(Protocol, &str) -> Result<(), String>;
 
+/// `base_url` as a line shows it: its scheme, host, port and path, without
+/// the user information or the query, either of which can hold a key.
+fn shown(base_url: &str) -> String {
+    Url::parse(base_url).map_or_else(
+        |_| String::new(),
+        |url| {
+            format!(
+                "{}://{}",
+                url.scheme(),
+                &url[Position::BeforeHost..Position::AfterPath]
+            )
+        },
+    )
+}
+
 /// Where the checks read keys from.
 struct KeyReader<'a> {
     keychain: &'a dyn Keychain,
@@ -507,7 +524,11 @@ fn endpoint(
     };
     Ok(
         match check_endpoint(id, endpoint.protocol, &endpoint.base_url) {
-            Ok(()) => Check::new(Status::Ok, subject, format!("{}, {key}", endpoint.base_url)),
+            Ok(()) => Check::new(
+                Status::Ok,
+                subject,
+                format!("{}, {key}", shown(&endpoint.base_url)),
+            ),
             Err(error) => Check::new(Status::Fail, subject, error.to_string()),
         },
     )

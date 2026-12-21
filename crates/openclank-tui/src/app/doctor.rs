@@ -44,6 +44,12 @@ impl App {
             Err(TryRecvError::Disconnected) => vec![STOPPED.to_owned()],
         };
         self.checking = None;
+        // The report redacts the keys it read; the session's redactor holds
+        // the rest, such as an MCP server's token.
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|line| self.redactor.redact(line))
+            .collect();
         self.transcript.notice(&lines);
         true
     }

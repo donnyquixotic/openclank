@@ -444,11 +444,21 @@ fn a_configured_session_answers_and_leaves_the_terminal_as_it_found_it() {
 }
 
 #[test]
-fn doctor_reports_inside_the_session() {
+fn doctor_reports_inside_the_session_and_starts_no_server_again() {
     let dir = scratch("doctor-in-session");
+    // A server that only counts its starts, a line each.
+    let script = dir.join("count.py");
+    let starts = dir.join("starts");
+    fs::write(
+        &script,
+        "import sys\nopen(sys.argv[1], 'a').write('start\\n')\n",
+    )
+    .unwrap();
     fs::write(
         dir.join("config/config.toml"),
-        format!("model = \"echo/echo\"\n{SCROLLBACK}"),
+        format!(
+            "model = \"echo/echo\"\n{SCROLLBACK}[mcp_servers.count]\ncommand = \"python3\"\nargs = [{script:?}, {starts:?}]\n"
+        ),
     )
     .unwrap();
     let mut terminal = Terminal::bare(&dir);
@@ -457,6 +467,12 @@ fn doctor_reports_inside_the_session() {
     terminal.submit("/doctor");
     terminal.wait_for("Checking…");
     terminal.wait_for("note  sandbox");
+    terminal.wait_for("fail  mcp count");
+    assert_eq!(
+        fs::read_to_string(&starts).unwrap(),
+        "start\n",
+        "started once"
+    );
     assert!(terminal.quit(), "the session ends cleanly");
 }
 

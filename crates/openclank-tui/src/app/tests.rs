@@ -3178,3 +3178,29 @@ fn a_doctor_that_stops_without_a_report_says_so_and_can_run_again() {
     assert_eq!(submit(&mut app, "/doctor"), None);
     assert_eq!(runs.get(), 2, "a later /doctor runs again");
 }
+
+#[test]
+fn doctors_report_is_drawn_redacted_by_the_sessions_redactor() {
+    let mut redactor = openclank_core::redact::Redactor::new();
+    redactor.add_key("mcp-token-0123456789").unwrap();
+    let (sender, lines) = std::sync::mpsc::channel();
+    let lines = std::cell::Cell::new(Some(lines));
+    let mut app = App::new(Arc::new(redactor))
+        .with_screen(crate::settings::Screen::Scrollback)
+        .with_doctor(move || lines.take().unwrap());
+    assert_eq!(submit(&mut app, "/doctor"), None);
+    sender
+        .send(vec![
+            "ok    hook Stop            `notify --token mcp-token-0123456789`".to_owned(),
+        ])
+        .unwrap();
+    assert!(app.refresh_doctor());
+    assert_eq!(
+        finished(&mut app),
+        [
+            "Checking…",
+            "",
+            "ok    hook Stop            `notify --token [REDACTED:credential]`"
+        ]
+    );
+}
