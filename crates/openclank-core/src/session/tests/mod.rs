@@ -23,6 +23,7 @@ mod diff;
 mod fake;
 mod files;
 mod fork;
+mod found;
 mod full;
 mod goal;
 mod hooks;
@@ -174,6 +175,8 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         mcp: None,
         skills: Skills::default(),
         agents: Agents::default(),
+        folders: None,
+        left_out: Vec::new(),
         roles: Roles::default(),
         max_agents: DEFAULT_MAX_AGENTS,
         hooks: Arc::default(),

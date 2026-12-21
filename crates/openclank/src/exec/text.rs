@@ -75,6 +75,9 @@ impl Text {
                 self.shown(shown, out, err)
             }
             EventKind::Record(appended) => self.record(&appended.record.body, redactor, out, err),
+            EventKind::Found(notes) => notes.iter().try_for_each(|note| {
+                writeln!(err, "openclank: {}", shown(note, self.terminals.err))
+            }),
             EventKind::ReasoningDelta { .. }
             | EventKind::Meter(_)
             | EventKind::Context(_)

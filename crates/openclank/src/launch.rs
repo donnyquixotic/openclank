@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use openclank_core::agents::{self, Agents};
+use openclank_core::agents::Agents;
 use openclank_core::hooks::HookRunner;
 use openclank_core::permissions::{RuleFiles, Rules};
 use openclank_core::provider::{Limits, ModelRefError};
@@ -20,12 +20,12 @@ use openclank_core::record::{
 };
 use openclank_core::redact::Redactor;
 use openclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
-use openclank_core::skills::{Skills, Sources};
+use openclank_core::skills::{Folders, Skills};
 use openclank_core::tools::FileTools;
 use openclank_core::tools::command::AutoRuns;
 use openclank_core::tools::mcp::McpServers;
 use openclank_core::workspace::{Names, Workspace};
-use openclank_tui::{Resumable, SandboxCheck};
+use openclank_tui::{Resumable, SandboxCheck, SkillMenu};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::panel::PersonalFile;
@@ -266,6 +266,8 @@ pub(crate) struct Started {
     pub(crate) history: Vec<Record>,
     /// What the session's first lines say.
     pub(crate) start: openclank_tui::Start,
+    /// Finds your skills and the project's for the `/` menu.
+    pub(crate) menu: SkillMenu,
     /// The project's `AGENTS.md` files the session reads, by their names
     /// from the repository's top.
     pub(crate) project_guidance: Vec<String>,
@@ -516,24 +518,15 @@ pub(crate) fn start(
     let folder = workspace.project_root();
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
-    let user_skills = config.as_ref().map(|dir| dir.join("skills"));
-    let home = env::home_dir();
-    let (skills, skipped) = Skills::discover(&Sources {
-        user: user_skills.as_deref(),
-        home: home.as_deref(),
-        project: folder,
+    let folders = Folders {
+        skills: config.as_ref().map(|dir| dir.join("skills")),
+        agents: config.as_ref().map(|dir| dir.join("agents")),
+        home: env::home_dir(),
+        project: folder.to_owned(),
         reserved: &openclank_tui::COMMANDS,
-        exclusions: rules.exclusions(),
-        redactor: &connection.redactor,
-    });
-    let (agents, agent_problems) = Agents::discover(&agents::Sources {
-        user: config.as_ref().map(|dir| dir.join("agents")).as_deref(),
-        project: folder,
-        exclusions: rules.exclusions(),
-        redactor: &connection.redactor,
-    });
-    interaction::left_out(&skipped, &connection.redactor).map_err(LaunchError::Output)?;
-    interaction::left_out(&agent_problems, &connection.redactor).map_err(LaunchError::Output)?;
+    };
+    let (skills, agents, left_out) = folders.find(rules.exclusions(), &connection.redactor);
+    interaction::left_out(&left_out, &connection.redactor).map_err(LaunchError::Output)?;
     interaction::problems(rules.problems(), &connection.redactor).map_err(LaunchError::Output)?;
     if let Some(reason) = workspace.unreadable_git() {
         interaction::unreadable_git(reason, &connection.redactor).map_err(LaunchError::Output)?;
@@ -568,7 +561,6 @@ pub(crate) fn start(
         model: connection.binding.clone(),
         model_note: connection.assumed.then(connect::assumed_limits),
         offer_init: just_trusted && resume.is_none() && files.project_guidance().is_empty(),
-        skills: menu_skills(&skills),
         mcp: mcp_found,
         sandbox: sandbox_check(mode, sandboxing),
         copied: None,
@@ -578,9 +570,12 @@ pub(crate) fn start(
     let redactor = Arc::clone(&connection.redactor);
     let fetcher = openclank_providers::WebFetcher::new(&connection.proxy)?;
     let hooks = hook_runner(&connection, files.workspace().root())?;
+    let menu = skill_menu(&folders, &rule_files, &connection.redactor);
     let mut setup = setup(connection, root.clone(), mode, rules);
     setup.hook_runner = hooks;
     setup.rule_files = Some(rule_files);
+    setup.folders = Some(folders);
+    setup.left_out = left_out;
     setup.files = Some(files);
     setup.shell = Some(shell);
     setup.fetcher = Some(Arc::new(fetcher));
@@ -599,6 +594,7 @@ pub(crate) fn start(
         session,
         history,
         start,
+        menu,
         project_guidance,
         others,
     })
@@ -660,14 +656,20 @@ fn open_or_copy(
     }
 }
 
-/// Each of `skills` as the `/` menu lists it: its name, and the first line
-/// of what it's for.
-fn menu_skills(skills: &Skills) -> Vec<(String, String)> {
-    let listed = skills.as_slice().iter().map(|skill| {
-        let says = skill.description.lines().next().unwrap_or_default();
-        (skill.name.clone(), says.trim().to_owned())
-    });
-    listed.collect()
+/// The skills in `folders` as the `/` menu lists them when asked, under
+/// the rules `rule_files` hold then: each name, and the first line of what
+/// it's for.
+fn skill_menu(folders: &Folders, rule_files: &RuleFiles, redactor: &Arc<Redactor>) -> SkillMenu {
+    let (folders, rule_files, redactor) =
+        (folders.clone(), rule_files.clone(), Arc::clone(redactor));
+    Box::new(move || {
+        let (skills, _) = Skills::discover(&folders, rule_files.load().exclusions(), &redactor);
+        let listed = skills.as_slice().iter().map(|skill| {
+            let says = skill.description.lines().next().unwrap_or_default();
+            (skill.name.clone(), says.trim().to_owned())
+        });
+        listed.collect()
+    })
 }
 
 /// What a start in `mode` says of the sandbox: only auto probes it,
@@ -786,6 +788,8 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         mcp: None,
         skills: Skills::default(),
         agents: Agents::default(),
+        folders: None,
+        left_out: Vec::new(),
         max_agents: connection.max_agents,
         roles: connection.roles,
         hooks: Arc::new(connection.hooks),
