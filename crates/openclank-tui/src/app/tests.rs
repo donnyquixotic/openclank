@@ -781,9 +781,7 @@ fn only_a_submitted_permissions_add_or_remove_line_changes_a_rule() {
         finished(&mut app)
     };
     assert!(
-        help.contains(
-            &"  /permissions [mode|add|remove] pick a mode; see, allow or remove rules".to_owned()
-        ),
+        help.contains(&"  /permissions [mode]  pick a mode; see, add or remove rules".to_owned()),
         "{help:?}"
     );
 }

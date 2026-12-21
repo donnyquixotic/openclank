@@ -35,7 +35,7 @@ fn read(path: &Path) -> Vec<u8> {
 }
 
 #[test]
-fn allow_saves_your_rule_in_the_projects_file_and_it_decides_at_once() {
+fn add_saves_your_rule_in_the_projects_file_and_it_decides_at_once() {
     let project = Project::new("");
     let ran = after(
         &project,
@@ -61,7 +61,7 @@ fn allow_saves_your_rule_in_the_projects_file_and_it_decides_at_once() {
 }
 
 #[test]
-fn allow_refuses_what_isnt_a_rule_with_the_parsers_words_and_changes_nothing() {
+fn add_refuses_what_isnt_a_rule_with_the_parsers_words_and_changes_nothing() {
     let project = Project::new("");
     let yours = "# mine\nallow = [\"npm test\"]\n";
     fs::create_dir_all(project.files.project().parent().unwrap()).unwrap();
@@ -69,7 +69,7 @@ fn allow_refuses_what_isnt_a_rule_with_the_parsers_words_and_changes_nothing() {
     let ran = after(&project, &[Command::AddAllowRule("a && b".to_owned())], &[]);
     assert_eq!(
         refused(&ran),
-        ["a rule is a command prefix: plain words, no operators or assignments"]
+        ["Not a rule: a rule is a command prefix: plain words, no operators or assignments"]
     );
     assert_eq!(project.saved(), yours);
     assert_eq!(ran.permissions().len(), 0);
@@ -157,5 +157,56 @@ fn text_naming_permissions_add_is_input_for_the_model_and_changes_no_rule() {
             .rules()
             .iter()
             .any(|rule| rule.to_string() == "rm")
+    );
+}
+
+#[test]
+fn add_refuses_a_wildcard_or_quotes_and_changes_nothing() {
+    let project = Project::new("");
+    let ran = after(
+        &project,
+        &[
+            Command::AddAllowRule("cargo *".to_owned()),
+            Command::AddAllowRule("'cargo build'".to_owned()),
+        ],
+        &[],
+    );
+    let why = "Not a rule: a rule is a command prefix and needs no wildcard or quotes; `cargo` covers `cargo build`.";
+    assert_eq!(refused(&ran), [why, why]);
+    assert_eq!(project.saved(), "");
+}
+
+#[test]
+fn a_remove_that_fails_on_the_second_file_says_what_it_took_out() {
+    let project = Project::new("allow = [\"git add\"]\n");
+    fs::create_dir_all(project.files.project().parent().unwrap()).unwrap();
+    fs::write(project.files.project(), "allow = [").unwrap();
+    let ran = after(
+        &project,
+        &[
+            Command::RemoveAllowRule("git add".to_owned()),
+            Command::ShowPermissions,
+        ],
+        &[],
+    );
+    let [said] = refused(&ran)[..] else {
+        panic!("{:?}", refused(&ran));
+    };
+    let global = project.files.global().unwrap();
+    assert!(
+        said.starts_with(&format!(
+            "Took `git add` out of {}, but not out of {}: ",
+            global.display(),
+            project.files.project().display()
+        )),
+        "{said}"
+    );
+    assert!(!fs::read_to_string(global).unwrap().contains("git add"));
+    // The rules in force are read again, so the panel no longer lists it.
+    let shown = ran.permissions()[0];
+    assert!(
+        !shown.rules.iter().any(|rule| rule.rule == "git add"),
+        "{:?}",
+        shown.rules
     );
 }

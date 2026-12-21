@@ -70,7 +70,7 @@ fn ten_entries_show_at_a_time_around_the_selected_one() {
     let last = shown(&menu, "/");
     assert_eq!(
         last[last.len() - 2],
-        "❯ /review                         review it my way"
+        "❯ /review              review it my way"
     );
     assert_eq!(last[0], "Settings");
 }

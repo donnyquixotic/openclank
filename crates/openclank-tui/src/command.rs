@@ -88,7 +88,7 @@ pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 /// rest of what you can type, and the keys.
 pub(crate) fn help() -> Vec<String> {
     let commands = ENTRIES.iter().flat_map(|entry| {
-        let line = format!("  {:<20} {}", entry.label(), entry.says);
+        let line = format!("  {:<21}{}", entry.label(), entry.says);
         let undo = (entry.name == "undo").then(|| format!("  {:<21}{UNDO_KEEPS}", ""));
         iter::once(line).chain(undo)
     });

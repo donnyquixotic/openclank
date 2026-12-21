@@ -8,9 +8,12 @@ use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::frontend::{EventKind, ListedRule, Permissions};
 use crate::permissions::{
-    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, Rule, RuleFiles,
+    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, Rule, RuleFiles, disallow_in,
 };
 use crate::record::{ModeSet, PermissionMode, RecordBody};
+
+/// Why `/permissions add` refuses a wildcard or quotes.
+const NO_WILDCARD: &str = "Not a rule: a rule is a command prefix and needs no wildcard or quotes; `cargo` covers `cargo build`.";
 
 /// The docs' page that lists the hosts `web_fetch` reaches without asking.
 const DOCUMENTATION_HOSTS_PAGE: &str = "https://openclank.ai/docs/tools";
@@ -134,10 +137,11 @@ impl Session {
             .rule_files
             .as_ref()
             .map(|files| edit_allow_rule(files, text, add));
+        // A removal can change one file before failing on the next.
+        self.reload_rules()?;
         if let Some(Err(why)) = changed {
             return self.refuse(Refusal::Rules, &why);
         }
-        self.reload_rules()?;
         self.show_permissions();
         Ok(())
     }
@@ -176,17 +180,39 @@ impl Session {
 }
 
 /// Adds the allow rule `text` to `files`' project file, or takes it out of
-/// that file and the global one; `Err` says why it didn't.
+/// that file and the global one, leaving their deny and ask rules, their
+/// hosts and a repository's configuration as they are; `Err` says why it
+/// didn't, and what it did first.
 fn edit_allow_rule(files: &RuleFiles, text: &str, add: bool) -> Result<(), String> {
-    let rule = Rule::parse(Decision::Allow, text, files.project()).map_err(|e| e.to_string())?;
+    if add && text.contains(['*', '\'', '"']) {
+        return Err(NO_WILDCARD.to_owned());
+    }
+    let rule = Rule::parse(Decision::Allow, text, files.project())
+        .map_err(|invalid| format!("Not a rule: {invalid}"))?;
     if add {
         return files
             .save(&[rule])
             .map_err(|error| format!("The rule was not saved: {error}"));
     }
-    match files.remove(&rule) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(format!("No allow rule of yours reads `{rule}`.")),
-        Err(error) => Err(format!("The rule was not removed: {error}")),
+    let text = rule.to_string();
+    let mut removed = None;
+    for path in files.global().into_iter().chain([files.project()]) {
+        match disallow_in(path, &text) {
+            Ok(true) => removed = Some(path),
+            Ok(false) => {}
+            Err(error) => {
+                return Err(match removed {
+                    Some(done) => format!(
+                        "Took `{text}` out of {}, but not out of {}: {error}",
+                        done.display(),
+                        path.display()
+                    ),
+                    None => format!("The rule was not removed: {error}"),
+                });
+            }
+        }
     }
+    removed
+        .map(drop)
+        .ok_or_else(|| format!("No allow rule of yours reads `{text}`."))
 }
