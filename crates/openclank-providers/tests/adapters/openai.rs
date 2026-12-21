@@ -367,12 +367,14 @@ fn a_refused_connection_proves_nothing_was_sent() {
         last_error(&items),
         &ProviderError::Unreachable {
             address: address.to_string(),
-            cause: "connection refused".to_owned()
+            cause: "nothing is listening there; start the server, or pick another model".to_owned()
         }
     );
     assert_eq!(
         last_error(&items).to_string(),
-        format!("couldn't connect to {address}: connection refused")
+        format!(
+            "couldn't connect to {address}: nothing is listening there; start the server, or pick another model"
+        )
     );
 }
 

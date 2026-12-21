@@ -1,5 +1,7 @@
 //! `openclank doctor`: checks what a session needs, one line per check, and
-//! says what is wrong. The exit code is 1 when any check fails.
+//! says what is wrong. Each configured endpoint is asked for its list of
+//! models, without its key, to see that something answers there. The exit
+//! code is 1 when any check fails.
 
 use std::env;
 use std::ffi::OsString;
@@ -8,8 +10,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
-use openclank_core::provider::{EndpointId, ModelRef};
+use openclank_core::provider::{EndpointId, ModelRef, Protocol};
 use openclank_core::redact::{RedactError, Redactor};
 use openclank_core::workspace::Workspace;
 
@@ -17,6 +20,9 @@ use crate::config::{self, Config, ConfigError, EndpointConfig, check_endpoint};
 use crate::connect;
 use crate::keys::{self, KeyStore, Keychain};
 use crate::{launch, models, paths};
+
+/// The longest an endpoint has to answer.
+const REACH_DEADLINE: Duration = Duration::from_secs(3);
 
 /// How a check came out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +79,7 @@ pub(crate) fn main() -> ExitCode {
         config::model_variable(),
         keychain.as_ref(),
         &variable,
+        &reach,
     );
     let mut report = with_file_tools(report);
     report.checks.push(Check::new(
@@ -91,6 +98,19 @@ pub(crate) fn main() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Whether the endpoint at `base_url`, which speaks `protocol`, answers
+/// through the configured proxy; why not, in words, when it doesn't.
+fn reach(protocol: Protocol, base_url: &str) -> Result<(), String> {
+    let proxy = connect::proxy().map_err(|error| error.to_string())?;
+    let runtime = launch::runtime().map_err(|error| error.to_string())?;
+    let asked = openclank_providers::http::reach(protocol, base_url, &proxy, REACH_DEADLINE);
+    let reached = runtime.block_on(asked);
+    // A name lookup runs on a blocking thread that outlives the deadline;
+    // dropping the runtime would wait for it.
+    runtime.shutdown_background();
+    reached.map_err(|unreached| unreached.to_string())
 }
 
 /// `report` with a line for each hook the configuration in `dir` names,
@@ -186,13 +206,15 @@ fn print(out: &mut impl Write, report: &Report) -> io::Result<()> {
 }
 
 /// Every check, given where the configuration and the data live, the value
-/// of `OPENCLANK_MODEL`, the keychain, and how variables are looked up.
+/// of `OPENCLANK_MODEL`, the keychain, how variables are looked up, and how
+/// an endpoint is reached.
 fn checks(
     config_dir: Option<&Path>,
     data_dir: Option<&Path>,
     model_variable: Result<Option<ModelRef>, ConfigError>,
     keychain: &dyn Keychain,
     variable: &dyn Fn(&str) -> Option<OsString>,
+    reach: &Reach,
 ) -> Report {
     let mut redactor = Redactor::new();
     let configured = match model_variable {
@@ -201,6 +223,7 @@ fn checks(
             data_dir,
             model_variable,
             &KeyReader { keychain, variable },
+            reach,
             &mut redactor,
         ),
         Err(error) => Ok((
@@ -282,6 +305,10 @@ fn creatable(dir: &Path) -> Check {
     }
 }
 
+/// Whether an endpoint speaking a protocol answers at a base URL; why not,
+/// in words, when it doesn't.
+type Reach = dyn Fn(Protocol, &str) -> Result<(), String>;
+
 /// Where the checks read keys from.
 struct KeyReader<'a> {
     keychain: &'a dyn Keychain,
@@ -295,6 +322,7 @@ fn configuration(
     data_dir: Option<&Path>,
     model_variable: Option<ModelRef>,
     reader: &KeyReader<'_>,
+    reach: &Reach,
     redactor: &mut Redactor,
 ) -> Result<(Vec<Check>, bool), RedactError> {
     let Some(dir) = dir else {
@@ -327,14 +355,27 @@ fn configuration(
     };
     let network = config.network;
     let keys = KeyStore::new(reader.keychain, dir, reader.variable);
-    let endpoints = config
-        .endpoints
-        .iter()
-        .map(|(id, endpoint)| self::endpoint(id, endpoint, &keys, redactor))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut endpoints = Vec::with_capacity(config.endpoints.len());
+    let mut model_reached = true;
+    for (id, endpoint) in &config.endpoints {
+        let mut check = self::endpoint(id, endpoint, &keys, redactor)?;
+        if check.status == Status::Ok {
+            match reach(endpoint.protocol, &endpoint.base_url) {
+                Ok(()) => check.detail.push_str(", reachable"),
+                Err(why) => {
+                    check = Check::new(Status::Fail, check.subject, why);
+                    model_reached &= config
+                        .model
+                        .as_ref()
+                        .is_none_or(|model| model.endpoint != *id);
+                }
+            }
+        }
+        endpoints.push(check);
+    }
     let mut checks = vec![
         Check::new(Status::Ok, "configuration", path.display().to_string()),
-        model(config, data_dir),
+        model(config, data_dir, model_reached),
     ];
     checks.extend(endpoints);
     Ok((checks, network))
@@ -342,8 +383,8 @@ fn configuration(
 
 /// Whether the session's model can be used: chosen and in the catalog, the
 /// list refreshed into `data_dir` included, with its price when the catalog
-/// has one.
-fn model(config: Config, data_dir: Option<&Path>) -> Check {
+/// has one, and its endpoint `reached`.
+fn model(config: Config, data_dir: Option<&Path>, reached: bool) -> Check {
     let fail = |detail: String| Check::new(Status::Fail, "model", detail);
     let Some(model) = config.model else {
         return fail("none chosen: set `model` in the configuration".to_owned());
@@ -363,6 +404,10 @@ fn model(config: Config, data_dir: Option<&Path>) -> Check {
         Ok(catalog) => catalog,
         Err(error) => return fail(error.to_string()),
     };
+    if !reached {
+        let detail = format!("{name}: its endpoint can't be reached");
+        return Check::new(Status::Note, "model", detail);
+    }
     let Some(entry) = catalog.entry(&model) else {
         return Check::new(
             Status::Note,
