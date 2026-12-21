@@ -4,8 +4,8 @@
 //! Each skill's name and description go in the prompt, and the model reads
 //! the file when it uses one; you invoke one with `/name`, which sends its
 //! text. The built-in skills are text only, and you invoke them; a skill of
-//! yours or the project's with the same name replaces one. Skills are
-//! guidance and grant no permissions.
+//! yours or the project's with the same name replaces one, which the
+//! session notes. Skills are guidance and grant no permissions.
 
 use std::fs;
 use std::io;
@@ -109,7 +109,8 @@ pub struct Folders {
 
 impl Folders {
     /// The skills and agents the folders hold, under `exclusions` and
-    /// redacted by `redactor`, and why each file left out was.
+    /// redacted by `redactor`, why each file left out was, and which skill
+    /// replaces a built-in one.
     #[must_use]
     pub fn find(
         &self,
@@ -129,7 +130,8 @@ impl Skills {
     /// directory. A skill without a valid name and description, too large,
     /// named as a command, its `SKILL.md` a file `exclusions` exclude, or
     /// from the project but leading outside it is left out, and so is a
-    /// directory that cannot be read, each with a sentence saying why.
+    /// directory that cannot be read, each with a sentence saying why; a
+    /// sentence also names each skill that replaces a built-in one.
     /// `redactor` applies to a skill's text before anything is cut.
     #[must_use]
     pub fn discover(
@@ -163,8 +165,8 @@ impl Skills {
     }
 
     /// Adds the skills in `root`, which must resolve `within` that
-    /// directory when given, and returns why any were left out; an absent
-    /// `root` holds none.
+    /// directory when given, and returns why any were left out and which
+    /// replace a built-in skill; an absent `root` holds none.
     fn load_root(
         &mut self,
         root: &Path,
@@ -195,7 +197,16 @@ impl Skills {
         for dir in dirs {
             match load(&dir, within, reserved, exclusions, redactor) {
                 Ok((skill, _)) if self.get(&skill.name).is_some() => {}
-                Ok((skill, _)) => self.skills.push(skill),
+                Ok((skill, _)) => {
+                    if BUILT_IN.iter().any(|(built_in, _)| *built_in == skill.name) {
+                        left_out.push(format!(
+                            "{} replaces the built-in skill {}",
+                            skill.path.display(),
+                            skill.name
+                        ));
+                    }
+                    self.skills.push(skill);
+                }
                 Err(problem) => left_out.push(format!(
                     "the skill in {} is left out: {problem}",
                     dir.display()
