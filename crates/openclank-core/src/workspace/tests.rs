@@ -107,7 +107,7 @@ fn git_metadata_project_config_and_own_directories_are_protected() {
 #[test]
 fn the_repository_is_found_above_the_workspace() {
     let root = Scratch::new();
-    fs::create_dir_all(root.join(".git")).unwrap();
+    root.file(".git/HEAD", "ref: refs/heads/main\n");
     fs::create_dir_all(root.join("crates/core")).unwrap();
     let workspace = Workspace::open(&root.join("crates/core"), &[]).unwrap();
     assert_eq!(workspace.git_root(), Some(root.as_ref()));
@@ -117,6 +117,21 @@ fn the_repository_is_found_above_the_workspace() {
             .git_root()
             .is_some()
     );
+}
+
+#[test]
+fn an_empty_git_folder_is_no_repository_so_the_one_around_it_counts() {
+    let root = Scratch::new();
+    fs::create_dir_all(root.join("plain/.git")).unwrap();
+    assert_eq!(
+        Workspace::open(&root.join("plain"), &[])
+            .unwrap()
+            .git_root(),
+        None
+    );
+    root.file(".git/HEAD", "ref: refs/heads/main\n");
+    let workspace = Workspace::open(&root.join("plain"), &[]).unwrap();
+    assert_eq!(workspace.git_root(), Some(root.as_ref()));
 }
 
 #[test]

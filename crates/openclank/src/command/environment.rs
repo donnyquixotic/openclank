@@ -1,10 +1,18 @@
 //! The environment a command gets: yours, unchanged, except OpenClank's
 //! own provider keys, its `OPENCLANK_*` variables and the names `env_exclude`
-//! lists in `config.toml`. On Windows, where a variable's name has no case,
-//! names are compared without it.
+//! lists in `config.toml`, and in a workspace with no repository of its own
+//! one Git setting after yours. On Windows, where a variable's name has no
+//! case, names are compared without it.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use openclank_core::workspace::holds_repository;
+
+/// Git opens a bare repository only where `--git-dir` or `GIT_DIR` names
+/// it, never one a sandboxed command could have written at the top.
+const GIT_SETTING: [&str; 2] = ["safe.bareRepository", "explicit"];
 
 /// The variables a command gets.
 #[derive(Clone)]
@@ -33,6 +41,15 @@ impl Environment {
         Self { variables }
     }
 
+    /// These variables with [`GIT_SETTING`] when `workspace` holds no
+    /// repository of its own, as a session finds it when it starts.
+    pub(crate) fn in_workspace(mut self, workspace: &Path) -> Self {
+        if !holds_repository(workspace).unwrap_or(false) {
+            add_git_setting(&mut self.variables);
+        }
+        self
+    }
+
     /// The `PATH` a command searches for programs.
     pub(super) fn path(&self) -> Option<&OsStr> {
         self.variables
@@ -45,6 +62,24 @@ impl Environment {
     pub(crate) const fn variables(&self) -> &BTreeMap<OsString, OsString> {
         &self.variables
     }
+}
+
+/// Adds [`GIT_SETTING`] after those `GIT_CONFIG_COUNT` gives Git, read as
+/// Git does; a count Git can't read is left for Git to refuse.
+fn add_git_setting(variables: &mut BTreeMap<OsString, OsString>) {
+    let Some(count) = variables
+        .get(OsStr::new("GIT_CONFIG_COUNT"))
+        .map_or(Some(0), |count| match count.to_str()? {
+            "" => Some(0),
+            count => count.trim_start().parse::<usize>().ok(),
+        })
+    else {
+        return;
+    };
+    let [key, value] = GIT_SETTING;
+    variables.insert(format!("GIT_CONFIG_KEY_{count}").into(), key.into());
+    variables.insert(format!("GIT_CONFIG_VALUE_{count}").into(), value.into());
+    variables.insert("GIT_CONFIG_COUNT".into(), (count + 1).to_string().into());
 }
 
 /// Whether two variable names are the same.
@@ -83,6 +118,64 @@ mod tests {
             .filter_map(|name| name.to_str())
             .collect();
         assert_eq!(names, ["GITHUB_TOKEN", "PATH", "SSH_AUTH_SOCK"]);
+    }
+
+    #[test]
+    fn git_opens_no_bare_repository_it_finds_where_the_workspace_has_none_of_its_own() {
+        use crate::fixture::Scratch;
+        let root = Scratch::created("environment");
+        let yours = || {
+            Environment::new(
+                [
+                    ("GIT_CONFIG_COUNT", "1"),
+                    ("GIT_CONFIG_KEY_0", "maintenance.auto"),
+                    ("GIT_CONFIG_VALUE_0", "false"),
+                ]
+                .map(|(name, value)| (name.into(), value.into())),
+                &[],
+            )
+        };
+        let (plain, repository, worktree) =
+            (root.join("plain"), root.join("repo"), root.join("tree"));
+        for folder in [
+            &plain,
+            &repository.join(".git"),
+            &repository.join("sub"),
+            &worktree,
+        ] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(repository.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: elsewhere\n").unwrap();
+        for own in [&repository, &worktree] {
+            assert_eq!(yours().in_workspace(own).variables(), yours().variables());
+        }
+        for none in [plain, repository.join("sub")] {
+            let added = yours().in_workspace(&none);
+            let variable = |name: &str| added.variables()[OsStr::new(name)].to_str().unwrap();
+            assert_eq!(variable("GIT_CONFIG_COUNT"), "2");
+            assert_eq!(variable("GIT_CONFIG_KEY_0"), "maintenance.auto");
+            assert_eq!(variable("GIT_CONFIG_KEY_1"), "safe.bareRepository");
+            assert_eq!(variable("GIT_CONFIG_VALUE_1"), "explicit");
+        }
+    }
+
+    #[test]
+    fn a_git_count_is_read_as_git_reads_it() {
+        let count = |count: &str| {
+            let mut variables = BTreeMap::from([("GIT_CONFIG_COUNT".into(), count.into())]);
+            add_git_setting(&mut variables);
+            variables[OsStr::new("GIT_CONFIG_COUNT")]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(count(""), "1");
+        assert_eq!(count(" 2"), "3");
+        // Git refuses these itself.
+        for unread in [" ", "1 ", "x"] {
+            assert_eq!(count(unread), unread);
+        }
     }
 
     #[cfg(windows)]

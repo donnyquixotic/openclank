@@ -1,6 +1,7 @@
 //! How OpenClank runs `git` itself, for `/diff`: with fixed arguments, and
 //! running no program the repository's files or a sandboxed command can
-//! set up: no hook, no filesystem monitor and no submodule recursion. Your
+//! set up: no hook, no filesystem monitor, no submodule recursion and no
+//! bare repository Git finds by itself. Your
 //! own Git configuration applies, as to your checkout (C12).
 
 use std::collections::BTreeSet;
@@ -52,9 +53,9 @@ impl Drop for NoHooks {
     }
 }
 
-/// `git -C dir` with no hook, no filesystem monitor and no submodule
-/// recursion, ready for its arguments, and the folder its hooks path names,
-/// which must outlive it.
+/// `git -C dir` with no hook, no filesystem monitor, no submodule
+/// recursion and no bare repository it finds by itself, ready for its
+/// arguments, and the folder its hooks path names, which must outlive it.
 pub(super) fn restricted(dir: &Path) -> io::Result<(Command, NoHooks)> {
     static MADE: AtomicU64 = AtomicU64::new(0);
     let hooks = NoHooks(std::env::temp_dir().join(format!(
@@ -83,6 +84,10 @@ pub(super) fn restricted(dir: &Path) -> io::Result<(Command, NoHooks)> {
             "core.fsmonitor=false",
             "-c",
             "submodule.recurse=false",
+            // A bare repository is only files a sandboxed command could
+            // write in the workspace.
+            "-c",
+            "safe.bareRepository=explicit",
         ]);
     Ok((command, hooks))
 }

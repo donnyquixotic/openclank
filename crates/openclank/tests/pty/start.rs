@@ -48,6 +48,7 @@ fn a_start_shows_the_version_alone_and_the_trust_screen_tells_of_no_sandbox() {
 #[cfg(target_os = "linux")]
 fn asked_from_a_subfolder(dir: &Path, path: &std::ffi::OsStr) -> Terminal {
     fs::create_dir_all(dir.join("work/.git")).unwrap();
+    fs::write(dir.join("work/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
     fs::create_dir_all(dir.join("work/sub")).unwrap();
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     let mut command = CommandBuilder::new("sh");

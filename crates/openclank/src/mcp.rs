@@ -331,7 +331,8 @@ impl Client {
                 cwd,
             } => {
                 let started_in = cwd.as_deref().unwrap_or(workspace);
-                let environment = Environment::new(env::vars_os(), excluded);
+                let environment =
+                    Environment::new(env::vars_os(), excluded).in_workspace(workspace);
                 let program = program(command, args, started_in, &environment, env);
                 Link::Program(
                     Program::start(name, program)

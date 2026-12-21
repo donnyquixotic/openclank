@@ -209,6 +209,7 @@ mod tests {
             unsandboxed: true.into(),
             network: false.into(),
             own: Vec::new(),
+            data: root.join("data"),
             temp: temp::TempDir::create().unwrap(),
             auto: std::sync::OnceLock::new(),
         };

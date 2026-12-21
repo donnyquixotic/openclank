@@ -77,6 +77,7 @@ impl Sandbox {
             temp: real(temp),
             own: own.to_vec(),
             network: network.into(),
+            lock: None,
         })
     }
 
@@ -108,7 +109,8 @@ impl Sandbox {
     /// # Errors
     ///
     /// Returns [`NotRun::Linked`] when a protected folder is reached through
-    /// a link a command could change.
+    /// a link a command could change, and [`NotRun::NoGit`] when a missing
+    /// `.git` can't be stood in for.
     pub(in crate::command) fn launch(
         &self,
         shell: &Path,
