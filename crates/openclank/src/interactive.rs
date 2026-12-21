@@ -594,7 +594,7 @@ fn carried_over(
 
 /// The session model and its effort that a session ended on, `model`,
 /// hands the one `next` opens: `/clear`, `/setup` and `/mcp` keep it, and a
-/// session resumed or forked runs on the one it names last.
+/// session resumed or forked runs on the one it names last, at its effort.
 fn model_kept(
     next: &Next,
     model: Option<(String, Option<Effort>)>,

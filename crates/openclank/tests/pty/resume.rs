@@ -204,6 +204,36 @@ fn clear_mcp_and_setup_keep_the_model_and_effort_switched_to_over_the_launch_lin
 }
 
 #[test]
+fn a_fork_runs_at_the_effort_the_session_last_ran_at() {
+    let dir = scratch("fork-effort");
+    // The fixture's endpoint is never asked.
+    let large = "\n[[models]]\nendpoint = \"fixture\"\nmodel = \"large\"\nreasoning = \"effort\"\n";
+    let config = format!("{}{large}", endpoint::fixture_config(1)).replacen("small", "large", 1);
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("○ ask · large");
+    let switches = || {
+        records(&dir)
+            .iter()
+            .filter(|record| record["type"] == "model")
+            .count()
+    };
+    terminal.submit("/effort");
+    terminal.wait_for("model default");
+    // Model default, low, medium, then high.
+    terminal.send(b"\x1b[B\x1b[B\x1b[B\r");
+    until(|| switches() == 1, "the effort", || terminal.shown());
+    terminal.submit("/fork");
+    terminal.wait_for("conversation:");
+    terminal.send(b"\r");
+    // The fork draws once it is resumed.
+    terminal.wait_for("Forked");
+    // It holds a copy of the switch and records none of its own.
+    assert_eq!(switches(), 2);
+}
+
+#[test]
 fn clear_opens_a_new_session_and_leaves_the_old_one_to_resume() {
     let dir = scratch("clear");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
