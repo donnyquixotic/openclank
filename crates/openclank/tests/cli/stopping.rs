@@ -1,5 +1,7 @@
 //! A signal that stops a headless run stops what the run started first.
 
+use std::process::{Child, Command};
+
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::*;
@@ -50,26 +52,17 @@ fn sigterm_stops_the_running_command_records_the_stop_and_exits_143() {
     assert_eq!(last["type"], "shutdown", "{records:#?}");
 }
 
-#[test]
-fn sighup_while_servers_start_stops_them_records_the_stop_and_exits_129() {
-    let data = data_dir("exec-sighup");
+/// `openclank exec Hello.` as `command` starts it, on the echo with the MCP
+/// `servers` configured, its sessions under `data`.
+fn exec_with(mut command: Command, data: &Path, servers: &str) -> Child {
     let config = data.join("config");
     std::fs::create_dir_all(&config).unwrap();
-    let pid = data.join("server.pid");
-    // A server that never answers holds the start open for its ten seconds.
-    let servers = format!(
-        "{}[mcp_servers.silent]\ncommand = \"sleep\"\nargs = [\"60\"]\n",
-        stubborn_server(&data, &pid)
-    );
-    std::fs::write(
-        config.join("config.toml"),
-        format!("model = \"echo/echo\"\n{servers}"),
-    )
-    .unwrap();
-    let child = binary()
+    let configured = format!("model = \"echo/echo\"\n{servers}");
+    std::fs::write(config.join("config.toml"), configured).unwrap();
+    command
         .current_dir(worktree())
         .args(["exec", "Hello."])
-        .env("OPENCLANK_DATA_DIR", &data)
+        .env("OPENCLANK_DATA_DIR", data)
         .env("OPENCLANK_CONFIG_DIR", &config)
         .env("OPENCLANK_NO_KEYCHAIN", "1")
         .env_remove("OPENCLANK_MODEL")
@@ -77,12 +70,43 @@ fn sighup_while_servers_start_stops_them_records_the_stop_and_exits_129() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn sigterm_while_servers_start_stops_them_records_the_stop_and_exits_143() {
+    let data = data_dir("exec-sigterm-start");
+    std::fs::create_dir_all(&data).unwrap();
+    let pid = data.join("server.pid");
+    // A server that never answers holds the start open for its ten seconds.
+    let servers = format!(
+        "{}[mcp_servers.silent]\ncommand = \"sleep\"\nargs = [\"60\"]\n",
+        stubborn_server(&data, &pid)
+    );
+    let child = exec_with(binary(), &data, &servers);
     let server = started_group(&pid);
-    kill_process(Pid::from_child(&child), Signal::HUP).unwrap();
+    kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
     let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(129), "{output:?}");
+    assert_eq!(output.status.code(), Some(143), "{output:?}");
     assert_ends_within_a_second(server);
     let last: Value = serde_json::from_str(session_lines(&data).last().unwrap()).unwrap();
     assert_eq!(last["type"], "shutdown", "{last:#?}");
+}
+
+#[test]
+fn exec_leaves_sighup_alone_so_a_run_under_nohup_goes_on() {
+    let data = data_dir("exec-nohup");
+    let pid = data.join("server.pid");
+    // A server that leaves after a second holds the start open until then.
+    let servers = format!(
+        "[mcp_servers.brief]\ncommand = \"sh\"\nargs = [\"-c\", \"echo $$ > '{}'; exec sleep 1\"]\n",
+        pid.display()
+    );
+    let mut nohup = Command::new("nohup");
+    nohup.arg(binary().get_program()).env("HOME", home());
+    let child = exec_with(nohup, &data, &servers);
+    started_group(&pid);
+    kill_process(Pid::from_child(&child), Signal::HUP).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }

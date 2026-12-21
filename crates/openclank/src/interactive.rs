@@ -1,11 +1,11 @@
 //! `openclank` at a terminal: a session in the inline interface, new or
 //! resumed. The engine runs on its own thread and the interface on this
 //! one; the session ends when the user quits, the interface stops, the
-//! terminal hangs up, or SIGINT, SIGTERM or SIGHUP asks the process to end,
-//! and what went wrong is said
-//! once the terminal is restored. A session picked with `/resume` opens
-//! once the current one has ended, and `/setup` asks its questions at the
-//! terminal between the session's end and its opening again.
+//! terminal hangs up, or SIGINT, SIGTERM or SIGHUP asks the process to
+//! end, and what went wrong is said once the terminal is restored. A
+//! session picked with `/resume` opens once the current one has ended, and
+//! `/setup` asks its questions at the terminal between the session's end
+//! and its opening again.
 
 use std::env;
 use std::ffi::OsString;
@@ -270,7 +270,7 @@ impl Signals {
                 token.cancel();
             });
         }
-        watch_terminal(hung_up.clone());
+        watch_terminal(hung_up.clone())?;
         Ok(Self { quit, hung_up })
     }
 
@@ -311,7 +311,7 @@ impl Signals {
 /// isn't the process's controlling terminal hangs up without a SIGHUP, and
 /// its reads then end at once and forever, which the interface can't see.
 #[cfg(unix)]
-fn watch_terminal(hung_up: CancellationToken) {
+fn watch_terminal(hung_up: CancellationToken) -> io::Result<()> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::io::Errno;
     // A poll already waiting isn't always woken by the hang-up on macOS.
@@ -319,7 +319,8 @@ fn watch_terminal(hung_up: CancellationToken) {
         tv_sec: 0,
         tv_nsec: 500_000_000,
     };
-    thread::spawn(move || {
+    let watching = thread::Builder::new().name("terminal-hang-up".to_owned());
+    watching.spawn(move || {
         let input = io::stdin();
         // Asking for the hang-up alone leaves input to the interface.
         let mut terminal = [PollFd::new(&input, PollFlags::HUP)];
@@ -329,11 +330,12 @@ fn watch_terminal(hung_up: CancellationToken) {
             match polled {
                 Ok(_) if seen.contains(PollFlags::HUP) => return hung_up.cancel(),
                 Ok(0) | Err(Errno::INTR) => {}
-                // A terminal poll can't watch has no hang-up to wait for.
+                // Poll can't watch this terminal, so there is no hang-up to wait for.
                 Ok(_) | Err(_) => return,
             }
         }
-    });
+    })?;
+    Ok(())
 }
 
 /// Ends the process once the session of a terminal that hung up has

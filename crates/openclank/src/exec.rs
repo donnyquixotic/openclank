@@ -49,11 +49,6 @@ const CANCELLED: u8 = 130;
 #[cfg(unix)]
 const TERMINATED: u8 = 143;
 
-/// Headless mode's exit code when SIGHUP stopped the run, as a shell
-/// reports one.
-#[cfg(unix)]
-const HUNG_UP: u8 = 129;
-
 /// Runs a prompt without the interface and prints what happens.
 #[derive(Debug, clap::Args)]
 #[expect(
@@ -112,7 +107,7 @@ enum ExecError {
     Runtime(io::Error),
     #[error("reading standard input: {0}")]
     Stdin(io::Error),
-    #[error("listening for Ctrl+C, SIGTERM and SIGHUP: {0}")]
+    #[error("listening for Ctrl+C and SIGTERM: {0}")]
     Signal(io::Error),
     #[error("writing the output: {0}")]
     Output(io::Error),
@@ -250,23 +245,21 @@ fn prompt(argument: Option<&str>, piped: Option<String>) -> Option<(String, Inpu
     }
 }
 
-/// Resolves to the exit code of the first stop signal: Ctrl-C's, SIGTERM's
-/// or SIGHUP's. The handlers are installed before this returns, so no
-/// signal between here and the first poll is lost.
+/// Resolves to the exit code of the first stop signal: Ctrl-C's, or
+/// SIGTERM's. SIGHUP is left alone, so `nohup` keeps a run going. The
+/// handlers are installed before this returns, so no signal between here
+/// and the first poll is lost.
 #[cfg(unix)]
 fn stop() -> io::Result<impl Future<Output = u8> + Send> {
     use std::task::Poll;
     use tokio::signal::unix::{SignalKind, signal};
     let mut interrupts = signal(SignalKind::interrupt())?;
     let mut terminations = signal(SignalKind::terminate())?;
-    let mut hangups = signal(SignalKind::hangup())?;
     Ok(std::future::poll_fn(move |context| {
         if interrupts.poll_recv(context).is_ready() {
             Poll::Ready(CANCELLED)
         } else if terminations.poll_recv(context).is_ready() {
             Poll::Ready(TERMINATED)
-        } else if hangups.poll_recv(context).is_ready() {
-            Poll::Ready(HUNG_UP)
         } else {
             Poll::Pending
         }
