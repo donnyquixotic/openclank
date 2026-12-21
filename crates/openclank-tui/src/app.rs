@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
 use openclank_core::frontend::{Command, Event, EventKind, MODE_REFUSED, SANDBOX_OFF, Submission};
@@ -49,6 +50,7 @@ mod model;
 mod review;
 pub(crate) use background_commands::Task;
 mod config;
+mod doctor;
 mod permissions;
 mod remote;
 mod start;
@@ -105,6 +107,10 @@ pub struct App {
     /// The MCP servers in your configuration, as the start found them,
     /// which `/mcp` lists.
     mcp: Vec<(String, McpStart)>,
+    /// Starts doctor's report, which arrives redacted on the receiver.
+    doctor: Option<Box<dyn Fn() -> Receiver<Vec<String>>>>,
+    /// The report `/doctor` waits for.
+    checking: Option<Receiver<Vec<String>>>,
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
@@ -1372,6 +1378,10 @@ impl App {
                 None
             }
             Typed::Mcp(words) => self.mcp_command(words),
+            Typed::Doctor => {
+                self.doctor_command();
+                None
+            }
             Typed::Config => {
                 self.open_panel(Setting::Model);
                 None
