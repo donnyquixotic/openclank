@@ -178,28 +178,9 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     if mode == PermissionMode::Auto && sandboxing == Sandboxing::Off {
         writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
     }
-    let started = launch::start(
-        place,
-        connection,
-        mode,
-        sandboxing,
-        printer(args, view, output.clone(), lines, unpriced),
-        // A script never takes a session from the terminal it's open in.
-        launch::IfHeld::Copy,
-    )?;
-    if let Some(note) = &started.start.model_note {
-        writeln!(
-            io::stderr().lock(),
-            "openclank: `{}` {note}",
-            started.start.model
-        )
-        .map_err(ExecError::Output)?;
-    }
-    if let Some(copied) = &started.start.copied {
-        writeln!(io::stderr().lock(), "openclank: {copied}").map_err(ExecError::Output)?;
-    }
     // The signal listener runs on the worker, so a session that never
-    // yields cannot keep Ctrl-C or SIGTERM from being seen.
+    // yields cannot keep a stop signal from being seen, and listens before
+    // the start, so a stop while MCP servers start still stops them.
     let runtime = launch::runtime().map_err(ExecError::Runtime)?;
     let (sender, commands) = mpsc::channel(1);
     // A fresh channel has room, and its receiver lives until the session
@@ -224,6 +205,26 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         let _ = code.set(stop.await);
         signal.cancel();
     });
+    let started = launch::start(
+        place,
+        connection,
+        mode,
+        sandboxing,
+        printer(args, view, output.clone(), lines, unpriced),
+        // A script never takes a session from the terminal it's open in.
+        launch::IfHeld::Copy,
+    )?;
+    if let Some(note) = &started.start.model_note {
+        writeln!(
+            io::stderr().lock(),
+            "openclank: `{}` {note}",
+            started.start.model
+        )
+        .map_err(ExecError::Output)?;
+    }
+    if let Some(copied) = &started.start.copied {
+        writeln!(io::stderr().lock(), "openclank: {copied}").map_err(ExecError::Output)?;
+    }
     let session = started.session.with_spend_limit(args.max_budget_usd);
     let completion = runtime.block_on(session.run(commands, Ending::Exec, quit));
     finish::run(completion, stopped.get().copied(), &output)
@@ -245,8 +246,9 @@ fn prompt(argument: Option<&str>, piped: Option<String>) -> Option<(String, Inpu
 }
 
 /// Resolves to the exit code of the first stop signal: Ctrl-C's, or
-/// SIGTERM's. The handlers are installed before this returns, so no signal
-/// between here and the first poll is lost.
+/// SIGTERM's. SIGHUP is left alone, so `nohup` keeps a run going. The
+/// handlers are installed before this returns, so no signal between here
+/// and the first poll is lost.
 #[cfg(unix)]
 fn stop() -> io::Result<impl Future<Output = u8> + Send> {
     use std::task::Poll;

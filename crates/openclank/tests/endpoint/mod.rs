@@ -1,6 +1,7 @@
 //! A model endpoint a test owns: a loopback server that answers each chat
 //! completion with the stream it is given, the configuration that points
-//! a session at it, and on Unix a stream that asks for a long command.
+//! a session at it, and on Unix a stream that asks for a long command and
+//! an MCP server that outlives its input.
 
 use std::io::Write;
 
@@ -8,6 +9,10 @@ use std::io::Write;
 mod command;
 #[cfg(unix)]
 pub(crate) use command::{assert_ends_within_a_second, long_command, shell_call, started_group};
+#[cfg(unix)]
+mod mcp;
+#[cfg(unix)]
+pub(crate) use mcp::stubborn_server;
 
 /// The fixture endpoint's key.
 pub(crate) const KEY: &str = "fixture-key-0123456789";
