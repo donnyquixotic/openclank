@@ -4,8 +4,10 @@
 //! OpenClank's own files stay read-only, so a Git command that writes `.git`
 //! has to run outside. A command doesn't run when the path to one of these
 //! goes through a link inside the writable places, which a command could
-//! change. Commands reach no network unless your configuration shares yours,
-//! and no other program's socket either way.
+//! change. Where the workspace has no `.git`, an empty one stands in while
+//! the sandbox lasts, so a command can't make one. Commands reach no network
+//! unless your configuration shares yours, and no other program's socket
+//! either way.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -195,12 +197,16 @@ impl Sandbox {
     /// What stays read-only within the writable places, as far as it
     /// exists: the workspace's `.git` and the directory a `.git` file there
     /// names, its `.openclank`, and OpenClank's own directories, each where
-    /// [`Sandbox::follow`] leads.
+    /// [`Sandbox::follow`] leads. A missing `.git` is first made as an
+    /// empty folder, so that no command can make a repository there.
     fn protected(&self) -> Result<Vec<PathBuf>, NotRun> {
         let (git, project) = (
             self.workspace.join(".git"),
             self.workspace.join(".openclank"),
         );
+        // Git takes an empty `.git` for no repository. A workspace that can't
+        // hold one is left as it is.
+        fs::create_dir(&git).ok();
         // Read only as a plain file no larger than Git reads, so that a pipe
         // or a huge file a command made in its place can't stall the launch.
         let file = fs::symlink_metadata(&git)
@@ -283,6 +289,19 @@ impl Sandbox {
         [self.workspace.as_path(), &self.temp]
             .into_iter()
             .find(|place| path.starts_with(place))
+    }
+}
+
+impl Drop for Sandbox {
+    /// Removes the workspace's `.git` when it is an empty folder, as
+    /// [`Sandbox::protected`] makes one, a crash's included. Every command
+    /// borrows the sandbox while it runs, so none is left to lose it.
+    fn drop(&mut self) {
+        let git = self.workspace.join(".git");
+        // Not through a link, which Windows would remove in its place.
+        if fs::symlink_metadata(&git).is_ok_and(|found| found.is_dir()) {
+            fs::remove_dir(git).ok();
+        }
     }
 }
 

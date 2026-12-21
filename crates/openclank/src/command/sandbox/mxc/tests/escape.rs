@@ -336,6 +336,41 @@ fn nothing_in_git_can_be_written_made_renamed_or_removed() {
 
 #[test]
 #[ignore = "needs MXC"]
+fn where_the_workspace_has_no_git_none_can_be_made_or_put_in_place_and_none_is_left() {
+    let fixture = Fixture::new();
+    let git = fixture.workspace.join(".git");
+    fs::remove_dir_all(&git).unwrap();
+    fs::create_dir(fixture.workspace.join("x")).unwrap();
+    fixture.refuses(&[
+        "git init --quiet; if ($LASTEXITCODE) { exit 1 }".to_owned(),
+        r"New-Item -ItemType Directory .git\hooks".to_owned(),
+        "Remove-Item .git".to_owned(),
+        "Rename-Item .git y".to_owned(),
+        "Rename-Item x .git".to_owned(),
+    ]);
+    assert!(listing(&git).is_empty());
+    let Fixture { sandbox, home, .. } = fixture;
+    drop(sandbox);
+    assert!(fs::symlink_metadata(&git).is_err());
+    // A junction where `.git` was stays, and so does what it leads to.
+    let made = Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&git)
+        .arg(plain(&home))
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    drop(Sandbox::find(None, &fixture.workspace, fixture.temp.path(), &[], false).unwrap());
+    assert!(fs::symlink_metadata(&git).unwrap().file_type().is_symlink());
+    assert_eq!(
+        fs::read_to_string(home.join("sentinel.txt")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+#[ignore = "needs MXC"]
 fn a_git_file_and_the_folder_it_names_stay_read_only_and_in_place() {
     let fixture = Fixture::new();
     fs::remove_dir_all(fixture.workspace.join(".git")).unwrap();

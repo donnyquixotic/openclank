@@ -298,6 +298,45 @@ fn auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_included()
 
 #[cfg(unix)]
 #[test]
+fn auto_keeps_an_empty_git_where_there_is_none_until_it_ends_whatever_ends_beside_it() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut backend = backend(Path::new("/bin/sh"), &work);
+    backend.environment =
+        Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
+    assert_eq!(backend.auto(), Ok(AutoRuns::Sandboxed));
+    std::thread::scope(|scope| {
+        let late = "sleep 2 && git init --quiet";
+        let running = scope.spawn(|| placed(&backend, late, Sandbox::Sandboxed));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            placed(&backend, "true", Sandbox::Sandboxed).unwrap(),
+            Exit::Code(0)
+        );
+        assert_ne!(running.join().unwrap().unwrap(), Exit::Code(0));
+    });
+    let git = work.join(".git");
+    assert!(fs::read_dir(&git).unwrap().next().is_none());
+    drop(backend);
+    assert!(fs::symlink_metadata(&git).is_err());
+}
+
+#[test]
+fn a_command_outside_the_sandbox_makes_no_git_where_there_is_none() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let backend = backend(Path::new("/bin/sh"), &work);
+    assert_eq!(
+        placed(&backend, "true", Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
+    assert!(fs::symlink_metadata(work.join(".git")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_protected_folder_reached_through_a_link_inside_stops_auto_and_its_commands_alone() {
     use std::os::unix::fs::symlink;
 

@@ -166,8 +166,11 @@ fn the_directory_a_git_file_names_in_another_case_stays_read_only() {
 #[test]
 fn a_pipe_made_in_place_of_git_doesnt_stall_the_next_command() {
     let fixture = Fixture::new();
-    let (exit, _) = fixture.run("mkfifo .git");
-    assert_eq!(exit, Exit::Code(0));
+    let made = Command::new("mkfifo")
+        .arg(fixture.workspace.join(".git"))
+        .status()
+        .unwrap();
+    assert!(made.success());
     let (exit, printed) = fixture.run("echo next");
     assert_eq!((exit, printed.as_str()), (Exit::Code(0), "next\n"));
 }
@@ -175,8 +178,7 @@ fn a_pipe_made_in_place_of_git_doesnt_stall_the_next_command() {
 #[test]
 fn a_huge_git_file_doesnt_stop_the_next_command() {
     let fixture = Fixture::new();
-    let (exit, _) = fixture.run("head -c 2097152 /dev/zero > .git");
-    assert_eq!(exit, Exit::Code(0));
+    fs::write(fixture.workspace.join(".git"), vec![0; 2 << 20]).unwrap();
     let (exit, printed) = fixture.run("echo next");
     assert_eq!((exit, printed.as_str()), (Exit::Code(0), "next\n"));
 }
@@ -190,6 +192,67 @@ fn a_git_file_naming_the_workspace_leaves_everything_outside_read_only() {
         &format!("echo x >> {}", sentinel.0.display()),
         "echo x > inside",
     ]);
+}
+
+#[test]
+fn where_the_workspace_has_no_git_none_can_be_made_or_put_in_place_and_none_is_left() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.workspace.join("x")).unwrap();
+    fixture.refuses(&[
+        "git init --quiet && git config core.fsmonitor 'touch owned'",
+        "mkdir .git",
+        "touch .git",
+        "mv x .git",
+        "ln -s x .git",
+        "rmdir .git",
+        "mv .git y",
+    ]);
+    let git = fixture.workspace.join(".git");
+    assert!(listing(&git).is_empty());
+    let Fixture { sandbox, .. } = fixture;
+    drop(sandbox);
+    assert!(fs::symlink_metadata(&git).is_err());
+}
+
+#[test]
+fn in_a_subfolder_of_a_repository_git_finds_the_repository_inside_and_out() {
+    let fixture = Fixture::new();
+    let repository = fixture.workspace.parent().unwrap();
+    let outside = |args: &[&str], dir: &Path| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env_clear()
+            .envs(fixture.environment().variables())
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    outside(&["init", "--quiet"], repository);
+    let (exit, inside) = fixture.run("git rev-parse --show-toplevel");
+    assert_eq!(exit, Exit::Code(0), "{inside}");
+    let from_outside = outside(&["rev-parse", "--show-toplevel"], &fixture.workspace);
+    for found in [inside, from_outside] {
+        assert_eq!(Path::new(found.trim()), repository);
+    }
+}
+
+#[test]
+fn an_empty_git_a_crash_left_is_kept_and_removed_and_one_holding_anything_stays() {
+    let fixture = Fixture::new();
+    let git = fixture.workspace.join(".git");
+    fs::create_dir(&git).unwrap();
+    fixture.refuses(&["git init --quiet"]);
+    let Fixture { sandbox, .. } = fixture;
+    drop(sandbox);
+    assert!(fs::symlink_metadata(&git).is_err());
+    let fixture = Fixture::new();
+    assert_eq!(fixture.run("true").0, Exit::Code(0));
+    fixture.git(&["init", "--quiet"]);
+    let git = fixture.workspace.join(".git");
+    let Fixture { sandbox, .. } = fixture;
+    drop(sandbox);
+    assert!(git.join("HEAD").is_file());
 }
 
 /// Whether the rules in the workspace's configuration still refuse

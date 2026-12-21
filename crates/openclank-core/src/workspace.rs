@@ -207,10 +207,14 @@ impl Location {
 }
 
 /// The nearest directory at or above `start` that holds a `.git`, a
-/// directory or a file as a linked worktree has.
+/// directory with a `HEAD` or a file as a linked worktree has. Like Git,
+/// it passes over a `.git` directory without one, such as the empty one
+/// the sandbox keeps where a workspace has none.
 fn git_root(start: &Path) -> io::Result<Option<PathBuf>> {
     for dir in start.ancestors() {
-        match fs::metadata(dir.join(".git")) {
+        let git = dir.join(".git");
+        match fs::metadata(&git) {
+            Ok(found) if found.is_dir() && !git.join("HEAD").try_exists()? => {}
             Ok(_) => return Ok(Some(dir.to_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),

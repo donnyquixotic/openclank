@@ -182,7 +182,7 @@ fn a_bubblewrap_in_the_workspace_never_runs_even_behind_a_link_swapped_later() {
     let fake = planted.join("bwrap");
     fs::write(&fake, format!("#!/bin/sh\n: > {}/ran\n", root.display())).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let installed = Fixture::new().sandbox.launcher;
+    let installed = Fixture::new().sandbox.launcher.clone();
     symlink(&installed, linked.join("bwrap")).unwrap();
     let temp = TempDir::create().unwrap();
     for first in [&planted, &linked] {
@@ -215,7 +215,7 @@ fn doctor_never_runs_a_bubblewrap_in_the_directory_it_starts_in() {
     let fake = planted.join("bwrap");
     fs::write(&fake, format!("#!/bin/sh\n: > {}/ran\n", here.display())).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let installed = Fixture::new().sandbox.launcher;
+    let installed = Fixture::new().sandbox.launcher.clone();
     let path = std::env::join_paths([&planted, installed.parent().unwrap()]).unwrap();
     let status = status_in(Some(&path), &[&here], false).unwrap();
     assert!(
@@ -238,7 +238,7 @@ fn the_trust_question_never_runs_a_bubblewrap_in_the_folder_it_asks_about_from_b
     let fake = planted.join("bwrap");
     fs::write(&fake, format!("#!/bin/sh\n: > {}/ran\n", folder.display())).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let installed = Fixture::new().sandbox.launcher;
+    let installed = Fixture::new().sandbox.launcher.clone();
     let path = std::env::join_paths([&planted, installed.parent().unwrap()]).unwrap();
     let status = status_in(Some(&path), &[&here, &folder], false).unwrap();
     assert!(
@@ -333,11 +333,14 @@ fn git_reads_inside_but_whatever_writes_git_fails_and_leaves_it_unchanged() {
 }
 
 #[test]
-fn a_launch_creates_nothing_and_follows_no_link_in_git_to_a_folder_outside() {
+fn a_launch_makes_only_an_empty_git_and_follows_no_link_in_git_to_a_folder_outside() {
     let fixture = Fixture::new();
     let (exit, _) = fixture.run("true");
     assert_eq!(exit, Exit::Code(0));
-    assert!(listing(&fixture.workspace).is_empty());
+    assert_eq!(
+        listing(&fixture.workspace),
+        BTreeMap::from([(fixture.workspace.join(".git"), Vec::new())])
+    );
     fixture.git(&["init", "--quiet"]);
     let outside = fixture.home.join("outside");
     fs::create_dir(&outside).unwrap();
