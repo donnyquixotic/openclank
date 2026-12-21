@@ -164,3 +164,20 @@ fn compact_shows_it_takes_a_focus() {
         ]
     );
 }
+
+#[test]
+fn doctors_line_fits_sixty_columns_in_the_menu_and_in_help() {
+    let menu = Menu::new(Vec::new());
+    let rows: Vec<String> = menu.rows("/doc", 60).0.iter().map(Row::text).collect();
+    assert_eq!(rows[1], "❯ /doctor  check the endpoints, keys and sandbox");
+    let help = crate::command::help();
+    let line = help
+        .iter()
+        .find(|line| line.trim_start().starts_with("/doctor"))
+        .unwrap();
+    assert_eq!(
+        line,
+        "  /doctor              check the endpoints, keys and sandbox"
+    );
+    assert!(line.chars().count() <= 60, "{line}");
+}

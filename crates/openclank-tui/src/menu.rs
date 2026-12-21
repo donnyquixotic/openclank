@@ -175,7 +175,7 @@ pub(crate) const ENTRIES: [Entry<'static>; 28] = [
         Group::Settings,
         "doctor",
         "",
-        "check the configuration, the endpoints and the sandbox",
+        "check the endpoints, keys and sandbox",
     ),
     entry(Group::Settings, "help", "", "the commands and keys"),
     entry(
