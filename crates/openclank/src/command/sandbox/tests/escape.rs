@@ -259,6 +259,7 @@ fn only_the_last_sandbox_on_a_workspace_to_end_removes_its_empty_git() {
 fn a_bare_layout_a_command_writes_at_the_top_is_no_repository_to_what_openclank_runs() {
     use openclank_core::workspace::changes::Compared;
     let fixture = Fixture::new();
+    let environment = fixture.environment().in_workspace(&fixture.workspace);
     let ran = fixture.home.join("ran");
     let plant = format!(
         "git init --quiet --bare . && git --git-dir=. config core.bare false && git --git-dir=. config core.worktree \"$PWD\" && git --git-dir=. config core.fsmonitor 'touch {}'",
@@ -271,7 +272,7 @@ fn a_bare_layout_a_command_writes_at_the_top_is_no_repository_to_what_openclank_
         Path::new("/bin/sh"),
         "git status",
         &fixture.workspace,
-        &fixture.environment(),
+        &environment,
     );
     let ended = runner::run(status, &within(Duration::from_secs(20)), &mut |_| {});
     assert_ne!(ended.unwrap(), Exit::Code(0));
@@ -280,26 +281,21 @@ fn a_bare_layout_a_command_writes_at_the_top_is_no_repository_to_what_openclank_
 
 #[test]
 fn a_repository_and_one_a_git_file_names_still_open_for_what_openclank_runs() {
-    let fixture = Fixture::new();
-    let store = fixture.workspace.join("store");
-    fs::create_dir(&store).unwrap();
-    fixture.git(&["init", "--quiet", "--separate-git-dir=store/repo"]);
-    let nested = fixture.workspace.join("nested");
+    let (plain, worktree) = (Fixture::new(), Fixture::new());
+    let nested = plain.workspace.join("nested");
     fs::create_dir(&nested).unwrap();
     let git = Command::new("git")
         .args(["init", "--quiet"])
         .current_dir(&nested)
-        .envs(fixture.environment().variables())
+        .envs(plain.environment().variables())
         .status()
         .unwrap();
     assert!(git.success());
-    for folder in [&fixture.workspace, &nested] {
-        let status = Launch::plain(
-            Path::new("/bin/sh"),
-            "git status",
-            folder,
-            &fixture.environment(),
-        );
+    fs::create_dir(worktree.workspace.join("store")).unwrap();
+    worktree.git(&["init", "--quiet", "--separate-git-dir=store/repo"]);
+    for (fixture, folder) in [(&plain, &nested), (&worktree, &worktree.workspace)] {
+        let environment = fixture.environment().in_workspace(&fixture.workspace);
+        let status = Launch::plain(Path::new("/bin/sh"), "git status", folder, &environment);
         let ended = runner::run(status, &within(Duration::from_secs(20)), &mut |_| {});
         assert_eq!(ended.unwrap(), Exit::Code(0), "{}", folder.display());
     }

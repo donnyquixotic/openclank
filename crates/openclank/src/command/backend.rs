@@ -70,7 +70,7 @@ pub(crate) fn open(
         shell,
         runs_in,
         workspace: workspace.root().to_owned(),
-        environment: Environment::new(std::env::vars_os(), excluded),
+        environment: Environment::new(std::env::vars_os(), excluded).in_workspace(workspace.root()),
         unsandboxed: (runs == AutoRuns::Unsandboxed).into(),
         network: (runs == AutoRuns::SandboxedWithNetwork).into(),
         own: own.to_vec(),

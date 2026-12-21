@@ -185,9 +185,8 @@ impl Sandbox {
         self.network.store(network, Ordering::Relaxed);
     }
 
-    /// Holds the workspace's lock in `folder`, OpenClank's data directory,
-    /// shared with any other sandbox on the workspace, so that only the last
-    /// to end removes the empty `.git`.
+    /// Shares the workspace's lock in `folder`, OpenClank's data directory,
+    /// with any other sandbox on it, so only the last removes the `.git`.
     pub(in crate::command) fn share_lock(&mut self, folder: &Path) {
         let name = ContentHash::of(self.workspace.as_os_str().as_encoded_bytes());
         let path = folder.join("locks").join(format!("{}.lock", name.as_str()));
@@ -322,9 +321,8 @@ impl Sandbox {
 }
 
 impl Drop for Sandbox {
-    /// Removes the workspace's `.git` when it is an empty folder, as
-    /// [`Sandbox::protected`] makes one or a crash left, unless another
-    /// sandbox shares the lock. Every command borrows its sandbox while it
+    /// Removes the workspace's `.git` if it is an empty folder and no other
+    /// sandbox shares the lock; every command borrows its sandbox while it
     /// runs, so none is left to lose it.
     fn drop(&mut self) {
         let git = self.workspace.join(".git");
@@ -339,9 +337,8 @@ impl Drop for Sandbox {
     }
 }
 
-/// Whether a command may run once making the empty `.git` gave `made`: when
-/// it was made, something is there already, or the file system is
-/// read-only, where a command can't make one either.
+/// Whether a command may run once making the empty `.git` gave `made`: not
+/// when a command could undo why it failed.
 fn stood_in(made: io::Result<()>, git: &Path) -> Result<(), NotRun> {
     made.or_else(|error| match error.kind() {
         io::ErrorKind::AlreadyExists | io::ErrorKind::ReadOnlyFilesystem => Ok(()),

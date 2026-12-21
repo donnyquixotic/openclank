@@ -469,3 +469,32 @@ fn auto_builds_and_tests_the_rust_and_node_samples_with_dependencies_put_in_plac
         assert_eq!(ended.unwrap(), Exit::Code(0), "{build}: {printed}");
     }
 }
+
+#[test]
+fn commands_get_the_git_setting_only_where_the_workspace_has_no_repository_of_its_own() {
+    for own in [false, true] {
+        let root = crate::fixture::Scratch::created("backend");
+        let work = root.join("work");
+        fs::create_dir(&work).unwrap();
+        if own {
+            fs::create_dir(work.join(".git")).unwrap();
+            fs::write(work.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        let mut workspace = Workspace::open(&work, &[]).unwrap();
+        let backend = open(&mut workspace, &[], AutoRuns::Sandboxed, &[], &root).unwrap();
+        let call = ShellCall::new("env".to_owned(), 20);
+        let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+        let mut printed = Vec::new();
+        backend
+            .run(&call, Sandbox::Outside, &stop, &mut |bytes| {
+                printed.extend_from_slice(bytes);
+            })
+            .unwrap();
+        let printed = String::from_utf8(printed).unwrap();
+        assert_eq!(
+            printed.contains("=safe.bareRepository\n"),
+            !own,
+            "{printed}"
+        );
+    }
+}
