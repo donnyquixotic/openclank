@@ -35,6 +35,24 @@ fn version_reports_the_crate_version() {
 }
 
 #[test]
+fn short_version_flags_print_what_version_prints() {
+    let long = openclank(&["--version"]).stdout;
+    for flag in ["-v", "-V"] {
+        let output = openclank(&[flag]);
+        assert!(output.status.success(), "{flag}");
+        assert_eq!(output.stdout, long, "{flag}");
+    }
+}
+
+#[test]
+fn short_version_flag_is_not_an_exec_option() {
+    let output = openclank(&["exec", "-v"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("unexpected argument '-v'"), "{stderr}");
+}
+
+#[test]
 fn help_is_pinned() {
     let output = openclank(&["--help"]);
     assert!(output.status.success());
