@@ -1062,7 +1062,10 @@ impl App {
             }
             KeyCode::Char('d') if ctrl && self.input.is_empty() => Some(Command::Quit),
             KeyCode::Char('t') if ctrl => {
-                self.open_tasks();
+                // A question takes the list's place, so it would open unseen.
+                if self.question().is_none() {
+                    self.open_tasks();
+                }
                 None
             }
             KeyCode::Char('o') if ctrl => {

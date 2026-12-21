@@ -910,3 +910,21 @@ fn esc_closes_a_tasks_list_a_question_opened_over_and_leaves_the_question_to_ans
         })
     ));
 }
+
+#[test]
+fn ctrl_t_under_a_question_opens_no_list_and_esc_answers_the_question_no() {
+    let mut app = a5(Instant::now());
+    app.key(key(KeyCode::Esc));
+    for event in asking(REVIEWER, "npm run lint") {
+        app.apply(&event);
+    }
+    app.key(ctrl(KeyCode::Char('t')));
+    assert!(app.tasks.is_none(), "no list opens behind the question");
+    assert!(matches!(
+        app.key(key(KeyCode::Esc)),
+        Some(Command::Answer {
+            answer: openclank_core::frontend::PromptAnswer::No,
+            ..
+        })
+    ));
+}
