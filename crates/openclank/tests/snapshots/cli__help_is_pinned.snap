@@ -25,5 +25,5 @@ Options:
       --model <ENDPOINT/MODEL>  The model, as endpoint/model; it wins over the model variable and the configured model
       --no-sandbox              Runs auto's commands as you, without the sandbox or asking
       --remote                  Turns remote on as the session starts, for your phone
+  -v, --version                 Print version
   -h, --help                    Print help
-  -V, --version                 Print version

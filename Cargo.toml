@@ -218,13 +218,19 @@ unwrap_used = "deny"
 # Pedantic lints that cost more than they return.
 module_name_repetitions = "allow"
 
-# The phone's page, which every phone downloads: small over fast.
+[profile.release]
+strip = "symbols"
+
+# The phone's page, which every phone downloads: small over fast. It strips
+# debug information only, Cargo's default, so the committed build stays what
+# `ci/page.sh` builds.
 [profile.page]
 inherits = "release"
 opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+strip = "debuginfo"
 
 # The suite runs several times faster with light optimization; debug
 # assertions and overflow checks stay on.
