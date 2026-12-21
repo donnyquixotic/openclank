@@ -25,6 +25,7 @@ toml = { workspace = true }
 # The deadline every wait runs under, and the runtime a fetch runs on.
 tokio = { workspace = true, features = ["rt", "time"] }
 tokio-util = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

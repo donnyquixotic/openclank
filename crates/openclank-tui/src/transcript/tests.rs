@@ -201,16 +201,17 @@ fn a_retry_that_fails_the_same_way_is_shown_once() {
             stop_reason: None,
         }))
     };
-    let refused = "couldn't connect to 127.0.0.1:9: connection refused";
+    let refused = "couldn't connect to 127.0.0.1:9: nothing is listening there; start the server, or pick another model";
     transcript.apply(&failed(1, refused));
     transcript.apply(&failed(2, refused));
     transcript.apply(&failed(3, "the endpoint answered 503"));
     assert_eq!(
         finished(&mut transcript),
         [
-            format!("error: {refused}"),
-            String::new(),
-            "error: the endpoint answered 503".to_owned()
+            "error: couldn't connect to 127.0.0.1:9: nothing is listening there; start the",
+            "server, or pick another model",
+            "",
+            "error: the endpoint answered 503"
         ]
     );
 }

@@ -358,7 +358,11 @@ fn tab_reads_the_rules_and_comes_back_to_the_modes() {
         problems: Vec::new(),
         switches: Vec::new(),
     })));
-    assert!(rows(&app, 80, 24).iter().any(|row| row == "Rules"));
+    assert!(
+        rows(&app, 80, 24)
+            .iter()
+            .any(|row| row.starts_with("Rules"))
+    );
     assert_eq!(app.key(key(KeyCode::Tab)), None);
     assert!(
         rows(&app, 80, 24)

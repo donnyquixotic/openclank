@@ -465,6 +465,36 @@ fn doctor(config: &Path, data: &Path) -> Output {
         .unwrap()
 }
 
+/// A server on loopback that answers one request 401, as an endpoint asked
+/// without its key does, and sends back the request's head.
+fn refusing_endpoint() -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (sender, served) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut head = Vec::new();
+        let mut buffer = [0; 4096];
+        while !head.ends_with(b"\r\n\r\n") {
+            let read = std::io::Read::read(&mut stream, &mut buffer).unwrap();
+            assert_ne!(read, 0, "the request ended early");
+            head.extend_from_slice(&buffer[..read]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n")
+            .unwrap();
+        sender.send(String::from_utf8(head).unwrap()).unwrap();
+    });
+    (address, served)
+}
+
+/// A configuration whose model's endpoint, with a key, is at `address`.
+fn endpoint_at(address: &str) -> String {
+    format!(
+        "model = \"openrouter/anthropic/claude-sonnet-5.5\"\n\n[endpoints.openrouter]\nprotocol = \"openai_compatible\"\nbase_url = \"http://{address}/api/v1\"\nkey = {{ env = \"OPENCLANK_TEST_DOCTOR_KEY\" }}\n"
+    )
+}
+
 #[test]
 fn doctor_reports_each_check_and_fails_on_any_failure() {
     let config = data_dir("doctor-config");
@@ -477,18 +507,25 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
         "{stdout}"
     );
     std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("config.toml"),
-        "model = \"openrouter/anthropic/claude-sonnet-5.5\"\n\n[endpoints.openrouter]\nprotocol = \"openai_compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nkey = { env = \"OPENCLANK_TEST_DOCTOR_KEY\" }\n",
-    )
-    .unwrap();
+    let (address, served) = refusing_endpoint();
+    std::fs::write(config.join("config.toml"), endpoint_at(&address)).unwrap();
     let configured = doctor(&config, &data);
     let stdout = String::from_utf8(configured.stdout).unwrap();
     assert!(configured.status.success(), "{stdout}");
     assert!(
-        stdout.contains("key in $OPENCLANK_TEST_DOCTOR_KEY"),
+        stdout.contains("key in $OPENCLANK_TEST_DOCTOR_KEY, reachable"),
         "{stdout}"
     );
+    // No credential header, and the key's value nowhere in the request.
+    let head = served
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the endpoint was asked");
+    assert!(head.starts_with("GET /api/v1/models "), "{head}");
+    let lowercase = head.to_ascii_lowercase();
+    for header in ["authorization", "x-api-key", "api-key", "cookie"] {
+        assert!(!lowercase.contains(&format!("\n{header}:")), "{head}");
+    }
+    assert!(!head.contains("fixture-key-0123456789"), "{head}");
     assert!(stdout.contains("OPENCLANK_NO_KEYCHAIN is set"), "{stdout}");
     let subjects: Vec<_> = stdout
         .lines()
@@ -512,6 +549,34 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
             "ok file",
             "note clipboard",
         ]
+    );
+}
+
+#[test]
+fn doctor_fails_an_endpoint_nothing_listens_at_and_notes_its_model() {
+    let config = data_dir("doctor-dead-config");
+    let data = data_dir("doctor-dead-data");
+    std::fs::create_dir_all(&config).unwrap();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = closed.local_addr().unwrap().to_string();
+    drop(closed);
+    std::fs::write(config.join("config.toml"), endpoint_at(&address)).unwrap();
+    let dead = doctor(&config, &data);
+    assert_eq!(dead.status.code(), Some(1));
+    let stdout = String::from_utf8(dead.stdout).unwrap();
+    let lines: Vec<_> = stdout.lines().collect();
+    assert!(
+        lines.contains(&"note  model                openrouter/anthropic/claude-sonnet-5.5: its endpoint can't be reached"),
+        "{stdout}"
+    );
+    // A refused connection on Windows takes about 2 s of the 3 s deadline.
+    let refused = format!(
+        "fail  endpoint openrouter  nothing is listening at {address}; start the server there"
+    );
+    let slow = format!("fail  endpoint openrouter  no answer from {address} in 3 s");
+    assert!(
+        lines.contains(&refused.as_str()) || lines.contains(&slow.as_str()),
+        "{stdout}"
     );
 }
 

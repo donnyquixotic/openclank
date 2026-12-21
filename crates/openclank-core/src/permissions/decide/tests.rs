@@ -726,4 +726,5 @@ fn your_rule_overrides_an_exclusion_only_for_the_files_it_names() {
 }
 
 mod autonomy;
+mod outside;
 mod powershell;

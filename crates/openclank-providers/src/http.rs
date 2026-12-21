@@ -1,21 +1,24 @@
 //! What every HTTP adapter shares, whatever its wire protocol: the
 //! endpoint's credential, where its requests go and the client that sends
 //! them, the limit every wait runs under, and the failure a non-success
-//! status stands for, with a redacted excerpt of its body.
+//! status stands for, with a redacted excerpt of its body. `doctor`'s
+//! request, without a key, to see that anything answers is made here too.
 
 use std::fmt;
 use std::future::poll_fn;
+use std::iter;
 use std::pin::pin;
 use std::sync::Once;
 use std::task::Poll;
 use std::time::Duration;
 
-use openclank_core::provider::{ProviderError, UsageSeen};
+use openclank_core::provider::{Protocol, ProviderError, UsageSeen};
 use openclank_core::redact::Redactor;
 use reqwest::header::RETRY_AFTER;
 use reqwest::{Client, Response, Url};
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
+use url::Host;
 
 use crate::Proxy;
 
@@ -156,9 +159,33 @@ pub(crate) fn transport(reason: &str, usage: UsageSeen) -> ProviderError {
 
 /// The failure of a connection to `error`'s address that never opened.
 pub(crate) fn unreachable(error: &reqwest::Error) -> ProviderError {
+    let cause = if nothing_listening(error) {
+        "nothing is listening there; start the server, or pick another model".to_owned()
+    } else {
+        connect_cause(error)
+    };
     ProviderError::Unreachable {
         address: address(error),
-        cause: connect_cause(error),
+        cause,
+    }
+}
+
+/// Whether `error` is a connection to this computer's loopback that was
+/// refused, so no server runs at that port.
+fn nothing_listening(error: &reqwest::Error) -> bool {
+    let refused = iter::successors(std::error::Error::source(error), |cause| cause.source())
+        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .any(|io| io.kind() == std::io::ErrorKind::ConnectionRefused);
+    refused && error.url().is_some_and(loopback)
+}
+
+/// Whether `url` names this computer: `localhost` or a loopback address.
+fn loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
     }
 }
 
@@ -192,6 +219,71 @@ pub(crate) fn connect_cause(error: &reqwest::Error) -> String {
         cause = next.source();
     }
     innermost.to_string()
+}
+
+/// Why nothing answered at an endpoint, at the `host:port` each names,
+/// without the path, which may carry a secret.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Unreached {
+    /// A connection to this computer's loopback was refused.
+    #[error("nothing is listening at {0}; start the server there")]
+    NothingListening(String),
+    /// No answer came within the deadline.
+    #[error("no answer from {0} in {secs} s", secs = .1.as_secs())]
+    NoAnswer(String, Duration),
+    /// Refused by another host, or its name not resolved: the address and
+    /// why.
+    #[error("couldn't connect to {0}: {1}")]
+    Unreachable(String, String),
+    /// The connection opened, then broke off before an answer: the address
+    /// and why.
+    #[error("no answer from {0}: {1}")]
+    BrokenOff(String, String),
+    /// The base URL can't be sent to, or no HTTP client could be built.
+    #[error("{0}")]
+    Unusable(String),
+}
+
+/// Asks the endpoint at `base_url`, which speaks `protocol`, for its list
+/// of models through `proxy` within `deadline`. Any answer, a refusal for
+/// want of a key included, means it can be reached; since no key is sent,
+/// an answer says nothing about one.
+///
+/// # Errors
+///
+/// Returns [`Unreached`] when no answer came, saying why.
+pub async fn reach(
+    protocol: Protocol,
+    base_url: &str,
+    proxy: &Proxy,
+    deadline: Duration,
+) -> Result<(), Unreached> {
+    let path = match protocol {
+        Protocol::OpenAiCompatible | Protocol::OpenAiResponses => "models",
+        Protocol::AnthropicMessages => "v1/models",
+    };
+    let unusable = |error: &dyn std::error::Error| Unreached::Unusable(error.to_string());
+    let target = Target::new(base_url, path).map_err(|error| unusable(&error))?;
+    let client = Target::client(deadline, proxy).map_err(|error| unusable(&error))?;
+    let mut url = target.url;
+    // A key in the URL's user information would go as basic authorization.
+    url.set_username("")
+        .and_then(|()| url.set_password(None))
+        .map_err(|()| Unreached::Unusable("the base URL has no host".to_owned()))?;
+    match client.get(url).timeout(deadline).send().await {
+        Ok(_) => Ok(()),
+        Err(error) if error.is_timeout() => Err(Unreached::NoAnswer(address(&error), deadline)),
+        Err(error) if nothing_listening(&error) => {
+            Err(Unreached::NothingListening(address(&error)))
+        }
+        Err(error) if !error.is_connect() => {
+            Err(Unreached::BrokenOff(address(&error), connect_cause(&error)))
+        }
+        Err(error) => Err(Unreached::Unreachable(
+            address(&error),
+            connect_cause(&error),
+        )),
+    }
 }
 
 pub(crate) const fn cancelled(usage: UsageSeen) -> ProviderError {
