@@ -15,6 +15,7 @@ use super::model::{Active, Roles};
 use super::{Session, SessionError, Setup};
 use crate::agents::{Agent, AgentModel, Agents};
 use crate::behavior::agent_prompt;
+use crate::frontend::FALLBACK;
 use crate::provider::{ModelRef, SystemBlock};
 use crate::record::{
     ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, Op, RecordBody, ToolIntent,
@@ -258,7 +259,8 @@ fn final_message(child: &Session) -> Option<String> {
         .filter(|text| !text.trim().is_empty())
 }
 
-/// Why the agent's turn ended in an error, as its records say last.
+/// Why the agent's turn ended in an error, as its records say last; the
+/// line that it moved to the fallback model is no reason.
 fn failure(child: &Session) -> Option<&str> {
     child
         .records
@@ -268,7 +270,7 @@ fn failure(child: &Session) -> Option<&str> {
             RecordBody::RequestOutcome(outcome) => {
                 outcome.error.as_ref().map(|error| error.message.as_str())
             }
-            RecordBody::Error(error) => Some(error.message.as_str()),
+            RecordBody::Error(error) if error.class != FALLBACK => Some(error.message.as_str()),
             _ => None,
         })
 }

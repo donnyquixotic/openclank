@@ -9,7 +9,7 @@ use super::delegate::{Delegation, delegating};
 use super::fake::failing;
 use super::full::holding;
 use super::*;
-use crate::frontend::{Command, FALLBACK};
+use crate::frontend::{Command, Event, FALLBACK, Submission};
 use crate::provider::{PendingUsage, ProviderError, StreamEvent, UsageSeen};
 use crate::record::{Effort, EngineError, ErrorClass, Money, PermissionMode, RequestOutcome};
 use crate::session::inbox::Inbound;
@@ -421,4 +421,114 @@ fn an_agents_turn_falls_back_and_the_session_model_stays() {
             .iter()
             .any(|record| matches!(record.body, RecordBody::Model(_)))
     );
+}
+
+/// Runs `/goal ship it` as `exec` does on a session whose own model
+/// refuses the first turn's request and moves it to `fake/fallback`, with
+/// `roles.judge` set to `fake/judge` when `judge_role` says; how many
+/// requests the session's model, the fallback and the judge role got.
+fn judged_after_falling_back(judge_role: bool) -> (usize, usize, usize) {
+    let met = || reply("met: it shipped");
+    let fallback = Arc::new(FakeProvider::new(vec![reply("Shipped."), met()]));
+    let judge = Arc::new(FakeProvider::new(vec![met()]));
+    let roles = Roles {
+        judge: judge_role.then(|| "fake/judge".parse().unwrap()),
+        ..fallback_role("fake/fallback")
+    };
+    let h = opening(
+        vec![failing(status(402, None)), met()],
+        models(&fallback, &[("judge", &judge)]),
+        roles,
+    );
+    let (sender, commands) = tokio::sync::mpsc::channel(1);
+    let goal = Submission {
+        text: "ship it".to_owned(),
+        source: InputSource::Tui,
+    };
+    sender.try_send(Command::SetGoal(goal)).unwrap();
+    drop(sender);
+    let provider = Arc::clone(&h.provider);
+    block_on(
+        h.session
+            .run(commands, Ending::Exec, CancellationToken::new()),
+    )
+    .unwrap();
+    (
+        provider.requests().len(),
+        fallback.requests().len(),
+        judge.requests().len(),
+    )
+}
+
+#[test]
+fn after_a_turn_on_the_fallback_a_judge_without_a_role_of_its_own_runs_there_too() {
+    assert_eq!(judged_after_falling_back(false), (1, 2, 0));
+    assert_eq!(judged_after_falling_back(true), (1, 1, 1));
+}
+
+#[test]
+fn a_later_step_falls_back_with_the_calls_answered_once() {
+    let fallback = Arc::new(FakeProvider::new(vec![reply("Done.")]));
+    let mut h = with_fallback(
+        vec![
+            calls(&[("c1", "nothing", "{}")]),
+            failing(status(402, None)),
+        ],
+        &fallback,
+    );
+    assert_eq!(h.say("Go.").reason, TurnEnd::Completed);
+    let outcomes = h
+        .bodies()
+        .into_iter()
+        .filter(|body| matches!(body, RecordBody::ToolOutcome(_)))
+        .count();
+    assert_eq!((h.provider.requests().len(), outcomes), (2, 1));
+    let [sent] = fallback.requests().try_into().unwrap();
+    let results = sent
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter(|block| matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "c1"))
+        .count();
+    assert_eq!(results, 1);
+}
+
+#[test]
+fn an_agents_failure_is_its_error_not_the_line_that_moved_it() {
+    let mut h = harness(vec![failing(status(402, None))]);
+    let finished = h.say("Go.");
+    h.session.refuse(Refusal::Fallback, LINE).unwrap();
+    let said = crate::session::delegate::ending(&h.session, &finished);
+    assert!(
+        said.starts_with("The agent failed: the endpoint answered 402"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_cancel_that_comes_with_the_refusal_moves_nothing() {
+    let cancel = CancellationToken::new();
+    let cancelled = cancel.clone();
+    let fallback = Arc::new(FakeProvider::new(vec![reply("Never.")]));
+    let provider = Arc::new(FakeProvider::new(vec![failing(status(402, None))]));
+    let store = Store::new();
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.models = Arc::new(models(&fallback, &[]));
+    setup.roles = fallback_role("fake/fallback");
+    // Esc lands as the refusal is written.
+    let sink = Box::new(move |event: Event| {
+        if let EventKind::Record(appended) = &event.kind
+            && matches!(&appended.record.body, RecordBody::RequestOutcome(outcome) if outcome.error.is_some())
+        {
+            cancelled.cancel();
+        }
+    });
+    let mut session = Session::start(writer(&store), setup, sink).unwrap();
+    session.submit("Go.".to_owned(), InputSource::Tui).unwrap();
+    block_on(session.run_turn(&cancel)).unwrap();
+    let moved = files::bodies_of(&store)
+        .into_iter()
+        .any(|body| matches!(body, RecordBody::Error(error) if error.class == FALLBACK));
+    assert!(!moved);
+    assert_eq!(fallback.requests().len(), 0);
 }

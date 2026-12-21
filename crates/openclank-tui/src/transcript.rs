@@ -83,10 +83,9 @@ pub(crate) struct Transcript {
     /// The request failure shown last, so a retry that fails the same way
     /// isn't shown again.
     failed: Option<(Op, String)>,
-    /// The request the endpoint refused or kept limiting, under whose
-    /// failure the next record shows the way to another model, unless it
-    /// says the turn moves to the fallback model.
-    switch_hint: Option<Op>,
+    /// The note owed under the last request failure, shown with the next
+    /// record unless that record says the turn moves to the fallback model.
+    owed_note: Option<&'static str>,
     /// The call of this session whose display is the last unit finished,
     /// so its result, coming next, hangs under it.
     parent: Option<Op>,
@@ -365,8 +364,8 @@ impl Transcript {
                 self.failed = failed;
             }
             // Only a request's last attempt carries either class.
-            self.switch_hint = matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
-                .then_some(outcome.op);
+            self.owed_note = matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
+                .then_some(SWITCH_MODEL);
         }
         // A request's tokens are a note, not a step.
         if let Some(Shown::Line(line)) = self.activity.record(body) {
@@ -379,8 +378,10 @@ impl Transcript {
     fn record(&mut self, record: &Record) {
         let body = &record.body;
         let fallback = matches!(body, RecordBody::Error(error) if error.class == FALLBACK);
-        if self.switch_hint.take().is_some() && !fallback {
-            self.push_unit(vec![note_row(SWITCH_MODEL)], None, true);
+        if let Some(note) = self.owed_note.take()
+            && !fallback
+        {
+            self.push_unit(vec![note_row(note)], None, true);
         }
         match body {
             RecordBody::UserInput(input) => self.user_input(input),

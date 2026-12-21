@@ -49,7 +49,8 @@ pub struct Roles {
     pub reviewer: Option<ModelRef>,
     /// For any agent without a model of its own.
     pub agents: Option<ModelRef>,
-    /// For a goal's judge; the session's model when unset.
+    /// For a goal's judge; when unset, the model the judged turn ended on:
+    /// the session's, or the fallback model after the turn moved to it.
     pub judge: Option<ModelRef>,
     /// For the rest of a turn whose request the endpoint refused or kept
     /// limiting, before anything of a reply was accepted.

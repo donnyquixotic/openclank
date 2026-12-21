@@ -281,7 +281,7 @@ impl Session {
                     matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
                 });
             let (next, calls) = self.record_outcome(op, attempt, ended, totals)?;
-            if refused && self.fall_back()? {
+            if refused && !cancel.is_cancelled() && self.fall_back()? {
                 return Ok(Next::Continue);
             }
             let ran = match calls {
