@@ -498,8 +498,7 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
         stdout.contains("key in $OPENCLANK_TEST_DOCTOR_KEY, reachable"),
         "{stdout}"
     );
-    // The endpoint is asked without its key, which nothing else could stand
-    // for either.
+    // No credential header, and the key's value nowhere in the request.
     let head = served
         .recv_timeout(std::time::Duration::from_secs(5))
         .expect("the endpoint was asked");
@@ -552,8 +551,13 @@ fn doctor_fails_an_endpoint_nothing_listens_at_and_notes_its_model() {
         lines.contains(&"note  model                openrouter/anthropic/claude-sonnet-5.5: its endpoint can't be reached"),
         "{stdout}"
     );
+    // A refused connection on Windows takes about 2 s of the 3 s deadline.
+    let refused = format!(
+        "fail  endpoint openrouter  nothing is listening at {address}; start the server there"
+    );
+    let slow = format!("fail  endpoint openrouter  no answer from {address} in 3 s");
     assert!(
-        lines.contains(&format!("fail  endpoint openrouter  nothing is listening at {address}; start the server there").as_str()),
+        lines.contains(&refused.as_str()) || lines.contains(&slow.as_str()),
         "{stdout}"
     );
 }

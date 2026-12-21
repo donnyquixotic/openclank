@@ -7,7 +7,6 @@
 use std::fmt;
 use std::future::poll_fn;
 use std::iter;
-use std::net::IpAddr;
 use std::pin::pin;
 use std::sync::Once;
 use std::task::Poll;
@@ -19,6 +18,7 @@ use reqwest::header::RETRY_AFTER;
 use reqwest::{Client, Response, Url};
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
+use url::Host;
 
 use crate::Proxy;
 
@@ -181,10 +181,12 @@ fn nothing_listening(error: &reqwest::Error) -> bool {
 
 /// Whether `url` names this computer: `localhost` or a loopback address.
 fn loopback(url: &Url) -> bool {
-    // The host comes lowercased, and an IPv6 address in brackets.
-    let host = url.host_str().unwrap_or_default();
-    let address = host.trim_matches(['[', ']']).parse::<IpAddr>();
-    host == "localhost" || address.is_ok_and(|address| address.is_loopback())
+    match url.host() {
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
 }
 
 /// `host:port` of the address `error` was for; the path is left out, since
@@ -229,10 +231,14 @@ pub enum Unreached {
     /// No answer came within the deadline.
     #[error("no answer from {0} in {secs} s", secs = .1.as_secs())]
     NoAnswer(String, Duration),
-    /// Refused by another host, its name not resolved, or broken off: the
-    /// address and why.
+    /// Refused by another host, or its name not resolved: the address and
+    /// why.
     #[error("couldn't connect to {0}: {1}")]
     Unreachable(String, String),
+    /// The connection opened, then broke off before an answer: the address
+    /// and why.
+    #[error("no answer from {0}: {1}")]
+    BrokenOff(String, String),
     /// The base URL can't be sent to, or no HTTP client could be built.
     #[error("{0}")]
     Unusable(String),
@@ -259,11 +265,19 @@ pub async fn reach(
     let unusable = |error: &dyn std::error::Error| Unreached::Unusable(error.to_string());
     let target = Target::new(base_url, path).map_err(|error| unusable(&error))?;
     let client = Target::client(deadline, proxy).map_err(|error| unusable(&error))?;
-    match client.get(target.url).timeout(deadline).send().await {
+    let mut url = target.url;
+    // A key in the URL's user information would go as basic authorization.
+    url.set_username("")
+        .and_then(|()| url.set_password(None))
+        .map_err(|()| Unreached::Unusable("the base URL has no host".to_owned()))?;
+    match client.get(url).timeout(deadline).send().await {
         Ok(_) => Ok(()),
         Err(error) if error.is_timeout() => Err(Unreached::NoAnswer(address(&error), deadline)),
         Err(error) if nothing_listening(&error) => {
             Err(Unreached::NothingListening(address(&error)))
+        }
+        Err(error) if !error.is_connect() => {
+            Err(Unreached::BrokenOff(address(&error), connect_cause(&error)))
         }
         Err(error) => Err(Unreached::Unreachable(
             address(&error),
