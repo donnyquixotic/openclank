@@ -4,9 +4,10 @@
 use crate::redact::{Redactor, StreamRedactor};
 use std::ops::Deref;
 
-/// About this much output reaches the model, half from its start and half
-/// from its end.
-const SHOWN_BYTES: usize = 30_000;
+/// About this much of a command's output or an MCP tool's result reaches
+/// the model, half from its start and half from its end; `list`, `glob`
+/// and `grep` show at most this much, in whole lines from the start.
+pub(crate) const SHOWN_BYTES: usize = 30_000;
 
 /// At most this much output is saved.
 const SAVED_BYTES: usize = 8 * 1024 * 1024;

@@ -1,6 +1,6 @@
-//! A `read_output` call: the session reads back a command's whole output,
-//! which it saved itself, or a background command's output so far, so it
-//! needs no approval.
+//! A `read_output` call: the session reads back a command's or MCP tool's
+//! whole output, which it saved itself, or a background command's output so
+//! far, so it needs no approval.
 
 use std::io;
 
@@ -46,7 +46,7 @@ impl Session {
                     )
                 } else if error.kind() == io::ErrorKind::NotFound {
                     format!(
-                        "No output is saved for id {}: only a command whose result was cut, or a background command that printed something, has one.",
+                        "No output is saved for id {}: only a command or MCP tool whose result was cut, or a background command that printed something, has one.",
                         call.id()
                     )
                 } else {

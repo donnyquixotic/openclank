@@ -3,7 +3,8 @@
 //! server, auto included; in read mode every call asks and offers
 //! no "always", and a deny rule refuses a call in every mode. While a rules
 //! file can't be read, every call asks, as every command does. The call runs
-//! on a worker thread while the session keeps serving input.
+//! on a worker thread while the session keeps serving input, and a long
+//! result is cut and saved as a command's output is.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ use crate::record::{
     ToolStatus,
 };
 use crate::tools::mcp::{McpError, McpServers, server_rule};
-use crate::tools::{Stop, Stopped};
+use crate::tools::{OutputCollector, Stop, Stopped};
 
 /// How long a call may take (Codex's default).
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -89,7 +90,13 @@ impl Session {
         let duration_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
         let (status, error, text) = match called {
             Ok(result) => {
-                let text = self.redactor.redact(&result.text).into_owned();
+                let mut output = OutputCollector::new(&*self.redactor);
+                output.push(result.text.as_bytes());
+                let output = output.finish();
+                let text = match self.save_cut(op, &output) {
+                    Some(saved) => format!("{saved}\n{}", output.shown),
+                    None => output.shown,
+                };
                 let status = if result.failed {
                     ToolStatus::Error
                 } else {
