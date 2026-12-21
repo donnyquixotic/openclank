@@ -2222,8 +2222,7 @@ mod delegation {
                     op: Seq(5),
                     child: id(CHILD),
                     agent: "explorer".to_owned(),
-                    label: None,
-                    checkout: None,
+                    label: "explorer".to_owned(),
                 }),
             ),
         ]
@@ -2335,8 +2334,7 @@ mod delegation {
                 op: Seq(5),
                 child: id(child),
                 agent: "explorer".to_owned(),
-                label: Some(label.to_owned()),
-                checkout: None,
+                label: label.to_owned(),
             }),
         )
     }
@@ -2566,7 +2564,6 @@ mod delegation {
                 label: "explorer-1".to_owned(),
                 ending: AgentEnding::Finished,
                 text: "In src/net.rs.".to_owned(),
-                files: Vec::new(),
             }),
         ));
         // Shown after the running turn's rows, as every notice is.
@@ -2595,7 +2592,6 @@ mod delegation {
                     label: "explorer-1".to_owned(),
                     ending,
                     text: String::new(),
-                    files: Vec::new(),
                 }),
             ));
             app.take_finished(80).pop().unwrap()
@@ -2731,7 +2727,6 @@ mod delegation {
                 label: "explorer-1".to_owned(),
                 ending: AgentEnding::Finished,
                 text: "Done.".to_owned(),
-                files: Vec::new(),
             }),
         ));
         let records: Vec<Record> = records
@@ -2763,7 +2758,6 @@ mod delegation {
                 label: label.to_owned(),
                 ending: AgentEnding::Finished,
                 text: "Done.".to_owned(),
-                files: Vec::new(),
             }),
         )
     }

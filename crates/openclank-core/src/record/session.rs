@@ -261,23 +261,8 @@ pub struct Delegated {
     pub op: Op,
     pub child: SessionId,
     pub agent: String,
-    /// The name its thread goes by, such as `explorer-2`. `None` only from
-    /// an older build, for an agent its call waited for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// Set only by an older build, for a writer in its own worktree.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checkout: Option<Checkout>,
-}
-
-/// A writer's own checkout of the repository, as an older build made one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Checkout {
-    /// The worktree's folder.
-    pub path: String,
-    pub branch: String,
-    /// The commit it started from.
-    pub base: String,
+    /// The name its thread goes by, such as `explorer-2`.
+    pub label: String,
 }
 
 /// What a background agent ended with, which the model gets at its next
@@ -290,55 +275,6 @@ pub struct AgentReport {
     pub ending: AgentEnding,
     /// Its final message, or what stopped it; bounded as a tool result is.
     pub text: String,
-    /// Set only by an older build: the files a writer's worktree changed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-}
-
-/// An apply of a writer's changes, `child`'s, from its checkout to the
-/// user's folder began, as an older build applied them, each file with the
-/// change that first wrote it. [`Applied`] or [`ApplyFailed`] says how it
-/// ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApplyStarted {
-    pub child: SessionId,
-    pub label: String,
-    /// Each file, as paths are shown, with its change.
-    pub files: Vec<AppliedFile>,
-}
-
-/// An apply landed in full: the writer's work is in the user's folder.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Applied {
-    pub child: SessionId,
-    pub label: String,
-    /// As paths are shown.
-    pub files: Vec<String>,
-}
-
-/// One file an apply writes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppliedFile {
-    pub op: Op,
-    pub path: String,
-}
-
-/// An apply of `child`'s work failed as it wrote, and what it had written
-/// was put back but for `unrestored`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApplyFailed {
-    pub child: SessionId,
-    /// The files that couldn't be put back, as paths are shown, each with
-    /// why.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unrestored: Vec<String>,
-}
-
-/// The user discarded a writer's checkout, `child`'s, and its branch, as an
-/// older build did.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Discarded {
-    pub child: SessionId,
 }
 
 /// How a background agent ended.

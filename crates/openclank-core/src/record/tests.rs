@@ -595,7 +595,7 @@ fn every_record_type_as_1_0_0_wrote_it_still_reads() {
         .iter()
         .map(|record| serde_json::to_value(record).unwrap()["type"].to_string())
         .collect();
-    assert_eq!(types.len(), 39, "one of each type 1.0.0 writes");
+    assert_eq!(types.len(), 36, "one of each type 1.0.0 writes");
     // Everything written reads back as it was, nothing dropped or renamed;
     // a field a later version adds may be there too.
     for (record, line) in records.iter().zip(WRITTEN_BY_1_0_0.lines()) {
@@ -794,4 +794,20 @@ fn a_fork_lists_only_once_sent_to_and_by_its_first_input_since_the_fork() {
     opened.writer.append(input("now the tests")).unwrap();
     assert_eq!(listed(fork).first_input.as_deref(), Some("now the tests"));
     assert!(!listed(id).forked);
+}
+
+#[test]
+fn a_refused_payment_recorded_as_final_still_reads() {
+    let older: ErrorInfo =
+        serde_json::from_str(r#"{"class":"final","message":"the endpoint answered 402"}"#).unwrap();
+    assert_eq!(older.class, ErrorClass::Final);
+    let limited = ErrorInfo {
+        class: ErrorClass::Limited,
+        message: "the endpoint answered 429".to_owned(),
+    };
+    assert!(
+        serde_json::to_string(&limited)
+            .unwrap()
+            .starts_with(r#"{"class":"limited","#)
+    );
 }

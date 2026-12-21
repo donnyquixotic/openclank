@@ -208,3 +208,60 @@ fn refused_provider_state_is_never_retried_even_with_nothing_else_accepted() {
     assert_eq!(attempts(&h).len(), 1);
     assert_eq!(h.provider.requests().len(), 1);
 }
+
+/// The class of each attempt a turn made against `script`.
+fn classes(script: Vec<Vec<Scripted>>) -> Vec<ErrorClass> {
+    let mut h = harness(script);
+    assert_eq!(h.say("Go.").reason, TurnEnd::Error);
+    attempts(&h)
+        .into_iter()
+        .map(|(_, outcome)| outcome.unwrap().error.unwrap().class)
+        .collect()
+}
+
+#[test]
+fn a_failed_request_is_classed_by_its_status_at_its_last_attempt() {
+    use ErrorClass::{Final, Limited, Refused, Retryable};
+    let thrice = |error: ProviderError| (0..3).map(|_| failing(error.clone())).collect();
+    for code in [401, 402, 403, 404] {
+        assert_eq!(
+            classes(vec![failing(status(code, None))]),
+            [Refused],
+            "{code}"
+        );
+    }
+    for code in [400, 413, 422, 501] {
+        assert_eq!(
+            classes(vec![failing(status(code, None))]),
+            [Final],
+            "{code}"
+        );
+    }
+    for code in [408, 429, 500, 502, 503, 504, 529] {
+        let classes = classes(thrice(status(code, None)));
+        assert_eq!(classes, [Retryable, Retryable, Limited], "{code}");
+    }
+    let too_long = status(429, Some(Duration::from_secs(40)));
+    assert_eq!(classes(vec![failing(too_long)]), [Limited]);
+
+    let unreachable = ProviderError::Unreachable {
+        address: "127.0.0.1:9".to_owned(),
+        cause: "connection refused".to_owned(),
+    };
+    let dropped = ProviderError::Transport {
+        reason: "reset".to_owned(),
+        usage: UsageSeen::default(),
+    };
+    for error in [unreachable, dropped] {
+        assert_eq!(classes(thrice(error)), [Retryable; 3]);
+    }
+    let broken = ProviderError::InvalidDelivery {
+        reason: crate::provider::InvalidReason::EofBeforeDone,
+        usage: UsageSeen::default(),
+    };
+    assert_eq!(classes(vec![failing(broken)]), [Final]);
+    let mut cut = fake::cancelled_after("Partial");
+    cut.pop();
+    cut.push(Scripted::Yield(Err(status(503, None))));
+    assert_eq!(classes(vec![cut]), [Final]);
+}

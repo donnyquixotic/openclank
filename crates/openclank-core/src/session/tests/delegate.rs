@@ -188,13 +188,14 @@ impl Delegation {
     }
 }
 
-/// The tools `provider`'s first request offered.
+/// The tools `provider`'s first request offered; none without a request.
 fn tools_of(provider: &FakeProvider) -> Vec<String> {
-    provider.requests()[0]
-        .tools
-        .iter()
-        .map(|tool| tool.name.clone())
-        .collect()
+    provider
+        .requests()
+        .first()
+        .map_or_else(Vec::new, |request| {
+            request.tools.iter().map(|tool| tool.name.clone()).collect()
+        })
 }
 
 /// Models on which agents run apart from the session, their own model
@@ -295,8 +296,7 @@ fn the_agent_runs_in_its_own_session_linked_both_ways_and_listed_as_a_child() {
             op: call,
             child: child[0].session,
             agent: "worker".to_owned(),
-            label: Some("worker-1".to_owned()),
-            checkout: None,
+            label: "worker-1".to_owned(),
         }
     );
     assert!(matches!(child[0].body, RecordBody::Header(_)));
@@ -357,7 +357,7 @@ fn the_built_in_agents_lack_the_edit_tools_and_an_agent_without_tools_lacks_only
 }
 
 #[test]
-fn the_readers_get_a_servers_tools_without_the_edit_tools_and_a_tools_list_gets_none() {
+fn the_readers_get_a_servers_tools_without_the_edit_tools_and_a_list_naming_none_gets_none() {
     let lister = agent("name: lister\ndescription: Lists.\ntools: Read", "List.");
     let served = "mcp__docs__find".to_owned();
     for (name, given) in [
@@ -379,6 +379,77 @@ fn the_readers_get_a_servers_tools_without_the_edit_tools_and_a_tools_list_gets_
         let edits = tools.contains(&"edit".to_owned()) || tools.contains(&"write".to_owned());
         assert_eq!(edits, name == "worker", "{name}: {tools:?}");
     }
+}
+
+#[test]
+fn a_tools_list_offers_the_mcp_tools_and_whole_servers_it_names_beside_its_built_in_tools() {
+    let served = [
+        "mcp__docs__find",
+        "mcp__docs__list",
+        "mcp__github__delete",
+        "mcp__github__search",
+    ];
+    for (tools, offered) in [
+        ("[mcp__github__search]", &["mcp__github__search"][..]),
+        ("[mcp__docs]", &["mcp__docs__find", "mcp__docs__list"]),
+        ("[mcp__docs__*]", &["mcp__docs__find", "mcp__docs__list"]),
+        ("[Read, mcp__gone]", &["read"]),
+        (
+            "[Read, mcp__github__search, mcp__docs, mcp__gone]",
+            &[
+                "read",
+                "mcp__docs__find",
+                "mcp__docs__list",
+                "mcp__github__search",
+            ],
+        ),
+    ] {
+        let file = agent(
+            &format!("name: finder\ndescription: Finds.\ntools: {tools}"),
+            "Find.",
+        );
+        let (mut d, agent) = Delegation::new(
+            &[("user/finder.md", &file)],
+            vec![delegating("finder", "Look it up."), reply("Ok.")],
+            vec![reply("Found.")],
+        );
+        d.session.mcp = Some(Arc::new(mcp::serving(&served, mcp::found)));
+        d.say("Look it up.");
+        d.finish_agents();
+        assert_eq!(tools_of(&agent), offered, "{tools}");
+    }
+}
+
+#[test]
+fn a_list_matching_nothing_in_this_session_fails_the_call_until_its_server_is_added() {
+    let file = agent(
+        "name: finder\ndescription: Finds.\ntools: [mcp__github, mcp__docs__find]",
+        "Find.",
+    );
+    let (mut d, agent) = Delegation::new(
+        &[("user/finder.md", &file)],
+        vec![
+            delegating("finder", "Look it up."),
+            reply("Ok."),
+            delegating("finder", "Look it up."),
+            reply("Ok."),
+        ],
+        vec![reply("Found.")],
+    );
+    d.session.mcp = Some(Arc::new(mcp::named("mcp__docs__list", mcp::found)));
+    d.say("Look it up.");
+    let refused = d.outcome();
+    assert_eq!(refused.status, ToolStatus::Error);
+    assert_eq!(
+        refused.result,
+        "The agent finder can't be used: none of the tools its file names exist in this session: mcp__github, mcp__docs__find."
+    );
+    assert!(d.records().1.is_empty(), "no agent ran");
+    d.session.mcp = Some(Arc::new(mcp::named("mcp__github__search", mcp::found)));
+    d.say("Look it up again.");
+    d.finish_agents();
+    assert_eq!(tools_of(&agent), ["mcp__github__search"]);
+    assert_eq!(d.report().text, "Found.");
 }
 
 #[test]
@@ -546,6 +617,8 @@ struct Turn<'a> {
     /// The rules file's text once the agent's session is created.
     rules_then: Option<&'a str>,
     ending: Ending,
+    /// The MCP tools the session has.
+    mcp: &'a [&'a str],
 }
 
 const TURN: Turn<'static> = Turn {
@@ -558,6 +631,7 @@ const TURN: Turn<'static> = Turn {
     answers: Vec::new(),
     rules_then: None,
     ending: Ending::Interactive,
+    mcp: &[],
 };
 
 /// A call of `tool` with `args` for each of `pairs`, a response each.
@@ -587,12 +661,14 @@ fn run(turn: Turn<'_>) -> Asked {
         roles,
     );
     d.root.file("config/rules.toml", turn.rules);
+    d.session.mcp = Some(Arc::new(mcp::serving(turn.mcp, mcp::found)));
     let (sender, receiver) = mpsc::channel(64);
     let parent = Arc::new(OnceLock::new());
     let parent_id = Arc::clone(&parent);
     let ending = turn.ending;
     let answers = Mutex::new(turn.answers.into_iter());
     let reported = AtomicBool::new(false);
+    let delegated = AtomicBool::new(false);
     let rules_then = turn.rules_then.map(str::to_owned);
     let rules_file = d.root.join("config/rules.toml");
     let seen = Arc::clone(&d.events);
@@ -618,14 +694,18 @@ fn run(turn: Turn<'_>) -> Asked {
                     .unwrap();
             }
             RecordBody::Delegated(_) => {
+                delegated.store(true, Ordering::SeqCst);
                 if let Some(rules) = &rules_then {
                     fs::write(&rules_file, rules).unwrap();
                 }
             }
             RecordBody::AgentReport(_) => reported.store(true, Ordering::SeqCst),
             // Quitting stops the agent, so the run ends once its report's
-            // turn does.
-            RecordBody::TurnFinished(_) if !child && reported.load(Ordering::SeqCst) => {
+            // turn does, or the first turn when no agent started.
+            RecordBody::TurnFinished(_)
+                if !child
+                    && (reported.load(Ordering::SeqCst) || !delegated.load(Ordering::SeqCst)) =>
+            {
                 // A headless run's channel is closed already.
                 let _ = sender.try_send(Command::Quit);
             }
@@ -721,6 +801,68 @@ fn a_deny_rule_denies_an_agents_command_without_asking() {
     });
     assert_eq!(asked.ran, Vec::<String>::new());
     assert_eq!(outcomes(&asked.child)[0].status, ToolStatus::Denied);
+}
+
+#[test]
+fn a_listed_mcp_tool_asks_in_the_session_under_the_agents_id_unless_a_rule_decides() {
+    let finder = agent(
+        "name: finder\ndescription: Finds.\ntools: [mcp__github__search]",
+        "Find.",
+    );
+    let files = [("user/finder.md", finder.as_str())];
+    for (rules, answer, asks, status) in [
+        ("", PromptAnswer::Yes, true, ToolStatus::Ok),
+        (
+            "allow = [\"mcp__github\"]\n",
+            PromptAnswer::No,
+            false,
+            ToolStatus::Ok,
+        ),
+        (
+            "deny = [\"mcp__github__search\"]\n",
+            PromptAnswer::Yes,
+            false,
+            ToolStatus::Denied,
+        ),
+    ] {
+        let asked = run(Turn {
+            files: &files,
+            name: "finder",
+            agent_calls: &[("mcp__github__search", "{}")],
+            rules,
+            answers: vec![answer],
+            mcp: &["mcp__github__search"],
+            ..TURN
+        });
+        let child = asked
+            .parent
+            .iter()
+            .find_map(|body| match body {
+                RecordBody::Delegated(delegated) => Some(delegated.child),
+                _ => None,
+            })
+            .expect("the agent started");
+        let prompts: Vec<_> = asked
+            .events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                EventKind::Record(appended) => match &appended.record.body {
+                    RecordBody::ApprovalRequested(requested) => {
+                        Some((event.session, requested.display.as_str()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let expected = if asks {
+            vec![(child, "mcp__github__search {}")]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(prompts, expected, "{rules}");
+        assert_eq!(outcomes(&asked.child)[0].status, status, "{rules}");
+    }
 }
 
 #[test]

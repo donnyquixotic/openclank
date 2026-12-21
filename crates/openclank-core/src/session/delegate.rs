@@ -13,7 +13,7 @@ use super::commands::Refusal;
 use super::compact::text_of;
 use super::model::{Active, Roles};
 use super::{Session, SessionError, Setup};
-use crate::agents::{Agent, AgentModel, AgentTools, Agents};
+use crate::agents::{Agent, AgentModel, Agents};
 use crate::behavior::agent_prompt;
 use crate::provider::{ModelRef, SystemBlock};
 use crate::record::{
@@ -51,15 +51,25 @@ impl Session {
                 let text = format!("The agent {} can't be used: {problem}.", call.agent);
                 return self.not_delegated(op, &text);
             }
-            Some(Ok(agent)) if agent.tools == AgentTools::Only(Vec::new()) => {
-                let text = format!(
-                    "The agent {} can't be used: none of the tools its file names exist.",
-                    agent.name
-                );
-                return self.not_delegated(op, &text);
-            }
             Some(Ok(agent)) => agent,
         };
+        let served = self
+            .mcp
+            .as_ref()
+            .map(|servers| servers.tools())
+            .unwrap_or_default();
+        if let Some(named) = agent.tools.none_of(&served) {
+            let named = if named.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", named.join(", "))
+            };
+            let text = format!(
+                "The agent {} can't be used: none of the tools its file names exist in this session{named}.",
+                agent.name
+            );
+            return self.not_delegated(op, &text);
+        }
         if self.running() >= self.max_agents.get() {
             let text = format!(
                 "{} agents are running, the most at once; start this one after one of them reports.",
@@ -80,8 +90,7 @@ impl Session {
             op,
             child: writer.session(),
             agent: agent.name.clone(),
-            label: Some(label.clone()),
-            checkout: None,
+            label: label.clone(),
         }))?;
         let mut child = self.child(writer, &agent, model, op)?;
         child.submit(call.task, InputSource::Delegate)?;
@@ -108,7 +117,7 @@ impl Session {
             .iter()
             .filter(|record| {
                 matches!(&record.body, RecordBody::Delegated(delegated)
-                    if delegated.agent == agent && delegated.label.is_some())
+                    if delegated.agent == agent)
             })
             .count();
         format!("{agent}-{}", runs + 1)

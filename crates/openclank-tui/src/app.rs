@@ -636,9 +636,6 @@ impl App {
                     self.delegated(delegated, record.millis(), None);
                 }
                 RecordBody::AgentReport(report) => self.reported(report, record.millis()),
-                body @ (RecordBody::Applied(_) | RecordBody::Discarded(_)) => {
-                    self.older_apply(body);
-                }
                 _ => {}
             }
             self.transcript.set_price(self.status.session_price());
