@@ -33,7 +33,7 @@ pub use arguments::{
 pub use delegate::DelegateArgs;
 pub(crate) use files::CHANGED;
 pub use files::{Change, FileTools, ReadFailure};
-pub(crate) use output::{CommandOutput, OutputCollector};
+pub(crate) use output::{CommandOutput, OutputCollector, SHOWN_BYTES};
 pub use read_output::ReadOutputArgs;
 pub use shell::{DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S, ShellCall};
 pub use stop::{Stop, Stopped};

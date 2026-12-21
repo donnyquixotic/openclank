@@ -16,7 +16,7 @@ use regex::bytes::RegexBuilder;
 use super::{FileTools, ReadFailure};
 use crate::permissions::Exclusions;
 use crate::redact::Redactor;
-use crate::tools::{GlobArgs, GrepArgs, MAX_EDIT_BYTES, Stop, Stopped};
+use crate::tools::{GlobArgs, GrepArgs, MAX_EDIT_BYTES, SHOWN_BYTES, Stop, Stopped};
 use crate::workspace::Location;
 
 /// The most entries a listing shows.
@@ -356,15 +356,24 @@ fn cut(line: &[u8], redactor: &Redactor) -> String {
     }
 }
 
-/// Up to `limit` of `items`, one per line, with a note when more were found.
+/// Up to `limit` of `items`, one per line and within [`SHOWN_BYTES`], with
+/// a note when more were found.
 fn bounded(items: &[String], limit: usize, what: &str, advice: &str) -> String {
-    let mut shown = items[..items.len().min(limit)].join("\n");
-    shown.push('\n');
-    if items.len() > limit {
+    let mut shown = String::new();
+    let mut count = 0;
+    for item in items.iter().take(limit) {
+        if shown.len() + item.len() >= SHOWN_BYTES {
+            break;
+        }
+        shown.push_str(item);
+        shown.push('\n');
+        count += 1;
+    }
+    if count < items.len() {
         // Writing to a String cannot fail.
         let _ = writeln!(
             shown,
-            "[Showing the first {limit} {what} of more; {advice}.]"
+            "[Showing the first {count} {what} of more; {advice}.]"
         );
     }
     shown

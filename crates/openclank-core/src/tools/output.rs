@@ -1,18 +1,20 @@
-//! A command's combined output, redacted as it arrives: the first and last
-//! parts for the model, and the first 8 MB saved for `read_output`.
+//! A command's combined output or an MCP tool's result, redacted as it
+//! arrives: the first and last parts for the model, and the first 8 MB
+//! saved for `read_output`.
 
 use crate::redact::{Redactor, StreamRedactor};
 use std::ops::Deref;
 
-/// About this much output reaches the model, half from its start and half
-/// from its end.
-const SHOWN_BYTES: usize = 30_000;
+/// About this much of a command's output or an MCP tool's result reaches
+/// the model, half from its start and half from its end; `list`, `glob`
+/// and `grep` show at most this much, in whole lines from the start.
+pub(crate) const SHOWN_BYTES: usize = 30_000;
 
 /// At most this much output is saved.
 const SAVED_BYTES: usize = 8 * 1024 * 1024;
 
-/// Collects one command's output from raw chunks, redacting it with a
-/// borrowed or shared [`Redactor`].
+/// Collects one command's output or MCP tool's result from raw chunks,
+/// redacting it with a borrowed or shared [`Redactor`].
 pub(crate) struct OutputCollector<R> {
     /// The start of a character the last chunk cut, at most three bytes.
     pending: Vec<u8>,
@@ -24,7 +26,7 @@ pub(crate) struct OutputCollector<R> {
     total: usize,
 }
 
-/// What a command printed.
+/// What a command printed, or an MCP tool returned.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct CommandOutput {
     /// What the model sees, with a note where the middle was cut.

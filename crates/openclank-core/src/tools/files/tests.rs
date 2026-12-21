@@ -541,3 +541,42 @@ fn a_listing_cut_at_its_limit_points_to_glob_for_the_rest() {
         "f0999\n[Showing the first 1000 entries of more; use glob with a pattern here to find the others.]\n"
     ), "{}", &shown[shown.len() - 120..]);
 }
+
+#[test]
+fn a_search_or_listing_past_30000_bytes_ends_at_a_whole_line_with_a_note() {
+    let root = Scratch::new();
+    // Each match is cut to 500 four-byte characters, about 2 KB a line.
+    root.file("wide.txt", &format!("{}\n", "𝄞".repeat(600)).repeat(20));
+    for index in 0..200 {
+        root.file(&format!("dir/{index:03}{}", "n".repeat(200)), "");
+    }
+    root.file("big.txt", &format!("{}\n", "x".repeat(99)).repeat(500));
+    let tools = tools(&root);
+    let found = run(
+        &tools,
+        ReadTool::Grep,
+        json!({"pattern": "𝄞", "path": "wide.txt"}),
+    )
+    .unwrap();
+    let kept = (1..=14)
+        .map(|line| format!("wide.txt:{line}: {} [line cut]\n", "𝄞".repeat(500)))
+        .collect::<Vec<_>>()
+        .concat();
+    assert_eq!(
+        found,
+        format!(
+            "{kept}[Showing the first 14 matches of more; narrow the path, glob or pattern to see the rest.]\n"
+        )
+    );
+    let listed = run(&tools, ReadTool::List, json!({"path": "dir"})).unwrap();
+    let (entries, note) = listed.split_at(listed.rfind('[').unwrap());
+    assert_eq!(entries.lines().count(), 147);
+    assert!(entries.ends_with(&format!("146{}\n", "n".repeat(200))));
+    assert_eq!(
+        note,
+        "[Showing the first 147 entries of more; use glob with a pattern here to find the others.]\n"
+    );
+    // A read keeps its own, larger bound.
+    let read = run(&tools, ReadTool::Read, json!({"path": "big.txt"})).unwrap();
+    assert!(read.len() > 50_000, "{}", read.len());
+}

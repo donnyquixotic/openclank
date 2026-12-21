@@ -1,5 +1,5 @@
-//! `read_output`: any part of a command's whole output, saved beside the
-//! session's records when what the model saw of it was cut.
+//! `read_output`: any part of a command's or MCP tool's whole output, saved
+//! beside the session's records when what the model saw of it was cut.
 
 use serde_json::json;
 
@@ -10,11 +10,11 @@ use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 use crate::redact::Redactor;
 
-/// A validated `read_output`: the command's id and a line range within
+/// A validated `read_output`: the call's id and a line range within
 /// [`MAX_LINES`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadOutputArgs {
-    /// The id the cut output's note gives: the command's record number.
+    /// The id the cut output's note gives: the call's record number.
     id: u32,
     offset: u32,
     limit: u32,
@@ -38,7 +38,7 @@ impl ReadOutputArgs {
         })
     }
 
-    /// The command's record number.
+    /// The call's record number.
     #[must_use]
     pub const fn id(&self) -> u32 {
         self.id
@@ -56,7 +56,7 @@ impl ReadOutputArgs {
     pub(crate) fn spec() -> ToolSpec {
         ToolSpec {
             name: Self::NAME.to_owned(),
-            description: "Read any part of a command's whole output, which is saved when the shell result was cut, or a background command's output so far. The id is the number the cut result's note or the background command's start gives; offset and limit are lines, as in read.".to_owned(),
+            description: "Read any part of a command's or MCP tool's whole output, which is saved when its result was cut, or a background command's output so far. The id is the number the cut result's note or the background command's start gives; offset and limit are lines, as in read.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
