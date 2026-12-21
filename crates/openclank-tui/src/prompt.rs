@@ -33,6 +33,22 @@ pub(crate) enum Kind {
     Tool { rule: Option<String> },
 }
 
+impl Kind {
+    /// What "don't ask again" adds when the question is whether to leave
+    /// the sandbox: in auto, an allow rule lets its command out unasked.
+    const fn outside_too(&self) -> &'static str {
+        if let Self::Command {
+            outside_sandbox: true,
+            ..
+        } = self
+        {
+            ", outside the sandbox too"
+        } else {
+            ""
+        }
+    }
+}
+
 /// What one choice of the menu does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
@@ -74,7 +90,10 @@ impl Prompt {
             )),
             Kind::Command { always, .. } if !always.is_empty() => {
                 let rules: Vec<String> = always.iter().map(|rule| format!("`{rule}`")).collect();
-                Some((Choice::Always, format!("{ALWAYS} for {}", rules.join(", "))))
+                Some((
+                    Choice::Always,
+                    format!("{ALWAYS} for {}{}", rules.join(", "), kind.outside_too()),
+                ))
             }
             Kind::Fetch { host: Some(host) } => {
                 Some((Choice::Always, format!("{ALWAYS} for {host}")))
@@ -119,7 +138,7 @@ impl Prompt {
         if self.saved().as_deref() == Some(command) {
             for (choice, _, label) in &mut self.choices {
                 if *choice == Choice::Always {
-                    ALWAYS.clone_into(label);
+                    *label = format!("{ALWAYS}{}", self.kind.outside_too());
                 }
             }
         }
@@ -444,6 +463,50 @@ mod tests {
         );
         let plain = Prompt::new(Seq(7), Kind::Fetch { host: None });
         assert_eq!(labels(&plain).len(), 4);
+    }
+
+    #[test]
+    fn dont_ask_again_says_it_reaches_outside_the_sandbox_only_when_the_question_does() {
+        let leaving = |always: &[&str], display: &str| {
+            Prompt::new(
+                Seq(7),
+                Kind::Command {
+                    always: always.iter().map(|&rule| rule.to_owned()).collect(),
+                    outside_sandbox: true,
+                },
+            )
+            .showing(display)
+        };
+        let why = "`curl -s x` needs approval; the rest of the command would run without asking.";
+        let mut prompt = leaving(&["curl -s"], "$ git push origin main; curl -s x").because(why);
+        assert_eq!(
+            labels(&prompt),
+            [
+                "",
+                why,
+                "Run outside the sandbox?",
+                "❯ Yes (y)",
+                "  Yes, and don't ask again for `curl -s`, outside the sandbox too (a)",
+                "  No (n)",
+            ]
+        );
+        assert_eq!(
+            command(&mut prompt, KeyCode::Char('a')),
+            Some(Command::AnswerAlways {
+                session: None,
+                op: Seq(7),
+                rules: "curl -s".to_owned()
+            })
+        );
+        assert_eq!(
+            labels(&leaving(&["npm test"], "$ npm test"))[3],
+            "  Yes, and don't ask again, outside the sandbox too (a)"
+        );
+        let inside = command_prompt(&["curl -s"], "$ curl -s x");
+        assert_eq!(
+            labels(&inside)[3],
+            "  Yes, and don't ask again for `curl -s` (a)"
+        );
     }
 
     #[test]
