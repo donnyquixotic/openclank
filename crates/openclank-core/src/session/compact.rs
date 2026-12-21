@@ -222,18 +222,22 @@ impl Session {
     }
 
     /// What the next request needs of a window like `caps`'s: the context
-    /// the last completed request held, what the conversation gained since,
-    /// and the reply it asks for; `None` when nothing is known since the
-    /// last compaction.
+    /// the last completed request held, what the conversation and the
+    /// system prompt and tools gained since, and the reply it asks for;
+    /// `None` when nothing is known since the last compaction.
     pub(super) fn context_needed(&self, caps: &Capabilities) -> Result<Option<u64>, SessionError> {
         let folded = self.fold()?;
         if folded.context == 0 {
             return Ok(None);
         }
+        let prefix_gained = self
+            .prefix_sent
+            .map_or(0, |sent| self.prefix_tokens().saturating_sub(sent));
         Ok(Some(
             folded
                 .context
                 .saturating_add(bound::tokens(folded.gained(), caps.max_context))
+                .saturating_add(prefix_gained)
                 .saturating_add(u64::from(self.reply_limit(caps))),
         ))
     }
@@ -305,11 +309,18 @@ impl Session {
     /// besides its messages: the system prompt, the running turn's tools,
     /// and the reply it asks for.
     fn prefix_and_reply(&self, caps: &Capabilities) -> u64 {
+        self.prefix_tokens()
+            .saturating_add(u64::from(self.reply_limit(caps)))
+    }
+
+    /// About how many tokens the system prompt and the running turn's tools
+    /// take.
+    fn prefix_tokens(&self) -> u64 {
         let tools = self
             .offering
             .as_ref()
             .map_or(&[][..], |offering| offering.specs());
-        bound::prefix_tokens(&self.prefix, tools).saturating_add(u64::from(self.reply_limit(caps)))
+        bound::prefix_tokens(&self.prefix, tools)
     }
 }
 

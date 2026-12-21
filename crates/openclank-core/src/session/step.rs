@@ -254,6 +254,7 @@ impl Session {
         let caps = self.capabilities();
         let op = self.writer.next_seq();
         let mut request = self.request(self.fold()?.messages, &caps, op);
+        self.prefix_sent = Some(super::bound::prefix_tokens(&request.system, &request.tools));
         // The policy's delay is `None` past the last attempt, which bounds
         // this loop.
         let mut attempt = 1;

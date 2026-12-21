@@ -1,6 +1,6 @@
 //! Compaction before a request that wouldn't fit the window: the context
-//! the last request held, what the conversation gained since and the reply
-//! asked for, which is at most a quarter of the window.
+//! the last request held, what the conversation and the prompt gained since
+//! and the reply asked for, which is at most a quarter of the window.
 
 use std::fs;
 
@@ -124,6 +124,35 @@ fn a_request_that_would_not_fit_the_window_compacts_first() {
     );
     let turn_four = &h.provider.requests()[4];
     assert!(first_text(&turn_four.messages[0]).ends_with("Four, or a summary."));
+}
+
+#[test]
+fn skills_found_since_the_last_request_count() {
+    let (mut h, scratch) = on_a_million(vec![
+        reply("One."),
+        reply("Two."),
+        reply_holding("Three.", 850_000),
+        reply("Four, or a summary."),
+        reply("Four, after a summary."),
+    ]);
+    h.session.folders = Some(Folders {
+        skills: Some(scratch.join("skills")),
+        agents: None,
+        home: None,
+        project: scratch.to_path_buf(),
+        reserved: &[],
+    });
+    for input in ["a", "b", "c"] {
+        assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
+    }
+    // 850,000 alone sends; listing these takes about 43,000 tokens more.
+    let says = "x".repeat(1_000);
+    for at in 0..120 {
+        let skill = format!("---\nname: s{at}\ndescription: {says}\n---\nDo it.\n");
+        scratch.file(&format!("skills/s{at}/SKILL.md"), &skill);
+    }
+    assert_eq!(h.say("d").reason, TurnEnd::Completed);
+    assert!(!compacted(&h).is_empty(), "the skills found compact first");
 }
 
 #[test]
