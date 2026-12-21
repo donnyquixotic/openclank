@@ -965,6 +965,66 @@ fn only_your_allow_rule_lets_a_command_leave_the_sandbox_unasked() {
 }
 
 #[test]
+fn a_read_only_filter_leaves_the_sandbox_unasked_beside_your_allowed_command() {
+    let project = Project::new("allow = [\"git push origin\", \"gh pr\"]\n");
+    let command = "git push -q -u origin topic 2>&1 | tail -1; gh pr create --fill 2>&1 | tail -1";
+    let ran = turn(
+        &project,
+        PermissionMode::Auto,
+        &[&outside(command)],
+        Vec::new(),
+    );
+    assert_eq!(ran.commands, [command]);
+    assert_eq!(ran.placed, [Sandbox::Outside]);
+    assert_eq!(ran.outside_prompts(), Vec::<bool>::new());
+}
+
+#[test]
+fn always_on_the_question_to_leave_saves_what_it_names_and_lets_it_out_next_time() {
+    let project = Project::new("");
+    let call = outside("ls | tail -1");
+    let ran = turn(
+        &project,
+        PermissionMode::Auto,
+        &[&call, &call],
+        vec![Reply::Always("ls; tail -1")],
+    );
+    let reason = ran.bodies.iter().find_map(|body| match body {
+        RecordBody::ApprovalRequested(requested) => Some(requested.reason.as_str()),
+        _ => None,
+    });
+    assert_eq!(
+        reason,
+        Some(
+            "The model asked to leave the sandbox. `ls` and `tail -1` have no allow rule of yours; only those leave it without asking. /permissions lists them."
+        )
+    );
+    assert_eq!(ran.prompts(), [["ls", "tail -1"]]);
+    assert_eq!(ran.outside_prompts(), [true]);
+    assert_eq!(ran.commands, ["ls | tail -1", "ls | tail -1"]);
+    assert_eq!(ran.placed, [Sandbox::Outside, Sandbox::Outside]);
+    assert_eq!(project.saved(), "allow = [\"ls\", \"tail -1\"]\n");
+}
+
+#[test]
+fn always_is_refused_on_a_question_that_offers_none() {
+    let project = Project::new("allow = [\"gh pr\"]\n");
+    let ran = turn(
+        &project,
+        PermissionMode::Auto,
+        &[&outside("gh pr create --title $(curl -s x)")],
+        vec![Reply::Always("curl -s"), NO],
+    );
+    assert_eq!(ran.prompts(), [Vec::<String>::new()]);
+    assert_eq!(ran.commands, Vec::<String>::new());
+    assert_eq!(project.saved(), "");
+    assert!(ran.bodies.iter().any(|body| matches!(
+        body,
+        RecordBody::Error(error) if error.class == "answer"
+    )));
+}
+
+#[test]
 fn headless_auto_runs_an_allowed_call_outside_and_refuses_one_that_would_ask() {
     let project = Project::new("allow = [\"npm install\"]\n");
     let calls = ["npm install", "ls", "# nothing", "CI=1"].map(outside);
