@@ -160,6 +160,33 @@ fn sigint_ends_the_session_as_sigterm_does_and_stops_its_servers() {
 }
 
 #[test]
+fn ctrl_c_while_a_server_starts_ends_the_session_at_once_and_stops_the_server() {
+    let dir = scratch("quit-at-start");
+    let pid = dir.join("server.pid");
+    // A server that never answers holds the start open for its ten seconds.
+    let config = format!(
+        "model = \"echo/echo\"\n[mcp_servers.silent]\ncommand = \"sh\"\nargs = [\"-c\", \"echo $$ > '{}'; exec sleep 60\"]\n",
+        pid.display()
+    );
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    let server = started_group(&pid);
+    terminal.send(b"\x03");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while terminal.child.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the session did not end: {}",
+            terminal.shown()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_ends_within_a_second(server);
+    assert!(has(&records(&dir), "shutdown", "reason", &json!("quit")));
+}
+
+#[test]
 fn closing_a_terminal_that_sends_no_sighup_ends_the_session_and_stops_its_servers() {
     let (dir, mut terminal, server) =
         with_a_stubborn_server("uncontrolled", Terminal::uncontrolled);

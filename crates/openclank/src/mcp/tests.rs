@@ -97,7 +97,15 @@ fn started(dir: &Path, servers: &[(&str, McpServer)]) -> (Servers, Vec<String>) 
         .iter()
         .map(|(name, server)| ((*name).to_owned(), server.clone()))
         .collect();
-    start(&servers, dir, &[], &Proxy::default(), &Redactor::new())
+    let quit = CancellationToken::new();
+    start(
+        &servers,
+        dir,
+        &[],
+        &Proxy::default(),
+        &Redactor::new(),
+        &quit,
+    )
 }
 
 fn names(servers: &Servers) -> Vec<String> {
@@ -213,16 +221,38 @@ fn a_server_starts_only_in_a_folder_it_lists_or_one_inside_it() {
     let mut listed = server(&dir, "current");
     listed.folders = Some(vec![dir.join("shop").display().to_string()]);
     let servers = BTreeMap::from([("srv".to_owned(), listed)]);
-    let (here, _) = start(&servers, &inside, &[], &Proxy::default(), &Redactor::new());
+    let quit = CancellationToken::new();
+    let (here, _) = start(
+        &servers,
+        &inside,
+        &[],
+        &Proxy::default(),
+        &Redactor::new(),
+        &quit,
+    );
     assert_eq!(names(&here).len(), 2);
-    let (elsewhere, problems) = start(&servers, &sibling, &[], &Proxy::default(), &Redactor::new());
+    let (elsewhere, problems) = start(
+        &servers,
+        &sibling,
+        &[],
+        &Proxy::default(),
+        &Redactor::new(),
+        &quit,
+    );
     assert_eq!(names(&elsewhere), Vec::<String>::new());
     assert_eq!(problems, Vec::<String>::new());
     #[cfg(unix)]
     {
         let link = dir.join("link");
         std::os::unix::fs::symlink(dir.join("shop"), &link).unwrap();
-        let (through, _) = start(&servers, &link, &[], &Proxy::default(), &Redactor::new());
+        let (through, _) = start(
+            &servers,
+            &link,
+            &[],
+            &Proxy::default(),
+            &Redactor::new(),
+            &quit,
+        );
         assert_eq!(names(&through).len(), 2);
     }
 }

@@ -17,7 +17,7 @@ use std::process::{self, ExitCode};
 use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread;
 
-use openclank_core::frontend::Command;
+use openclank_core::frontend::{Command, Event};
 use openclank_core::record::{PermissionMode, SessionId};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, SessionError};
@@ -434,17 +434,19 @@ fn run(
     let mut details = place.details();
     let prompts = place.prompts();
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
-    let (sink, events) = std_mpsc::channel();
-    // The interface may be gone when an event comes; the record holds it.
-    let emit: EventSink = Box::new(move |event| {
-        #[cfg(all(test, unix))]
-        process_tests::on_event(&event);
-        let _ = sink.send(event);
-    });
+    let (emit, events) = event_channel();
     asking(runtime, signals, || {
         launch::trust_folder(&mut place, &connection, sandboxing, &signals.quit)
     })?;
-    let started = launch::start(place, connection, mode, sandboxing, emit, IfHeld::TakeOver)?;
+    let started = launch::start(
+        place,
+        connection,
+        mode,
+        sandboxing,
+        emit,
+        IfHeld::TakeOver,
+        &signals.quit,
+    )?;
     details.push(crate::config::shown::project_guidance(
         &started.project_guidance,
     ));
@@ -509,6 +511,18 @@ fn run(
         sandbox_off,
         remote,
     }))
+}
+
+/// Where the session sends its events, and where the interface reads them.
+fn event_channel() -> (EventSink, std_mpsc::Receiver<Event>) {
+    let (sink, events) = std_mpsc::channel();
+    // The interface may be gone when an event comes; the record holds it.
+    let emit: EventSink = Box::new(move |event| {
+        #[cfg(all(test, unix))]
+        process_tests::on_event(&event);
+        let _ = sink.send(event);
+    });
+    (emit, events)
 }
 
 /// The interface for a session at `place` on `connection`, with `remote`.
