@@ -32,6 +32,8 @@ pub(crate) enum Typed {
     Setup,
     /// `/config`: the settings, and the status of what's in use.
     Config,
+    /// `/doctor`: doctor's report, shown in the session.
+    Doctor,
     /// `/effort`: pick how hard this session's model reasons.
     Effort,
     /// `/mcp`, or `/mcp list`: the MCP servers and what the start found
@@ -169,12 +171,13 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 23] = [
+pub const COMMANDS: [&str; 24] = [
     "clear",
     "compact",
     "config",
     "cost",
     "diff",
+    "doctor",
     "effort",
     "exit",
     "find",
@@ -244,6 +247,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("exit" | "quit", _)) => Typed::Quit,
         Some(("cost", _)) => Typed::Cost,
         Some(("config", _)) => Typed::Config,
+        Some(("doctor", _)) => Typed::Doctor,
         Some(("clear", _)) => Typed::Clear,
         Some(("setup", _)) => Typed::Setup,
         Some(("effort", _)) => Typed::Effort,

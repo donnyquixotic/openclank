@@ -3108,3 +3108,46 @@ fn find_in_scrollback_points_to_the_terminals_own_search() {
         "In scrollback, find with your terminal's own search."
     );
 }
+
+#[test]
+fn doctor_says_it_is_checking_then_shows_the_report_as_one_note_and_sends_nothing() {
+    let report = vec![
+        "ok    model                echo/echo, built in, offline and free".to_owned(),
+        "note  sandbox              works: bubblewrap".to_owned(),
+    ];
+    let (sender, lines) = std::sync::mpsc::channel();
+    let lines = std::cell::Cell::new(Some(lines));
+    let mut app = app().with_doctor(move || lines.take().unwrap());
+    assert_eq!(submit(&mut app, "/doctor"), None);
+    assert_eq!(finished(&mut app), ["Checking…"]);
+    assert!(!app.refresh_doctor(), "nothing has arrived");
+    sender.send(report.clone()).unwrap();
+    assert!(app.refresh_doctor());
+    let one_note: Vec<String> = std::iter::once(String::new()).chain(report).collect();
+    assert_eq!(finished(&mut app), one_note);
+}
+
+#[test]
+fn a_second_doctor_while_one_runs_starts_nothing() {
+    // Each run's sender is kept, so no report ever arrives.
+    let runs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let started = std::rc::Rc::clone(&runs);
+    let mut app = app().with_doctor(move || {
+        let (sender, lines) = std::sync::mpsc::channel::<Vec<String>>();
+        started.borrow_mut().push(sender);
+        lines
+    });
+    app.apply(&turn_started());
+    assert_eq!(
+        submit(&mut app, "/doctor"),
+        None,
+        "allowed while a turn runs"
+    );
+    assert_eq!(submit(&mut app, "/doctor"), None);
+    assert_eq!(runs.borrow().len(), 1);
+    assert!(
+        screen(&app).contains("Doctor is still checking; its report comes here."),
+        "{}",
+        screen(&app)
+    );
+}

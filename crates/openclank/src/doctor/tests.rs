@@ -443,3 +443,54 @@ fn an_mcp_server_starts_without_the_variables_a_session_keeps_from_it() {
         "1 tools: mcp__probe__unseen"
     );
 }
+
+/// A report with no checks.
+fn empty() -> Report {
+    Report {
+        checks: Vec::new(),
+        redactor: Redactor::new(),
+    }
+}
+
+#[test]
+fn the_in_session_report_is_redacted_and_says_what_the_session_started() {
+    let mut report = empty();
+    report.redactor.add_key(KEY).unwrap();
+    report.checks.push(Check::new(
+        Status::Ok,
+        "endpoint mirror",
+        format!("https://a.example/{KEY}/v1"),
+    ));
+    let mcp = [
+        ("files".to_owned(), McpStart::Started(2)),
+        ("elsewhere".to_owned(), McpStart::NotHere),
+        (
+            "leaky".to_owned(),
+            McpStart::Failed(format!("rejected {KEY}")),
+        ),
+    ];
+    assert_eq!(
+        session_lines(report, &mcp, None),
+        [
+            "ok    endpoint mirror      https://a.example/[REDACTED:credential]/v1",
+            "ok    mcp files            started, 2 tools",
+            "ok    mcp elsewhere        not started here: outside its folders",
+            "fail  mcp leaky            rejected [REDACTED:credential]",
+        ]
+    );
+}
+
+#[test]
+fn the_in_session_report_starts_no_mcp_server() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let dir = Scratch::created("doctor-session-mcp");
+    let script = dir.join("touch.py");
+    fs::write(&script, "import sys\nopen(sys.argv[1], 'w').close()\n").unwrap();
+    let started = dir.join("started");
+    let text =
+        format!("[mcp_servers.touch]\ncommand = \"{python}\"\nargs = [{script:?}, {started:?}]\n");
+    fs::write(dir.join(config::FILE), text).unwrap();
+    let lines = session_lines(empty(), &[], Some(&dir));
+    assert!(!started.exists(), "the server ran");
+    assert!(lines.is_empty(), "{lines:?}");
+}

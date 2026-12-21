@@ -54,7 +54,7 @@ impl Entry<'_> {
 }
 
 /// The interface's commands and the built-in skills, in the menu's order.
-pub(crate) const ENTRIES: [Entry<'static>; 27] = [
+pub(crate) const ENTRIES: [Entry<'static>; 28] = [
     entry(
         Group::Session,
         "plan",
@@ -170,6 +170,12 @@ pub(crate) const ENTRIES: [Entry<'static>; 27] = [
         "mcp",
         "[add|remove]",
         "the MCP servers and whether they started; add or remove one, or add Context7",
+    ),
+    entry(
+        Group::Settings,
+        "doctor",
+        "",
+        "check the configuration, the endpoints and the sandbox",
     ),
     entry(Group::Settings, "help", "", "the commands and keys"),
     entry(

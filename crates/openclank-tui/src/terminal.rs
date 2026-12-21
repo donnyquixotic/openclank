@@ -229,6 +229,9 @@ fn tick(
     if app.refresh_remote() {
         *changed = true;
     }
+    if app.refresh_doctor() {
+        *changed = true;
+    }
     if app.question() != *displayed {
         app.block_answers(true);
     }

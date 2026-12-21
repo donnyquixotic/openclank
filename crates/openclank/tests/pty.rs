@@ -444,6 +444,23 @@ fn a_configured_session_answers_and_leaves_the_terminal_as_it_found_it() {
 }
 
 #[test]
+fn doctor_reports_inside_the_session() {
+    let dir = scratch("doctor-in-session");
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("model = \"echo/echo\"\n{SCROLLBACK}"),
+    )
+    .unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("○ ask · echo");
+    terminal.submit("/doctor");
+    terminal.wait_for("Checking…");
+    terminal.wait_for("note  sandbox");
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+#[test]
 fn the_first_openclank_sets_up_and_then_opens_the_session_it_set_up() {
     let dir = scratch("first-run");
     let mut terminal = Terminal::bare(&dir);
