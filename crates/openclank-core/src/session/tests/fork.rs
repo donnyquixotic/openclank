@@ -5,8 +5,12 @@
 use super::compact::first_text;
 use super::fake::with_state;
 use super::*;
+use crate::permissions::Exclusions;
 use crate::record::{Forked, SessionId, read};
+use crate::scratch::Scratch;
 use crate::session::background::Lasting;
+use crate::tools::FileTools;
+use crate::workspace::Workspace;
 
 /// The session `id` in `store` resumed on a model answering `responses`,
 /// with the provider and what it emitted.
@@ -241,4 +245,49 @@ fn a_read_an_agent_was_allowed_for_the_session_goes_with_the_fork() {
             _ => None,
         });
     assert_eq!(reads, Some(vec![directory]));
+}
+
+#[test]
+fn read_output_of_a_call_before_the_fork_says_to_run_it_again() {
+    let mut h = harness(vec![reply("One."), reply("Two.")]);
+    h.say("a");
+    h.say("b");
+    let at = h
+        .records()
+        .iter()
+        .find(|record| matches!(&record.body, RecordBody::UserInput(input) if input.text == "b"))
+        .unwrap()
+        .seq;
+    h.session.fork(Some(at)).unwrap();
+    let fork = forked(&h.events);
+    let provider = Arc::new(FakeProvider::new(vec![
+        calls(&[("o", "read_output", r#"{"id":2}"#)]),
+        reply("Done."),
+    ]));
+    // read_output is offered with the shell, which needs the file tools.
+    let root = Scratch::new();
+    let mut setup = setup(provider, &PLAIN);
+    setup.files = Some(Arc::new(FileTools::new(
+        Workspace::open(&root, &[]).unwrap(),
+        None,
+        &Exclusions::default(),
+        Arc::default(),
+    )));
+    setup.shell = Some(Arc::new(shell::Backend::default()));
+    let opened = crate::record::open(&h.store.0, fork, Arc::new(Redactor::new())).unwrap();
+    let mut session = Session::resume(opened, setup, Box::new(|_| {})).unwrap();
+    session.submit("c".to_owned(), InputSource::Tui).unwrap();
+    block_on(session.run_turn(&CancellationToken::new())).unwrap();
+    let answer = read(&h.store.0, fork)
+        .unwrap()
+        .into_iter()
+        .find_map(|record| match record.body {
+            RecordBody::ToolOutcome(outcome) => Some(outcome.result),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        answer,
+        "Call 2 ran before this session was forked, and its saved output stays with the original session: run or call it again if you need its output."
+    );
 }

@@ -238,7 +238,8 @@ impl Writer {
         Ok(Appended { line, record })
     }
 
-    /// Saves the whole output of the command `op` ran, for `read_output`.
+    /// Saves the whole output of the command or MCP call `op`, for
+    /// `read_output`.
     ///
     /// # Errors
     ///
@@ -249,8 +250,8 @@ impl Writer {
         fs::write(outputs.join(format!("{op}.txt")), text)
     }
 
-    /// The whole output the command `op` ran, as [`Writer::save_output`]
-    /// saved it.
+    /// The whole output of the command or MCP call `op`, as
+    /// [`Writer::save_output`] saved it.
     ///
     /// # Errors
     ///

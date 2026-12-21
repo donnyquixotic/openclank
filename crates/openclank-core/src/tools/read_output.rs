@@ -10,11 +10,11 @@ use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 use crate::redact::Redactor;
 
-/// A validated `read_output`: the command's id and a line range within
+/// A validated `read_output`: the call's id and a line range within
 /// [`MAX_LINES`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadOutputArgs {
-    /// The id the cut output's note gives: the command's record number.
+    /// The id the cut output's note gives: the call's record number.
     id: u32,
     offset: u32,
     limit: u32,
@@ -38,7 +38,7 @@ impl ReadOutputArgs {
         })
     }
 
-    /// The command's record number.
+    /// The call's record number.
     #[must_use]
     pub const fn id(&self) -> u32 {
         self.id

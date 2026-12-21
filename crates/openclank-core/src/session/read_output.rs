@@ -41,7 +41,7 @@ impl Session {
                     .is_some_and(|first| id < first.seq);
                 let text = if error.kind() == io::ErrorKind::NotFound && before_fork {
                     format!(
-                        "Command {} ran before this session was forked, and its saved output stays with the original session: run it again if you need its output.",
+                        "Call {} ran before this session was forked, and its saved output stays with the original session: run or call it again if you need its output.",
                         call.id()
                     )
                 } else if error.kind() == io::ErrorKind::NotFound {
