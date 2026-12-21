@@ -14,17 +14,7 @@ It runs any model that can call tools, hosted or local, through the endpoint you
 
 [Documentation](https://openclank.ai/docs/) · [Quickstart](https://openclank.ai/docs/quickstart/) · [Install](https://openclank.ai/docs/install/) · [Changelog](https://openclank.ai/changelog/)
 
-<!--
-  The recording goes here. For a video, attach the .mp4 in any comment box on
-  GitHub (10 MB at most on a free plan), copy the address it gives, and put
-  that address on a line of its own in place of the picture below. For an
-  image, add a .gif or .webp to .github/assets and point an <img> at it.
--->
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/recording-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset=".github/assets/recording-light.svg">
-  <img alt="A recording will go here: auto mode on a real task, with parallel agents in /tasks." src=".github/assets/recording-light.svg">
-</picture>
+<img alt="A tour of OpenClank in a sample project, with a stand-in model whose replies are written in advance: auto mode picked in /permissions, one task split between two agents while the session writes the README, the list in /tasks, one agent's thread, the whole suite passing, and /diff." src=".github/assets/tour.gif" width="1200">
 
 ## Install
 
