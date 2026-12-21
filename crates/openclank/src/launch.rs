@@ -487,7 +487,7 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
 /// Starts the session at `place`: refuses a workspace whose path holds a
 /// configured key, which its records could name only redacted, reads the
 /// rules, and creates the session or resumes it, as `if_held` says when
-/// another process holds it.
+/// another process holds it. MCP servers still starting stop on `quit`.
 pub(crate) fn start(
     place: Place,
     connection: Connection,
@@ -495,6 +495,7 @@ pub(crate) fn start(
     sandboxing: Sandboxing,
     events: EventSink,
     if_held: IfHeld,
+    quit: &CancellationToken,
 ) -> Result<Started, LaunchError> {
     let Place {
         data,
@@ -546,7 +547,7 @@ pub(crate) fn start(
     {
         return Err(LaunchError::Auto(why));
     }
-    let mcp = mcp_servers(&connection, workspace.root())?;
+    let mcp = mcp_servers(&connection, workspace.root(), quit)?;
     let mcp_found = mcp
         .as_ref()
         .map_or_else(Vec::new, crate::mcp::Servers::found);
@@ -793,6 +794,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
 fn mcp_servers(
     connection: &Connection,
     workspace: &Path,
+    quit: &CancellationToken,
 ) -> Result<Option<crate::mcp::Servers>, LaunchError> {
     if connection.mcp_servers.is_empty() {
         return Ok(None);
@@ -803,6 +805,7 @@ fn mcp_servers(
         &connection.excluded_variables,
         &connection.proxy,
         &connection.redactor,
+        quit,
     );
     interaction::left_out(&problems, &connection.redactor).map_err(LaunchError::Output)?;
     Ok(Some(servers))

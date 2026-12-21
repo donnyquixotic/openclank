@@ -140,6 +140,70 @@ fn a_delegated_agents_session_names_its_parent_instead() {
 }
 
 #[test]
+fn clear_mcp_and_setup_keep_the_model_and_effort_switched_to_over_the_launch_lines() {
+    let dir = scratch("clear-model");
+    // The fixture's endpoint is never asked.
+    let large = "\n[[models]]\nendpoint = \"fixture\"\nmodel = \"large\"\nreasoning = \"effort\"\n";
+    let config = format!("{}{large}", endpoint::fixture_config(1));
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let terminal = Terminal::arguments(&dir, &["--model", "fixture/small"]);
+    terminal.trust();
+    terminal.wait_for("○ ask · Small");
+    let named = |kind: &str| -> Vec<String> {
+        records(&dir)
+            .iter()
+            .filter(|record| record["type"] == kind)
+            .map(|record| record["model"].to_string())
+            .collect()
+    };
+    terminal.submit("/model fixture/large");
+    until(
+        || named("model").len() == 1,
+        "the switch",
+        || terminal.shown(),
+    );
+    terminal.submit("/effort");
+    terminal.wait_for("model default");
+    // Model default, low, medium, then high.
+    terminal.send(b"\x1b[B\x1b[B\x1b[B\r");
+    until(
+        || named("model").len() == 2,
+        "the effort",
+        || terminal.shown(),
+    );
+    terminal.submit("/clear");
+    until(
+        || named("header").len() == 2,
+        "a second session",
+        || terminal.shown(),
+    );
+    let large = r#"{"effort":"high","endpoint":"fixture","model":"large"}"#;
+    assert!(
+        named("header").contains(&large.to_owned()),
+        "{:?}",
+        named("header")
+    );
+    until(
+        || {
+            let shown = terminal.shown();
+            let after = shown.rsplit("/clear").next().unwrap_or_default();
+            after.contains("○ ask · large · high")
+        },
+        "the new session to draw",
+        || terminal.shown(),
+    );
+    // `/mcp` and a cancelled `/setup` open the same session again on the
+    // same model and effort, so neither records a switch.
+    terminal.submit("/mcp add files -- true");
+    terminal.wait_for("Added MCP server `files`");
+    terminal.submit("/setup");
+    terminal.wait_for("Endpoints:");
+    terminal.send(b"\x1b");
+    terminal.wait_for("nothing was saved");
+    assert_eq!(named("model").len(), 2, "{:?}", named("model"));
+}
+
+#[test]
 fn clear_opens_a_new_session_and_leaves_the_old_one_to_resume() {
     let dir = scratch("clear");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();

@@ -339,7 +339,14 @@ fn a_failure_quoting_the_token_is_redacted_where_it_is_said_and_kept_for_mcp() {
     let mut redactor = Redactor::new();
     redactor.add_key(token).unwrap();
     let servers = BTreeMap::from([("leaky".to_owned(), server)]);
-    let (servers, problems) = start(&servers, &dir, &[], &Proxy::default(), &redactor);
+    let (servers, problems) = start(
+        &servers,
+        &dir,
+        &[],
+        &Proxy::default(),
+        &redactor,
+        &CancellationToken::new(),
+    );
     let said = format!("{problems:?} {:?}", servers.found());
     assert!(said.contains("rejected Bearer [REDACTED"), "{said}");
     assert!(!said.contains(token), "{said}");

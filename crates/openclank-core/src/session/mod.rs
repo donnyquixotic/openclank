@@ -59,7 +59,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
-use crate::agents::Agents;
+use crate::agents::{AgentTools, Agents};
 use crate::frontend::{Command, Event, EventKind};
 use crate::permissions::{RuleFiles, Rules, Written};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
@@ -224,9 +224,7 @@ pub struct Session {
     mcp: Option<Arc<dyn McpServers>>,
     skills: Skills,
     agents: Agents,
-    /// The tools a delegated agent may use, from
-    /// [`TOOLS`](crate::agents::TOOLS); `None` for every tool.
-    agent_tools: Option<Vec<&'static str>>,
+    agent_tools: AgentTools,
     /// The call that started this session, for a delegated agent's, whose
     /// turn keeps the rules it was given instead of reading the files.
     parent: Option<ChildOf>,
@@ -411,7 +409,7 @@ impl Session {
             mcp: setup.mcp,
             skills: setup.skills,
             agents: setup.agents,
-            agent_tools: None,
+            agent_tools: AgentTools::All,
             parent: None,
             typed: HashMap::new(),
             offering: None,

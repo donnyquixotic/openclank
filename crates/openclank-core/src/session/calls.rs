@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::admit::{Admitted, Ran, STOPPING};
 use super::edit::AdmittedWrite;
 use super::{Session, SessionError};
-use crate::agents::Agents;
+use crate::agents::{AgentTools, Agents};
 use crate::frontend::EventKind;
 use crate::provider::{ContentBlock, Disposition, RejectReason, ToolSpec};
 use crate::record::{
@@ -146,8 +146,8 @@ pub(super) struct Offering {
 }
 
 impl Offering {
-    /// The tools `mode` offers among those `allowed` names, all when it is
-    /// `None`, or `None` when there are none. Read mode offers no edit tool.
+    /// The tools `mode` offers among those `allowed`, or `None` when there
+    /// are none. Read mode offers no edit tool.
     /// The shell runs in the file tools' workspace, so it is offered only
     /// with them, and so is `delegate`, when `delegation` has agents;
     /// `web_fetch` is offered in every mode, since it asks outside the
@@ -160,7 +160,7 @@ impl Offering {
         mcp: Option<&Arc<dyn McpServers>>,
         delegation: Delegation<'_>,
         mode: PermissionMode,
-        allowed: Option<&[&str]>,
+        allowed: &AgentTools,
     ) -> Option<Self> {
         let shell = shell.filter(|_| files.is_some());
         let reads = files.map(|_| ReadTool::ALL.map(Tool::Read));
@@ -185,10 +185,8 @@ impl Offering {
             tools.push(Tool::Todo);
         }
         let mut mcp_tools = mcp.map(|servers| servers.tools()).unwrap_or_default();
-        if let Some(allowed) = allowed {
-            tools.retain(|tool| allowed.contains(&tool.name()));
-            mcp_tools.retain(|tool| allowed.contains(&tool.name.as_str()));
-        }
+        tools.retain(|tool| allowed.offer(tool.name()));
+        mcp_tools.retain(|tool| allowed.offer(&tool.name));
         tools.sort_by_key(|tool| tool.name().as_bytes());
         mcp_tools.sort_by(|one, other| one.name.cmp(&other.name));
         let specs: Vec<ToolSpec> = tools

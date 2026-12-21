@@ -25,8 +25,8 @@ const INTERRUPTED: &str = "The session ended while this call was running, so it 
 /// it, and it never runs again by itself.
 const INTERRUPTED_COMMAND: &str = "The session ended while it was running, so it may have completed. Check its effect before running it again.";
 
-/// What the model is told of a delegation cut while its agent ran, as an
-/// older build ran one with its call waiting.
+/// What the model is told of a delegation the session ended without
+/// answering, whose agent may have started.
 const INTERRUPTED_DELEGATION: &str = "The session ended while this agent was running, so it may have completed and changed files. Check them before delegating again.";
 
 /// What the model is told of a call that never ran.
