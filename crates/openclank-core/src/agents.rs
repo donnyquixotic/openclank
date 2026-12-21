@@ -17,10 +17,12 @@ use std::path::{Path, PathBuf};
 use saphyr::{LoadableYamlNode, Yaml};
 
 use crate::permissions::Exclusions;
+use crate::provider::ToolSpec;
 use crate::redact::Redactor;
 use crate::skills::{
     Folders, MAX_BYTES, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, field, frontmatter, valid_name,
 };
+use crate::tools::mcp::{PREFIX, server_rule};
 
 /// The tools an agent can be given, by the names a model calls them: every
 /// tool but `delegate`, so an agent delegates to none.
@@ -86,8 +88,14 @@ pub enum AgentTools {
     All,
     /// Every one but these.
     AllBut(&'static [&'static str]),
-    /// Only these, from [`TOOLS`], so none of a server's.
-    Only(Vec<&'static str>),
+    /// Only these.
+    Only {
+        /// From [`TOOLS`].
+        built_in: Vec<&'static str>,
+        /// MCP tools and whole servers, as a rule names them:
+        /// `mcp__github__search` or `mcp__github`.
+        mcp: Vec<String>,
+    },
 }
 
 impl AgentTools {
@@ -97,7 +105,27 @@ impl AgentTools {
         match self {
             Self::All => true,
             Self::AllBut(left_out) => !left_out.contains(&name),
-            Self::Only(listed) => listed.contains(&name),
+            Self::Only { built_in, mcp } => {
+                built_in.contains(&name)
+                    || mcp
+                        .iter()
+                        .any(|entry| entry == name || server_rule(name) == Some(entry))
+            }
+        }
+    }
+
+    /// The MCP tools and servers listed, when it lists no built-in tool and
+    /// none of `served`, the MCP tools the session has; `None` when it
+    /// offers one.
+    #[must_use]
+    pub fn none_of(&self, served: &[ToolSpec]) -> Option<&[String]> {
+        match self {
+            Self::Only { built_in, mcp }
+                if built_in.is_empty() && !served.iter().any(|tool| self.offer(&tool.name)) =>
+            {
+                Some(mcp)
+            }
+            Self::All | Self::AllBut(_) | Self::Only { .. } => None,
         }
     }
 }
@@ -130,9 +158,9 @@ impl Agents {
     /// yours, with a sentence for each file left out and each tool name
     /// dropped. A file without a valid name and description, too large,
     /// one `exclusions` exclude or unreadable is left out, and so is a
-    /// directory that cannot be read; a tool name this build doesn't have
-    /// is dropped and the agent still loads. `redactor` applies to an
-    /// agent's description and prompt.
+    /// directory that cannot be read; a tool name neither this build's nor
+    /// shaped like an MCP tool's or server's is dropped and the agent still
+    /// loads. `redactor` applies to an agent's description and prompt.
     #[must_use]
     pub fn discover(
         folders: &Folders,
@@ -320,10 +348,7 @@ fn load(
         .ok_or("it has no description")?;
     let (tools, dropped) = match fields.as_mapping_get("tools") {
         None => (AgentTools::All, Vec::new()),
-        Some(listed) => {
-            let (tools, dropped) = tools(listed).ok_or("its tools are not a string or a list")?;
-            (AgentTools::Only(tools), dropped)
-        }
+        Some(listed) => tools(listed).ok_or("its tools are not a string or a list")?,
     };
     let model = match fields.as_mapping_get("model") {
         None => AgentModel::Unset,
@@ -344,9 +369,9 @@ fn load(
 }
 
 /// The tools `listed` names, a comma-separated string or a list, matched to
-/// [`TOOLS`] ignoring case, and the names that match none; `None` when it
-/// is neither a string nor a list of them.
-fn tools(listed: &Yaml<'_>) -> Option<(Vec<&'static str>, Vec<String>)> {
+/// [`TOOLS`] ignoring case or taken as an MCP entry, and the names that are
+/// neither; `None` when it is neither a string nor a list of them.
+fn tools(listed: &Yaml<'_>) -> Option<(AgentTools, Vec<String>)> {
     let names: Vec<&str> = match listed.as_str() {
         Some(text) => text.split(',').map(str::trim).collect(),
         None => listed
@@ -355,19 +380,43 @@ fn tools(listed: &Yaml<'_>) -> Option<(Vec<&'static str>, Vec<String>)> {
             .map(Yaml::as_str)
             .collect::<Option<_>>()?,
     };
-    let mut tools = Vec::new();
+    let mut built_in = Vec::new();
+    let mut mcp = Vec::new();
     let mut dropped = Vec::new();
     for name in names.into_iter().filter(|name| !name.is_empty()) {
-        match TOOLS
+        if let Some(tool) = TOOLS
             .into_iter()
             .find(|tool| tool.eq_ignore_ascii_case(name))
         {
-            Some(tool) if !tools.contains(&tool) => tools.push(tool),
-            Some(_) => {}
-            None => dropped.push(name.to_owned()),
+            if !built_in.contains(&tool) {
+                built_in.push(tool);
+            }
+        } else if let Some(entry) = mcp_entry(name) {
+            mcp.push(entry.to_owned());
+        } else {
+            dropped.push(name.to_owned());
         }
     }
-    Some((tools, dropped))
+    Some((AgentTools::Only { built_in, mcp }, dropped))
+}
+
+/// The MCP tool or whole server `name` names, as a rule names it:
+/// `mcp__github__search`, or `mcp__github` also written `mcp__github__*`;
+/// `None` when it isn't shaped like one.
+fn mcp_entry(name: &str) -> Option<&str> {
+    let entry = name.strip_suffix("__*").unwrap_or(name);
+    let rest = entry.strip_prefix(PREFIX)?;
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let shaped = match rest.split_once("__") {
+        Some((server, tool)) => plain(server) && plain(tool),
+        None => plain(rest),
+    };
+    shaped.then_some(entry)
 }
 
 #[cfg(test)]
