@@ -13,8 +13,8 @@ use std::collections::{HashMap, VecDeque};
 
 use openclank_core::permissions::Autonomy;
 use openclank_core::record::{
-    ApprovalRequested, Binding, ForSession, InputSource, Op, PermissionMode, Record, RecordBody,
-    Seq, SessionId, TurnEnd, since_fork,
+    ApprovalRequested, Binding, Effort, ForSession, InputSource, Op, PermissionMode, Record,
+    RecordBody, Seq, SessionId, TurnEnd, since_fork,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::AutoRuns;
@@ -57,7 +57,7 @@ mod tasks;
 
 use model::Details;
 pub use model::ModelDetails;
-pub use start::{McpStart, SandboxCheck, Start};
+pub use start::{McpStart, SandboxCheck, SkillMenu, Start};
 
 /// Whether a model takes an effort level.
 type Reasons = Box<dyn Fn(&ModelRef) -> bool>;
@@ -182,6 +182,8 @@ pub struct App {
     attention: attention::Attention,
     /// The `/` menu, open while a command's name is typed.
     menu: Menu,
+    /// Finds the skills the menu lists.
+    skill_menu: Option<SkillMenu>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
     /// Where what the interface takes in now was typed.
@@ -588,6 +590,12 @@ impl App {
     #[must_use]
     pub const fn mode(&self) -> Option<PermissionMode> {
         self.status.mode()
+    }
+
+    /// The session model in force, as `endpoint/model`, and its effort.
+    #[must_use]
+    pub fn model(&self) -> Option<(String, Option<Effort>)> {
+        Some((self.status.model()?.to_owned(), self.status.effort()))
     }
 
     /// Whether auto runs commands without the sandbox, as `--no-sandbox`
@@ -1084,6 +1092,9 @@ impl App {
                     None
                 }
                 Edit::Edited => {
+                    if self.input.text().0 == "/" {
+                        self.find_skills();
+                    }
                     self.menu.edited(self.input.text().0);
                     None
                 }
@@ -1399,7 +1410,7 @@ impl App {
                 source: InputSource::Tui,
             })),
             Typed::Input(text) => match command::named(&text) {
-                Some(name) if !self.menu.knows(name) => {
+                Some(name) if !self.menu.knows(name) && !self.find_skills().knows(name) => {
                     self.transcript.notice(&[format!(
                         "/{name} isn't a command; /help lists them. Start with a space to send it as a message."
                     )]);

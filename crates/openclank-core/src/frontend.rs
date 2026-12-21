@@ -182,6 +182,9 @@ pub enum EventKind {
     /// The sandbox is off for the rest of the session, just before the
     /// mode record that switches to auto.
     SandboxOff,
+    /// What a turn's start found of the skills and agents: each added,
+    /// changed or dropped, and each file newly left out, a sentence each.
+    Found(Vec<String>),
 }
 
 /// How full a model's context window is.
@@ -286,6 +289,10 @@ enum Transient<'a> {
     SandboxOff {
         session: SessionId,
     },
+    Found {
+        session: SessionId,
+        notes: &'a [String],
+    },
 }
 
 /// What a read of changes found.
@@ -372,6 +379,7 @@ impl Event {
                 delay_ms: delay.as_millis(),
             },
             EventKind::SandboxOff => Transient::SandboxOff { session },
+            EventKind::Found(notes) => Transient::Found { session, notes },
         };
         serde_json::to_string(&transient).map(Cow::Owned)
     }

@@ -1,6 +1,7 @@
 //! A signal that stops a headless run stops what the run started first.
 
 use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -86,7 +87,9 @@ fn sigterm_while_servers_start_stops_them_records_the_stop_and_exits_143() {
     let child = exec_with(binary(), &data, &servers);
     let server = started_group(&pid);
     kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+    let stopped = Instant::now();
     let output = child.wait_with_output().unwrap();
+    assert!(stopped.elapsed() < Duration::from_secs(1), "{output:?}");
     assert_eq!(output.status.code(), Some(143), "{output:?}");
     assert_ends_within_a_second(server);
     let last: Value = serde_json::from_str(session_lines(&data).last().unwrap()).unwrap();

@@ -18,6 +18,9 @@ pub const CONTEXT7_URL: &str = "https://mcp.context7.com/mcp";
 /// The variable whose key, when set, raises Context7's limits.
 pub const CONTEXT7_KEY: &str = "CONTEXT7_API_KEY";
 
+/// Where Context7's key goes, said when it's added without one.
+pub const CONTEXT7_KEY_HINT: &str = "For higher limits, get a key from context7.com, set CONTEXT7_API_KEY, and add `bearer_token_env_var = \"CONTEXT7_API_KEY\"` to its table.";
+
 /// The question setup asks and `/mcp` offers, saying where queries go: the
 /// policy is Upstash's, whose project Context7 is.
 pub const CONTEXT7_OFFER: &str = "Add Context7, up-to-date library documentation for agents? Your library questions are sent to Context7 (Upstash): https://upstash.com/privacy";

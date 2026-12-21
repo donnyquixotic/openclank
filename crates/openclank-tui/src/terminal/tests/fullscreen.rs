@@ -1699,3 +1699,55 @@ fn a_copied_painted_message_carries_no_trailing_blanks() {
     drag(&mut app, &mut screen, (0, first - 1), (29, first + 2));
     assert_eq!(clipboard(), "\n❯ alpha beta gamma delta epsilon\n");
 }
+
+/// Ctrl and Alt together, as Windows reports `AltGr`.
+const ALTGR: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);
+
+fn altgr_typing(app: &mut App, screen: &mut Screen<TestBackend>, text: &str) {
+    for c in text.chars() {
+        press(app, screen, KeyCode::Char(c), ALTGR);
+    }
+}
+
+#[test]
+fn altgr_types_its_characters_in_the_prompt_the_history_search_and_find() {
+    let (mut screen, mut app) = fullscreen(60, 14, &paragraphs(3));
+    altgr_typing(&mut app, &mut screen, "@ą€");
+    assert!(
+        shown(&screen).iter().any(|row| row.ends_with("❯ @ą€")),
+        "{:#?}",
+        shown(&screen)
+    );
+    // Ctrl+Alt with a letter stays a shortcut.
+    altgr_typing(&mut app, &mut screen, "c");
+    assert!(
+        !shown(&screen).iter().any(|row| row.contains("@ą€c")),
+        "{:#?}",
+        shown(&screen)
+    );
+
+    let (mut screen, mut app) = fullscreen(60, 14, &paragraphs(3));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('r'),
+        KeyModifiers::CONTROL,
+    );
+    altgr_typing(&mut app, &mut screen, "@ą€");
+    assert!(
+        shown(&screen)
+            .iter()
+            .any(|row| row.starts_with("search: @ą€")),
+        "{:#?}",
+        shown(&screen)
+    );
+
+    let (mut screen, mut app) = fullscreen(60, 14, &paragraphs(3));
+    ctrl_f(&mut app, &mut screen);
+    altgr_typing(&mut app, &mut screen, "@ą€");
+    assert!(
+        foot(&screen).starts_with("Find: @ą€ · 0 of 0"),
+        "{}",
+        foot(&screen)
+    );
+}

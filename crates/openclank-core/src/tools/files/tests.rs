@@ -96,7 +96,7 @@ fn a_read_shows_numbered_lines_and_refuses_what_is_not_text() {
 #[test]
 fn guidance_comes_from_the_personal_file_and_the_repository_down_to_the_workspace() {
     let root = Scratch::new();
-    fs::create_dir(root.join(".git")).unwrap();
+    root.file(".git/HEAD", "ref: refs/heads/main\n");
     root.file("AGENTS.md", "Top rules.");
     root.file("crates/AGENTS.md", "Crate rules.\n");
     root.file("crates/core/src/AGENTS.md", "Nested rules.");

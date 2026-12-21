@@ -161,3 +161,19 @@ fn a_hook_stopped_or_past_its_time_before_it_starts_starts_nothing() {
     let ran = hooks.run("true", &dir, b"", &expired);
     assert!(matches!(ran, Err(HookError::TimedOut)), "{ran:?}");
 }
+
+#[test]
+fn hooks_get_the_git_setting_only_where_the_workspace_has_no_repository_of_its_own() {
+    let dir = Scratch::created("hook");
+    let set = |hooks: Hooks| {
+        hooks
+            .environment
+            .variables()
+            .values()
+            .any(|value| value == "safe.bareRepository")
+    };
+    assert!(set(hooks(&dir)));
+    std::fs::create_dir(dir.join(".git")).unwrap();
+    std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert!(!set(hooks(&dir)));
+}
