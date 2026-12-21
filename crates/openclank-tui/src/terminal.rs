@@ -192,6 +192,14 @@ struct Drawn {
     taken_over: bool,
 }
 
+/// Takes in what the phone remote and `/doctor`'s report have for the
+/// screen since the last tick; whether either had anything.
+fn refreshed(app: &mut App) -> bool {
+    let remote = app.refresh_remote();
+    let doctor = app.refresh_doctor();
+    remote || doctor
+}
+
 fn tick(
     app: &mut App,
     screen: &mut Screen<CrosstermBackend<Stdout>>,
@@ -226,10 +234,7 @@ fn tick(
             return Ok(Step::Send(Command::Quit));
         }
     }
-    if app.refresh_remote() {
-        *changed = true;
-    }
-    if app.refresh_doctor() {
+    if refreshed(app) {
         *changed = true;
     }
     if app.question() != *displayed {
