@@ -68,6 +68,7 @@ impl Fixture {
         )
         .expect("this Windows has MXC's process container");
         sandbox.launcher = openclank();
+        sandbox.share_lock(&root.join("data"));
         let (shell, _) =
             crate::command::shell(std::env::var_os("PATH").as_deref(), &workspace).unwrap();
         Self {
@@ -361,7 +362,10 @@ fn where_the_workspace_has_no_git_none_can_be_made_or_put_in_place_and_none_is_l
         .status()
         .unwrap();
     assert!(made.success());
-    drop(Sandbox::find(None, &fixture.workspace, fixture.temp.path(), &[], false).unwrap());
+    let mut found =
+        Sandbox::find(None, &fixture.workspace, fixture.temp.path(), &[], false).unwrap();
+    found.share_lock(&fixture.workspace.with_file_name("data"));
+    drop(found);
     assert!(fs::symlink_metadata(&git).unwrap().file_type().is_symlink());
     assert_eq!(
         fs::read_to_string(home.join("sentinel.txt")).unwrap(),
