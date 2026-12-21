@@ -3151,3 +3151,22 @@ fn a_second_doctor_while_one_runs_starts_nothing() {
         screen(&app)
     );
 }
+
+#[test]
+fn a_doctor_that_stops_without_a_report_says_so_and_can_run_again() {
+    let runs = std::rc::Rc::new(std::cell::Cell::new(0));
+    let started = std::rc::Rc::clone(&runs);
+    let mut app = app().with_doctor(move || {
+        started.set(started.get() + 1);
+        // The sender goes at once, as when the report's thread dies.
+        std::sync::mpsc::channel::<Vec<String>>().1
+    });
+    assert_eq!(submit(&mut app, "/doctor"), None);
+    assert!(app.refresh_doctor());
+    assert_eq!(
+        finished(&mut app),
+        ["Checking…", "", "Doctor stopped before it finished."]
+    );
+    assert_eq!(submit(&mut app, "/doctor"), None);
+    assert_eq!(runs.get(), 2, "a later /doctor runs again");
+}

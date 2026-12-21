@@ -2,9 +2,12 @@
 //! own so the screen keeps drawing while endpoints are asked, and shown as
 //! one note once it arrives.
 
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::App;
+
+/// What shows when the report's thread ends without sending it.
+const STOPPED: &str = "Doctor stopped before it finished.";
 
 impl App {
     /// The interface with `doctor` as what starts the report `/doctor`
@@ -29,11 +32,16 @@ impl App {
         self.transcript.notice(&["Checking…"]);
     }
 
-    /// Shows the report once it has arrived; whether it did. The thread
-    /// that makes it always sends, since a panic ends the program.
+    /// Shows the report once it has arrived, or says the thread making it
+    /// stopped without one; whether either happened.
     pub(crate) fn refresh_doctor(&mut self) -> bool {
-        let Some(Ok(lines)) = self.checking.as_ref().map(Receiver::try_recv) else {
+        let Some(checking) = &self.checking else {
             return false;
+        };
+        let lines = match checking.try_recv() {
+            Ok(lines) => lines,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => vec![STOPPED.to_owned()],
         };
         self.checking = None;
         self.transcript.notice(&lines);
