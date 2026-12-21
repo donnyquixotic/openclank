@@ -190,9 +190,11 @@ impl Session {
             provider: model.provider,
             prices: model.prices,
             models: Arc::clone(&self.models),
+            // Unmarked, so the guidance and skills each turn adds after the
+            // prompt fall inside the cached prefix too.
             system: vec![SystemBlock {
                 text: agent_prompt(&agent.prompt),
-                cache_boundary: true,
+                cache_boundary: false,
             }],
             limits: self.limits,
             files: self
