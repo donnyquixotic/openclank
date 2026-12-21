@@ -286,6 +286,33 @@ enum Picking {
     Fork,
 }
 
+impl Open {
+    /// Whether typing closes the list and goes into the input, as for a
+    /// list that takes only the arrows, Enter and Esc; one that filters by
+    /// typing, an open file and a question keep their keys.
+    const fn yields_to_typing(&self) -> bool {
+        match self {
+            Self::Picker(_, picking) => match picking {
+                Picking::Model
+                | Picking::Settings
+                | Picking::Effort
+                | Picking::Theme
+                | Picking::Status
+                | Picking::Mcp
+                | Picking::Remote
+                | Picking::Modes
+                | Picking::Autonomy(_)
+                | Picking::Permissions
+                | Picking::Setting(_)
+                | Picking::Fork => true,
+                Picking::Undo(_) | Picking::Plan | Picking::TakeOver(_) => false,
+            },
+            Self::Resume(_) => false,
+            Self::Changes(view) => !view.is_open(),
+        }
+    }
+}
+
 /// The viewport's contents at one width, before they are fitted to its
 /// height.
 struct View {
@@ -804,6 +831,16 @@ impl App {
         }
     }
 
+    /// Whether what you type goes into the input: nothing open keeps its
+    /// keys, and the list open, if any, yields to typing.
+    fn typing_reaches_input(&self) -> bool {
+        self.pairing.is_none()
+            && self.prompt.is_none()
+            && self.tasks.is_none()
+            && self.viewing.is_none()
+            && self.picker.as_ref().is_none_or(Open::yields_to_typing)
+    }
+
     /// Whether collapsed output is shown whole, as Ctrl+O switches it.
     pub(crate) const fn expanded(&self) -> bool {
         self.transcript.expanded()
@@ -936,6 +973,13 @@ impl App {
                 }
                 _ => None,
             };
+        }
+        // The key typed goes on to the input once the list it closes is gone.
+        let typed = matches!(key.code, KeyCode::Char(_))
+            && !ctrl
+            && !key.modifiers.contains(KeyModifiers::ALT);
+        if typed && self.typing_reaches_input() {
+            self.picker = None;
         }
         if let Some(Open::Picker(_, tab)) = &self.picker
             && !ctrl
@@ -1413,11 +1457,15 @@ impl App {
         }
     }
 
-    /// Inserts pasted text into the input.
+    /// Inserts pasted text into the input, closing a list that yields to
+    /// typing.
     pub fn paste(&mut self, text: &str) {
         if let Some(Open::Resume(list)) = &mut self.picker {
             list.filter_more(text);
             return;
+        }
+        if self.typing_reaches_input() {
+            self.picker = None;
         }
         self.input.paste(text);
         self.menu.edited(self.input.text().0);
@@ -1595,14 +1643,14 @@ impl App {
         }
         self.pairing
             .as_ref()
-            .map(|(picker, _)| picker.rows(width))
+            .map(|(picker, _)| picker.rows(width, false))
             .or_else(|| self.prompt.as_ref().map(|prompt| prompt.rows(width)))
             .or_else(|| {
                 self.picker
                     .as_ref()
                     .filter(|_| self.question().is_some())
                     .and_then(|open| match open {
-                        Open::Picker(picker, _) => Some(picker.rows(width)),
+                        Open::Picker(picker, _) => Some(picker.rows(width, false)),
                         Open::Resume(_) | Open::Changes(_) => None,
                     })
             })
@@ -1615,7 +1663,10 @@ impl App {
             return None;
         }
         match &self.picker {
-            Some(Open::Picker(picker, _)) => Some((picker.rows(width), picker.selected_row())),
+            Some(Open::Picker(picker, _)) => Some((
+                picker.rows(width, self.typing_reaches_input()),
+                picker.selected_row(),
+            )),
             Some(Open::Resume(list)) => Some(list.rows(width, SystemTime::now(), &self.redactor)),
             // The full-screen view shows an open file in the conversation's
             // place.
@@ -1691,8 +1742,10 @@ impl App {
         );
         frame.render_widget(Paragraph::new(input), input_area);
         frame.render_widget(Paragraph::new(view.status), status_area);
-        // A cursor with no cell of the input to sit in stays hidden.
-        if let Some(cursor) = view.cursor
+        // A cursor with no cell of the input to sit in, or while something
+        // else takes what you type, stays hidden.
+        if self.typing_reaches_input()
+            && let Some(cursor) = view.cursor
             && let Ok(row) = u16::try_from(usize::from(cursor.y) - skip)
             && row < input_area.height
             && cursor.x < input_area.width

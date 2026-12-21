@@ -25,7 +25,7 @@ TestBackend { buffer: Buffer {
         "  Turn on: Git without asking                                                   ",
         "  Turn on: Push to origin without asking                                        ",
         "  Turn on: Fetch any site without asking in auto mode                           ",
-        "↑↓ to move, Enter to pick, Tab switches, Esc to close                           ",
+        "↑↓ to move, Enter to pick, Tab switches, Esc or type to close                   ",
         "────────────────────────────────────────────────────────────────────────────────",
         "❯                                                                               ",
         "○ $0 · ? for help                                                               ",

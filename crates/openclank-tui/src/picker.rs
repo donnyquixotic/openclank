@@ -196,8 +196,15 @@ impl Picker {
     }
 
     /// The heading, the items around the selection with it marked and as
-    /// many of their columns as fit `width`, and how the keys work.
-    pub(crate) fn rows(&self, width: u16) -> Vec<Row> {
+    /// many of their columns as fit `width`, and how the keys work, among
+    /// them that typing closes the list when the list `yields` to it.
+    pub(crate) fn rows(&self, width: u16, yields: bool) -> Vec<Row> {
+        let close = if yields {
+            "Esc or type to close"
+        } else {
+            "Esc to close"
+        };
+        let tab = if self.tabbed { "Tab switches, " } else { "" };
         let mut rows = vec![self.heading.clone()];
         rows.extend(self.details.iter().cloned());
         if !self.picking {
@@ -206,11 +213,7 @@ impl Picker {
                     .iter()
                     .map(|item| Row::plain(&format!("  {item}"))),
             );
-            rows.push(Row::plain(if self.tabbed {
-                "Tab switches, Esc to close"
-            } else {
-                "Esc to close"
-            }));
+            rows.push(Row::plain(&format!("{tab}{close}")));
             return rows;
         }
         let labels: Vec<String> = (0..self.items.len())
@@ -243,11 +246,7 @@ impl Picker {
         } else {
             String::new()
         };
-        let tab = if self.tabbed { "Tab switches, " } else { "" };
-        let keys = format!(
-            "{} to move, Enter to pick, {tab}Esc to close",
-            mark::arrows()
-        );
+        let keys = format!("{} to move, Enter to pick, {tab}{close}", mark::arrows());
         rows.push(Row::plain(&format!("{keys}{more}")));
         rows
     }
@@ -317,7 +316,7 @@ mod tests {
     }
 
     fn labels_at(picker: &Picker, width: u16) -> Vec<String> {
-        picker.rows(width).iter().map(Row::text).collect()
+        picker.rows(width, false).iter().map(Row::text).collect()
     }
 
     #[test]
@@ -387,7 +386,7 @@ mod tests {
         );
         assert_eq!(at(18), ["Pick  per unit", "❯ alpha  $1/$2", "  b"]);
         assert_eq!(at(13), ["Pick", "❯ alpha", "  b"]);
-        let rows = picker.rows(25);
+        let rows = picker.rows(25, false);
         let styles: Vec<Style> = rows[1].wrap(25)[0]
             .spans
             .iter()
