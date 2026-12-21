@@ -4,10 +4,10 @@
 //! answers without calling a tool, a step fails, or the user cancels.
 //! Every record goes through the session's one writer and out as an event, and the conversation each request carries is
 //! the fold of those records, so a live model sees exactly what a resumed
-//! one would. A turn reloads the permission rules and offers the tools its
-//! backends perform and its mode allows, frozen when it starts; a call is
-//! admitted by its disposition, the exact offered name, its schema and its
-//! permission, in that order.
+//! one would. A turn reloads the permission rules, finds the skills and
+//! agents again, and offers the tools its backends perform and its mode
+//! allows, frozen when it starts; a call is admitted by its disposition,
+//! the exact offered name, its schema and its permission, in that order.
 
 mod admit;
 mod approval;
@@ -29,6 +29,7 @@ mod diff;
 mod edit;
 mod error;
 mod fork;
+mod found;
 mod goal;
 mod hooks;
 mod inbox;
@@ -69,7 +70,7 @@ use crate::record::{
     StoreError, Usage, UserInput, Writer,
 };
 use crate::redact::Redactor;
-use crate::skills::Skills;
+use crate::skills::{Folders, Skills};
 use crate::tools::FileTools;
 use calls::{Offering, Registry, registry};
 pub use commands::Ending;
@@ -132,6 +133,11 @@ pub struct Setup {
     /// The agents `delegate` hands tasks to; with none, or without the file
     /// tools, a turn offers no `delegate`.
     pub agents: Agents,
+    /// Where each turn finds the skills and agents again.
+    pub folders: Option<Folders>,
+    /// Why each file was left out of the skills and agents given, as said
+    /// already; a turn notes only new ones.
+    pub left_out: Vec<String>,
     /// The models for planning and for agents beside the session's own.
     pub roles: Roles,
     /// Your hooks, from your own configuration.
@@ -224,6 +230,8 @@ pub struct Session {
     mcp: Option<Arc<dyn McpServers>>,
     skills: Skills,
     agents: Agents,
+    folders: Option<Folders>,
+    left_out: Vec<String>,
     /// The tools a delegated agent may use, from
     /// [`TOOLS`](crate::agents::TOOLS); `None` for every tool.
     agent_tools: Option<Vec<&'static str>>,
@@ -411,6 +419,8 @@ impl Session {
             mcp: setup.mcp,
             skills: setup.skills,
             agents: setup.agents,
+            folders: setup.folders,
+            left_out: setup.left_out,
             agent_tools: None,
             parent: None,
             typed: HashMap::new(),

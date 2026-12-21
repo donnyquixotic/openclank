@@ -450,6 +450,7 @@ fn run(
     ));
     let mut app = app
         .with_start(&started.start)
+        .with_skills(started.menu)
         .with_details(details)
         .with_doctor(crate::doctor::in_session(started.start.mcp))
         .with_sessions(Box::new(started.others));

@@ -194,6 +194,8 @@ impl Session {
             mcp: self.mcp.clone(),
             skills: self.skills.clone(),
             agents: Agents::default(),
+            folders: None,
+            left_out: Vec::new(),
             roles: Roles::default(),
             max_agents: self.max_agents,
             // An agent's calls meet your tool hooks too; `Stop` is the

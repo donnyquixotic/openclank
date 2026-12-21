@@ -1521,6 +1521,26 @@ mod menu {
     }
 
     #[test]
+    fn a_skill_written_during_the_session_is_found_as_the_menu_opens_or_its_name_is_sent() {
+        let found = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let finds = Arc::clone(&found);
+        let mut app = app().with_skills(Box::new(move || finds.lock().unwrap().clone()));
+        let skill = |name: &str| (name.to_owned(), format!("what {name} does"));
+        found.lock().unwrap().push(skill("notes"));
+        assert!(
+            matches!(submit(&mut app, "/notes today"), Some(Command::Submit(_))),
+            "sent, not called no command"
+        );
+        found.lock().unwrap().push(skill("deploy"));
+        typing(&mut app, "/de");
+        assert!(
+            lines(&app, 80, 10).contains(&"❯ /deploy  what deploy does".to_owned()),
+            "{:?}",
+            lines(&app, 80, 10)
+        );
+    }
+
+    #[test]
     fn enter_sends_the_selected_command_into_the_history() {
         let mut app = app();
         typing(&mut app, "/co");

@@ -12,8 +12,12 @@ use crate::menu::Menu;
 use crate::row::Row;
 use crate::theme::{self, Role};
 
-/// What launch knows as a session starts, which its first lines, the `/`
-/// menu, `/mcp` and the Status tab show.
+/// Your skills and the project's, beside the built-in ones, as found when
+/// called: each name, and the first line of what it's for.
+pub type SkillMenu = Box<dyn Fn() -> Vec<(String, String)>>;
+
+/// What launch knows as a session starts, which its first lines, `/mcp`
+/// and the Status tab show.
 #[derive(Clone, Debug)]
 pub struct Start {
     /// The folder the session works in, as you'd type it: `~/src/demo`.
@@ -25,9 +29,6 @@ pub struct Start {
     /// Whether the start names `/init`: a new session in a folder you
     /// trusted just now, which reads none of the project's `AGENTS.md`.
     pub offer_init: bool,
-    /// Your skills and the project's, beside the built-in ones: each name,
-    /// and the first line of what it's for.
-    pub skills: Vec<(String, String)>,
     /// The MCP servers in your configuration, by name, as the start found
     /// them.
     pub mcp: Vec<(String, McpStart)>,
@@ -74,8 +75,25 @@ impl App {
         self.copied.clone_from(&start.copied);
         self.mcp.clone_from(&start.mcp);
         self.name_folder(&start.folder);
-        self.menu = Menu::new(start.skills.clone());
         self
+    }
+
+    /// The interface listing in its `/` menu the skills `menu` finds,
+    /// which it asks again as a `/` starts the input and before it calls a
+    /// `/name` no command.
+    #[must_use]
+    pub fn with_skills(mut self, menu: SkillMenu) -> Self {
+        self.skill_menu = Some(menu);
+        self.find_skills();
+        self
+    }
+
+    /// Lists in the `/` menu the skills found now.
+    pub(super) fn find_skills(&mut self) -> &Menu {
+        if let Some(menu) = &self.skill_menu {
+            self.menu = Menu::new(menu());
+        }
+        &self.menu
     }
 }
 
@@ -121,9 +139,6 @@ mod tests {
             },
             model_note: None,
             offer_init: false,
-            skills: ["deploy", "release-notes", "triage", "upgrade"]
-                .map(|name| (name.to_owned(), format!("what {name} does")))
-                .into(),
             mcp: vec![
                 ("files".to_owned(), McpStart::Started(14)),
                 ("github".to_owned(), McpStart::Started(3)),
