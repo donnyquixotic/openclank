@@ -53,7 +53,7 @@ mod trust;
 
 pub use clipboard::status as clipboard_status;
 use clipboard::{Copied, NoProgram};
-use fullscreen::{Conversation, Used};
+use fullscreen::{Conversation, Used, WARNING};
 use guarded::Guarded;
 pub use questions::Questions;
 pub use trust::ask_trust;
@@ -440,16 +440,16 @@ fn input<B: Surface>(
             Used::Not => {}
             Used::View => return None,
             Used::Copy(text) => {
-                view.notify(match surface.copy(&text) {
-                    Ok(copied) => copied.notice(),
-                    Err(error) => format!("Couldn't copy: {error}"),
-                });
+                match surface.copy(&text) {
+                    Ok(copied) => view.notify(copied.notice(), copied.lasts()),
+                    Err(error) => view.notify(format!("Couldn't copy: {error}"), WARNING),
+                }
                 return None;
             }
             Used::Paste => {
                 match surface.paste() {
                     Ok(text) => app.paste(&text),
-                    Err(why) => view.notify(why.paste_notice()),
+                    Err(why) => view.notify(why.paste_notice(), WARNING),
                 }
                 return None;
             }

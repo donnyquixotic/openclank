@@ -310,6 +310,24 @@ fn the_notice_goes_two_seconds_after_it_shows_with_one_redraw() {
 }
 
 #[test]
+fn a_notice_that_asks_for_an_install_stays_six_seconds() {
+    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+    CLIPBOARD.with(|clipboard| clipboard.replace(None));
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Down(MouseButton::Right),
+        (2, 3),
+    );
+    let notice = "Couldn't paste: install wl-clipboard, or paste with Ctrl+Shift+V";
+    screen.draw(&mut app, after(5900)).unwrap();
+    assert_eq!(status_row(&screen), notice);
+    screen.draw(&mut app, after(6100)).unwrap();
+    assert_ne!(status_row(&screen), notice);
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+}
+
+#[test]
 fn a_copy_joins_the_rows_a_line_was_wrapped_into_and_keeps_real_breaks() {
     let line = "git commit --message 'a message long enough to wrap twice'";
     let item = "- one two three four five six seven";

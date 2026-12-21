@@ -10,9 +10,12 @@
 use std::env;
 use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+
+use super::fullscreen::{NOTICE, WARNING};
 
 /// A clipboard program and its arguments.
 type Program = (&'static str, &'static [&'static str]);
@@ -68,6 +71,17 @@ impl Copied {
             }
             Self::Terminal(NoProgram::Failed(error)) => format!("{SENT}: {error}"),
             Self::Terminal(NoProgram::Remote | NoProgram::Missing(None)) => SENT.to_owned(),
+        }
+    }
+
+    /// How long its notice shows: longer when it asks for an install or
+    /// says the program failed.
+    pub(super) const fn lasts(&self) -> Duration {
+        match self {
+            Self::Terminal(NoProgram::Missing(Some(_)) | NoProgram::Failed(_)) => WARNING,
+            Self::Program(_) | Self::Terminal(NoProgram::Remote | NoProgram::Missing(None)) => {
+                NOTICE
+            }
         }
     }
 }
@@ -337,6 +351,7 @@ mod tests {
             let copied = copy_from(local(&[MISSING], Some(package)), "hi", &mut terminal).unwrap();
             assert_eq!(terminal, osc52("hi").into_bytes());
             assert_eq!(copied.notice(), notice);
+            assert_eq!(copied.lasts(), WARNING, "it asks for an install");
             assert!(notice.len() <= 80, "one row at 80 columns");
         }
     }
@@ -350,6 +365,7 @@ mod tests {
             copied.notice(),
             "Sent to the terminal (OSC 52), not confirmed"
         );
+        assert_eq!(copied.lasts(), NOTICE);
     }
 
     #[test]
@@ -399,6 +415,7 @@ mod tests {
             "{notice}"
         );
         assert!(!notice.contains("install"), "{notice}");
+        assert_eq!(copied.lasts(), WARNING, "the program failed");
         let pasted = paste_from(failing).unwrap_err().paste_notice();
         assert!(
             pasted.starts_with("Couldn't paste: false ended with"),

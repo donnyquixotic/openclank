@@ -37,7 +37,11 @@ mod search;
 const NOTCH: isize = 3;
 
 /// How long a notice shows.
-const NOTICE: Duration = Duration::from_secs(2);
+pub(super) const NOTICE: Duration = Duration::from_secs(2);
+
+/// How long a notice shows that asks for an install or says a copy or
+/// paste failed.
+pub(super) const WARNING: Duration = Duration::from_secs(6);
 
 /// The foot row while the view is scrolled up.
 pub(super) const JUMP: &str = "Jump to bottom";
@@ -56,13 +60,20 @@ pub(super) struct Conversation {
     /// Where the last frame drew the conversation.
     area: Rect,
     selection: Option<Selection>,
-    /// A line over the status row, such as how a copy went, and when it
-    /// goes: [`NOTICE`] after the first frame that shows it, or at a key.
-    notice: Option<(String, Option<Instant>)>,
+    /// A line over the status row, such as how a copy went, until a key.
+    notice: Option<Notice>,
     search: Option<search::Search>,
     /// The number of the first line, counted from the first the output ever
     /// had: a command's output drops its oldest lines.
     pub(super) first_line: usize,
+}
+
+/// A line over the status row and how long it shows.
+struct Notice {
+    text: String,
+    lasts: Duration,
+    /// `lasts` after the first frame that shows it.
+    until: Option<Instant>,
 }
 
 /// Text marked by a drag, from where it began to where it is now.
@@ -151,25 +162,30 @@ impl Conversation {
         self.selection = selection;
     }
 
-    /// Says `notice` over the status row for [`NOTICE`], or until a key.
-    pub(super) fn notify(&mut self, notice: String) {
-        self.notice = Some((notice, None));
+    /// Says `text` over the status row for `lasts` from the first frame
+    /// that shows it, or until a key.
+    pub(super) fn notify(&mut self, text: String, lasts: Duration) {
+        self.notice = Some(Notice {
+            text,
+            lasts,
+            until: None,
+        });
     }
 
     /// The notice shown at `now`, if it hasn't gone.
     fn notice(&mut self, now: Instant) -> Option<&str> {
-        let (_, until) = self.notice.as_mut()?;
-        if *until.get_or_insert(now + NOTICE) <= now {
+        let notice = self.notice.as_mut()?;
+        if *notice.until.get_or_insert(now + notice.lasts) <= now {
             self.notice = None;
         }
-        self.notice.as_ref().map(|(notice, _)| notice.as_str())
+        self.notice.as_ref().map(|notice| notice.text.as_str())
     }
 
     /// Whether a notice shown is due to go at `now`.
     pub(super) fn notice_ended(&self, now: Instant) -> bool {
         self.notice
             .as_ref()
-            .and_then(|(_, until)| *until)
+            .and_then(|notice| notice.until)
             .is_some_and(|until| until <= now)
     }
 
