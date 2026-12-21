@@ -336,7 +336,7 @@ fn frontmatter_values_are_read_as_yaml_strings() {
 
 #[test]
 fn a_built_in_skill_sends_its_text_and_one_of_yours_replaces_it_with_a_note() {
-    let (_scratch, skills, notes) = found(&[(
+    let (scratch, skills, notes) = found(&[(
         "project/.openclank/skills/fix/SKILL.md",
         &skill("fix", "x", "Fix it our way.\n"),
     )]);
@@ -375,7 +375,7 @@ fn a_built_in_skill_sends_its_text_and_one_of_yours_replaces_it_with_a_note() {
         "{review}"
     );
     assert!(invoke(&skills, "/fix").ends_with("Fix it our way."));
-    let fix = &skills.get("fix").unwrap().path;
+    let fix = scratch.join("project/.openclank/skills/fix/SKILL.md");
     assert_eq!(
         notes,
         [format!("{} replaces the built-in skill fix", fix.display())]

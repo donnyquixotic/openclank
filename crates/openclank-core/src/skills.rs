@@ -201,7 +201,7 @@ impl Skills {
                     if BUILT_IN.iter().any(|(built_in, _)| *built_in == skill.name) {
                         left_out.push(format!(
                             "{} replaces the built-in skill {}",
-                            skill.path.display(),
+                            dir.join("SKILL.md").display(),
                             skill.name
                         ));
                     }

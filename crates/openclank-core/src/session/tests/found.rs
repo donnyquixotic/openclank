@@ -209,7 +209,7 @@ fn a_skill_that_replaces_a_built_in_one_is_noted_once() {
     );
     d.say("Two.");
     d.say("Three.");
-    let create = &d.session.skills.get("create").unwrap().path;
+    let create = d.root.join("skills/create/SKILL.md");
     assert_eq!(
         notes(&d),
         [
