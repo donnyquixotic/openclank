@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use super::*;
+use crate::agents::{Agents, TOOLS};
 use crate::scratch::Scratch;
 
 fn skill(name: &str, description: &str, body: &str) -> String {
@@ -359,7 +360,7 @@ fn a_built_in_skill_sends_its_text_and_one_of_yours_replaces_it() {
         "{}",
         commit.text
     );
-    for name in ["pr", "review", "test"] {
+    for name in ["create", "pr", "review", "test"] {
         let invoked = invoke(&skills, &format!("/{name}"));
         assert!(
             invoked.starts_with(&format!("The user invoked the built-in skill {name}:")),
@@ -391,4 +392,59 @@ fn the_built_in_skills_say_what_they_say() {
             all
         });
     insta::assert_snapshot!(all);
+}
+
+/// The frontmatter of each example `/create` shows, as a file of its own.
+fn create_examples() -> Vec<String> {
+    let (_, body) = BUILT_IN.iter().find(|(name, _)| *name == "create").unwrap();
+    body.split("\n---\n")
+        .skip(1)
+        .step_by(2)
+        .map(|fields| format!("---\n{fields}\n---\n"))
+        .collect()
+}
+
+#[test]
+fn create_sends_the_kind_and_the_request_after_its_text() {
+    let (_scratch, skills, _) = found(&[]);
+    for request in ["skill drafts release notes", "agent checks migrations"] {
+        let invoked = invoke(&skills, &format!("/create {request}"));
+        assert!(
+            invoked.starts_with("The user invoked the built-in skill create:")
+                && invoked.ends_with(&format!("\n\nARGUMENTS: {request}")),
+            "{invoked}"
+        );
+    }
+}
+
+#[test]
+fn creates_examples_are_a_skill_and_an_agent_and_it_names_every_tool_an_agent_can_have() {
+    let [skill, agent] = <[String; 2]>::try_from(create_examples()).unwrap();
+    let (scratch, skills, problems) = found(&[
+        (
+            "project/.openclank/skills/write-release-notes/SKILL.md",
+            &skill,
+        ),
+        ("project/.openclank/agents/example.md", &agent),
+    ]);
+    assert_eq!(problems, Vec::<String>::new());
+    assert!(skills.get("write-release-notes").is_some());
+    let folders = Folders {
+        skills: None,
+        agents: None,
+        home: None,
+        project: scratch.join("project"),
+        reserved: &[],
+    };
+    let (agents, problems) = Agents::discover(&folders, &Exclusions::default(), &Redactor::new());
+    assert_eq!(problems, Vec::<String>::new());
+    assert!(agents.get("migration-checker").unwrap().path.is_some());
+    let (last, rest) = TOOLS.split_last().unwrap();
+    let listed = format!("{} and {last}", rest.join(", "));
+    assert!(
+        BUILT_IN
+            .iter()
+            .any(|(name, text)| *name == "create" && text.contains(&listed)),
+        "{listed}"
+    );
 }
