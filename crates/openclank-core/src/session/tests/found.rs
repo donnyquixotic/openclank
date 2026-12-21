@@ -196,6 +196,30 @@ fn a_bad_file_written_during_the_session_is_noted_once() {
 }
 
 #[test]
+fn a_skill_that_replaces_a_built_in_one_is_noted_once() {
+    let mut d = finding(
+        vec![reply("One."), reply("Two."), reply("Three.")],
+        FakeModels::default(),
+        Roles::default(),
+    );
+    d.say("One.");
+    d.root.file(
+        "skills/create/SKILL.md",
+        "---\nname: create\ndescription: Creates.\n---\nCreate.\n",
+    );
+    d.say("Two.");
+    d.say("Three.");
+    let create = d.root.join("skills/create/SKILL.md");
+    assert_eq!(
+        notes(&d),
+        [
+            "skill create added".to_owned(),
+            format!("{} replaces the built-in skill create", create.display()),
+        ]
+    );
+}
+
+#[test]
 fn a_skill_named_like_a_command_is_left_out_as_at_start() {
     let mut d = finding(
         vec![reply("One."), reply("Two.")],

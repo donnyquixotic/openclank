@@ -66,8 +66,7 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
         let folded = self.fold()?;
-        let kept_from = first_kept_turn(&folded);
-        let Some(earlier) = folded.before_turn(kept_from).filter(|_| kept_from > 1) else {
+        let Some((kept_from, earlier)) = earlier_turns(&folded) else {
             self.refuse(
                 Refusal::Compact,
                 "Nothing to compact yet: the last turns are kept as they are.",
@@ -292,6 +291,9 @@ impl Session {
         };
         self.compactions_in_a_row += 1;
         let compacted = match cut {
+            // Only `/compact` says there is nothing to compact; this request
+            // goes as it is.
+            None if earlier_turns(&folded).is_none() => false,
             None => self.compact("", cancel).await?,
             Some(cut) => self.compact_at(cut, cancel).await?,
         };
@@ -340,6 +342,14 @@ impl Session {
 /// The first of the last [`KEPT_TURNS`] turns `folded` holds.
 const fn first_kept_turn(folded: &Conversation) -> u32 {
     folded.turn.saturating_sub(KEPT_TURNS - 1)
+}
+
+/// The first of the last [`KEPT_TURNS`] turns `folded` holds and the
+/// messages before it; `None` when there are none to summarize.
+fn earlier_turns(folded: &Conversation) -> Option<(u32, &[Message])> {
+    let kept_from = first_kept_turn(folded);
+    let earlier = folded.before_turn(kept_from).filter(|_| kept_from > 1)?;
+    Some((kept_from, earlier))
 }
 
 /// The text blocks of `content`, joined.

@@ -26,8 +26,7 @@ use crate::transcript::{self, Transcript};
 
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
-    /// Its label, or its name for an agent an older build ran with its
-    /// call waiting.
+    /// Its label.
     name: String,
     /// Its model requests so far.
     steps: u32,
@@ -60,8 +59,7 @@ pub(super) struct Agent {
 }
 
 impl Agent {
-    /// Its label, or its name for an agent an older build ran with its
-    /// call waiting.
+    /// Its label, such as `explorer-2`.
     pub(super) fn name(&self) -> &str {
         &self.name
     }
@@ -95,10 +93,7 @@ impl App {
         self.agents.insert(
             delegated.child,
             Agent {
-                name: delegated
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| delegated.agent.clone()),
+                name: delegated.label.clone(),
                 steps: 0,
                 spent: Spending::default(),
                 used: Usage::default(),
@@ -114,9 +109,7 @@ impl App {
                 took: None,
             },
         );
-        if delegated.label.is_some() {
-            self.background.push(Task::Agent(delegated.child));
-        }
+        self.background.push(Task::Agent(delegated.child));
     }
 
     /// Takes in `event` when it is a delegated agent's, and says whether
@@ -221,19 +214,14 @@ impl App {
     pub(super) fn reported(&mut self, report: &AgentReport, written: Option<u64>) {
         let sep = mark::separator();
         let how = ended(report.ending);
-        // Only an older build's writer, in its own checkout, has files.
-        let changed = match report.files.len() {
-            0 => String::new(),
-            count => format!("{sep}{}", status::files_changed(count)),
-        };
         let numbers = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
                 agent.took = status::between(agent.began, written)
                     .filter(|_| report.ending != AgentEnding::Interrupted);
-                format!("{sep}{}{changed}", agent.progress(false))
+                format!("{sep}{}", agent.progress(false))
             }
-            None => changed,
+            None => String::new(),
         };
         let said = format!("{} {how}", report.label);
         // An agent that failed or was stopped says so as a turn does; one
@@ -305,29 +293,6 @@ impl App {
             Task::Agent(child) => self.agents.get(child),
             Task::Command(..) => None,
         })
-    }
-
-    /// Shows the line an older build's apply or discard of a writer's work
-    /// left in the session's history.
-    pub(super) fn older_apply(&mut self, body: &RecordBody) {
-        let line = match body {
-            RecordBody::Applied(applied) => {
-                let files = match applied.files.len() {
-                    1 => "1 file".to_owned(),
-                    count => format!("{count} files"),
-                };
-                format!(
-                    "Applied {}'s changes to your folder: {files}",
-                    applied.label
-                )
-            }
-            RecordBody::Discarded(discarded) => match self.agents.get(&discarded.child) {
-                Some(agent) => format!("Discarded {}'s checkout and its changes", agent.name),
-                None => return,
-            },
-            _ => return,
-        };
-        self.transcript.notice(&[line]);
     }
 
     /// Opens `prompt`, or queues it behind the one open: approvals open one

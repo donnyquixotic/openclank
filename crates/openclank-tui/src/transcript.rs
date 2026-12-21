@@ -469,10 +469,6 @@ impl Transcript {
             | RecordBody::FileBefore(_)
             | RecordBody::AgentReport(_)
             | RecordBody::BackgroundCommandEnded(_)
-            | RecordBody::Applied(_)
-            | RecordBody::ApplyStarted(_)
-            | RecordBody::ApplyFailed(_)
-            | RecordBody::Discarded(_)
             | RecordBody::ChildOf(_) => {}
         }
     }

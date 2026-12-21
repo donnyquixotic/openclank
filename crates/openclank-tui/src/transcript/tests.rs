@@ -734,8 +734,7 @@ fn delegation_shown(view: openclank_core::frontend::View) -> (Vec<String>, usize
         op: Seq(1),
         child: SessionId::generate(),
         agent: "worker".to_owned(),
-        label: Some("worker-2".to_owned()),
-        checkout: None,
+        label: "worker-2".to_owned(),
     })));
     transcript.apply(&tool_outcome(
         1,

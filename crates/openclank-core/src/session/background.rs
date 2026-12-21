@@ -137,7 +137,6 @@ impl Session {
                 label: ended.label,
                 ending,
                 text,
-                files: Vec::new(),
             }))?;
         }
         self.record_command_ends()

@@ -10,9 +10,9 @@ use std::mem;
 use std::ops::Range;
 
 use super::{
-    AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, CompactedInTurn, Goal,
-    HookRan, HookResult, InputSource, ModelOutput, Op, PermissionMode, Record, RecordBody,
-    RequestOutcome, RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
+    AgentReport, BackgroundCommandEnded, Binding, Compacted, CompactedInTurn, Goal, HookRan,
+    HookResult, InputSource, ModelOutput, Op, PermissionMode, Record, RecordBody, RequestOutcome,
+    RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -202,16 +202,12 @@ impl Conversation {
                     state.answer(outcome.op, &outcome.result, outcome.status);
                 }
                 RecordBody::Undone(done) => undone.push(text_block(undo_note(done))),
-                RecordBody::Applied(applied) => undone.push(text_block(applied_note(applied))),
                 RecordBody::AgentReport(report) => state.report(reported(report), &mut reports),
                 RecordBody::BackgroundCommandEnded(end) => state.report(ended(end), &mut reports),
                 RecordBody::Repair(_)
                 | RecordBody::FileBefore(_)
                 | RecordBody::TurnFiles(_)
                 | RecordBody::Delegated(_)
-                | RecordBody::Discarded(_)
-                | RecordBody::ApplyFailed(_)
-                | RecordBody::ApplyStarted(_)
                 | RecordBody::ChildOf(_)
                 | RecordBody::RequestStarted(_)
                 | RecordBody::Resumed
@@ -694,16 +690,6 @@ fn reported(report: &AgentReport) -> (Vec<ContentBlock>, bool) {
 /// it starts a turn.
 fn ended(end: &BackgroundCommandEnded) -> (Vec<ContentBlock>, bool) {
     (vec![text_block(end.text.clone())], end.ending.wakes())
-}
-
-/// What the model is told of an apply of a writer's work.
-fn applied_note(applied: &Applied) -> String {
-    let files: Vec<&str> = applied.files.iter().map(String::as_str).collect();
-    format!(
-        "The user applied {}'s changes to their folder, as uncommitted changes: {}. These files may differ from what you last read.",
-        applied.label,
-        files.join(", ")
-    )
 }
 
 /// What the model is told with the first turn after a fork.

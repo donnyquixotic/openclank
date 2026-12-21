@@ -234,6 +234,32 @@ fn a_fork_runs_at_the_effort_the_session_last_ran_at() {
 }
 
 #[test]
+fn a_fork_runs_on_the_model_the_session_last_ran_on_not_the_launch_lines() {
+    let dir = scratch("fork-model");
+    // The fixture's endpoint is never asked.
+    let large = "\n[[models]]\nendpoint = \"fixture\"\nmodel = \"large\"\n";
+    let config = format!("{}{large}", endpoint::fixture_config(1));
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let terminal = Terminal::arguments(&dir, &["--model", "fixture/large"]);
+    terminal.trust();
+    terminal.wait_for("○ ask · large");
+    let switches = || {
+        records(&dir)
+            .iter()
+            .filter(|record| record["type"] == "model")
+            .count()
+    };
+    terminal.submit("/model fixture/small");
+    until(|| switches() == 1, "the switch", || terminal.shown());
+    terminal.submit("/fork");
+    terminal.wait_for("conversation:");
+    terminal.send(b"\r");
+    terminal.wait_for("Forked");
+    // It holds a copy of the switch and records none of its own.
+    assert_eq!(switches(), 2);
+}
+
+#[test]
 fn clear_opens_a_new_session_and_leaves_the_old_one_to_resume() {
     let dir = scratch("clear");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
