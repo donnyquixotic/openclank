@@ -198,6 +198,7 @@ impl Transcript {
             },
             EventKind::Change { op, display } => self.change(*op, display),
             EventKind::UndoAsks { text, .. } => self.notice(&text.lines().collect::<Vec<_>>()),
+            EventKind::Found(notes) => self.notice(notes),
             EventKind::ReasoningDelta { op, attempt, text } => {
                 self.reason(*op, *attempt, text);
             }

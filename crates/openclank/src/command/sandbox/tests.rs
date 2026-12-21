@@ -49,7 +49,9 @@ impl Fixture {
         let own: Vec<PathBuf> = own.iter().map(|path| workspace.join(path)).collect();
         let temp = TempDir::create().unwrap();
         let path = std::env::var_os("PATH");
-        let sandbox = Sandbox::find(path.as_deref(), &workspace, temp.path(), &own, false).unwrap();
+        let mut sandbox =
+            Sandbox::find(path.as_deref(), &workspace, temp.path(), &own, false).unwrap();
+        sandbox.share_lock(&root.join("data"));
         Self {
             _scratch: scratch,
             workspace,
@@ -79,6 +81,21 @@ impl Fixture {
             ("GIT_COMMITTER_EMAIL", "a@example.com".into()),
         ];
         Environment::new(variables.map(|(name, value)| (name.into(), value)), &[])
+    }
+
+    /// Another sandbox on the workspace, sharing its lock.
+    fn another(&self) -> Sandbox {
+        let path = std::env::var_os("PATH");
+        let mut another = Sandbox::find(
+            path.as_deref(),
+            &self.workspace,
+            self.temp.path(),
+            &[],
+            false,
+        )
+        .unwrap();
+        another.share_lock(&self.workspace.with_file_name("data"));
+        another
     }
 
     fn launch(&self, shell: &str, command: &str) -> Launch {
@@ -182,7 +199,7 @@ fn a_bubblewrap_in_the_workspace_never_runs_even_behind_a_link_swapped_later() {
     let fake = planted.join("bwrap");
     fs::write(&fake, format!("#!/bin/sh\n: > {}/ran\n", root.display())).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let installed = Fixture::new().sandbox.launcher;
+    let installed = Fixture::new().sandbox.launcher.clone();
     symlink(&installed, linked.join("bwrap")).unwrap();
     let temp = TempDir::create().unwrap();
     for first in [&planted, &linked] {
@@ -215,7 +232,7 @@ fn doctor_never_runs_a_bubblewrap_in_the_directory_it_starts_in() {
     let fake = planted.join("bwrap");
     fs::write(&fake, format!("#!/bin/sh\n: > {}/ran\n", here.display())).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let installed = Fixture::new().sandbox.launcher;
+    let installed = Fixture::new().sandbox.launcher.clone();
     let path = std::env::join_paths([&planted, installed.parent().unwrap()]).unwrap();
     let status = status_in(Some(&path), &[&here], false).unwrap();
     assert!(
@@ -238,7 +255,7 @@ fn the_trust_question_never_runs_a_bubblewrap_in_the_folder_it_asks_about_from_b
     let fake = planted.join("bwrap");
     fs::write(&fake, format!("#!/bin/sh\n: > {}/ran\n", folder.display())).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let installed = Fixture::new().sandbox.launcher;
+    let installed = Fixture::new().sandbox.launcher.clone();
     let path = std::env::join_paths([&planted, installed.parent().unwrap()]).unwrap();
     let status = status_in(Some(&path), &[&here, &folder], false).unwrap();
     assert!(
@@ -333,11 +350,29 @@ fn git_reads_inside_but_whatever_writes_git_fails_and_leaves_it_unchanged() {
 }
 
 #[test]
-fn a_launch_creates_nothing_and_follows_no_link_in_git_to_a_folder_outside() {
+fn a_command_runs_where_no_empty_git_can_be_made_only_when_a_command_couldnt_make_one() {
+    let git = Path::new("/work/.git");
+    let made = |kind| stood_in(Err(io::Error::from(kind)), git);
+    assert!(made(io::ErrorKind::ReadOnlyFilesystem).is_ok());
+    assert!(made(io::ErrorKind::AlreadyExists).is_ok());
+    let Err(refused) = made(io::ErrorKind::PermissionDenied) else {
+        panic!("a command ran where it could make a repository");
+    };
+    assert_eq!(
+        refused.to_string(),
+        "The sandbox can't make an empty `/work/.git`, which keeps commands from making a repository there (permission denied). Make the folder writable for you, or use another mode."
+    );
+}
+
+#[test]
+fn a_launch_makes_only_an_empty_git_and_follows_no_link_in_git_to_a_folder_outside() {
     let fixture = Fixture::new();
     let (exit, _) = fixture.run("true");
     assert_eq!(exit, Exit::Code(0));
-    assert!(listing(&fixture.workspace).is_empty());
+    assert_eq!(
+        listing(&fixture.workspace),
+        BTreeMap::from([(fixture.workspace.join(".git"), Vec::new())])
+    );
     fixture.git(&["init", "--quiet"]);
     let outside = fixture.home.join("outside");
     fs::create_dir(&outside).unwrap();
@@ -417,6 +452,8 @@ fn nothing_runs_and_the_probe_refuses_when_a_protected_folder_is_reached_through
         symlink(&elsewhere, &planted).unwrap();
         let git_file = path.starts_with(work.join("store"));
         if git_file {
+            // The empty `.git` the launches before made.
+            fs::remove_dir(work.join(".git")).unwrap();
             fs::write(work.join(".git"), "gitdir: store/repo\n").unwrap();
         }
         let sandbox = sandbox(&own);

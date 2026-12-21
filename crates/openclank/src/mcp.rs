@@ -24,8 +24,8 @@ use std::{env, fs, thread};
 use openclank_core::provider::ToolSpec;
 use openclank_core::record::JsonObject;
 use openclank_core::redact::{MIN_KEY_BYTES, Redactor};
-use openclank_core::tools::Stop;
 use openclank_core::tools::mcp::{McpError, McpResult, McpServers, PREFIX};
+use openclank_core::tools::{Stop, Stopped};
 use openclank_providers::Proxy;
 use openclank_providers::mcp_http::McpHttp;
 use serde_json::{Value, json};
@@ -73,13 +73,15 @@ struct Running {
 
 /// Starts the servers that start in `workspace`, and returns them with a
 /// line for each one that couldn't start and each pair of tools left out
-/// for sharing a name. Servers start in parallel.
+/// for sharing a name. Servers start in parallel, and stop starting on
+/// `quit`.
 pub(crate) fn start(
     servers: &BTreeMap<String, McpServer>,
     workspace: &Path,
     excluded: &[String],
     proxy: &Proxy,
     redactor: &Redactor,
+    quit: &CancellationToken,
 ) -> (Servers, Vec<String>) {
     let started: Vec<_> = thread::scope(|scope| {
         let handles: Vec<_> = servers
@@ -89,7 +91,7 @@ pub(crate) fn start(
                 scope.spawn(move || {
                     (
                         name,
-                        Client::start(name, server, workspace, excluded, (proxy, redactor)),
+                        Client::start(name, server, workspace, excluded, (proxy, redactor), quit),
                     )
                 })
             })
@@ -145,7 +147,8 @@ pub(crate) fn status(
         .iter()
         .map(|(name, server)| {
             let said = if starts_in(server, workspace) {
-                Client::start(name, server, workspace, excluded, (proxy, redactor)).map(
+                let quit = CancellationToken::new();
+                Client::start(name, server, workspace, excluded, (proxy, redactor), &quit).map(
                     |(_client, listed)| {
                         let tools: Vec<String> =
                             offered(name, server.enabled_tools.as_deref(), listed)
@@ -310,14 +313,15 @@ type Answer = Result<Value, String>;
 
 impl Client {
     /// Starts `server`, agrees on a protocol and lists its tools, all within
-    /// [`STARTUP`]; a server at an address is reached through the proxy,
-    /// with only the tokens the redactor holds.
+    /// [`STARTUP`] and until `quit`; a server at an address is reached
+    /// through the proxy, with only the tokens the redactor holds.
     fn start(
         name: &str,
         server: &McpServer,
         workspace: &Path,
         excluded: &[String],
         (proxy, redactor): (&Proxy, &Redactor),
+        quit: &CancellationToken,
     ) -> Result<(Self, Vec<ToolSpec>), String> {
         let link = match &server.transport {
             Transport::Stdio {
@@ -327,7 +331,8 @@ impl Client {
                 cwd,
             } => {
                 let started_in = cwd.as_deref().unwrap_or(workspace);
-                let environment = Environment::new(env::vars_os(), excluded);
+                let environment =
+                    Environment::new(env::vars_os(), excluded).in_workspace(workspace);
                 let program = program(command, args, started_in, &environment, env);
                 Link::Program(
                     Program::start(name, program)
@@ -341,9 +346,12 @@ impl Client {
             next_id: AtomicU64::new(1),
             version: Mutex::new(CURRENT),
         };
-        let stop = Stop::new(CancellationToken::new(), Instant::now() + STARTUP);
+        let stop = Stop::new(quit.clone(), Instant::now() + STARTUP);
         let failed = |error: McpError| match error {
-            McpError::Stopped(_) => format!("no answer within {} seconds", STARTUP.as_secs()),
+            McpError::Stopped(Stopped::TimedOut) => {
+                format!("no answer within {} seconds", STARTUP.as_secs())
+            }
+            McpError::Stopped(Stopped::Cancelled) => "the start was stopped".to_owned(),
             McpError::Failed(why) => why,
         };
         client.agree(&stop).map_err(failed)?;

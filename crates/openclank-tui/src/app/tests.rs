@@ -917,6 +917,25 @@ fn the_model_in_force_is_offered_even_when_no_switch_lists_it() {
 }
 
 #[test]
+fn the_model_in_force_is_the_one_its_records_name_last_effort_and_all() {
+    let mut app = app();
+    assert_eq!(app.model(), None);
+    let set = Binding {
+        endpoint: "openrouter".to_owned(),
+        model: "vendor/model".to_owned(),
+        effort: Some(openclank_core::record::Effort::High),
+    };
+    app.apply(&record(RecordBody::Model(ModelSet { model: set })));
+    assert_eq!(
+        app.model(),
+        Some((
+            "openrouter/vendor/model".to_owned(),
+            Some(openclank_core::record::Effort::High)
+        ))
+    );
+}
+
+#[test]
 fn model_names_an_endpoint_added_since_the_session_started_and_how_to_use_it() {
     let mut app = app()
         .with_models(vec!["local/qwen".parse().unwrap()])
@@ -1517,6 +1536,26 @@ mod menu {
                 &"─".repeat(80),
                 "❯ /re",
             ]
+        );
+    }
+
+    #[test]
+    fn a_skill_written_during_the_session_is_found_as_the_menu_opens_or_its_name_is_sent() {
+        let found = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let finds = Arc::clone(&found);
+        let mut app = app().with_skills(Box::new(move || finds.lock().unwrap().clone()));
+        let skill = |name: &str| (name.to_owned(), format!("what {name} does"));
+        found.lock().unwrap().push(skill("notes"));
+        assert!(
+            matches!(submit(&mut app, "/notes today"), Some(Command::Submit(_))),
+            "sent, not called no command"
+        );
+        found.lock().unwrap().push(skill("deploy"));
+        typing(&mut app, "/de");
+        assert!(
+            lines(&app, 80, 10).contains(&"❯ /deploy  what deploy does".to_owned()),
+            "{:?}",
+            lines(&app, 80, 10)
         );
     }
 

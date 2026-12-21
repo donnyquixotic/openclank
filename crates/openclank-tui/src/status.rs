@@ -116,7 +116,8 @@ impl Status {
             | EventKind::UndoAsks { .. }
             | EventKind::Changes { .. }
             | EventKind::Forked { .. }
-            | EventKind::CommandOutput { .. } => {}
+            | EventKind::CommandOutput { .. }
+            | EventKind::Found(_) => {}
         }
     }
 

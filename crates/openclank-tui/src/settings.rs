@@ -179,8 +179,13 @@ pub trait Personal {
 /// What `/mcp` changed in your configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServersChanged {
-    /// With `allowed` when its tools were allowed too, as Context7's are.
-    Added { name: String, allowed: bool },
+    /// With `allowed` when its tools were allowed too, as Context7's are,
+    /// and a `note` to add, as where Context7's key goes without one.
+    Added {
+        name: String,
+        allowed: bool,
+        note: Option<&'static str>,
+    },
     /// With `rule` when the rule that allowed its tools went too.
     Removed { name: String, rule: bool },
 }

@@ -214,7 +214,7 @@ impl App {
     /// added.
     pub fn servers_changed(&mut self, changed: &ServersChanged) {
         let mut line = match changed {
-            ServersChanged::Added { name, allowed } => {
+            ServersChanged::Added { name, allowed, .. } => {
                 let allowed = allowed
                     .then_some(", and allowed its tools")
                     .unwrap_or_default();
@@ -238,6 +238,13 @@ impl App {
             .any(|(listed, start)| listed != name && matches!(start, McpStart::Started(_)));
         if others_started {
             line.push_str(" The other MCP servers started again.");
+        }
+        if let ServersChanged::Added {
+            note: Some(note), ..
+        } = changed
+        {
+            line.push(' ');
+            line.push_str(note);
         }
         self.transcript.notice(&[line]);
     }

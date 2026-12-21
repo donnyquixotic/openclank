@@ -97,7 +97,15 @@ fn started(dir: &Path, servers: &[(&str, McpServer)]) -> (Servers, Vec<String>) 
         .iter()
         .map(|(name, server)| ((*name).to_owned(), server.clone()))
         .collect();
-    start(&servers, dir, &[], &Proxy::default(), &Redactor::new())
+    let quit = CancellationToken::new();
+    start(
+        &servers,
+        dir,
+        &[],
+        &Proxy::default(),
+        &Redactor::new(),
+        &quit,
+    )
 }
 
 fn names(servers: &Servers) -> Vec<String> {
@@ -213,16 +221,38 @@ fn a_server_starts_only_in_a_folder_it_lists_or_one_inside_it() {
     let mut listed = server(&dir, "current");
     listed.folders = Some(vec![dir.join("shop").display().to_string()]);
     let servers = BTreeMap::from([("srv".to_owned(), listed)]);
-    let (here, _) = start(&servers, &inside, &[], &Proxy::default(), &Redactor::new());
+    let quit = CancellationToken::new();
+    let (here, _) = start(
+        &servers,
+        &inside,
+        &[],
+        &Proxy::default(),
+        &Redactor::new(),
+        &quit,
+    );
     assert_eq!(names(&here).len(), 2);
-    let (elsewhere, problems) = start(&servers, &sibling, &[], &Proxy::default(), &Redactor::new());
+    let (elsewhere, problems) = start(
+        &servers,
+        &sibling,
+        &[],
+        &Proxy::default(),
+        &Redactor::new(),
+        &quit,
+    );
     assert_eq!(names(&elsewhere), Vec::<String>::new());
     assert_eq!(problems, Vec::<String>::new());
     #[cfg(unix)]
     {
         let link = dir.join("link");
         std::os::unix::fs::symlink(dir.join("shop"), &link).unwrap();
-        let (through, _) = start(&servers, &link, &[], &Proxy::default(), &Redactor::new());
+        let (through, _) = start(
+            &servers,
+            &link,
+            &[],
+            &Proxy::default(),
+            &Redactor::new(),
+            &quit,
+        );
         assert_eq!(names(&through).len(), 2);
     }
 }
@@ -303,4 +333,29 @@ fn a_program_gets_what_a_command_gets_and_its_own_variables() {
         .collect();
     seen.sort();
     assert_eq!(seen, ["HOME=/home/you", "ROOT=the server's"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_server_gets_the_git_setting_only_where_the_workspace_has_no_repository_of_its_own() {
+    for own in [false, true] {
+        let dir = Scratch::created("mcp");
+        if own {
+            fs::create_dir(dir.join(".git")).unwrap();
+            fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        let seen = dir.join("env");
+        let dump = McpServer {
+            transport: Transport::Stdio {
+                command: "/bin/sh".to_owned(),
+                args: vec!["-c".to_owned(), format!("env > {}", seen.display())],
+                env: BTreeMap::new(),
+                cwd: None,
+            },
+            ..server(&dir, "current")
+        };
+        started(&dir, &[("dump", dump)]);
+        let env = fs::read_to_string(&seen).unwrap();
+        assert_eq!(env.contains("=safe.bareRepository\n"), !own, "{env}");
+    }
 }

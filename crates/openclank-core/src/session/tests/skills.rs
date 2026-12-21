@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::frontend::Command;
 use crate::record::{SkillLoaded, ToolStatus};
-use crate::skills::Sources;
+use crate::skills::Folders;
 
 use crate::tools::FileTools;
 use crate::workspace::Workspace;
@@ -19,14 +19,17 @@ fn a_skill_is_listed_invoked_with_its_arguments_and_read_without_asking() {
         "user/deploy/SKILL.md",
         "---\nname: deploy\ndescription: Ships it.\n---\nShip $ARGUMENTS carefully.\n",
     );
-    let (skills, _) = Skills::discover(&Sources {
-        user: Some(&root.join("user")),
-        home: None,
-        project: &root.join("work"),
-        reserved: &[],
-        exclusions: &crate::permissions::Exclusions::default(),
-        redactor: &Redactor::new(),
-    });
+    let (skills, _) = Skills::discover(
+        &Folders {
+            skills: Some(root.join("user")),
+            agents: None,
+            home: None,
+            project: root.join("work"),
+            reserved: &[],
+        },
+        &crate::permissions::Exclusions::default(),
+        &Redactor::new(),
+    );
     let path = skills.get("deploy").unwrap().path.display().to_string();
     let read = json!({ "path": path }).to_string();
     let provider = Arc::new(FakeProvider::new(vec![
@@ -97,14 +100,17 @@ fn a_skill_excluded_while_the_session_is_idle_is_not_sent() {
     );
     let workspace = Workspace::open(&root.join("work"), &[]).unwrap();
     let rule_files = RuleFiles::new(&workspace, Some(&root.join("config")), &root.join("data"));
-    let (skills, _) = Skills::discover(&Sources {
-        user: None,
-        home: None,
-        project: &root.join("work"),
-        reserved: &[],
-        exclusions: &crate::permissions::Exclusions::default(),
-        redactor: &Redactor::new(),
-    });
+    let (skills, _) = Skills::discover(
+        &Folders {
+            skills: None,
+            agents: None,
+            home: None,
+            project: root.join("work"),
+            reserved: &[],
+        },
+        &crate::permissions::Exclusions::default(),
+        &Redactor::new(),
+    );
     let provider = Arc::new(FakeProvider::new(vec![reply("done")]));
     let store = Store::new();
     let mut setup = setup(Arc::clone(&provider), &PLAIN);

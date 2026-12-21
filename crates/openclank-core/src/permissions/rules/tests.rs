@@ -7,6 +7,7 @@ use crate::scratch::Scratch;
 /// A repository at `repo` with the workspace in `repo/crates/app`.
 fn files(scratch: &Scratch) -> RuleFiles {
     fs::create_dir_all(scratch.join("repo/.git")).unwrap();
+    fs::write(scratch.join("repo/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
     fs::create_dir_all(scratch.join("repo/crates/app")).unwrap();
     let workspace = Workspace::open(&scratch.join("repo/crates/app"), &[]).unwrap();
     RuleFiles::new(
