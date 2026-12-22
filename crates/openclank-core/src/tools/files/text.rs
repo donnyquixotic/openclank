@@ -41,8 +41,9 @@ pub(crate) fn render(
     let total = lines().count();
     let first = usize::try_from(offset).unwrap_or(usize::MAX);
     if first > total {
+        let lines = if total == 1 { "line" } else { "lines" };
         return Ok(format!(
-            "The file has {total} lines; line {offset} is past its end."
+            "The file has {total} {lines}; line {offset} is past its end."
         ));
     }
     let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -105,6 +106,10 @@ mod tests {
         assert_eq!(
             render(text, 9, 1, &Redactor::new()).unwrap(),
             "The file has 3 lines; line 9 is past its end."
+        );
+        assert_eq!(
+            render(b"no newline", 2, 1, &Redactor::new()).unwrap(),
+            "The file has 1 line; line 2 is past its end."
         );
         assert_eq!(
             render(b"", 1, 5, &Redactor::new()).unwrap(),
