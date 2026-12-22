@@ -151,26 +151,29 @@ fn paste_from(place: Place) -> Result<String, NoProgram> {
 /// What `openclank doctor` says of the clipboard: the programs a copy and
 /// a paste would run, or what to install. It says what is installed, not
 /// what a copy would reach.
-#[must_use]
-pub fn status() -> String {
+///
+/// # Errors
+///
+/// Returns what happens instead where no program here does both.
+pub fn status() -> Result<String, String> {
     status_of(Place::here())
 }
 
-fn status_of(place: Place) -> String {
+fn status_of(place: Place) -> Result<String, String> {
     match place {
-        Place::Remote => "over SSH: copies are sent to your terminal as OSC 52".to_owned(),
+        Place::Remote => Err("over SSH: copies are sent to your terminal as OSC 52".to_owned()),
         Place::Local {
             writers,
             readers,
             package,
         } => match (installed(writers), installed(readers), package) {
-            (Some(copy), Some(paste), _) => format!("copies with {copy}, pastes with {paste}"),
-            (_, _, Some(package)) => format!(
+            (Some(copy), Some(paste), _) => Ok(format!("copies with {copy}, pastes with {paste}")),
+            (_, _, Some(package)) => Err(format!(
                 "no clipboard program: install {package}; until then copies are sent to the terminal as OSC 52"
+            )),
+            (_, _, None) => Err(
+                "no clipboard program here; copies are sent to the terminal as OSC 52".to_owned(),
             ),
-            (_, _, None) => {
-                "no clipboard program here; copies are sent to the terminal as OSC 52".to_owned()
-            }
         },
     }
 }
@@ -385,11 +388,15 @@ mod tests {
     #[test]
     fn doctor_names_the_package_to_install_or_says_copies_go_to_the_terminal() {
         assert_eq!(
-            status_of(local(&[MISSING], Some("wl-clipboard"))),
+            status_of(local(&[MISSING], Some("wl-clipboard"))).unwrap_err(),
             "no clipboard program: install wl-clipboard; until then copies are sent to the terminal as OSC 52"
         );
         assert_eq!(
-            status_of(Place::Remote),
+            status_of(local(&[MISSING], None)).unwrap_err(),
+            "no clipboard program here; copies are sent to the terminal as OSC 52"
+        );
+        assert_eq!(
+            status_of(Place::Remote).unwrap_err(),
             "over SSH: copies are sent to your terminal as OSC 52"
         );
     }
@@ -422,7 +429,7 @@ mod tests {
             "{pasted}"
         );
         assert_eq!(
-            status_of(local(&[("sh", &[])], None)),
+            status_of(local(&[("sh", &[])], None)).unwrap(),
             "copies with sh, pastes with sh"
         );
     }

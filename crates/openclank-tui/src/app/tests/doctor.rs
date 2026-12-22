@@ -12,8 +12,8 @@ use super::*;
 use crate::testing::texts;
 
 const REPORT: [&str; 4] = [
-    "ok    configuration        config.toml",
-    "note  sandbox              works: bubblewrap",
+    "ok    sandbox              works: bubblewrap",
+    "note  clipboard            no clipboard program: install xclip or xsel",
     "fail  endpoint ollama      nothing is listening at 127.0.0.1:11434",
     "1 failed: endpoint ollama",
 ];
@@ -164,11 +164,14 @@ fn a_reports_status_words_are_coloured_and_its_text_is_ordinary_but_for_what_fai
     let styles: Vec<[(&str, Style); 2]> = vec![
         [
             ("ok", plain.fg(Color::Green)),
-            ("    configuration        config.toml", plain),
+            ("    sandbox              works: bubblewrap", plain),
         ],
         [
             ("note", plain.add_modifier(Modifier::DIM)),
-            ("  sandbox              works: bubblewrap", plain),
+            (
+                "  clipboard            no clipboard program: install xclip or xsel",
+                plain,
+            ),
         ],
         [
             ("fail", red.bold()),

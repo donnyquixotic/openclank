@@ -593,6 +593,8 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
                 .join(" ")
         })
         .collect();
+    // Whether this machine has a sandbox and a clipboard program.
+    let status = |works: &str| if stdout.contains(works) { "ok" } else { "note" };
     assert_eq!(
         subjects,
         [
@@ -601,10 +603,10 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
             "ok endpoint",
             "note keychain",
             "ok data",
-            "note commands",
-            "note sandbox",
+            "ok commands",
+            &format!("{} sandbox", status(" works: ")),
             "ok file",
-            "note clipboard",
+            &format!("{} clipboard", status(" copies with ")),
             "Nothing failed.",
         ]
     );

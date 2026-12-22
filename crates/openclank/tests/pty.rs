@@ -484,7 +484,7 @@ fn doctor_reports_inside_the_session_and_starts_no_server_again() {
     terminal.wait_for("○ ask · echo");
     terminal.submit("/doctor");
     terminal.wait_for("Checking.");
-    terminal.wait_for("note  sandbox");
+    terminal.wait_for("ok    commands");
     terminal.wait_for("fail  mcp count");
     assert_eq!(
         fs::read_to_string(&starts).unwrap(),

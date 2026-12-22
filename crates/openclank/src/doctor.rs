@@ -35,7 +35,8 @@ const REACH_DEADLINE: Duration = Duration::from_secs(3);
 enum Status {
     Ok,
     Fail,
-    /// Worth knowing, and no failure.
+    /// Worth knowing, such as something missing that a session can do
+    /// without, and no failure.
     Note,
 }
 
@@ -60,6 +61,14 @@ impl Check {
             status,
             subject: subject.into(),
             detail: detail.into(),
+        }
+    }
+
+    /// `ok` with what works, or a note with why it doesn't.
+    fn ok_or_note(subject: &str, found: Result<String, String>) -> Self {
+        match found {
+            Ok(works) => Self::new(Status::Ok, subject, works),
+            Err(why) => Self::new(Status::Note, subject, why),
         }
     }
 }
@@ -134,8 +143,7 @@ fn report() -> Report {
         &reach,
     );
     let mut report = with_file_tools(report);
-    report.checks.push(Check::new(
-        Status::Note,
+    report.checks.push(Check::ok_or_note(
         "clipboard",
         openclank_tui::clipboard_status(),
     ));
@@ -312,21 +320,16 @@ fn checks(
         )
     });
     checks.push(match keychain.unavailable() {
-        None => Check::new(Status::Note, "keychain", "available"),
+        None => Check::new(Status::Ok, "keychain", "available"),
         Some(error) => Check::new(Status::Note, "keychain", error.to_string()),
     });
     checks.push(data(data_dir));
-    checks.push(Check::new(Status::Note, "commands", launch::COMMANDS));
-    checks.push(Check::new(Status::Note, "sandbox", sandbox(network)));
+    checks.push(Check::new(Status::Ok, "commands", launch::COMMANDS));
+    checks.push(Check::ok_or_note(
+        "sandbox",
+        crate::command::sandbox::status(network),
+    ));
     Report { checks, redactor }
-}
-
-/// Whether a command runs in the sandbox here, with the `network` or
-/// without.
-fn sandbox(network: bool) -> String {
-    match crate::command::sandbox::status(network) {
-        Ok(line) | Err(line) => line,
-    }
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,
