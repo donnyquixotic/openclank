@@ -198,7 +198,7 @@ impl Session {
                     },
                 ));
             };
-            let ended = Ended::of(
+            let mut ended = Ended::of(
                 outcome,
                 &self.redactor,
                 (attempt + 1, self.pause.jitter()),
@@ -215,10 +215,10 @@ impl Session {
                 cost_usd: cost,
                 stop_reason: ended.stop.as_ref().map(Into::into),
             })?;
-            let Some(delay) = ended.retry else {
+            let Some(retry) = ended.retry.take() else {
                 break ended;
             };
-            if !self.wait(delay, cancel).await? {
+            if !self.wait(retry, cancel).await? {
                 waited_out = false;
                 break ended;
             }

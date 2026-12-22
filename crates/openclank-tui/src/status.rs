@@ -9,8 +9,8 @@ use crate::remote::RemoteState;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use openclank_core::frontend::{ContextUse, Event, EventKind};
-use openclank_core::provider::ModelRef;
+use openclank_core::frontend::{ContextUse, Event, EventKind, Retry};
+use openclank_core::provider::{MAX_ATTEMPTS, ModelRef, ProviderError};
 use openclank_core::record::{
     Effort, Goal, InputSource, Money, PermissionMode, RecordBody, Refusal, RequestOutcome,
     Spending, Usage,
@@ -48,8 +48,8 @@ pub(crate) struct Status {
     /// The session's model, as `endpoint/model`, from the header or the
     /// latest switch.
     model: Option<String>,
-    /// When a failed request is retried, while it waits.
-    retry_at: Option<Instant>,
+    /// When a failed request is retried, and why, while it waits.
+    retry: Option<(Instant, Retry)>,
     /// The goal `/goal` set, while one is.
     goal: Option<Pursued>,
     /// What the phone remote is doing.
@@ -109,7 +109,9 @@ impl Status {
             EventKind::Meter(cost) => self.spent = *cost,
             EventKind::Context(context) => self.context = Some(*context),
             EventKind::Record(appended) => self.record(&appended.record.body),
-            EventKind::Retrying { delay } => self.retry_at = Some(Instant::now() + *delay),
+            EventKind::Retrying(retry) => {
+                self.retry = Some((Instant::now() + retry.delay, retry.clone()));
+            }
             EventKind::SandboxOff => self.auto = AutoRuns::Unsandboxed,
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
@@ -139,7 +141,7 @@ impl Status {
             body,
             RecordBody::RequestStarted(_) | RecordBody::TurnFinished(_) | RecordBody::Error(_)
         ) {
-            self.retry_at = None;
+            self.retry = None;
         }
         match body {
             RecordBody::Header(header) => {
@@ -307,7 +309,8 @@ impl Status {
     /// `needs_you`. The state's mark, the mode and what the session has
     /// used are always there. Too narrow for them, an auto warning shortens, then the
     /// time goes. Each other part is kept by importance, only if it fits
-    /// beside those kept: a retry's wait, "esc to stop", the context, the
+    /// beside those kept: why a retry waits, how long, its count and a hint
+    /// for a connection that failed, then "esc to stop", the context, the
     /// model, the branch, the hint. Under the fewest columns the line is cut
     /// at the edge.
     #[must_use]
@@ -361,18 +364,9 @@ impl Status {
             .as_ref()
             .or(self.model.as_ref())
             .map(|model| dim(&format!("{}{effort}", self.name(model))));
-        let retry = self.retry_at.filter(|_| running.is_some()).map(|at| {
-            let left = at.saturating_duration_since(now);
-            // A time left reads rounded up, as a countdown does.
-            let left = Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0));
-            format!(
-                "will retry in {}{}check your network",
-                elapsed(left),
-                mark::separator()
-            )
-        });
+        let waiting = self.retry.as_ref().filter(|_| running.is_some());
+        let waiting = waiting.map_or_else(Vec::new, |(at, retry)| retry_parts(*at, retry, now));
         let optional = [
-            (Place::Retry, retry.as_deref().map(dim)),
             (
                 Place::Esc,
                 running.filter(|_| !needs_you).map(|_| dim("esc to stop")),
@@ -402,7 +396,12 @@ impl Status {
                 (running.is_none() && !needs_you).then(|| dim("? for help")),
             ),
         ];
-        for (place, span) in optional.into_iter().filter(|_| !(crowded && needs_you)) {
+        for (place, span) in waiting
+            .into_iter()
+            .map(|(place, text)| (place, Some(dim(&text))))
+            .chain(optional)
+            .filter(|_| !(crowded && needs_you))
+        {
             if let Some(span) = span {
                 let mut tried = parts.clone();
                 tried.push(Part {
@@ -523,7 +522,10 @@ impl Status {
 /// Where a part goes on the line, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
-    Retry,
+    Cause,
+    Network,
+    Wait,
+    Attempt,
     Esc,
     Goal,
     Remote,
@@ -634,6 +636,24 @@ impl State {
             used.saturating_add(screen::width(&span.content))
         })
     }
+}
+
+/// What the line says at `now` of `retry`, sent at `at`, the most
+/// important part first.
+fn retry_parts(at: Instant, retry: &Retry, now: Instant) -> Vec<(Place, String)> {
+    let left = at.saturating_duration_since(now);
+    // A time left reads rounded up, as a countdown does.
+    let left = Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0));
+    let attempt = format!("attempt {} of {MAX_ATTEMPTS}", retry.attempt);
+    let mut parts = vec![
+        (Place::Cause, retry.cause.in_brief()),
+        (Place::Wait, format!("trying again in {}", elapsed(left))),
+        (Place::Attempt, attempt),
+    ];
+    if matches!(retry.cause, ProviderError::Unreachable { .. }) {
+        parts.push((Place::Network, "check your network".to_owned()));
+    }
+    parts
 }
 
 /// `spans`, sanitized and cut to the start that fits `width`, as ratatui
