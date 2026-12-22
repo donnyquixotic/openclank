@@ -43,6 +43,8 @@ mod endpoint;
 mod keys;
 #[path = "pty/remote.rs"]
 mod remote;
+#[path = "pty/reopening.rs"]
+mod reopening;
 #[path = "pty/resume.rs"]
 mod resume;
 #[path = "pty/servers.rs"]

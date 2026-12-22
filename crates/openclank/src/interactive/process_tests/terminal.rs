@@ -106,9 +106,9 @@ impl Terminal {
     }
 
     /// Sends the child SIGTERM.
-    pub(super) fn terminate(&self) {
+    pub(super) fn signal(&self, signal: Signal) {
         let id = i32::try_from(self.child.process_id().unwrap()).unwrap();
-        kill_process(Pid::from_raw(id).unwrap(), Signal::TERM).unwrap();
+        kill_process(Pid::from_raw(id).unwrap(), signal).unwrap();
     }
 
     /// Closes the terminal, as closing its window does.
