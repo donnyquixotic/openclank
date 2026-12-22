@@ -52,9 +52,7 @@ pub(crate) fn main(action: &Action) -> ExitCode {
     let Action::Forget { name, all: _ } = action;
     let which = name.as_deref().map_or(Forget::All, Forget::Named);
     let said = crate::paths::config_dir()
-        .ok_or_else(|| {
-            "there is no configuration directory; set OPENCLANK_CONFIG_DIR or HOME".to_owned()
-        })
+        .ok_or(ForgetError::NoConfigDir)
         .and_then(|dir| forget(keys::os_keychain().as_ref(), &dir, which))
         .and_then(|gone| forgotten(which, &gone));
     let written = match &said {
@@ -68,6 +66,19 @@ pub(crate) fn main(action: &Action) -> ExitCode {
     }
 }
 
+/// Why no phone was forgotten.
+#[derive(Debug, thiserror::Error)]
+enum ForgetError {
+    #[error("there is no configuration directory; set OPENCLANK_CONFIG_DIR or HOME")]
+    NoConfigDir,
+    #[error("no paired phone is named `{0}`")]
+    NotPaired(String),
+    #[error(transparent)]
+    Config(#[from] config::ConfigError),
+    #[error(transparent)]
+    Phones(#[from] phones::PhonesError),
+}
+
 /// Forgets the phones `which` names in the configuration directory `dir`,
 /// with their pre-shared keys, kept where `[remote] secrets` says; says
 /// which went.
@@ -75,10 +86,9 @@ fn forget(
     keychain: &dyn Keychain,
     dir: &Path,
     which: Forget<'_>,
-) -> Result<Vec<phones::Phone>, String> {
-    let kept = kept_in(dir).map_err(|error| error.to_string())?;
-    phones::forget(dir, &Secrets::new(keychain, dir, kept), which)
-        .map_err(|error| error.to_string())
+) -> Result<Vec<phones::Phone>, ForgetError> {
+    let secrets = Secrets::new(keychain, dir, kept_in(dir)?);
+    Ok(phones::forget(dir, &secrets, which)?)
 }
 
 /// Where the remote's secrets are kept, as `[remote] secrets` in the
@@ -91,9 +101,9 @@ fn kept_in(dir: &Path) -> Result<Option<Kept>, config::ConfigError> {
 
 /// What forgetting `which` says, with `gone` the phones that went; naming
 /// a phone that isn't paired is an error.
-fn forgotten(which: Forget<'_>, gone: &[phones::Phone]) -> Result<String, String> {
+fn forgotten(which: Forget<'_>, gone: &[phones::Phone]) -> Result<String, ForgetError> {
     match (which, gone) {
-        (Forget::Named(name), []) => Err(format!("no paired phone is named `{name}`")),
+        (Forget::Named(name), []) => Err(ForgetError::NotPaired(name.to_owned())),
         (Forget::All, []) => Ok("No phone is paired.".to_owned()),
         (_, gone) => {
             let names: Vec<&str> = gone.iter().map(|phone| phone.name.as_str()).collect();
@@ -369,7 +379,7 @@ impl Remote for Runner {
         let (room, computer) = (on.room, on.computer);
         let making = async move {
             let link = || {
-                let offer = Offer::new().map_err(|error| format!("remote: {error}"))?;
+                let offer = Offer::new()?;
                 let link = Link {
                     room,
                     computer,
@@ -411,7 +421,8 @@ impl Remote for Runner {
     }
 
     fn forget(&mut self, phone: &str) -> Result<(), String> {
-        let gone = forget(self.keychain.as_ref(), &self.config, Forget::Named(phone))?;
+        let gone = forget(self.keychain.as_ref(), &self.config, Forget::Named(phone))
+            .map_err(|error| error.to_string())?;
         if let Some(on) = &self.on {
             let mut desk = lock(&on.desk);
             for key in gone.iter().filter_map(phones::Phone::key) {
