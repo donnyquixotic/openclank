@@ -4,12 +4,14 @@
 //! turn keeps the model it started with, and the next turn starts on the
 //! new one. While a plan is being made, turns run on the planner when one
 //! is set, and an agent without a model of its own runs on the reviewer or
-//! agents role. A turn on the session's model whose request the endpoint
-//! refused or kept limiting moves the session to the fallback model at once.
+//! agents role. When the endpoint keeps limiting a request on the session's
+//! model, the rest of that turn runs on the fallback model; when it refuses
+//! one or can't be reached, the session moves there at once.
 
 use std::sync::Arc;
 
 use super::commands::Ending;
+use super::step::Moves;
 use super::{Session, SessionError};
 use crate::frontend::ModelRole;
 use crate::provider::{ModelRef, Prices, Provider};
@@ -52,9 +54,10 @@ pub struct Roles {
     pub agents: Option<ModelRef>,
     /// For a goal's judge; when unset, the model the judged turn ended on.
     pub judge: Option<ModelRef>,
-    /// Becomes the session's model when the endpoint refused or kept
-    /// limiting a request, or could not be reached, before anything of a
-    /// reply was accepted.
+    /// Takes over when a request failed before anything of a reply was
+    /// accepted: for the rest of the turn when the endpoint kept limiting
+    /// it, and as the session's model when the endpoint refused it, asked
+    /// for too long a wait or could not be reached.
     pub fallback: Option<ModelRef>,
 }
 
@@ -168,12 +171,13 @@ impl Session {
         Ok(())
     }
 
-    /// Switches the session, the running turn included, to the fallback
-    /// model and says so; returns whether it did. It needs a fallback that
-    /// is open and isn't the model that failed, a turn on the session's own
-    /// model, and room under the run's spending limit. A model you switched
-    /// to while the turn ran still takes over at the next one.
-    pub(super) fn fall_back(&mut self) -> Result<bool, SessionError> {
+    /// Moves the rest of the running turn to the fallback model, and the
+    /// session too when `moves` says, and says so; returns whether it did.
+    /// It needs a fallback that is open and isn't the model that failed, a
+    /// turn on the session's own model, and room under the run's spending
+    /// limit. A model you switched to while the turn ran still takes over at
+    /// the next one.
+    pub(super) fn fall_back(&mut self, moves: Moves) -> Result<bool, SessionError> {
         let Some(fallback) = self.roles.fallback.as_ref().filter(|fallback| {
             self.active.model == self.implementer.model && fallback.model != self.active.model
         }) else {
@@ -181,6 +185,19 @@ impl Session {
         };
         if self.limit_reached() {
             return Ok(false);
+        }
+        if moves == Moves::Turn {
+            let active = Active {
+                effort: self.active.effort,
+                ..fallback.clone()
+            };
+            let text = format!(
+                "Retrying on {}, your fallback model, for this turn.",
+                active.model
+            );
+            self.refuse(Refusal::Fallback, &text)?;
+            self.active = active;
+            return Ok(true);
         }
         let waiting = self.next.as_ref().unwrap_or(&self.implementer);
         let switched = waiting.model != self.implementer.model;

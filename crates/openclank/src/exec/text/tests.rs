@@ -258,7 +258,23 @@ fn a_refused_or_still_limited_request_prints_no_hint() {
 
 #[test]
 fn a_move_to_the_fallback_model_is_said_on_standard_error() {
-    let moved = "Switched to gw/spare, your fallback model.";
+    let switched = record(RecordBody::Model(ModelSet {
+        model: Binding {
+            endpoint: "gw".to_owned(),
+            model: "spare".to_owned(),
+            effort: None,
+        },
+    }));
+    prints_the_move("Switched to gw/spare, your fallback model.", Some(switched));
+    prints_the_move(
+        "Retrying on gw/spare, your fallback model, for this turn.",
+        None,
+    );
+}
+
+/// Prints the line `moved`, then the `switch` recorded with it: the line
+/// alone, on standard error.
+fn prints_the_move(moved: &str, switch: Option<Event>) {
     let mut text = Text::new(
         View::Normal,
         Terminals {
@@ -271,14 +287,7 @@ fn a_move_to_the_fallback_model_is_said_on_standard_error() {
         class: FALLBACK.to_owned(),
         message: moved.to_owned(),
     }));
-    let switched = record(RecordBody::Model(ModelSet {
-        model: Binding {
-            endpoint: "gw".to_owned(),
-            model: "spare".to_owned(),
-            effort: None,
-        },
-    }));
-    for event in [said, switched] {
+    for event in [Some(said), switch].into_iter().flatten() {
         text.print(&event, &Redactor::new(), &mut out, &mut err)
             .unwrap();
     }
