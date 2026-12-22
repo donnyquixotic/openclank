@@ -246,14 +246,17 @@ fn the_token_goes_as_bearer_or_a_whole_header_comes_from_its_variable() {
         header("Authorization", "Basic dXNlcjp0b2tlbg==")
     );
     assert_eq!(
-        headers("short").unwrap_err(),
+        headers("short").unwrap_err().to_string(),
         "the value of `SHORT` is too short to keep out of the transcript"
     );
     assert_eq!(
-        headers("long").unwrap_err(),
+        headers("long").unwrap_err().to_string(),
         "the value of `LONG` is too long to keep out of the transcript"
     );
-    assert_eq!(headers("unset").unwrap_err(), "`UNSET` isn't set");
+    assert_eq!(
+        headers("unset").unwrap_err().to_string(),
+        "`UNSET` isn't set"
+    );
 }
 
 #[test]

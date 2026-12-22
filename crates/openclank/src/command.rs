@@ -84,20 +84,18 @@ fn shell(path: Option<&std::ffi::OsStr>, workspace: &Path) -> io::Result<(PathBu
 pub(crate) fn contain() -> io::Result<()> {
     // Never dropped: closing the job's last handle ends everything in it,
     // OpenClank included.
-    static CONTAINED: std::sync::LazyLock<Result<win32job::Job, String>> =
+    static CONTAINED: std::sync::LazyLock<io::Result<win32job::Job>> =
         std::sync::LazyLock::new(|| {
             let mut limits = win32job::ExtendedLimitInfo::new();
             limits.limit_kill_on_job_close();
-            let job = win32job::Job::create_with_limit_info(&limits)
-                .map_err(|error| io::Error::from(error).to_string())?;
-            job.assign_current_process()
-                .map_err(|error| io::Error::from(error).to_string())?;
+            let job = win32job::Job::create_with_limit_info(&limits)?;
+            job.assign_current_process()?;
             Ok(job)
         });
     CONTAINED
         .as_ref()
         .map(drop)
-        .map_err(|error| io::Error::other(error.clone()))
+        .map_err(|error| io::Error::other(error.to_string()))
 }
 
 /// The file `program` names in `directory`.
