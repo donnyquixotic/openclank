@@ -33,6 +33,8 @@ const QUERY: &[u8] = b"\x1b[6n";
 mod activity;
 #[path = "pty/attention.rs"]
 mod attention;
+#[path = "pty/config.rs"]
+mod config;
 #[path = "pty/doctor.rs"]
 mod doctor;
 #[path = "endpoint/mod.rs"]

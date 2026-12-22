@@ -9,7 +9,7 @@ use super::delegate::{Delegation, delegating};
 use super::fake::failing;
 use super::full::holding;
 use super::*;
-use crate::frontend::{Command, Event, FALLBACK, Submission};
+use crate::frontend::{Command, Event, FALLBACK, ModelRole, Submission};
 use crate::provider::{PendingUsage, ProviderError, StreamEvent, UsageSeen};
 use crate::record::{Effort, EngineError, ErrorClass, Money, PermissionMode, RequestOutcome};
 use crate::session::inbox::Inbound;
@@ -620,4 +620,49 @@ fn a_cancel_that_comes_with_the_refusal_moves_nothing() {
         .any(|body| matches!(body, RecordBody::Error(error) if error.class == FALLBACK));
     assert!(!moved);
     assert_eq!(fallback.requests().len(), 0);
+}
+
+/// Sets the fallback model as `/config` does between turns.
+fn set_fallback(h: &mut Harness, name: Option<&str>) {
+    let command = Command::SetRole {
+        role: ModelRole::Fallback,
+        model: name.map(|name| name.parse().unwrap()),
+    };
+    h.session.handle(Inbound::Command(command), None).unwrap();
+}
+
+#[test]
+fn a_fallback_set_or_cleared_in_the_session_applies_to_the_next_request() {
+    let fallback = Arc::new(FakeProvider::new(vec![
+        reply("From the fallback."),
+        reply("Never."),
+    ]));
+    let refused = || failing(status(402, None));
+    let mut h = opening(
+        vec![refused(), refused(), refused()],
+        models(&fallback, &[]),
+        Roles::default(),
+    );
+    assert_eq!(h.say("One.").reason, TurnEnd::Error);
+    set_fallback(&mut h, Some("fake/fallback"));
+    assert_eq!(h.say("Two.").reason, TurnEnd::Completed);
+    assert_eq!(lines(&h), [LINE]);
+    set_fallback(&mut h, None);
+    assert_eq!(h.say("Three.").reason, TurnEnd::Error);
+    assert_eq!(fallback.requests().len(), 1);
+}
+
+#[test]
+fn a_fallback_set_in_the_session_that_cannot_be_used_leaves_the_one_before() {
+    let fallback = Arc::new(FakeProvider::new(vec![reply("From the fallback.")]));
+    let mut h = with_fallback(vec![failing(status(402, None))], &fallback);
+    set_fallback(&mut h, Some("fake/missing"));
+    assert_eq!(
+        compact::errors(&h),
+        [
+            "fallback_model names fake/missing, which can't be used (`missing` is not in the catalog); this session keeps what it had."
+        ]
+    );
+    assert_eq!(h.say("Go.").reason, TurnEnd::Completed);
+    assert_eq!(fallback.requests().len(), 1);
 }

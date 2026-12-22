@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use super::commands::Refusal;
 use super::{Session, SessionError};
+use crate::frontend::ModelRole;
 use crate::provider::{ModelRef, Prices, Provider};
 use crate::record::{Binding, Effort, ModelSet, RecordBody};
 
@@ -89,6 +90,17 @@ impl Active {
     }
 }
 
+/// The configuration's name for `role`'s model.
+const fn setting(role: ModelRole) -> &'static str {
+    match role {
+        ModelRole::Planner => "roles.planner",
+        ModelRole::Reviewer => "roles.reviewer",
+        ModelRole::Agents => "roles.agents",
+        ModelRole::Judge => "roles.judge",
+        ModelRole::Fallback => "fallback_model",
+    }
+}
+
 impl Session {
     /// `model` made usable, or why it can't be.
     pub(super) fn open_model(&self, model: &ModelRef) -> Result<Active, String> {
@@ -113,38 +125,48 @@ impl Session {
     /// which setting names it and what is done instead.
     pub(super) fn open_roles(&mut self, roles: &Roles) -> Result<(), SessionError> {
         const NEXT_IN_LINE: &str = "its work runs on the next model in line";
-        self.roles = RoleModels {
-            planner: self.open_role("roles.planner", NEXT_IN_LINE, roles.planner.as_ref())?,
-            reviewer: self.open_role("roles.reviewer", NEXT_IN_LINE, roles.reviewer.as_ref())?,
-            agents: self.open_role("roles.agents", NEXT_IN_LINE, roles.agents.as_ref())?,
-            judge: self.open_role("roles.judge", NEXT_IN_LINE, roles.judge.as_ref())?,
-            fallback: self.open_role(
-                "fallback_model",
-                "there is no fallback",
-                roles.fallback.as_ref(),
-            )?,
-        };
+        for (role, model, instead) in [
+            (ModelRole::Planner, &roles.planner, NEXT_IN_LINE),
+            (ModelRole::Reviewer, &roles.reviewer, NEXT_IN_LINE),
+            (ModelRole::Agents, &roles.agents, NEXT_IN_LINE),
+            (ModelRole::Judge, &roles.judge, NEXT_IN_LINE),
+            (ModelRole::Fallback, &roles.fallback, "there is no fallback"),
+        ] {
+            self.open_role(role, model.as_ref(), instead)?;
+        }
         Ok(())
     }
 
-    fn open_role(
+    /// Opens `model` for `role`, or clears the role for `None`. A model
+    /// that can't be used leaves the role as it was, saying which setting
+    /// names it and what is done `instead`.
+    pub(super) fn open_role(
         &mut self,
-        setting: &str,
-        instead: &str,
+        role: ModelRole,
         model: Option<&ModelRef>,
-    ) -> Result<Option<Active>, SessionError> {
-        let Some(model) = model else {
-            return Ok(None);
+        instead: &str,
+    ) -> Result<(), SessionError> {
+        let opened = match model {
+            None => None,
+            Some(model) => match self.open_model(model) {
+                Ok(active) => Some(active),
+                Err(why) => {
+                    let setting = setting(role);
+                    let text =
+                        format!("{setting} names {model}, which can't be used ({why}); {instead}.");
+                    return self.refuse(Refusal::Model, &text);
+                }
+            },
         };
-        match self.open_model(model) {
-            Ok(active) => Ok(Some(active)),
-            Err(why) => {
-                let text =
-                    format!("{setting} names {model}, which can't be used ({why}); {instead}.");
-                self.refuse(Refusal::Model, &text)?;
-                Ok(None)
-            }
-        }
+        let roles = &mut self.roles;
+        *match role {
+            ModelRole::Planner => &mut roles.planner,
+            ModelRole::Reviewer => &mut roles.reviewer,
+            ModelRole::Agents => &mut roles.agents,
+            ModelRole::Judge => &mut roles.judge,
+            ModelRole::Fallback => &mut roles.fallback,
+        } = opened;
+        Ok(())
     }
 
     /// Moves the rest of the turn to the fallback model, saying so, when

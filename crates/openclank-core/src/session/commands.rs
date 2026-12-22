@@ -303,6 +303,9 @@ impl Session {
             }
             Command::SetModel(binding) => self.set_model(binding),
             Command::SetEffort(effort) => self.set_effort(effort),
+            Command::SetRole { role, model } => {
+                self.open_role(role, model.as_ref(), "this session keeps what it had")
+            }
             Command::SetMode(mode) => {
                 self.planned_from = None;
                 self.set_mode(mode)

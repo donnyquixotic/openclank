@@ -13,6 +13,7 @@ use crate::workspace::changes::{self, Change};
 use serde::Serialize;
 
 use crate::permissions::{Autonomy, Decision};
+use crate::provider::ModelRef;
 use crate::record::{
     Appended, Binding, Effort, InputSource, Op, PermissionMode, Seq, SessionId, Spending,
 };
@@ -57,6 +58,12 @@ pub enum Command {
     /// Sets the session model's effort from the next turn on; `None` for
     /// the model's own default.
     SetEffort(Option<Effort>),
+    /// Sets the model of `role` from the next request that asks for it on,
+    /// or clears it; a model that can't be used changes nothing.
+    SetRole {
+        role: ModelRole,
+        model: Option<ModelRef>,
+    },
     /// Changes the permission mode from the next decision on.
     SetMode(PermissionMode),
     /// Switches to auto with the sandbox off for the rest of the session:
@@ -114,6 +121,16 @@ pub enum Command {
     ClearGoal,
     /// Ends the session cleanly.
     Quit,
+}
+
+/// Work beside the session's own that a configured model can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelRole {
+    Planner,
+    Reviewer,
+    Agents,
+    Judge,
+    Fallback,
 }
 
 /// One input from the user.

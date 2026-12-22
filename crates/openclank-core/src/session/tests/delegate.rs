@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::agents::Agents;
-use crate::frontend::{Command, PromptAnswer};
+use crate::frontend::{Command, ModelRole, PromptAnswer};
 use crate::permissions::{Exclusions, RuleFiles};
 use crate::record::{AgentEnding, AgentReport, ChildOf, Delegated, ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
@@ -1181,4 +1181,44 @@ fn a_writer_runs_in_the_background_without_a_commit_or_a_repository() {
         d.finish_agents();
         assert_eq!(d.report().text, "Done.");
     }
+}
+
+#[test]
+fn roles_set_in_the_session_serve_the_agents_started_after() {
+    let strict = Arc::new(FakeProvider::new(vec![reply("Done.")]));
+    let cheap = Arc::new(FakeProvider::new(vec![reply("Done.")]));
+    let models = FakeModels {
+        models: vec![
+            ("strict".to_owned(), Arc::clone(&strict)),
+            ("cheap".to_owned(), Arc::clone(&cheap)),
+        ],
+        ..FakeModels::default()
+    };
+    let answers = vec![
+        delegating("reviewer", "Look."),
+        reply("Started."),
+        delegating("explorer", "Find."),
+        reply("Started."),
+        reply("Never."),
+    ];
+    let mode = PermissionMode::Ask;
+    let mut d = Delegation::with(&[], answers, mode, None, models, Roles::default());
+    for (role, model) in [
+        (ModelRole::Reviewer, "fake/strict"),
+        (ModelRole::Agents, "fake/cheap"),
+    ] {
+        let model = Some(model.parse().unwrap());
+        d.session
+            .handle(
+                inbox::Inbound::Command(Command::SetRole { role, model }),
+                None,
+            )
+            .unwrap();
+    }
+    d.say("Review.");
+    d.finish_agents();
+    assert_eq!((strict.requests().len(), cheap.requests().len()), (1, 0));
+    d.say("Explore.");
+    d.finish_agents();
+    assert_eq!((strict.requests().len(), cheap.requests().len()), (1, 1));
 }
