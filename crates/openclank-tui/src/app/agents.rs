@@ -12,7 +12,7 @@ use openclank_core::frontend::{Command, Event, EventKind, FALLBACK, PromptAnswer
 use openclank_core::record::{
     AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent, Usage,
 };
-use openclank_core::tools::WebFetchArgs;
+use openclank_core::tools::{ShellCall, WebFetchArgs};
 use serde_json::Value;
 
 use super::background_commands::Task;
@@ -143,7 +143,7 @@ impl App {
                 let tool = agent.tools.get(&requested.op).map(String::as_str);
                 let kind = kind(
                     requested,
-                    tool == Some("shell"),
+                    tool == Some(ShellCall::NAME),
                     tool == Some(WebFetchArgs::NAME),
                     tool.is_some_and(|tool| tool.starts_with(openclank_core::tools::mcp::PREFIX)),
                 );

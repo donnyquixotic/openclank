@@ -13,7 +13,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::record::JsonObject;
-use crate::tools::Stop;
+use crate::tools::{EditArgs, ShellCall, Stop, WriteArgs};
 
 /// The default time a hook has, as the peers give it.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -109,10 +109,10 @@ impl Hooks {
     #[must_use]
     pub fn tool(&self, tool: &str, args: &JsonObject) -> Option<(String, Value)> {
         let (name, of_a_file) = match tool {
-            "shell" if self.powershell => ("PowerShell", false),
-            "shell" => ("Bash", false),
-            "edit" => ("Edit", true),
-            "write" => ("Write", true),
+            ShellCall::NAME if self.powershell => ("PowerShell", false),
+            ShellCall::NAME => ("Bash", false),
+            EditArgs::NAME => ("Edit", true),
+            WriteArgs::NAME => ("Write", true),
             _ if tool.starts_with(crate::tools::mcp::PREFIX) => (tool, false),
             _ => return None,
         };

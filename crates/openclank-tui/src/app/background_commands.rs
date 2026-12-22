@@ -9,7 +9,6 @@ use openclank_core::frontend::{Command, Event, EventKind};
 use openclank_core::record::{
     BackgroundCommandEnded, CommandEnding, Exit, Op, Record, RecordBody, SessionId,
 };
-use serde_json::Value;
 
 use super::App;
 use super::tasks::TaskRow;
@@ -101,9 +100,8 @@ impl Ended {
 
 impl App {
     /// Takes in one record of `session` about its background commands, as
-    /// it happens, `at` now, or from a resumed session's history: a `shell`
-    /// call with `background` writes its intent only as the command starts,
-    /// and each end.
+    /// it happens, `at` now, or from a resumed session's history: each
+    /// start and each end.
     pub(super) fn command_record(
         &mut self,
         session: SessionId,
@@ -111,19 +109,17 @@ impl App {
         at: Option<Instant>,
     ) {
         match &record.body {
-            RecordBody::ToolIntent(intent)
-                if intent.tool == "shell"
-                    && intent.args.get("background") == Some(&true.into()) =>
-            {
-                let command = intent.args.get("command").and_then(Value::as_str);
-                let first = command.and_then(|command| command.lines().next());
+            RecordBody::ToolIntent(intent) => {
+                let Some(command) = intent.background_command() else {
+                    return;
+                };
                 let name = match self.agents.get(&session) {
                     Some(agent) => format!("{}'s command-{}", agent.name(), intent.op),
                     None => format!("command-{}", intent.op),
                 };
                 let started = BackgroundCommand {
                     name,
-                    command: first.unwrap_or_default().to_owned(),
+                    command: command.lines().next().unwrap_or_default().to_owned(),
                     output: String::new(),
                     dropped_lines: 0,
                     ending: None,

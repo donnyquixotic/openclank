@@ -37,6 +37,9 @@ pub struct ShellCall {
 }
 
 impl ShellCall {
+    /// The tool's name.
+    pub const NAME: &str = "shell";
+
     /// A call running `command` for at most `timeout_s` seconds, where the
     /// mode puts it.
     #[must_use]
@@ -163,7 +166,7 @@ impl ShellCall {
         parameters.insert("required".into(), json!(["command"]));
         parameters.insert("additionalProperties".into(), json!(false));
         ToolSpec {
-            name: "shell".into(),
+            name: Self::NAME.to_owned(),
             description,
             parameters,
         }
