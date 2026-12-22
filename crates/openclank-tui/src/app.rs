@@ -110,8 +110,7 @@ pub struct App {
     mcp: Vec<(String, McpStart)>,
     /// Starts doctor's report, which arrives redacted on the receiver.
     doctor: Option<Box<dyn Fn() -> Receiver<Vec<String>>>>,
-    /// The report `/doctor` waits for.
-    checking: Option<Receiver<Vec<String>>>,
+    checking: Option<doctor::Checking>,
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
@@ -1027,6 +1026,10 @@ impl App {
             self.complete();
             return None;
         }
+        // Esc drops doctor's report on its way before it stops a turn.
+        if key.code == KeyCode::Esc && self.checking.take().is_some() {
+            return None;
+        }
         self.prompt_key(key, ctrl, again)
     }
 
@@ -1582,11 +1585,15 @@ impl App {
     /// nothing runs.
     #[must_use]
     pub(crate) fn running_time(&self, now: Instant) -> Option<Duration> {
-        let background = [self.agents_since(), self.commands_since()]
-            .into_iter()
-            .flatten()
-            .min()
-            .map(|since| now.saturating_duration_since(since));
+        let background = [
+            self.agents_since(),
+            self.commands_since(),
+            self.doctor_since(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(|since| now.saturating_duration_since(since));
         self.status.running_for(now).or(background)
     }
 
@@ -1611,7 +1618,11 @@ impl App {
         let (prompt, selected) = match (screen, question, list) {
             (_, Some(question), _) => (Some(question), None),
             (Screen::Scrollback, None, Some((rows, selected))) => (Some(rows), selected),
-            (_, None, None) => (self.tasks_rows(width, now), None),
+            (_, None, None) => (
+                self.tasks_rows(width, now)
+                    .or_else(|| self.doctor_rows(now)),
+                None,
+            ),
             (Screen::Fullscreen, None, Some(_)) => (None, None),
         };
         // The fullscreen view draws a thread in the conversation's place.

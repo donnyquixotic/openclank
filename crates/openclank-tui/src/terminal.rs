@@ -194,9 +194,9 @@ struct Drawn {
 
 /// Takes in what the phone remote and `/doctor`'s report have for the
 /// screen since the last tick; whether either had anything.
-fn refreshed(app: &mut App) -> bool {
+fn refreshed(app: &mut App, now: Instant) -> bool {
     let remote = app.refresh_remote();
-    let doctor = app.refresh_doctor();
+    let doctor = app.refresh_doctor(now);
     remote || doctor
 }
 
@@ -234,7 +234,7 @@ fn tick(
             return Ok(Step::Send(Command::Quit));
         }
     }
-    if refreshed(app) {
+    if refreshed(app, now) {
         *changed = true;
     }
     if app.question() != *displayed {
