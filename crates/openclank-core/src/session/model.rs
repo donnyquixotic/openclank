@@ -53,7 +53,8 @@ pub struct Roles {
     /// the session's, or the fallback model after the turn moved to it.
     pub judge: Option<ModelRef>,
     /// For the rest of a turn whose request the endpoint refused or kept
-    /// limiting, before anything of a reply was accepted.
+    /// limiting, or that could not reach it, before anything of a reply was
+    /// accepted.
     pub fallback: Option<ModelRef>,
 }
 
