@@ -2,12 +2,14 @@
 //! picks it, and Esc closes the list. A long list shows the part around
 //! the selection. A list may head one of several tabs, may show rows to
 //! read above its items, may show one item it can't pick, may show dim
-//! columns beside its items where the width allows, and a read-only one
-//! only shows its lines.
+//! columns beside its items where the width allows, may narrow as you
+//! type, and a read-only one only shows its lines.
 
+use openclank_core::redact::Redactor;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 
+use crate::filter::{Edit, Filter, holds};
 use crate::row::Row;
 use crate::theme::{self, Role};
 use crate::{mark, screen};
@@ -26,7 +28,12 @@ pub(crate) struct Picker {
     details: Vec<Row>,
     /// Never empty while picking.
     items: Vec<String>,
+    /// An item the filter matches, unless none does.
     selected: usize,
+    /// What a filter is typed among, as "No model matches" names them;
+    /// `None` for a list that typing doesn't narrow.
+    entries: Option<&'static str>,
+    filter: Filter,
     /// The item in force, such as the current model, marked ●.
     current: Option<usize>,
     /// The item shown dim, which the selection passes over.
@@ -60,6 +67,8 @@ impl Picker {
             tabbed: false,
             details: Vec::new(),
             selected: selected.min(items.len() - 1),
+            entries: None,
+            filter: Filter::new(items.len()),
             items,
             current: None,
             disabled: None,
@@ -69,7 +78,7 @@ impl Picker {
     }
 
     /// `rows` to read under `heading`, with nothing to pick.
-    pub(crate) const fn text(heading: Row, rows: Vec<Row>) -> Self {
+    pub(crate) fn text(heading: Row, rows: Vec<Row>) -> Self {
         Self {
             heading,
             picking: false,
@@ -77,6 +86,8 @@ impl Picker {
             details: rows,
             items: Vec::new(),
             selected: 0,
+            entries: None,
+            filter: Filter::new(0),
             current: None,
             disabled: None,
             columns: Vec::new(),
@@ -120,6 +131,38 @@ impl Picker {
         }
     }
 
+    /// The list, narrowed as you type to the items that hold what is
+    /// typed, which are `entries`.
+    pub(crate) fn filtered(self, entries: &'static str) -> Self {
+        Self {
+            entries: Some(entries),
+            ..self
+        }
+    }
+
+    /// What is typed to narrow the list, on one that typing narrows.
+    pub(crate) fn filter(&self) -> Option<&str> {
+        self.entries.map(|_| self.filter.typed())
+    }
+
+    /// Adds `text`, typed or pasted, to the filter, and says whether the
+    /// list has one.
+    pub(crate) fn filter_more(&mut self, text: &str) -> bool {
+        if self.entries.is_some() {
+            self.filter.push(text);
+            self.narrow();
+        }
+        self.entries.is_some()
+    }
+
+    /// Keeps the items that hold the filter and selects the first.
+    fn narrow(&mut self) {
+        let items = &self.items;
+        self.filter
+            .narrow(items.len(), |index, filter| holds(&items[index], filter));
+        self.selected = self.first_pickable(self.filter.matching().iter().copied());
+    }
+
     /// The list headed by `tabs`, the one at `active` marked, in place of
     /// its heading.
     pub(crate) fn tabbed(self, tabs: &[&str], active: usize) -> Self {
@@ -150,7 +193,8 @@ impl Picker {
         }
     }
 
-    /// Moves, picks or closes; any other key leaves the list as it is.
+    /// Moves, filters, picks or closes; any other key leaves the list as
+    /// it is.
     pub(crate) fn key(&mut self, code: KeyCode) -> Picked {
         if !self.picking {
             return if code == KeyCode::Esc {
@@ -159,17 +203,33 @@ impl Picker {
                 Picked::Open
             };
         }
-        let all = 0..self.items.len();
+        if self.entries.is_some() {
+            match self.filter.key(code) {
+                Edit::Changed => self.narrow(),
+                Edit::Close => return Picked::Closed,
+                Edit::Unchanged => {}
+            }
+        }
+        let shown = self.filter.matching().iter().copied();
+        let selected = self.selected;
         match code {
-            KeyCode::Up => self.selected = self.first_pickable((0..self.selected).rev()),
-            KeyCode::Down => self.selected = self.first_pickable(self.selected + 1..all.end),
-            KeyCode::Home => self.selected = self.first_pickable(all),
-            KeyCode::End => self.selected = self.first_pickable(all.rev()),
-            KeyCode::Enter => return Picked::Chosen(self.selected),
+            KeyCode::Up => {
+                self.selected = self.first_pickable(shown.rev().filter(|&at| at < selected));
+            }
+            KeyCode::Down => self.selected = self.first_pickable(shown.filter(|&at| at > selected)),
+            KeyCode::Home => self.selected = self.first_pickable(shown),
+            KeyCode::End => self.selected = self.first_pickable(shown.rev()),
+            KeyCode::Enter if self.shown_at().is_some() => return Picked::Chosen(selected),
             KeyCode::Esc => return Picked::Closed,
             _ => {}
         }
         Picked::Open
+    }
+
+    /// Where the selection is among the items shown, unless none is.
+    fn shown_at(&self) -> Option<usize> {
+        let matching = self.filter.matching();
+        matching.iter().position(|&index| index == self.selected)
     }
 
     /// The first of `order` that isn't the disabled item, or the selection
@@ -183,26 +243,30 @@ impl Picker {
     /// Where among [`Self::rows`] the selection is, in a list that can be
     /// picked from.
     pub(crate) fn selected_row(&self) -> Option<usize> {
-        self.picking
-            .then(|| 1 + self.details.len() + self.selected - self.first())
+        let filter_row = usize::from(self.entries.is_some());
+        let at = self.shown_at().filter(|_| self.picking)?;
+        Some(1 + self.details.len() + filter_row + at - self.first())
     }
 
-    /// The first item shown: the selection stays near the middle of what
-    /// shows.
+    /// Where among the items shown the first on screen is: the selection
+    /// stays near the middle of what shows.
     fn first(&self) -> usize {
-        self.selected
+        self.shown_at()
+            .unwrap_or(0)
             .saturating_sub(SHOWN / 2)
-            .min(self.items.len().saturating_sub(SHOWN))
+            .min(self.filter.matching().len().saturating_sub(SHOWN))
     }
 
-    /// The heading, the items around the selection with it marked and as
-    /// many of their columns as fit `width`, and how the keys work, among
-    /// them that typing closes the list when the list `yields` to it.
-    pub(crate) fn rows(&self, width: u16, yields: bool) -> Vec<Row> {
-        let close = if yields {
-            "Esc or type to close"
-        } else {
-            "Esc to close"
+    /// The heading, the filter with `redactor`'s keys hidden, the items
+    /// around the selection with it marked and as many of their columns as
+    /// fit `width`, and how the keys work, among them that typing closes
+    /// the list when the list `yields` to it.
+    pub(crate) fn rows(&self, width: u16, yields: bool, redactor: &Redactor) -> Vec<Row> {
+        let close = match self.filter() {
+            Some("") => "type to filter, Esc to close",
+            Some(_) => "type to filter, Esc to clear",
+            None if yields => "Esc or type to close",
+            None => "Esc to close",
         };
         let tab = if self.tabbed { "Tab switches, " } else { "" };
         let mut rows = vec![self.heading.clone()];
@@ -221,10 +285,21 @@ impl Picker {
             .collect();
         let label_width = labels.iter().map(|label| cells(label)).max().unwrap_or(0);
         let widths = self.column_widths(width, label_width);
+        let matching = self.filter.matching();
+        if self.entries.is_some() {
+            rows[0].push(&self.filter.count(self.items.len()), Style::new());
+        }
         if widths.first().is_some_and(|&first| first > 0) {
             rows[0].push(&format!("  {}", self.columns_note), theme::style(Role::Dim));
         }
-        for (index, label) in labels.iter().enumerate().skip(self.first()).take(SHOWN) {
+        if let Some(entries) = self.entries {
+            rows.push(self.filter.row(redactor));
+            if matching.is_empty() {
+                rows.push(Row::plain(&format!("No {entries} matches")));
+            }
+        }
+        for &index in matching.iter().skip(self.first()).take(SHOWN) {
+            let label = &labels[index];
             let style = if index == self.selected {
                 Style::new().add_modifier(Modifier::BOLD)
             } else if Some(index) == self.disabled {
@@ -241,8 +316,9 @@ impl Picker {
             }
             rows.push(row);
         }
-        let more = if self.items.len() > SHOWN {
-            format!(" ({} of {})", self.selected + 1, self.items.len())
+        let more = if matching.len() > SHOWN {
+            let at = self.shown_at().unwrap_or(0);
+            format!(" ({} of {})", at + 1, matching.len())
         } else {
             String::new()
         };
@@ -316,7 +392,11 @@ mod tests {
     }
 
     fn labels_at(picker: &Picker, width: u16) -> Vec<String> {
-        picker.rows(width, false).iter().map(Row::text).collect()
+        picker
+            .rows(width, false, &Redactor::default())
+            .iter()
+            .map(Row::text)
+            .collect()
     }
 
     #[test]
@@ -386,7 +466,7 @@ mod tests {
         );
         assert_eq!(at(18), ["Pick  per unit", "❯ alpha  $1/$2", "  b"]);
         assert_eq!(at(13), ["Pick", "❯ alpha", "  b"]);
-        let rows = picker.rows(25, false);
+        let rows = picker.rows(25, false, &Redactor::default());
         let styles: Vec<Style> = rows[1].wrap(25)[0]
             .spans
             .iter()

@@ -11,6 +11,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 
 use crate::command::as_typed;
+use crate::filter::{Edit, Filter, holds};
 use crate::picker::Picked;
 use crate::row::Row;
 use crate::{mark, screen};
@@ -57,10 +58,8 @@ pub trait Sessions {
 /// narrows the list.
 pub(crate) struct ResumeList {
     sessions: Vec<Resumable>,
-    filter: String,
-    /// The numbers, less one, of the sessions the filter matches.
-    matching: Vec<usize>,
-    /// Among `matching`.
+    filter: Filter,
+    /// Among the sessions the filter matches.
     selected: usize,
 }
 
@@ -68,31 +67,30 @@ impl ResumeList {
     /// The list of `sessions`; `None` when there are none.
     pub(crate) fn new(sessions: Vec<Resumable>) -> Option<Self> {
         (!sessions.is_empty()).then(|| Self {
-            matching: (0..sessions.len()).collect(),
+            filter: Filter::new(sessions.len()),
             sessions,
-            filter: String::new(),
             selected: 0,
         })
     }
 
     /// Moves, filters, picks a session by its index or closes.
     pub(crate) fn key(&mut self, code: KeyCode) -> Picked {
+        match self.filter.key(code) {
+            Edit::Changed => self.narrow(),
+            Edit::Close => return Picked::Closed,
+            Edit::Unchanged => {}
+        }
+        let matching = self.filter.matching();
         match code {
             KeyCode::Up => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down => {
-                self.selected = (self.selected + 1).min(self.matching.len().saturating_sub(1));
+                self.selected = (self.selected + 1).min(matching.len().saturating_sub(1));
             }
             KeyCode::Enter => {
-                if let Some(&index) = self.matching.get(self.selected) {
+                if let Some(&index) = matching.get(self.selected) {
                     return Picked::Chosen(index);
                 }
             }
-            KeyCode::Esc => return Picked::Closed,
-            KeyCode::Backspace => {
-                self.filter.pop();
-                self.narrow();
-            }
-            KeyCode::Char(typed) => self.filter_more(&typed.to_string()),
             _ => {}
         }
         Picked::Open
@@ -100,21 +98,19 @@ impl ResumeList {
 
     /// Adds `text`, typed or pasted, to the filter.
     pub(crate) fn filter_more(&mut self, text: &str) {
-        self.filter.push_str(text);
+        self.filter.push(text);
         self.narrow();
     }
 
     /// Matches the filter anywhere in a first or last message, ignoring
     /// case, and selects the first match.
     fn narrow(&mut self) {
-        let filter = self.filter.to_lowercase();
-        let matches = |text: &str| as_typed(text).to_lowercase().contains(&filter);
-        self.matching = (0..self.sessions.len())
-            .filter(|&index| {
-                let session = &self.sessions[index];
-                matches(&session.first) || session.last.as_deref().is_some_and(matches)
-            })
-            .collect();
+        let sessions = &self.sessions;
+        self.filter.narrow(sessions.len(), |index, filter| {
+            let session = &sessions[index];
+            let matches = |text: &str| holds(&as_typed(text), filter);
+            matches(&session.first) || session.last.as_deref().is_some_and(matches)
+        });
         self.selected = 0;
     }
 
@@ -133,23 +129,21 @@ impl ResumeList {
         } else {
             "Resume a session"
         };
-        let heading = if self.filter.is_empty() {
-            heading.to_owned()
-        } else {
-            let (shown, total) = (self.matching.len(), self.sessions.len());
-            format!("{heading}{}{shown} of {total} match", mark::separator())
-        };
+        let matching = self.filter.matching();
         let mut rows = vec![
-            Row::plain(&heading),
-            Row::plain(&format!("Filter: {}", redactor.redact(&self.filter))),
+            Row::plain(&format!(
+                "{heading}{}",
+                self.filter.count(self.sessions.len())
+            )),
+            self.filter.row(redactor),
         ];
         let first = self
             .selected
             .saturating_sub(SHOWN / 2)
-            .min(self.matching.len().saturating_sub(SHOWN));
+            .min(matching.len().saturating_sub(SHOWN));
         let number_width = self.sessions.len().to_string().len();
         let mut selected = None;
-        for (at, &index) in self.matching.iter().enumerate().skip(first).take(SHOWN) {
+        for (at, &index) in matching.iter().enumerate().skip(first).take(SHOWN) {
             let session = &self.sessions[index];
             let (selector, style) = if at == self.selected {
                 selected = Some(rows.len());
@@ -169,11 +163,10 @@ impl ResumeList {
             row.push(&screen::cut(&line, width), style);
             rows.push(row);
         }
-        if self.matching.is_empty() {
+        if matching.is_empty() {
             rows.push(Row::plain("No session matches"));
         }
-        let last = self
-            .matching
+        let last = matching
             .get(self.selected)
             .and_then(|&index| self.sessions[index].last.as_deref());
         if let Some(last) = last {
@@ -184,8 +177,13 @@ impl ResumeList {
             )));
         }
         let sep = mark::separator();
+        let esc = if self.filter.typed().is_empty() {
+            "close"
+        } else {
+            "clear"
+        };
         rows.push(Row::plain(&format!(
-            "{} move{sep}Enter resume{sep}Esc close",
+            "{} move{sep}Enter resume{sep}Esc {esc}",
             mark::arrows()
         )));
         (rows, selected)

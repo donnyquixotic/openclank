@@ -254,6 +254,10 @@ pub(crate) enum Question {
 }
 
 /// The list open, which takes the keys.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the app holds one list at a time, never a collection of them"
+)]
 enum Open {
     Picker(Picker, Picking),
     Resume(ResumeList),
@@ -297,23 +301,26 @@ impl Open {
     /// Whether typing closes the list and goes into the input, as for a
     /// list that takes only the arrows, Enter and Esc; one that filters by
     /// typing, an open file and a question keep their keys.
-    const fn yields_to_typing(&self) -> bool {
+    fn yields_to_typing(&self) -> bool {
         match self {
-            Self::Picker(_, picking) => match picking {
-                Picking::Model
-                | Picking::Settings
-                | Picking::Effort
-                | Picking::Theme
-                | Picking::Status
-                | Picking::Mcp
-                | Picking::Remote
-                | Picking::Modes
-                | Picking::Autonomy(_)
-                | Picking::Permissions
-                | Picking::Setting(_)
-                | Picking::Fork => true,
-                Picking::Undo(_) | Picking::Plan | Picking::TakeOver(_) => false,
-            },
+            Self::Picker(picker, picking) => {
+                picker.filter().is_none()
+                    && match picking {
+                        Picking::Model
+                        | Picking::Settings
+                        | Picking::Effort
+                        | Picking::Theme
+                        | Picking::Status
+                        | Picking::Mcp
+                        | Picking::Remote
+                        | Picking::Modes
+                        | Picking::Autonomy(_)
+                        | Picking::Permissions
+                        | Picking::Setting(_)
+                        | Picking::Fork => true,
+                        Picking::Undo(_) | Picking::Plan | Picking::TakeOver(_) => false,
+                    }
+            }
             Self::Resume(_) => false,
             Self::Changes(view) => !view.is_open(),
         }
@@ -844,11 +851,25 @@ impl App {
     /// Whether what you type goes into the input: nothing open keeps its
     /// keys, and the list open, if any, yields to typing.
     fn typing_reaches_input(&self) -> bool {
+        self.keys_free() && self.picker.as_ref().is_none_or(Open::yields_to_typing)
+    }
+
+    /// Whether `/` typed now closes the list open and opens the `/` menu,
+    /// as typing does over a list that yields to it: over a list that
+    /// filters, while nothing is typed in the filter.
+    fn slash_opens_menu(&self, code: KeyCode) -> bool {
+        code == KeyCode::Char('/')
+            && self.keys_free()
+            && matches!(&self.picker, Some(Open::Picker(picker, _)) if picker.filter() == Some(""))
+    }
+
+    /// Whether no pairing question, approval, `/tasks` or thread keeps
+    /// the keys.
+    const fn keys_free(&self) -> bool {
         self.pairing.is_none()
             && self.prompt.is_none()
             && self.tasks.is_none()
             && self.viewing.is_none()
-            && self.picker.as_ref().is_none_or(Open::yields_to_typing)
     }
 
     /// Whether collapsed output is shown whole, as Ctrl+O switches it.
@@ -988,7 +1009,7 @@ impl App {
         let typed = matches!(key.code, KeyCode::Char(_))
             && !ctrl
             && !key.modifiers.contains(KeyModifiers::ALT);
-        if typed && self.typing_reaches_input() {
+        if typed && (self.typing_reaches_input() || self.slash_opens_menu(key.code)) {
             self.picker = None;
         }
         if let Some(Open::Picker(_, tab)) = &self.picker
@@ -1464,10 +1485,17 @@ impl App {
     }
 
     /// Inserts pasted text into the input, closing a list that yields to
-    /// typing.
+    /// typing, or into the filter of a list that filters.
     pub fn paste(&mut self, text: &str) {
-        if let Some(Open::Resume(list)) = &mut self.picker {
-            list.filter_more(text);
+        let filtered = match &mut self.picker {
+            Some(Open::Resume(list)) => {
+                list.filter_more(text);
+                true
+            }
+            Some(Open::Picker(picker, _)) => picker.filter_more(text),
+            Some(Open::Changes(_)) | None => false,
+        };
+        if filtered {
             return;
         }
         if self.typing_reaches_input() {
@@ -1649,14 +1677,14 @@ impl App {
         }
         self.pairing
             .as_ref()
-            .map(|(picker, _)| picker.rows(width, false))
+            .map(|(picker, _)| picker.rows(width, false, &self.redactor))
             .or_else(|| self.prompt.as_ref().map(|prompt| prompt.rows(width)))
             .or_else(|| {
                 self.picker
                     .as_ref()
                     .filter(|_| self.question().is_some())
                     .and_then(|open| match open {
-                        Open::Picker(picker, _) => Some(picker.rows(width, false)),
+                        Open::Picker(picker, _) => Some(picker.rows(width, false, &self.redactor)),
                         Open::Resume(_) | Open::Changes(_) => None,
                     })
             })
@@ -1670,7 +1698,7 @@ impl App {
         }
         match &self.picker {
             Some(Open::Picker(picker, _)) => Some((
-                picker.rows(width, self.typing_reaches_input()),
+                picker.rows(width, self.typing_reaches_input(), &self.redactor),
                 picker.selected_row(),
             )),
             Some(Open::Resume(list)) => Some(list.rows(width, SystemTime::now(), &self.redactor)),

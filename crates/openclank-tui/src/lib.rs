@@ -7,6 +7,7 @@
 
 mod app;
 mod command;
+mod filter;
 mod input;
 mod mark;
 mod markdown;
