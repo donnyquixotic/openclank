@@ -1,4 +1,5 @@
-use openclank_core::frontend::EventKind;
+use openclank_core::frontend::{EventKind, Retry};
+use openclank_core::provider::{ProviderError, UsageSeen};
 use openclank_core::record::{
     CommandRan, Exit, ModeSet, Money, PermissionMode, RecordBody, Seq, Spending, TurnEnd,
 };
@@ -710,17 +711,44 @@ fn the_line_narrows_the_same_in_its_plain_forms() {
     );
 }
 
-#[test]
-fn the_wait_before_a_retry_shows_its_time_left_until_the_next_attempt_starts() {
+/// A turn on `vendor/model` waiting `delay` to be sent the second time
+/// after `cause`.
+fn waiting(delay: Duration, cause: ProviderError) -> Status {
     let mut status = Status::default();
     status.apply(&record(header("vendor/model")));
     status.apply(&turn_started());
-    status.apply(&event(EventKind::Retrying {
-        delay: Duration::from_secs(133),
-    }));
+    status.apply(&event(EventKind::Retrying(Retry {
+        delay,
+        attempt: 2,
+        cause,
+    })));
+    status
+}
+
+fn busy() -> ProviderError {
+    ProviderError::Status {
+        code: 429,
+        retry_after: None,
+        body_excerpt: "slow down".to_owned(),
+        usage: UsageSeen::default(),
+    }
+}
+
+fn unreachable() -> ProviderError {
+    ProviderError::Unreachable {
+        address: "127.0.0.1:9".to_owned(),
+        cause: "connection refused".to_owned(),
+    }
+}
+
+#[test]
+fn the_wait_before_a_retry_shows_its_cause_time_left_and_attempt_until_the_next_starts() {
+    let mut status = waiting(Duration::from_secs(133), busy());
     let line = status.line(120, false, Instant::now()).to_string();
     assert!(
-        line.contains("will retry in 2m 13s · check your network"),
+        line.starts_with(
+            "• 0s · the endpoint is busy (429) · trying again in 2m 13s · attempt 2 of 3 · esc to stop · "
+        ),
         "{line}"
     );
     status.apply(&record(RecordBody::RequestStarted(
@@ -731,7 +759,61 @@ fn the_wait_before_a_retry_shows_its_time_left_until_the_next_attempt_starts() {
             model: "vendor/model".to_owned(),
         },
     )));
-    assert!(!shown(&status).contains("will retry"));
+    let line = shown(&status);
+    assert!(
+        !line.contains("busy") && !line.contains("attempt"),
+        "{line}"
+    );
+}
+
+#[test]
+fn only_a_connection_that_never_opened_says_to_check_the_network() {
+    let status = waiting(Duration::from_secs(2), unreachable());
+    let line = status.line(120, false, Instant::now()).to_string();
+    assert!(
+        line.starts_with(
+            "• 0s · couldn't connect · check your network · trying again in 2s · attempt 2 of 3 · "
+        ),
+        "{line}"
+    );
+    let silent = ProviderError::Transport {
+        reason: "no response in time".to_owned(),
+        usage: UsageSeen::default(),
+    };
+    for (cause, brief) in [
+        (busy(), "the endpoint is busy (429)"),
+        (silent, "no response in time"),
+    ] {
+        let status = waiting(Duration::from_secs(2), cause);
+        let line = status.line(200, false, Instant::now()).to_string();
+        assert!(line.contains(brief), "{line}");
+        assert!(!line.contains("network"), "{line}");
+    }
+}
+
+#[test]
+fn a_narrow_line_keeps_a_retrys_cause_then_its_wait_then_its_count_whole() {
+    let status = waiting(Duration::from_secs(2), busy());
+    let lines = [80, 64, 45, 30, 8].map(|width| {
+        let line = status.line(width, false, Instant::now());
+        assert!(line.width() <= usize::from(width), "{line}");
+        line.to_string()
+    });
+    assert_eq!(
+        lines,
+        [
+            "• 0s · the endpoint is busy (429) · trying again in 2s · attempt 2 of 3 · $0",
+            "• 0s · the endpoint is busy (429) · trying again in 2s · $0",
+            "• 0s · the endpoint is busy (429) · $0",
+            "• 0s · trying again in 2s · $0",
+            "• $0",
+        ]
+    );
+    let status = waiting(Duration::from_secs(2), unreachable());
+    assert_eq!(
+        status.line(80, false, Instant::now()).to_string(),
+        "• 0s · couldn't connect · trying again in 2s · attempt 2 of 3 · esc to stop · $0"
+    );
 }
 
 #[test]

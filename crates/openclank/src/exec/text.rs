@@ -9,6 +9,7 @@ use std::io::{self, Write};
 use openclank_core::frontend::{
     Activity, Event, EventKind, Shown, View, delegation, delegation_line, hook_line,
 };
+use openclank_core::provider::MAX_ATTEMPTS;
 use openclank_core::record::{Goal, Op, RecordBody};
 use openclank_core::redact::Redactor;
 
@@ -78,6 +79,15 @@ impl Text {
             EventKind::Found(notes) => notes.iter().try_for_each(|note| {
                 writeln!(err, "openclank: {}", shown(note, self.terminals.err))
             }),
+            EventKind::Retrying(retry) => {
+                let line = format!(
+                    "openclank: {} · trying again in {}s · attempt {} of {MAX_ATTEMPTS}",
+                    retry.cause.in_brief(),
+                    retry.delay.as_millis().div_ceil(1000),
+                    retry.attempt,
+                );
+                self.line(out, err, &line)
+            }
             EventKind::ReasoningDelta { .. }
             | EventKind::Meter(_)
             | EventKind::Context(_)
@@ -86,7 +96,6 @@ impl Text {
             | EventKind::Changes { .. }
             | EventKind::Forked { .. }
             | EventKind::CommandOutput { .. }
-            | EventKind::Retrying { .. }
             | EventKind::SandboxOff => Ok(()),
         }
     }

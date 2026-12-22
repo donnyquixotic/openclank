@@ -190,6 +190,24 @@ impl ProviderError {
         }
     }
 
+    /// The failure in a few words, without the endpoint's own, for the line
+    /// shown while another attempt waits.
+    #[must_use]
+    pub fn in_brief(&self) -> String {
+        match self {
+            Self::Unreachable { .. } => "couldn't connect".to_owned(),
+            Self::Status { code, .. } => match code {
+                408 => format!("the endpoint timed out ({code})"),
+                429 | 529 => format!("the endpoint is busy ({code})"),
+                _ => format!("the endpoint had an error ({code})"),
+            },
+            Self::Transport { reason, .. } => reason.clone(),
+            Self::Unsupported { .. } | Self::InvalidDelivery { .. } | Self::Cancelled { .. } => {
+                self.to_string()
+            }
+        }
+    }
+
     /// Whether the retry policy allows another attempt, given whether anything of
     /// the response was accepted; the attempt count is the caller's.
     #[must_use]

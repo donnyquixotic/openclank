@@ -7,7 +7,6 @@
 
 use std::pin::pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
@@ -15,7 +14,7 @@ use super::admit::Ran;
 use super::calls::{ToolUse, tool_uses};
 use super::inbox::Woke;
 use super::{Session, SessionError, Totals, error_message};
-use crate::frontend::{ContextUse, EventKind};
+use crate::frontend::{ContextUse, EventKind, Retry};
 use crate::provider::{
     Assembler, Capabilities, Completion, ContentBlock, Limits, Message, ModelRequest, Outcome,
     ProviderError, Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
@@ -66,9 +65,8 @@ pub(super) struct Ended {
     pub(super) completion: Option<Completion>,
     /// Set when the turn ends whatever the model asked for.
     end: Option<TurnEnd>,
-    /// How long to wait before another attempt, when the retry policy
-    /// allows one.
-    pub(super) retry: Option<Duration>,
+    /// The wait before another attempt, when the retry policy allows one.
+    pub(super) retry: Option<Retry>,
     /// Set when the last attempt was refused, still limited or never
     /// connected, with nothing accepted: the turn may move to the fallback.
     pub(super) may_fall_back: bool,
@@ -122,7 +120,14 @@ impl Ended {
         // Only an attempt that accepted nothing is worth another, and only
         // within the attempts and the wait the policy allows.
         let retryable = error.retryable(partial.is_some());
-        let retry = retryable.then(|| error.retry_delay(next, jitter)).flatten();
+        let retry = retryable
+            .then(|| error.retry_delay(next, jitter))
+            .flatten()
+            .map(|delay| Retry {
+                delay,
+                attempt: next,
+                cause: error.clone(),
+            });
         let class = match error {
             ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
             ProviderError::Status {
@@ -277,13 +282,13 @@ impl Session {
             if attempt == 1 {
                 totals.steps += 1;
             }
-            let ended = Ended::of(
+            let mut ended = Ended::of(
                 outcome,
                 &self.redactor,
                 (attempt + 1, self.pause.jitter()),
                 request.limits.max_output_tokens,
             );
-            let (retry, may_fall_back) = (ended.retry, ended.may_fall_back);
+            let (retry, may_fall_back) = (ended.retry.take(), ended.may_fall_back);
             let (next, calls) = self.record_outcome(op, attempt, ended, totals)?;
             if may_fall_back && !cancel.is_cancelled() && self.fall_back()? {
                 return Ok(Next::Continue);
@@ -296,26 +301,26 @@ impl Session {
                 None => Ran::Finished,
             };
             let next = Self::after_calls(next, ran, cancel.is_cancelled());
-            let Some(delay) = retry else {
+            let Some(retry) = retry else {
                 return Ok(next);
             };
-            if !self.wait(delay, cancel).await? {
+            if !self.wait(retry, cancel).await? {
                 return Ok(Next::End(TurnEnd::Cancelled));
             }
             attempt += 1;
         }
     }
 
-    /// Waits `delay` before a retry, acting on commands meanwhile; says
+    /// Waits before `retry`, acting on commands meanwhile; says
     /// whether the wait ran its course rather than being cancelled.
     pub(super) async fn wait(
         &mut self,
-        delay: Duration,
+        retry: Retry,
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
-        self.emit(EventKind::Retrying { delay });
         let pause = Arc::clone(&self.pause);
-        let mut slept = pause.sleep(delay);
+        let mut slept = pause.sleep(retry.delay);
+        self.emit(EventKind::Retrying(retry));
         let mut cancelled = pin!(cancel.cancelled());
         loop {
             match self

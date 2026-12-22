@@ -59,6 +59,33 @@ fn backoff_doubles_with_thirty_percent_jitter_and_stops_after_three_attempts() {
 }
 
 #[test]
+fn a_failure_in_brief_names_its_cause_without_the_endpoints_words() {
+    let unavailable = |code| ProviderError::Status {
+        code,
+        retry_after: None,
+        body_excerpt: "said by the endpoint".to_owned(),
+        usage: UsageSeen::default(),
+    };
+    for (code, brief) in [
+        (408, "the endpoint timed out (408)"),
+        (429, "the endpoint is busy (429)"),
+        (500, "the endpoint had an error (500)"),
+        (502, "the endpoint had an error (502)"),
+        (503, "the endpoint had an error (503)"),
+        (504, "the endpoint had an error (504)"),
+        (529, "the endpoint is busy (529)"),
+    ] {
+        assert_eq!(unavailable(code).in_brief(), brief);
+    }
+    assert_eq!(unreachable().in_brief(), "couldn't connect");
+    let silent = ProviderError::Transport {
+        reason: "no response in time".to_owned(),
+        usage: UsageSeen::default(),
+    };
+    assert_eq!(silent.in_brief(), "no response in time");
+}
+
+#[test]
 fn a_retry_after_is_honored_up_to_thirty_seconds_and_otherwise_final() {
     let asked = |secs| status(429, Some(Duration::from_secs(secs)));
     assert_eq!(asked(7).retry_delay(2, 1.0), Some(Duration::from_secs(7)));
