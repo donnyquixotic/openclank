@@ -1,5 +1,6 @@
 //! The fullscreen view while one session ends and the next opens: it stays
-//! up, and every way out of the wait returns to the main screen.
+//! up, and is left once when the process ends meanwhile, by Ctrl+C, a
+//! hang-up signal or a session that can't start.
 
 use std::os::unix::fs::PermissionsExt;
 
@@ -11,10 +12,14 @@ const LEFT: &str = "\x1b[?1049l";
 /// question.
 const MOUSE_ON: &str = "\x1b[?1000h";
 
-/// A session in the fullscreen view, trusted, whose one server takes a
-/// second to fail; what was written before it isn't counted.
+/// A session in the fullscreen view, trusted, whose one server notes its
+/// start in `starts` and takes a second to fail; what was written before it
+/// isn't counted.
 fn fullscreen(dir: &Path) -> (Terminal, usize) {
-    let config = "model = \"echo/echo\"\n[mcp_servers.slow]\ncommand = \"sleep\"\nargs = [\"1\"]\n";
+    let started = format!("echo >> '{}'; exec sleep 1", dir.join("starts").display());
+    let config = format!(
+        "model = \"echo/echo\"\n[mcp_servers.slow]\ncommand = \"sh\"\nargs = [\"-c\", {started:?}]\n"
+    );
     fs::write(dir.join("config/config.toml"), config).unwrap();
     let terminal = Terminal::bare(dir);
     terminal.trust();
@@ -84,9 +89,10 @@ fn what_a_start_leaves_out_shows_in_the_next_session_and_not_over_the_view() {
     let sessions = dir.join("data/sessions");
     fs::set_permissions(&sessions, fs::Permissions::from_mode(0o500)).unwrap();
     terminal.submit("/clear");
-    assert!(!terminal.child.wait().unwrap().success());
-    wait_for_count(&terminal, start, "openclank: ", 2);
+    let ended = terminal.child.wait();
     fs::set_permissions(&sessions, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!ended.unwrap().success());
+    wait_for_count(&terminal, start, "openclank: ", 2);
     let written = terminal.written();
     let (_, after) = written.rsplit_once(LEFT).unwrap();
     assert!(
@@ -98,10 +104,16 @@ fn what_a_start_leaves_out_shows_in_the_next_session_and_not_over_the_view() {
 }
 
 #[test]
-fn a_hang_up_while_the_next_session_starts_leaves_the_view() {
+fn a_hang_up_while_the_next_sessions_server_starts_leaves_the_view() {
     let dir = scratch("view-hang-up");
     let (mut terminal, start) = fullscreen(&dir);
-    reopening(&terminal, "/clear");
+    terminal.submit("/clear");
+    let starts = || fs::read(dir.join("starts")).unwrap().len();
+    until(
+        || starts() == 2,
+        "the next session's server to start",
+        || terminal.shown(),
+    );
     let pid = terminal.child.process_id().unwrap().to_string();
     let sent = std::process::Command::new("kill")
         .args(["-HUP", &pid])

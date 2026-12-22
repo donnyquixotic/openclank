@@ -14,6 +14,7 @@ use std::time::Duration;
 use openclank_core::frontend::{Command, Event, EventKind};
 use openclank_core::record::{self, Conversation, RecordBody};
 use openclank_core::redact::Redactor;
+use rustix::process::Signal;
 
 use crate::fixture::{KEY, Scratch};
 
@@ -37,6 +38,9 @@ pub(super) enum Point {
     Engine,
     /// After `/clear` ended the session, before the next one starts.
     Reopening,
+    /// As the next session looks whether the folder is trusted, where it
+    /// waits. Nothing panics there.
+    Trusting,
     /// Inside `/setup`, after the session ended.
     Setup,
     /// After the session ended, with the interface still reading keys.
@@ -52,6 +56,7 @@ impl Point {
             Self::Foreground => "foreground",
             Self::Engine => "engine",
             Self::Reopening => "reopening",
+            Self::Trusting => "trusting",
             Self::Setup => "setup",
             Self::Ended => "ended",
         }
@@ -91,6 +96,27 @@ pub(super) fn register_engine() {
 pub(super) fn on_channel(events: &mpsc::Sender<Event>) {
     if let Some(injection) = INJECTION.get().filter(|i| i.point == Point::Ended) {
         injection.events.set(events.clone()).unwrap();
+    }
+}
+
+/// At [`Point::Reopening`] when the view was `kept` up.
+pub(super) fn reopening(kept: bool) {
+    if kept {
+        at(Point::Reopening);
+    }
+}
+
+/// Tells the test that a session whose view was `kept` up looks whether the
+/// folder is trusted, and waits there for the process to end.
+pub(super) fn trusting(kept: bool) {
+    if let Some(injection) = INJECTION
+        .get()
+        .filter(|i| kept && i.point == Point::Trusting)
+    {
+        injection.control.lock().unwrap().write_all(b"T\n").unwrap();
+        loop {
+            thread::park();
+        }
     }
 }
 
@@ -191,6 +217,7 @@ fn child() {
         Point::Foreground,
         Point::Engine,
         Point::Reopening,
+        Point::Trusting,
         Point::Setup,
         Point::Ended,
     ]
@@ -299,10 +326,8 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
     let before = terminal.output();
     assert!(has(&before[restore_start..], b"\x1b[?2004l"));
     if point.running() {
-        let left = before[restore_start..]
-            .windows(8)
-            .filter(|part| *part == b"\x1b[?1049l");
-        assert_eq!(left.count(), 1, "the fullscreen view is left once");
+        let left = left(&before[restore_start..]);
+        assert_eq!(left, 1, "the fullscreen view is left once");
     }
     assert!(!has(before, b"injected") && !has(before, b"openclank: panicked"));
     let diagnostic_start = before.len();
@@ -377,6 +402,15 @@ fn line(control: &mut BufReader<UnixStream>, terminal: &mut Terminal) -> String 
 
 fn has(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|part| part == needle)
+}
+
+/// How often `output` leaves the fullscreen view.
+fn left(output: &[u8]) -> usize {
+    let leave = b"\x1b[?1049l";
+    output
+        .windows(leave.len())
+        .filter(|part| part == leave)
+        .count()
 }
 
 fn check_output(output: &[u8], diagnostic_start: usize, point: Point, key: &str, location: &str) {
@@ -515,11 +549,24 @@ fn resizing_after_the_engine_hook_keeps_the_terminal_restored() {
 }
 
 #[test]
+fn a_hang_up_as_the_next_session_looks_whether_the_folder_is_trusted_leaves_the_view() {
+    let scratch = Scratch::created("h");
+    let (mut terminal, mut control) = start(&scratch, Point::Trusting, KEY, false);
+    terminal.wait_for(b"Small");
+    let before = terminal.output().len();
+    terminal.send(b"/clear\r");
+    assert_eq!(line(&mut control, &mut terminal), "T\n");
+    terminal.signal(Signal::HUP);
+    assert_eq!(terminal.wait(), 1);
+    assert_eq!(left(&terminal.output()[before..]), 1);
+}
+
+#[test]
 fn sigterm_then_a_closed_terminal_ends_an_interface_still_reading_keys() {
     let scratch = Scratch::created("h");
     let (mut terminal, mut control) = start(&scratch, Point::Ended, KEY, false);
     terminal.wait_for(b"Small");
-    terminal.terminate();
+    terminal.signal(Signal::TERM);
     assert_eq!(line(&mut control, &mut terminal), "E\n");
     terminal.hang_up();
     assert_eq!(

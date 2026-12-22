@@ -251,6 +251,7 @@ fn asking<T>(runtime: &Runtime, signals: &Signals, ask: impl FnOnce() -> T) -> T
     let hung_up = signals.hung_up.clone();
     let watcher = runtime.spawn(async move {
         hung_up.cancelled().await;
+        openclank_tui::restore();
         end_hung_up(true);
     });
     let answer = ask();
@@ -425,9 +426,7 @@ fn run(
     signals: &Signals,
 ) -> Result<Option<Ended>, InteractiveError> {
     #[cfg(all(test, unix))]
-    if carried.screen.is_some() {
-        process_tests::at(process_tests::Point::Reopening);
-    }
+    process_tests::reopening(carried.screen.is_some());
     let mut place = launch::place(opening)?;
     let connection = connection(&place, carried.model.as_ref(), flags, redactor)?;
     let mode = carried
@@ -460,6 +459,8 @@ fn run(
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
     let (emit, events) = event_channel();
     asking(runtime, signals, || {
+        #[cfg(all(test, unix))]
+        process_tests::trusting(carried.screen.is_some());
         launch::trust_folder(&mut place, &connection, sandboxing, &signals.quit)
     })?;
     let mut screen = carried.screen;
@@ -501,9 +502,6 @@ fn run(
     let mut session = started.session;
     let id = session.id();
     session.keep_reads(carried.reads);
-    // A hang-up seen as the session started ends the process without
-    // waiting for the interface to leave the view.
-    let screen = screen.filter(|_| !signals.hung_up.is_cancelled());
     let returned = CancellationToken::new();
     let (sender, commands) = mpsc::channel(64);
     let engine = start_engine(session, commands, runtime, signals, returned.clone());
@@ -562,6 +560,11 @@ fn start_engine(
     signals: &Signals,
     returned: CancellationToken,
 ) -> JoinHandle<Result<Option<TurnEnd>, SessionError>> {
+    // The thread ends the process then without waiting for an interface to
+    // leave the view, so none is drawn.
+    if signals.hung_up.is_cancelled() {
+        openclank_tui::restore();
+    }
     let runtime = runtime.handle().clone();
     let (quit, hung_up) = (signals.quit.clone(), signals.hung_up.clone());
     thread::spawn(move || {
