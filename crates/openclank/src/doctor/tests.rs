@@ -210,7 +210,7 @@ fn local_unreached(model: &str) -> Vec<Check> {
     )));
     let reach = |_: Protocol, base_url: &str| {
         if base_url.contains("127.0.0.1") {
-            Err("nothing is listening at 127.0.0.1:8080; start the server there".to_owned())
+            Err(Unreached::NothingListening("127.0.0.1:8080".to_owned()).into())
         } else {
             Ok(())
         }
