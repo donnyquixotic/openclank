@@ -7,6 +7,7 @@ use openclank_core::redact::Redactor;
 
 use super::super::doctor::DEADLINE;
 use super::*;
+use crate::testing::texts;
 
 const REPORT: [&str; 2] = [
     "ok    model                echo/echo, built in, offline and free",
@@ -21,29 +22,60 @@ fn doctor(app: App) -> (App, Sender<Vec<String>>) {
     (app.with_doctor(move || lines.take().unwrap()), sender)
 }
 
+/// The checking line drawn at `now`, if it shows.
+fn checking(app: &App, now: Instant) -> Option<String> {
+    let rows = app.doctor_rows(now)?;
+    Some(texts(&rows, 80).concat().trim_end().to_owned())
+}
+
 #[test]
-fn doctor_says_it_is_checking_then_shows_the_report_as_one_note_and_sends_nothing() {
+fn doctor_shows_a_moving_checking_line_then_the_report_as_one_note_and_sends_nothing() {
     let (mut app, sender) = doctor(app());
     assert_eq!(submit(&mut app, "/doctor"), None);
-    assert_eq!(finished(&mut app), ["Checking…"]);
-    assert!(!app.refresh_doctor(Instant::now()), "nothing has arrived");
+    assert_eq!(finished(&mut app), Vec::<String>::new());
+    assert!(screen(&app).contains("esc to stop"), "{}", screen(&app));
+    let since = app.doctor_since().unwrap();
+    let at = |seconds| checking(&app, since + Duration::from_secs(seconds));
+    assert_eq!(at(0).unwrap(), "Checking.   esc to stop");
+    assert_eq!(at(1).unwrap(), "Checking..  esc to stop");
+    assert_eq!(at(2).unwrap(), "Checking... esc to stop");
+    assert_eq!(at(3).unwrap(), "Checking.   esc to stop");
+    // The screen redraws on the tick of anything running, the dots with it.
+    let later = since + Duration::from_secs(1);
+    assert_eq!(app.running_time(later), Some(Duration::from_secs(1)));
+    assert!(!app.refresh_doctor(since), "nothing has arrived");
     sender.send(REPORT.map(str::to_owned).to_vec()).unwrap();
-    assert!(app.refresh_doctor(Instant::now()));
-    assert_eq!(finished(&mut app), ["", REPORT[0], REPORT[1]]);
+    assert!(app.refresh_doctor(since));
+    assert_eq!(checking(&app, since), None, "the line is gone");
+    assert_eq!(finished(&mut app), REPORT);
 }
 
 #[test]
 fn a_report_that_does_not_arrive_by_the_deadline_ends_in_a_line_saying_so() {
     let (mut app, _sender) = doctor(app());
-    let before = Instant::now();
     assert_eq!(submit(&mut app, "/doctor"), None);
-    let after = Instant::now();
-    assert!(!app.refresh_doctor(before + DEADLINE.saturating_sub(Duration::from_millis(1))));
-    assert!(app.refresh_doctor(after + DEADLINE));
-    assert_eq!(
-        finished(&mut app),
-        ["Checking…", "", "Doctor didn't finish in 20 s."]
+    let since = app.doctor_since().unwrap();
+    assert!(!app.refresh_doctor(since + DEADLINE.saturating_sub(Duration::from_millis(1))));
+    assert!(app.refresh_doctor(since + DEADLINE));
+    assert_eq!(checking(&app, since + DEADLINE), None);
+    assert_eq!(finished(&mut app), ["Doctor didn't finish in 20 s."]);
+}
+
+#[test]
+fn esc_drops_the_report_on_its_way_before_it_stops_a_turn() {
+    let (mut app, sender) = doctor(app());
+    app.apply(&turn_started());
+    assert_eq!(submit(&mut app, "/doctor"), None);
+    let since = app.doctor_since().unwrap();
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
+    assert_eq!(checking(&app, since), None);
+    assert!(
+        sender.send(Vec::new()).is_err(),
+        "nothing waits for the report"
     );
+    assert!(!app.refresh_doctor(since + DEADLINE));
+    assert_eq!(finished(&mut app), Vec::<String>::new());
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
 }
 
 #[test]
@@ -64,11 +96,6 @@ fn a_second_doctor_while_one_runs_starts_nothing() {
     );
     assert_eq!(submit(&mut app, "/doctor"), None);
     assert_eq!(runs.borrow().len(), 1);
-    assert!(
-        screen(&app).contains("Doctor is still checking; its report comes here."),
-        "{}",
-        screen(&app)
-    );
 }
 
 #[test]
@@ -82,10 +109,7 @@ fn a_doctor_that_stops_without_a_report_says_so_and_can_run_again() {
     });
     assert_eq!(submit(&mut app, "/doctor"), None);
     assert!(app.refresh_doctor(Instant::now()));
-    assert_eq!(
-        finished(&mut app),
-        ["Checking…", "", "Doctor stopped before it finished."]
-    );
+    assert_eq!(finished(&mut app), ["Doctor stopped before it finished."]);
     assert_eq!(submit(&mut app, "/doctor"), None);
     assert_eq!(runs.get(), 2, "a later /doctor runs again");
 }
@@ -105,10 +129,6 @@ fn doctors_report_is_drawn_redacted_by_the_sessions_redactor() {
     assert!(app.refresh_doctor(Instant::now()));
     assert_eq!(
         finished(&mut app),
-        [
-            "Checking…",
-            "",
-            "ok    hook Stop            `notify --token [REDACTED:credential]`"
-        ]
+        ["ok    hook Stop            `notify --token [REDACTED:credential]`"]
     );
 }

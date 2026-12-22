@@ -62,7 +62,7 @@ fn doctor_ends_at_its_deadline_when_a_check_never_returns() {
     let mut terminal = Terminal::with_path(&dir, &path);
     terminal.wait_for("○ ask · echo");
     terminal.submit("/doctor");
-    terminal.wait_for("Checking…");
+    terminal.wait_for("Checking.");
     terminal.wait_for("Doctor didn't finish in 20 s.");
     assert!(terminal.quit(), "the session ends cleanly");
 }

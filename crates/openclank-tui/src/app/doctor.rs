@@ -1,12 +1,15 @@
 //! `/doctor`: doctor's report inside the session, made on a thread of its
 //! own so the screen keeps drawing while endpoints are asked, and shown as
-//! one note once it arrives. One that hasn't arrived by [`DEADLINE`] is
-//! given up on, so the report always ends.
+//! one note once it arrives. Until then a "Checking" line whose dots move
+//! shows below the conversation; Esc drops the report, and one that hasn't
+//! arrived by [`DEADLINE`] is given up on, so the line always ends.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use super::App;
+use crate::row::Row;
+use crate::theme::{self, Role};
 
 /// What shows when the report's thread ends without sending it.
 const STOPPED: &str = "Doctor stopped before it finished.";
@@ -33,8 +36,6 @@ impl App {
     /// `/doctor`: starts the report, unless one is on its way.
     pub(super) fn doctor_command(&mut self) {
         if self.checking.is_some() {
-            self.transcript
-                .notice(&["Doctor is still checking; its report comes here."]);
             return;
         }
         let Some(doctor) = &self.doctor else {
@@ -44,7 +45,6 @@ impl App {
             lines: doctor(),
             since: Instant::now(),
         });
-        self.transcript.notice(&["Checking…"]);
     }
 
     /// Shows the report once it has arrived, or says the thread making it
@@ -75,5 +75,23 @@ impl App {
             .collect();
         self.transcript.notice(&lines);
         true
+    }
+
+    /// The line that shows at `now` while the report is on its way, after
+    /// a blank row: one to three dots, a step a second.
+    pub(super) fn doctor_rows(&self, now: Instant) -> Option<Vec<Row>> {
+        let seconds = now.saturating_duration_since(self.checking.as_ref()?.since);
+        let dots = ".".repeat(usize::try_from(seconds.as_secs() % 3).unwrap_or(0) + 1);
+        let mut line = Row::default();
+        line.push(
+            &format!("Checking{dots:<3} esc to stop"),
+            theme::style(Role::Dim),
+        );
+        Some(vec![Row::default(), line])
+    }
+
+    /// When the report was asked for, while it's on its way.
+    pub(super) fn doctor_since(&self) -> Option<Instant> {
+        self.checking.as_ref().map(|checking| checking.since)
     }
 }
