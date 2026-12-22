@@ -274,6 +274,34 @@ fn a_move_to_the_fallback_shows_dim_in_the_hints_place_until_the_fallback_fails_
     assert!(buffer[(0, 1)].modifier.contains(Modifier::DIM));
 }
 
+#[test]
+fn a_turn_that_alone_runs_on_the_fallback_says_so_dim_and_later_switches_still_show() {
+    let moved = "Retrying on openrouter/fallback, your fallback model, for this turn.";
+    let mut transcript = transcript();
+    transcript.apply(&turn_started());
+    transcript.apply(&failed_attempt(3, ErrorClass::Limited, "429 on mine"));
+    transcript.apply(&record(RecordBody::Error(EngineError {
+        class: FALLBACK.to_owned(),
+        message: moved.to_owned(),
+    })));
+    transcript.apply(&output(1));
+    transcript.apply(&record(switched("other")));
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    let (rows, buffer) = finished_drawn(&mut transcript);
+    assert_eq!(
+        rows,
+        [
+            "error: 429 on mine",
+            moved,
+            "",
+            "● done · $0",
+            "",
+            "switched to openrouter/other, from the next turn"
+        ]
+    );
+    assert!(buffer[(0, 1)].modifier.contains(Modifier::DIM));
+}
+
 /// What a turn shows as it ends for `reason`, 4m 12s after it started
 /// as its records say, having changed `files` files and spent $0.31.
 fn turn_end(reason: TurnEnd, files: u64) -> Vec<Row> {

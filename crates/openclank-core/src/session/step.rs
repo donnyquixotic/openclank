@@ -70,8 +70,19 @@ pub(super) struct Ended {
     /// allows one.
     pub(super) retry: Option<Duration>,
     /// Set when the last attempt was refused, still limited or never
-    /// connected, with nothing accepted: the turn may move to the fallback.
-    pub(super) may_fall_back: bool,
+    /// connected, with nothing accepted: what may move to the fallback.
+    pub(super) fallback: Option<Moves>,
+}
+
+/// What moves to the fallback model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Moves {
+    /// The endpoint was still limiting or failing after the retries, which
+    /// usually clears by itself.
+    Turn,
+    /// The endpoint refused, asked for too long a wait or could not be
+    /// reached, so the next turn would fail too.
+    Session,
 }
 
 impl Ended {
@@ -106,7 +117,7 @@ impl Ended {
             stop: completion.stop.clone(),
             end: cut.then_some(TurnEnd::Error),
             retry: None,
-            may_fall_back: false,
+            fallback: None,
             completion: Some(completion),
         }
     }
@@ -132,10 +143,13 @@ impl Ended {
             _ if retryable => ErrorClass::Retryable,
             _ => ErrorClass::Final,
         };
-        let may_fall_back = partial.is_none()
-            && retry.is_none()
-            && (matches!(class, ErrorClass::Refused | ErrorClass::Limited)
-                || matches!(error, ProviderError::Unreachable { .. }));
+        let fallback = match (class, error) {
+            _ if partial.is_some() || retry.is_some() => None,
+            (ErrorClass::Limited, _) if !error.asks_too_long() => Some(Moves::Turn),
+            (ErrorClass::Refused | ErrorClass::Limited, _)
+            | (_, ProviderError::Unreachable { .. }) => Some(Moves::Session),
+            _ => None,
+        };
         Self {
             status: if cancelled {
                 RequestStatus::Cancelled
@@ -157,7 +171,7 @@ impl Ended {
                 TurnEnd::Error
             }),
             retry,
-            may_fall_back,
+            fallback,
         }
     }
 }
@@ -283,9 +297,12 @@ impl Session {
                 (attempt + 1, self.pause.jitter()),
                 request.limits.max_output_tokens,
             );
-            let (retry, may_fall_back) = (ended.retry, ended.may_fall_back);
+            let (retry, fallback) = (ended.retry, ended.fallback);
             let (next, calls) = self.record_outcome(op, attempt, ended, totals)?;
-            if may_fall_back && !cancel.is_cancelled() && self.fall_back()? {
+            if let Some(moves) = fallback
+                && !cancel.is_cancelled()
+                && self.fall_back(moves)?
+            {
                 return Ok(Next::Continue);
             }
             let ran = match calls {
