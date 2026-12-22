@@ -15,7 +15,7 @@ use crate::session::background::Lasting;
 const CONFIG: &str = "repo/.openclank/config.toml";
 const EXCLUDES: &str = "exclude = [\"secrets/\"]\n";
 
-const CALLS: [(&str, &str, &str); 5] = [
+const CALLS: [(&str, &str, &str); 6] = [
     ("r", "read", r#"{"path":"secrets/key.txt"}"#),
     ("l", "list", r#"{"path":"secrets"}"#),
     ("g", "grep", r#"{"pattern":"TOPKEY"}"#),
@@ -25,12 +25,17 @@ const CALLS: [(&str, &str, &str); 5] = [
         "edit",
         r#"{"path":"secrets/key.txt","old_string":"TOPKEY","new_string":"gone"}"#,
     ),
+    ("o", "read", r#"{"path":"other/open.txt"}"#),
 ];
 
 /// A session in `mode` over `responses` whose configuration is `config`.
 fn session(config: &str, mode: PermissionMode, responses: Vec<Vec<Scripted>>) -> Delegation {
     Delegation::with(
-        &[(CONFIG, config), ("repo/secrets/key.txt", "TOPKEY\n")],
+        &[
+            (CONFIG, config),
+            ("repo/secrets/key.txt", "TOPKEY\n"),
+            ("repo/other/open.txt", "open\n"),
+        ],
         responses,
         mode,
         None,
@@ -78,7 +83,7 @@ fn an_excluded_file_stays_out_of_reach_after_each_way_its_configuration_can_brea
             Some("exclude = []\nmodel = \"x\"\n"),
             Some("exclude = \"secrets/\"\n"),
             Some("exclude = [\"other/\", \"{a\"]\n"),
-            Some("exclude = []\ndeny = [\"a && b\"]\n"),
+            Some("exclude = [\"other/\"]\ndeny = [\"a && b\"]\n"),
             // A directory in its place can't be read on any platform.
             None,
         ] {
@@ -103,7 +108,9 @@ fn an_excluded_file_stays_out_of_reach_after_each_way_its_configuration_can_brea
                     ToolStatus::Ok,
                     ToolStatus::Ok,
                     ToolStatus::Ok,
-                    ToolStatus::Denied
+                    ToolStatus::Denied,
+                    // What the broken file would exclude now isn't.
+                    ToolStatus::Ok
                 ],
                 "{broken:?} in {mode:?}: {outcomes:?}"
             );

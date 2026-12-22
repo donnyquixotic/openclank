@@ -91,6 +91,10 @@ fn each_way_a_project_configuration_can_break_starts_no_session() {
             ": `a && b`: a rule is a command prefix: plain words, no operators or assignments",
         ),
         (
+            "\"\\u202eyna\" = 1\n",
+            ", line 1: unknown field `\\u{202e}yna`, expected one of `ask`, `deny`, `exclude`",
+        ),
+        (
             "\"\\u001b[2J\" = 1\n",
             ", line 1: unknown field `\\u{1b}[2J`, expected one of `ask`, `deny`, `exclude`",
         ),

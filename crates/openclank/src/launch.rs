@@ -500,10 +500,10 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
 
 /// Starts the session at `place`: refuses a workspace whose path holds a
 /// configured key, which its records could name only redacted, or a rules
-/// file that can't be read, and creates the session or resumes it, as `if_held` says when
-/// another process holds it. MCP servers still starting stop on `quit`.
-/// What is wrong or left out joins `kept`, or goes to standard error when
-/// there is none.
+/// file that can't be read, and creates the session or resumes it, as
+/// `if_held` says when another process holds it. MCP servers still starting
+/// stop on `quit`. What is wrong or left out joins `kept`, or goes to
+/// standard error when there is none.
 #[expect(
     clippy::too_many_arguments,
     reason = "each is a choice its callers make apart from the others"

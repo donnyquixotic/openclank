@@ -55,12 +55,12 @@ pub(super) fn unreadable_git(
     say(line, kept)
 }
 
-/// `text` with every control character written as its escape, so a file's
-/// contents cannot move the cursor or change the terminal.
+/// `text` with every character a terminal acts on written as its escape, so
+/// a file's contents cannot move the cursor, reorder or change the terminal.
 pub(super) fn escaped(text: &str) -> String {
     text.chars()
         .flat_map(|c| {
-            let shown: Vec<char> = if c.is_control() {
+            let shown: Vec<char> = if openclank_tui::is_hidden(c) {
                 c.escape_unicode().collect()
             } else {
                 vec![c]

@@ -312,6 +312,21 @@ fn fetch_hosts_are_read_saved_once_and_a_malformed_one_is_a_problem() {
 }
 
 #[test]
+fn a_file_that_broke_keeps_its_last_hosts_and_adds_none() {
+    let scratch = Scratch::new();
+    let files = files(&scratch);
+    scratch.file("config/rules.toml", "fetch = [\"old.example.com\"]\n");
+    let last = files.load();
+    scratch.file(
+        "config/rules.toml",
+        "allow = [\"a && b\"]\nfetch = [\"new.example.com\"]\n",
+    );
+    let rules = files.reload(&last);
+    let hosts: Vec<&str> = rules.fetch_hosts().map(|(host, _)| host).collect();
+    assert_eq!(hosts, ["old.example.com"]);
+}
+
+#[test]
 fn a_project_config_cannot_allow_a_fetch() {
     let scratch = Scratch::new();
     let files = files(&scratch);
