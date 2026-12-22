@@ -761,6 +761,19 @@ fn a_command_intent_says_where_it_runs_and_an_older_one_reads_as_outside() {
 }
 
 #[test]
+fn only_a_shell_call_with_background_starts_a_background_command() {
+    let started = |tool: &str, background: bool| {
+        let args = json!({ "command": "npm run dev", "background": background });
+        let intent: ToolIntent =
+            serde_json::from_value(json!({ "op": 1, "tool": tool, "args": args })).unwrap();
+        intent.background_command().map(str::to_owned)
+    };
+    assert_eq!(started("shell", true).as_deref(), Some("npm run dev"));
+    assert_eq!(started("shell", false), None);
+    assert_eq!(started("mcp__jobs__run", true), None);
+}
+
+#[test]
 fn money_shows_to_at_most_four_decimal_places_and_records_keep_every_digit() {
     let money = |text: &str| text.parse::<Money>().unwrap();
 

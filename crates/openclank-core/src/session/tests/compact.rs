@@ -429,3 +429,27 @@ fn compact_with_text_asks_the_summary_to_keep_it_and_alone_asks_as_before() {
     );
     assert_eq!(compact_prompt(""), SUMMARY_PROMPT);
 }
+
+#[test]
+fn a_compaction_asked_twice_runs_once_with_the_last_text() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        reply("The summary."),
+        reply("Never."),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    for text in ["keep the first", "keep the second"] {
+        let compact = Command::Compact(text.to_owned());
+        h.session.handle(Inbound::Command(compact), None).unwrap();
+    }
+    block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
+    let asked = h.provider.requests().pop().unwrap();
+    assert!(first_text(asked.messages.last().unwrap()).ends_with("keep the second"));
+    let compacted = h.bodies();
+    block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
+    assert_eq!(h.bodies(), compacted);
+}

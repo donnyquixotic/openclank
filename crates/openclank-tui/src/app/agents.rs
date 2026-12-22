@@ -13,7 +13,7 @@ use openclank_core::record::{
     AgentEnding, AgentReport, Delegated, Op, RecordBody, Refusal, SessionId, Spending, ToolIntent,
     Usage,
 };
-use openclank_core::tools::WebFetchArgs;
+use openclank_core::tools::{ShellCall, WebFetchArgs};
 use serde_json::Value;
 
 use super::background_commands::Task;
@@ -144,7 +144,7 @@ impl App {
                 let tool = agent.tools.get(&requested.op).map(String::as_str);
                 let kind = kind(
                     requested,
-                    tool == Some("shell"),
+                    tool == Some(ShellCall::NAME),
                     tool == Some(WebFetchArgs::NAME),
                     tool.is_some_and(|tool| tool.starts_with(openclank_core::tools::mcp::PREFIX)),
                 );
@@ -437,7 +437,7 @@ impl App {
     pub(super) fn show_whole(&mut self, searched: bool, kept_in_thread: Option<bool>) {
         let open = match self.viewing {
             Some(Task::Agent(child)) => Some(child),
-            _ => None,
+            Some(Task::Command(..)) | None => None,
         };
         self.transcript
             .set_searched(searched, kept_in_thread == Some(false));
