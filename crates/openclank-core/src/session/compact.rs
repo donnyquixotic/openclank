@@ -24,6 +24,9 @@ use crate::record::{
 /// The turns a compaction keeps as they were, the last one included.
 const KEPT_TURNS: u32 = 2;
 
+/// What `/compact` says when it has nothing to summarize.
+const NOTHING_TO_COMPACT: &str = "Nothing to compact yet: the last turns are kept as they are.";
+
 /// Why a turn stops when two compactions in a row couldn't free room.
 pub(super) const STILL_FULL: &str = "The context is still full after two compactions: the latest results are too large for this model's window. Ask for less at once, or switch to a model with a larger window.";
 
@@ -62,7 +65,8 @@ impl Compaction {
 }
 
 impl Session {
-    /// Compacts the conversation when `/compact` asked for it.
+    /// Compacts the conversation when `/compact` asked for it, unless only
+    /// the last compaction's summary comes before the turns it keeps.
     pub(super) async fn compact_if_asked(
         &mut self,
         quit: &CancellationToken,
@@ -72,6 +76,10 @@ impl Session {
         };
         if self.quitting {
             return Ok(());
+        }
+        let folded = self.fold()?;
+        if folded.only_summary_before(first_kept_turn(&folded)) {
+            return self.refuse(Refusal::Compact, NOTHING_TO_COMPACT);
         }
         // Between turns, on the model the next turn would run on: a planner
         // only while planning.
@@ -90,10 +98,7 @@ impl Session {
     ) -> Result<bool, SessionError> {
         let folded = self.fold()?;
         let Some((kept_from, earlier)) = earlier_turns(&folded) else {
-            self.refuse(
-                Refusal::Compact,
-                "Nothing to compact yet: the last turns are kept as they are.",
-            )?;
+            self.refuse(Refusal::Compact, NOTHING_TO_COMPACT)?;
             return Ok(false);
         };
         let Some((op, summary)) = self.summarize(earlier, focus, cancel).await? else {
