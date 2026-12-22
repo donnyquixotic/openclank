@@ -67,13 +67,13 @@ fn a_failure_in_brief_names_its_cause_without_the_endpoints_words() {
         usage: UsageSeen::default(),
     };
     for (code, brief) in [
-        (408, "the endpoint timed out (408)"),
-        (429, "the endpoint is busy (429)"),
-        (500, "the endpoint had an error (500)"),
-        (502, "the endpoint had an error (502)"),
-        (503, "the endpoint had an error (503)"),
-        (504, "the endpoint had an error (504)"),
-        (529, "the endpoint is busy (529)"),
+        (408, "timed out (408)"),
+        (429, "busy (429)"),
+        (500, "error (500)"),
+        (502, "error (502)"),
+        (503, "error (503)"),
+        (504, "error (504)"),
+        (529, "busy (529)"),
     ] {
         assert_eq!(unavailable(code).in_brief(), brief);
     }

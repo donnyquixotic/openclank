@@ -197,9 +197,9 @@ impl ProviderError {
         match self {
             Self::Unreachable { .. } => "couldn't connect".to_owned(),
             Self::Status { code, .. } => match code {
-                408 => format!("the endpoint timed out ({code})"),
-                429 | 529 => format!("the endpoint is busy ({code})"),
-                _ => format!("the endpoint had an error ({code})"),
+                408 => format!("timed out ({code})"),
+                429 | 529 => format!("busy ({code})"),
+                _ => format!("error ({code})"),
             },
             Self::Transport { reason, .. } => reason.clone(),
             Self::Unsupported { .. } | Self::InvalidDelivery { .. } | Self::Cancelled { .. } => {

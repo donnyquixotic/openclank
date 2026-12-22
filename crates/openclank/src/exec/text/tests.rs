@@ -432,6 +432,6 @@ fn each_wait_before_a_retry_is_one_line_on_standard_error() {
     assert_eq!(
         String::from_utf8(err).unwrap(),
         "openclank: couldn't connect · trying again in 1s · attempt 2 of 3\n\
-         openclank: the endpoint had an error (503) · trying again in 3s · attempt 3 of 3\n"
+         openclank: error (503) · trying again in 3s · attempt 3 of 3\n"
     );
 }

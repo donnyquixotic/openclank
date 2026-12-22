@@ -747,7 +747,7 @@ fn the_wait_before_a_retry_shows_its_cause_time_left_and_attempt_until_the_next_
     let line = status.line(120, false, Instant::now()).to_string();
     assert!(
         line.starts_with(
-            "• 0s · the endpoint is busy (429) · trying again in 2m 13s · attempt 2 of 3 · esc to stop · "
+            "• 0s · busy (429) · trying again in 2m 13s · attempt 2 of 3 · esc to stop · "
         ),
         "{line}"
     );
@@ -780,10 +780,7 @@ fn only_a_connection_that_never_opened_says_to_check_the_network() {
         reason: "no response in time".to_owned(),
         usage: UsageSeen::default(),
     };
-    for (cause, brief) in [
-        (busy(), "the endpoint is busy (429)"),
-        (silent, "no response in time"),
-    ] {
+    for (cause, brief) in [(busy(), "busy (429)"), (silent, "no response in time")] {
         let status = waiting(Duration::from_secs(2), cause);
         let line = status.line(200, false, Instant::now()).to_string();
         assert!(line.contains(brief), "{line}");
@@ -794,7 +791,7 @@ fn only_a_connection_that_never_opened_says_to_check_the_network() {
 #[test]
 fn a_narrow_line_keeps_the_cause_of_a_wait_then_its_time_then_the_attempt() {
     let status = waiting(Duration::from_secs(2), busy());
-    let lines = [80, 64, 45, 30, 8].map(|width| {
+    let lines = [80, 50, 30, 8].map(|width| {
         let line = status.line(width, false, Instant::now());
         assert!(line.width() <= usize::from(width), "{line}");
         line.to_string()
@@ -802,10 +799,9 @@ fn a_narrow_line_keeps_the_cause_of_a_wait_then_its_time_then_the_attempt() {
     assert_eq!(
         lines,
         [
-            "• 0s · the endpoint is busy (429) · trying again in 2s · attempt 2 of 3 · $0",
-            "• 0s · the endpoint is busy (429) · trying again in 2s · $0",
-            "• 0s · the endpoint is busy (429) · $0",
-            "• 0s · trying again in 2s · $0",
+            "• 0s · busy (429) · trying again in 2s · attempt 2 of 3 · esc to stop · $0",
+            "• 0s · busy (429) · trying again in 2s · $0",
+            "• 0s · busy (429) · $0",
             "• $0",
         ]
     );
@@ -814,6 +810,29 @@ fn a_narrow_line_keeps_the_cause_of_a_wait_then_its_time_then_the_attempt() {
         status.line(80, false, Instant::now()).to_string(),
         "• 0s · couldn't connect · trying again in 2s · attempt 2 of 3 · esc to stop · $0"
     );
+}
+
+#[test]
+fn an_80_column_line_keeps_the_attempt_for_every_status_retried() {
+    for code in [408, 429, 500, 502, 503, 504, 529] {
+        let mut status = waiting(
+            Duration::from_secs(20),
+            ProviderError::Status {
+                code,
+                retry_after: None,
+                body_excerpt: String::new(),
+                usage: UsageSeen::default(),
+            },
+        );
+        status.mode = Some(PermissionMode::Allow);
+        status.spent.usd = "0.0412".parse().unwrap();
+        let line = status.line(80, false, Instant::now()).to_string();
+        assert!(line.contains(&format!("({code})")), "{line}");
+        assert!(
+            line.contains(" · trying again in 20s · attempt 2 of 3 · "),
+            "{line}"
+        );
+    }
 }
 
 #[test]
