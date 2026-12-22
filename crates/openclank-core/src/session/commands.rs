@@ -78,7 +78,7 @@ impl Refusal {
             Self::Model => "model",
             Self::Answer => "answer",
             Self::Mode => crate::frontend::MODE_REFUSED,
-            Self::Rules => "rules",
+            Self::Rules => crate::frontend::RULES_REFUSED,
             Self::Skill => "skill",
             Self::Attachment => "attachment",
             Self::Compact => "compact",
