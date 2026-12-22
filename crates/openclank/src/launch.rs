@@ -37,6 +37,8 @@ use crate::{models, paths};
 mod interaction;
 mod prompts;
 pub(crate) mod trust;
+
+pub(crate) use interaction::say;
 use prompts::PromptFile;
 
 /// The most output a request asks for; a model that allows less, or whose
@@ -497,6 +499,12 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
 /// configured key, which its records could name only redacted, reads the
 /// rules, and creates the session or resumes it, as `if_held` says when
 /// another process holds it. MCP servers still starting stop on `quit`.
+/// What is wrong or left out joins `kept`, or goes to standard error when
+/// there is none.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a choice its callers make apart from the others"
+)]
 pub(crate) fn start(
     place: Place,
     connection: Connection,
@@ -505,6 +513,7 @@ pub(crate) fn start(
     events: EventSink,
     if_held: IfHeld,
     quit: &CancellationToken,
+    kept: &mut Option<Vec<String>>,
 ) -> Result<Started, LaunchError> {
     let Place {
         data,
@@ -528,10 +537,12 @@ pub(crate) fn start(
         reserved: &openclank_tui::COMMANDS,
     };
     let (skills, agents, left_out) = folders.find(rules.exclusions(), &connection.redactor);
-    interaction::left_out(&left_out, &connection.redactor).map_err(LaunchError::Output)?;
-    interaction::problems(rules.problems(), &connection.redactor).map_err(LaunchError::Output)?;
+    interaction::left_out(&left_out, &connection.redactor, kept).map_err(LaunchError::Output)?;
+    interaction::problems(rules.problems(), &connection.redactor, kept)
+        .map_err(LaunchError::Output)?;
     if let Some(reason) = workspace.unreadable_git() {
-        interaction::unreadable_git(reason, &connection.redactor).map_err(LaunchError::Output)?;
+        interaction::unreadable_git(reason, &connection.redactor, kept)
+            .map_err(LaunchError::Output)?;
     }
     let own: Vec<PathBuf> = config.iter().cloned().chain([data.clone()]).collect();
     let shell = crate::command::open(
@@ -547,7 +558,7 @@ pub(crate) fn start(
     {
         return Err(LaunchError::Auto(why));
     }
-    let mcp = mcp_servers(&connection, workspace.root(), quit)?;
+    let mcp = mcp_servers(&connection, workspace.root(), quit, kept)?;
     let mcp_found = mcp
         .as_ref()
         .map_or_else(Vec::new, crate::mcp::Servers::found);
@@ -586,7 +597,7 @@ pub(crate) fn start(
     setup.skills = skills;
     setup.agents = agents;
     let (session, history, copied) =
-        open_session(&sessions, resume, if_held, setup, events, &redactor)?;
+        open_session(&sessions, resume, if_held, setup, events, &redactor, kept)?;
     start.copied = copied;
     let others = FolderSessions {
         sessions,
@@ -614,6 +625,7 @@ fn open_session(
     setup: Setup,
     events: EventSink,
     redactor: &Arc<Redactor>,
+    kept: &mut Option<Vec<String>>,
 ) -> Result<(Session, Vec<Record>, Option<String>), LaunchError> {
     let Some(id) = resume else {
         let writer = Writer::create(sessions, Arc::clone(redactor))?;
@@ -621,7 +633,7 @@ fn open_session(
     };
     let (opened, copied) = open_or_copy(sessions, id, if_held, redactor)?;
     let (history, problems) = with_agents(sessions, &opened.records);
-    interaction::left_out(&problems, redactor).map_err(LaunchError::Output)?;
+    interaction::left_out(&problems, redactor, kept).map_err(LaunchError::Output)?;
     Ok((Session::resume(opened, setup, events)?, history, copied))
 }
 
@@ -820,6 +832,7 @@ fn mcp_servers(
     connection: &Connection,
     workspace: &Path,
     quit: &CancellationToken,
+    kept: &mut Option<Vec<String>>,
 ) -> Result<Option<crate::mcp::Servers>, LaunchError> {
     if connection.mcp_servers.is_empty() {
         return Ok(None);
@@ -832,7 +845,7 @@ fn mcp_servers(
         &connection.redactor,
         quit,
     );
-    interaction::left_out(&problems, &connection.redactor).map_err(LaunchError::Output)?;
+    interaction::left_out(&problems, &connection.redactor, kept).map_err(LaunchError::Output)?;
     Ok(Some(servers))
 }
 
