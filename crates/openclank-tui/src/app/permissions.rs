@@ -2,7 +2,8 @@
 //! does, and picks one. Rules lists every rule with where it came from,
 //! any problem reading them, and what each autonomy switch adds and risks,
 //! and turns a switch on or off. The panel leaves nothing behind when it
-//! closes; picking a mode or turning a switch leaves one line.
+//! closes; picking a mode, turning a switch, and `/permissions add` or
+//! `remove` each leave one line.
 
 use std::iter;
 
