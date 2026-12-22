@@ -210,3 +210,115 @@ fn a_remove_that_fails_on_the_second_file_says_what_it_took_out() {
         shown.rules
     );
 }
+
+/// Submits `/permissions add` for each of `adds` with `global` and `saved` as
+/// your two files, checks both stay as they were and no rules are shown, and
+/// gives what was refused.
+fn refused_adds(global: &str, saved: &str, adds: &[&str], shell: Shell) -> (Project, Vec<String>) {
+    let project = Project::new(global);
+    fs::create_dir_all(project.files.project().parent().unwrap()).unwrap();
+    fs::write(project.files.project(), saved).unwrap();
+    let before: Vec<Command> = adds
+        .iter()
+        .map(|rule| Command::AddAllowRule((*rule).to_owned()))
+        .collect();
+    let backend = Backend {
+        shell,
+        ..Backend::default()
+    };
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        Ending::Interactive,
+        &[],
+        Vec::new(),
+        &before,
+        &|| {},
+        backend,
+    );
+    assert_eq!(read(project.files.global().unwrap()), global.as_bytes());
+    assert_eq!(project.saved(), saved);
+    assert_eq!(ran.permissions().len(), 0);
+    let said = refused(&ran).into_iter().map(str::to_owned).collect();
+    (project, said)
+}
+
+#[test]
+fn add_refuses_a_rule_you_have_naming_its_file_and_the_projects_when_both_hold_it() {
+    let (project, said) = refused_adds(
+        "allow = [\"npm test\", \"cargo build\"]\n",
+        "# mine\nallow = [\"cargo   build\"]\n",
+        &["cargo  build", "npm test"],
+        Shell::Bash,
+    );
+    assert_eq!(
+        said,
+        [
+            format!(
+                "Not added: `cargo build` is already an allow rule of yours, in {}.",
+                project.files.project().display()
+            ),
+            format!(
+                "Not added: `npm test` is already an allow rule of yours, in {}.",
+                project.files.global().unwrap().display()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn add_refuses_a_rule_a_deny_always_refuses_and_says_which() {
+    let (project, said) = refused_adds(
+        "deny = [\"rm\"]\n",
+        "",
+        &["rm -rf /", "rm notes.txt"],
+        Shell::Bash,
+    );
+    assert_eq!(
+        said,
+        [
+            "Not added: the built-in deny list refuses removing / or ~ recursively, and no rule lifts it.".to_owned(),
+            format!(
+                "Not added: the deny rule `rm` in {} refuses it. Take that rule out of the file first.",
+                project.files.global().unwrap().display()
+            ),
+        ]
+    );
+    let (_, said) = refused_adds("", "", &["Format-Volume"], Shell::PowerShell);
+    assert_eq!(
+        said,
+        [
+            "Not added: the built-in deny list refuses formatting or clearing a disk, and no rule lifts it."
+        ]
+    );
+}
+
+#[test]
+fn add_saves_a_rule_only_a_broader_allow_or_a_narrower_deny_rule_of_yours_covers() {
+    let project = Project::new("allow = [\"cargo\"]\nask = [\"make\"]\ndeny = [\"npm publish\"]\n");
+    let adds = ["cargo build", "make", "npm", "rm", "dd"]
+        .map(|rule| Command::AddAllowRule(rule.to_owned()));
+    let ran = after(&project, &adds, &[]);
+    assert_eq!(refused(&ran), Vec::<&str>::new());
+    assert_eq!(
+        project.saved(),
+        "allow = [\"cargo build\", \"make\", \"npm\", \"rm\", \"dd\"]\n"
+    );
+}
+
+#[test]
+fn add_reads_the_files_as_they_are_now() {
+    let project = Project::new("deny = [\"npm\"]\n");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        Ending::Interactive,
+        &[],
+        Vec::new(),
+        &[Command::AddAllowRule("npm test".to_owned())],
+        &|| fs::write(project.files.global().unwrap(), "").unwrap(),
+        Backend::default(),
+    );
+    assert_eq!(refused(&ran), Vec::<&str>::new());
+    assert_eq!(project.saved(), "allow = [\"npm test\"]\n");
+}

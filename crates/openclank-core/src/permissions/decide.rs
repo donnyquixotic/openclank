@@ -341,9 +341,49 @@ fn asks(reason: &str) -> Verdict {
     }
 }
 
+/// Why every command the allow rule `rule` covers in `shell` is refused, by
+/// the built-in deny list or a deny rule of `rules`: one that refuses the
+/// rule's own words refuses them with any others after. A push read with its
+/// options moved is the exception, since a later word can come between them
+/// and the remote a deny rule names, so it isn't read that way here.
+#[must_use]
+pub fn always_denied(rule: &Rule, rules: &Rules, shell: Shell) -> Option<String> {
+    let part = match shell {
+        Shell::Bash | Shell::Sh => Part::of(rule.words().to_vec()),
+        Shell::PowerShell | Shell::WindowsPowerShell => powershell::part(rule.words()),
+    };
+    if let Some(what) = built_in_denial(&part, shell) {
+        return Some(format!(
+            "the built-in deny list refuses {what}, and no rule lifts it."
+        ));
+    }
+    let denies = rules.rules().iter().filter(|deny| {
+        deny.decision() == Decision::Deny
+            && match shell {
+                Shell::Bash | Shell::Sh => deny.matches(&part),
+                Shell::PowerShell | Shell::WindowsPowerShell => powershell::matches(deny, &part),
+            }
+    });
+    most_specific(denies).map(|deny| {
+        format!(
+            "the deny rule `{deny}` in {} refuses it. Take that rule out of the file first.",
+            deny.source().display()
+        )
+    })
+}
+
+/// What the built-in deny list refuses in `part`, a command's in `shell`, if
+/// anything.
+fn built_in_denial(part: &Part, shell: Shell) -> Option<&'static str> {
+    match shell {
+        Shell::Bash | Shell::Sh => built_in_bash_denial(part),
+        Shell::PowerShell | Shell::WindowsPowerShell => powershell::built_in_denial(part),
+    }
+}
+
 /// What the built-in deny list refuses in `part`, a bash command's, if
 /// anything.
-fn built_in_denial(part: &Part) -> Option<&'static str> {
+fn built_in_bash_denial(part: &Part) -> Option<&'static str> {
     let program = basename(part.program());
     let arguments = part.arguments();
     match program {
@@ -532,11 +572,7 @@ fn basename(program: &str) -> &str {
 impl Context<'_> {
     /// Why a deny rule refuses `part`, if one does.
     fn denial(&self, part: &Part) -> Option<String> {
-        let built_in = match self.shell {
-            Shell::Bash | Shell::Sh => built_in_denial(part),
-            Shell::PowerShell | Shell::WindowsPowerShell => powershell::built_in_denial(part),
-        };
-        if let Some(what) = built_in {
+        if let Some(what) = built_in_denial(part, self.shell) {
             return Some(format!("The built-in deny list refuses {what}."));
         }
         self.matching(Decision::Deny, part).map(|rule| {
