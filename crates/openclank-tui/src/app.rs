@@ -607,6 +607,7 @@ impl App {
         let (copied, own) = records.split_at(records.len() - since_fork(records).len());
         for record in copied {
             self.earlier_input(record);
+            self.transcript.set_price(self.status.session_price());
             self.transcript.history(record);
             if !matches!(record.body, RecordBody::RequestOutcome(_)) {
                 self.status.record(&record.body);
