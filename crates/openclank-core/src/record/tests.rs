@@ -811,3 +811,16 @@ fn a_refused_payment_recorded_as_final_still_reads() {
             .starts_with(r#"{"class":"limited","#)
     );
 }
+
+#[test]
+fn only_a_shell_call_with_background_starts_a_background_command() {
+    let started = |tool: &str, background: bool| {
+        let args = json!({ "command": "npm run dev", "background": background });
+        let intent: ToolIntent =
+            serde_json::from_value(json!({ "op": 1, "tool": tool, "args": args })).unwrap();
+        intent.background_command().map(str::to_owned)
+    };
+    assert_eq!(started("shell", true).as_deref(), Some("npm run dev"));
+    assert_eq!(started("shell", false), None);
+    assert_eq!(started("mcp__jobs__run", true), None);
+}
