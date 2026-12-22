@@ -522,24 +522,25 @@ fn a_failure_after_the_switch_ends_the_turn() {
 
 /// [`commanded_before`] the session's own model refuses the request.
 fn commanded_before_falling_back(during: Command) -> (Vec<Binding>, String, [usize; 3]) {
-    commanded_before(vec![failing(status(402, None))], during)
+    let fallback = Arc::new(FakeProvider::new(vec![reply("One."), reply("Two.")]));
+    commanded_before(&fallback, vec![failing(status(402, None))], during)
 }
 
 /// Runs two turns, the session's own model answering the first's request
 /// with `failed` after `during` arrived: the switches recorded, the line
-/// said, and how many requests the session's model, the fallback and
+/// said, and how many requests the session's model, `fallback` and
 /// `fake/other` got.
 fn commanded_before(
+    fallback: &Arc<FakeProvider>,
     mut failed: Vec<Vec<Scripted>>,
     during: Command,
 ) -> (Vec<Binding>, String, [usize; 3]) {
-    let fallback = Arc::new(FakeProvider::new(vec![reply("One."), reply("Two.")]));
     let other = Arc::new(FakeProvider::new(vec![reply("From yours.")]));
     failed.push(reply("From your own."));
     let provider = Arc::new(FakeProvider::new(failed));
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
     setup.models = Arc::new(models(
-        &fallback,
+        fallback,
         &[("other", &other), ("vendor/model", &provider)],
     ));
     setup.roles = fallback_role("fake/fallback");
@@ -578,7 +579,7 @@ fn commanded_before(
             _ => None,
         })
         .collect();
-    let asked = [&provider, &fallback, &other].map(|model| model.requests().len());
+    let asked = [&provider, fallback, &other].map(|model| model.requests().len());
     (switched, line, asked)
 }
 
@@ -597,18 +598,22 @@ fn a_model_you_switch_to_while_the_turn_runs_still_takes_over_at_the_next() {
 #[test]
 fn what_you_set_while_a_limited_turn_runs_takes_over_at_the_next() {
     let limited = || thrice(&status(429, None));
+    let reasoning = || Arc::new(FakeProvider::reasoning(vec![reply("One.")]));
     let other = Binding {
         model: "other".to_owned(),
         ..binding("fake")
     };
-    let picked = commanded_before(limited(), Command::SetModel(other.clone()));
+    let picked = commanded_before(&reasoning(), limited(), Command::SetModel(other.clone()));
     assert_eq!(picked, (vec![other], TURN_LINE.to_owned(), [3, 1, 1]));
     let high = Binding {
         effort: Some(Effort::High),
         ..binding("fake")
     };
-    let set = commanded_before(limited(), Command::SetEffort(Some(Effort::High)));
+    let fallback = reasoning();
+    let command = Command::SetEffort(Some(Effort::High));
+    let set = commanded_before(&fallback, limited(), command);
     assert_eq!(set, (vec![high], TURN_LINE.to_owned(), [4, 1, 0]));
+    assert_eq!(fallback.requests()[0].effort, None, "the turn's own");
 }
 
 #[test]
@@ -671,6 +676,22 @@ fn a_plan_on_the_sessions_model_switches_it_like_any_turn() {
     let finished = plan(&mut h);
     assert_eq!(finished.reason, TurnEnd::Completed);
     assert_eq!(switches(&h.bodies()), ["fake/fallback"]);
+}
+
+#[test]
+fn a_limited_plan_moves_its_turn_alone() {
+    let fallback = Arc::new(FakeProvider::new(vec![reply("1. Add x."), reply("Never.")]));
+    let mut own = thrice(&status(429, None));
+    own.push(reply("From yours."));
+    let mut h = with_fallback(own, &fallback);
+    assert_eq!(plan(&mut h).reason, TurnEnd::Completed);
+    assert_eq!(h.say("Again.").reason, TurnEnd::Completed);
+    assert_eq!(
+        (h.provider.requests().len(), fallback.requests().len()),
+        (4, 1)
+    );
+    assert_eq!(lines(&h), [TURN_LINE]);
+    assert_eq!(switches(&h.bodies()), Vec::<String>::new());
 }
 
 /// Runs `/plan`'s turn.
@@ -764,24 +785,30 @@ fn a_fallback_with_a_smaller_window_compacts_first_on_itself() {
 
 #[test]
 fn a_fallback_that_would_pass_the_spending_limit_does_not_start() {
-    // The refusal reports the 1000 tokens it read: $0.003.
-    let costly = vec![
-        Scripted::Yield(Ok(StreamEvent::Started { response_id: None })),
-        Scripted::Yield(Ok(StreamEvent::Usage {
-            usage: PendingUsage {
-                input: Some(1000),
-                ..PendingUsage::default()
-            },
-            is_final: false,
-        })),
-        Scripted::Yield(Err(status(402, None))),
-    ];
-    let fallback = Arc::new(FakeProvider::new(vec![reply("Never.")]));
-    let mut h = with_fallback(vec![costly], &fallback);
-    h.session = h.session.with_spend_limit("0.003".parse().ok());
-    assert_eq!(h.say("Go.").reason, TurnEnd::Error);
-    assert_eq!(lines(&h), Vec::<String>::new());
-    assert_eq!(fallback.requests().len(), 0);
+    // Each failure reports the 1000 tokens it read: $0.003.
+    let costly = |code| {
+        vec![
+            Scripted::Yield(Ok(StreamEvent::Started { response_id: None })),
+            Scripted::Yield(Ok(StreamEvent::Usage {
+                usage: PendingUsage {
+                    input: Some(1000),
+                    ..PendingUsage::default()
+                },
+                is_final: false,
+            })),
+            Scripted::Yield(Err(status(code, None))),
+        ]
+    };
+    for (code, attempts, limit) in [(402, 1, "0.003"), (429, 3, "0.009")] {
+        let fallback = Arc::new(FakeProvider::new(vec![reply("Never.")]));
+        let own = (0..attempts).map(|_| costly(code)).collect();
+        let mut h = with_fallback(own, &fallback);
+        h.session = h.session.with_spend_limit(limit.parse().ok());
+        assert_eq!(h.say("Go.").reason, TurnEnd::Error, "{code}");
+        assert_eq!(h.provider.requests().len(), attempts, "{code}");
+        assert_eq!(lines(&h), Vec::<String>::new(), "{code}");
+        assert_eq!(fallback.requests().len(), 0, "{code}");
+    }
 }
 
 #[test]
@@ -858,19 +885,8 @@ fn judged_after_falling_back(judge_role: bool) -> (usize, usize, usize) {
         models(&fallback, &[("judge", &judge)]),
         roles,
     );
-    let (sender, commands) = tokio::sync::mpsc::channel(1);
-    let goal = Submission {
-        text: "ship it".to_owned(),
-        source: InputSource::Tui,
-    };
-    sender.try_send(Command::SetGoal(goal)).unwrap();
-    drop(sender);
     let provider = Arc::clone(&h.provider);
-    block_on(
-        h.session
-            .run(commands, Ending::Exec, CancellationToken::new()),
-    )
-    .unwrap();
+    pursue(h);
     (
         provider.requests().len(),
         fallback.requests().len(),
@@ -878,10 +894,52 @@ fn judged_after_falling_back(judge_role: bool) -> (usize, usize, usize) {
     )
 }
 
+/// Runs `/goal ship it` on `h` as `exec` does, to its end; what it recorded.
+fn pursue(h: Harness) -> Vec<RecordBody> {
+    let (sender, commands) = tokio::sync::mpsc::channel(1);
+    let goal = Submission {
+        text: "ship it".to_owned(),
+        source: InputSource::Tui,
+    };
+    sender.try_send(Command::SetGoal(goal)).unwrap();
+    drop(sender);
+    let store = h.store.clone();
+    block_on(
+        h.session
+            .run(commands, Ending::Exec, CancellationToken::new()),
+    )
+    .unwrap();
+    files::bodies_of(&store)
+}
+
 #[test]
 fn after_a_turn_on_the_fallback_a_judge_without_a_role_of_its_own_runs_there_too() {
     assert_eq!(judged_after_falling_back(false), (1, 2, 0));
     assert_eq!(judged_after_falling_back(true), (1, 1, 1));
+}
+
+#[test]
+fn a_limited_goal_turn_is_judged_on_the_fallback_and_the_next_runs_on_your_model() {
+    let fallback = Arc::new(FakeProvider::new(vec![
+        reply("Halfway."),
+        reply("not met: not shipped yet"),
+        reply("Never."),
+        reply("met: never"),
+    ]));
+    let mut own = thrice(&status(429, None));
+    own.extend([reply("Shipped."), reply("met: it shipped")]);
+    let bodies = pursue(with_fallback(own, &fallback));
+    let asked: Vec<&str> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::RequestStarted(started) => Some(started.model.as_str()),
+            _ => None,
+        })
+        .collect();
+    let own = "vendor/model";
+    assert_eq!(asked, [own, own, own, "fallback", "fallback", own, own]);
+    assert_eq!(switches(&bodies), Vec::<String>::new());
+    assert_eq!(lines_of(bodies), [TURN_LINE]);
 }
 
 #[test]
