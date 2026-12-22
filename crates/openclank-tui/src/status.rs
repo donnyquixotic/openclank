@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use openclank_core::frontend::{ContextUse, Event, EventKind};
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{
-    Effort, Goal, InputSource, Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage,
+    Effort, Goal, InputSource, Money, PermissionMode, RecordBody, Refusal, RequestOutcome,
+    Spending, Usage,
 };
 use openclank_core::tools::command::AutoRuns;
 use ratatui::style::Style;
@@ -195,7 +196,7 @@ impl Status {
                 self.context = None;
             }
             // A compaction that did not happen ends with its own error.
-            RecordBody::Error(error) if error.class == "compact" => self.working = false,
+            RecordBody::Error(error) if error.is(Refusal::Compact) => self.working = false,
             RecordBody::CommandRan(_) => {
                 self.working = false;
                 self.read_branch();

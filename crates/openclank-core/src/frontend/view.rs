@@ -12,8 +12,10 @@ use crate::record::{
     Exit, HookRan, HookResult, Money, Op, RecordBody, RequestOutcome, ToolIntent, ToolOutcome,
     ToolStatus,
 };
-use crate::tools::CHANGED;
-use crate::tools::DelegateArgs;
+use crate::tools::{
+    CHANGED, DelegateArgs, EditArgs, GlobArgs, GrepArgs, ListArgs, ReadArgs, ShellCall, TodoArgs,
+    WebFetchArgs, WriteArgs,
+};
 
 /// How much a front-end shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -89,12 +91,12 @@ enum Tool {
 impl Tool {
     fn of(name: &str) -> Option<Self> {
         match name {
-            "edit" | "write" => Some(Self::Change),
-            "shell" => Some(Self::Command),
-            "todo" => Some(Self::Todo),
+            EditArgs::NAME | WriteArgs::NAME => Some(Self::Change),
+            ShellCall::NAME => Some(Self::Command),
+            TodoArgs::NAME => Some(Self::Todo),
             DelegateArgs::NAME => Some(Self::Delegate),
-            "read" | "list" | "glob" | "grep" => Some(Self::Lookup),
-            "web_fetch" => Some(Self::Fetch),
+            ReadArgs::NAME | ListArgs::NAME | GlobArgs::NAME | GrepArgs::NAME => Some(Self::Lookup),
+            WebFetchArgs::NAME => Some(Self::Fetch),
             _ if name.starts_with(crate::tools::mcp::PREFIX) => Some(Self::Mcp),
             _ => None,
         }
@@ -327,8 +329,10 @@ fn covered(intent: &ToolIntent) -> String {
         path => path,
     };
     match intent.tool.as_str() {
-        "glob" | "grep" => format!("{} {} in {path}", intent.tool, argument(intent, "pattern")),
-        "web_fetch" => format!("fetch {}", argument(intent, "url")),
+        GlobArgs::NAME | GrepArgs::NAME => {
+            format!("{} {} in {path}", intent.tool, argument(intent, "pattern"))
+        }
+        WebFetchArgs::NAME => format!("fetch {}", argument(intent, "url")),
         tool => format!("{tool} {path}"),
     }
 }

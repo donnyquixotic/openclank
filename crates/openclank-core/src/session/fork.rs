@@ -6,10 +6,9 @@
 use std::mem;
 use std::path::PathBuf;
 
-use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::frontend::EventKind;
-use crate::record::{self, Seq};
+use crate::record::{self, Refusal, Seq};
 
 impl Session {
     /// Writes a fork of this session up to before the record `at`, or of

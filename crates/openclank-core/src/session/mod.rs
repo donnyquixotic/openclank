@@ -62,8 +62,8 @@ use crate::permissions::{RuleFiles, Rules, Written};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Binding, ChildOf, Conversation, Header, InputSource, InputState, ModeSet, Money, Op,
-    PermissionMode, Record, RecordBody, SCHEMA, Seq, SkillLoaded, Spending, SpendingOverflow,
-    StoreError, Usage, UserInput, Writer,
+    PermissionMode, Record, RecordBody, Refusal, SCHEMA, Seq, SkillLoaded, Spending,
+    SpendingOverflow, StoreError, Usage, UserInput, Writer,
 };
 use crate::redact::Redactor;
 use crate::skills::{Folders, Skills};
@@ -73,7 +73,6 @@ use crate::tools::web_fetch::Fetcher;
 pub use background::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
 use calls::{Offering, Registry, registry};
 pub use commands::Ending;
-use commands::Refusal;
 use error::error_message;
 pub use goal::MAX_CONDITION_CHARS;
 use model::{Active, RoleModels};

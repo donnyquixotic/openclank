@@ -13,7 +13,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::admit::Ran;
 use super::calls::{ToolUse, tool_uses};
-use super::commands::Refusal;
 use super::inbox::Woke;
 use super::{Session, SessionError, Totals, error_message};
 use crate::frontend::{ContextUse, EventKind};
@@ -22,8 +21,8 @@ use crate::provider::{
     ProviderError, Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
 };
 use crate::record::{
-    ErrorClass, ErrorInfo, ModelOutput, Money, Op, RecordBody, RequestOutcome, RequestStarted,
-    RequestStatus, StopReason, TurnEnd, Usage,
+    ErrorClass, ErrorInfo, ModelOutput, Money, Op, RecordBody, Refusal, RequestOutcome,
+    RequestStarted, RequestStatus, StopReason, TurnEnd, Usage,
 };
 use crate::redact::Redactor;
 

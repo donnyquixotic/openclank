@@ -220,15 +220,20 @@ fn remote_turned_on_in_a_second_session_takes_the_relay_and_the_room_over() {
     until(serving, "the first session's relay to serve", || {
         first.shown()
     });
+    let room = room(&dir).unwrap();
+    let joined = (0..5).any(|_| {
+        thread::sleep(Duration::from_secs(1));
+        held(relay, &room)
+    });
+    assert!(joined, "the first session holds the room at its relay");
     // The folder is trusted now, so the second session asks nothing.
     let mut second = Terminal::arguments(&dir, &["--remote"]);
     second.wait_for("· Small ·");
-    // "Remote: can't reach the relay" becomes "Remote moved to another
-    // session", and only the cells that change are written.
-    first.wait_for("moved to");
+    // "remote · ask" becomes "Remote moved to another session", and only the
+    // cells that change are written: the space after "moved" isn't.
+    first.wait_for("moved");
     // The first session's relay stops and the second's takes the port; the
     // room is the second session's there.
-    let room = room(&dir).unwrap();
     let joined = (0..8).any(|_| {
         thread::sleep(Duration::from_secs(1));
         held(relay, &room)
