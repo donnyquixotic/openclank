@@ -20,38 +20,52 @@ pub(super) fn trust(
     })
 }
 
-/// Shows each problem with a rules file, which makes every command ask.
-pub(super) fn problems(problems: &[String], redactor: &Redactor) -> io::Result<()> {
-    let mut out = io::stderr().lock();
-    for problem in problems {
-        writeln!(
-            out,
-            "openclank: {}; every command asks until it is fixed",
-            escaped(&redactor.redact(problem))
-        )?;
+/// Adds `line` to what is `kept` for the session to show, or else writes it
+/// to standard error.
+pub(crate) fn say(line: String, kept: &mut Option<Vec<String>>) -> io::Result<()> {
+    if let Some(kept) = kept {
+        kept.push(line);
+        return Ok(());
     }
-    Ok(())
+    writeln!(io::stderr().lock(), "openclank: {line}")
 }
 
-/// Says on standard error what is left out of the session, such as a
+/// Says each problem with a rules file, which makes every command ask.
+pub(super) fn problems(
+    problems: &[String],
+    redactor: &Redactor,
+    kept: &mut Option<Vec<String>>,
+) -> io::Result<()> {
+    problems.iter().try_for_each(|problem| {
+        let problem = escaped(&redactor.redact(problem));
+        let line = format!("{problem}; every command asks until it is fixed");
+        say(line, kept)
+    })
+}
+
+/// Says what is left out of the session, such as a
 /// skill, an agent or a tool an agent names, and why, and which skill
 /// replaces a built-in one.
-pub(super) fn left_out(skipped: &[String], redactor: &Redactor) -> io::Result<()> {
-    let mut out = io::stderr().lock();
-    for problem in skipped {
-        writeln!(out, "openclank: {}", escaped(&redactor.redact(problem)))?;
-    }
-    Ok(())
+pub(super) fn left_out(
+    skipped: &[String],
+    redactor: &Redactor,
+    kept: &mut Option<Vec<String>>,
+) -> io::Result<()> {
+    skipped
+        .iter()
+        .try_for_each(|problem| say(escaped(&redactor.redact(problem)), kept))
 }
 
-/// Says on standard error that the repository around the workspace could
-/// not be read for `reason`, so the session works without one.
-pub(super) fn unreadable_git(reason: &str, redactor: &Redactor) -> io::Result<()> {
-    writeln!(
-        io::stderr().lock(),
-        "openclank: the repository here cannot be read ({}); working without it",
-        escaped(&redactor.redact(reason))
-    )
+/// Says that the repository around the workspace could not be read for
+/// `reason`, so the session works without one.
+pub(super) fn unreadable_git(
+    reason: &str,
+    redactor: &Redactor,
+    kept: &mut Option<Vec<String>>,
+) -> io::Result<()> {
+    let reason = escaped(&redactor.redact(reason));
+    let line = format!("the repository here cannot be read ({reason}); working without it");
+    say(line, kept)
 }
 
 /// `text` with every control character written as its escape, so a file's

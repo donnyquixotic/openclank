@@ -214,6 +214,7 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         // A script never takes a session from the terminal it's open in.
         launch::IfHeld::Copy,
         &quit,
+        &mut None,
     )?;
     if let Some(note) = &started.start.model_note {
         writeln!(

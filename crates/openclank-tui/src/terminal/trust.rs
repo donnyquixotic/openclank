@@ -59,9 +59,11 @@ pub fn ask_trust(
     stopped: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
     terminal::enable_raw_mode()?;
-    let _restore = Restore;
+    let _restore = Restore(());
     let mut backend = CrosstermBackend::new(io::stdout());
     backend.enter_fullscreen()?;
+    // A session's last frame may still be up.
+    backend.clear()?;
     let mut screen = Terminal::new(backend)?;
     let next = || {
         while !stopped() {
