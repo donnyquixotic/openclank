@@ -9,7 +9,7 @@ expression: backend
 "   2  1d ago   /plan try a queue in place o…"
 "   4  3d ago   add jitter to the retry back…"
 "Last: now run the tests on Windows too      "
-"↑↓ move · Enter resume · Esc close          "
+"↑↓ move · Enter resume · Esc clear          "
 "                                            "
 "                                            "
 "                                            "

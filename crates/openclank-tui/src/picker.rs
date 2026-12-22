@@ -205,7 +205,10 @@ impl Picker {
         }
         if self.entries.is_some() {
             match self.filter.key(code) {
-                Edit::Changed => self.narrow(),
+                Edit::Changed => {
+                    self.narrow();
+                    return Picked::Open;
+                }
                 Edit::Close => return Picked::Closed,
                 Edit::Unchanged => {}
             }

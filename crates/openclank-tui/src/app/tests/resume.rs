@@ -178,6 +178,13 @@ fn a_number_picks_from_the_list_last_opened_and_keeps_its_numbers_while_filterin
     typed(&mut app, "task 6");
     assert!(screen(&app).contains("❯  6  "), "{}", screen(&app));
     app.key(key(KeyCode::Esc));
+    assert!(
+        !screen(&app).contains("Filter: task"),
+        "Esc cleared the filter"
+    );
+    assert!(screen(&app).contains("❯  1  "), "{}", screen(&app));
+    app.key(key(KeyCode::Esc));
+    assert!(app.picker.is_none(), "Esc again closed the list");
     assert_eq!(submit(&mut app, "/resume 6"), Some(Command::Quit));
     assert_eq!(app.next(), Some(&crate::Next::Resume(session_id(6))));
 }

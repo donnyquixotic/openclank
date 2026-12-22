@@ -76,7 +76,10 @@ impl ResumeList {
     /// Moves, filters, picks a session by its index or closes.
     pub(crate) fn key(&mut self, code: KeyCode) -> Picked {
         match self.filter.key(code) {
-            Edit::Changed => self.narrow(),
+            Edit::Changed => {
+                self.narrow();
+                return Picked::Open;
+            }
             Edit::Close => return Picked::Closed,
             Edit::Unchanged => {}
         }
