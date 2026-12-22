@@ -19,6 +19,8 @@ use std::time::Duration;
 use openclank_core::provider::{EndpointId, ModelRef, Protocol};
 use openclank_core::redact::{RedactError, Redactor};
 use openclank_core::workspace::Workspace;
+use openclank_providers::ProxyError;
+use openclank_providers::http::Unreached;
 use openclank_tui::McpStart;
 use url::{Position, Url};
 
@@ -99,17 +101,28 @@ pub(crate) fn main() -> ExitCode {
     }
 }
 
+/// Why an endpoint wasn't reached.
+#[derive(Debug, thiserror::Error)]
+enum ReachError {
+    #[error(transparent)]
+    Proxy(#[from] ProxyError),
+    #[error(transparent)]
+    Runtime(#[from] io::Error),
+    #[error(transparent)]
+    Unreached(#[from] Unreached),
+}
+
 /// Whether the endpoint at `base_url`, which speaks `protocol`, answers
-/// through the configured proxy; why not, in words, when it doesn't.
-fn reach(protocol: Protocol, base_url: &str) -> Result<(), String> {
-    let proxy = connect::proxy().map_err(|error| error.to_string())?;
-    let runtime = launch::runtime().map_err(|error| error.to_string())?;
+/// through the configured proxy; why not when it doesn't.
+fn reach(protocol: Protocol, base_url: &str) -> Result<(), ReachError> {
+    let proxy = connect::proxy()?;
+    let runtime = launch::runtime()?;
     let asked = openclank_providers::http::reach(protocol, base_url, &proxy, REACH_DEADLINE);
     let reached = runtime.block_on(asked);
     // A name lookup runs on a blocking thread that outlives the deadline;
     // dropping the runtime would wait for it.
     runtime.shutdown_background();
-    reached.map_err(|unreached| unreached.to_string())
+    Ok(reached?)
 }
 
 /// What starts the report a session's `/doctor` shows, on a thread of its
@@ -382,9 +395,9 @@ fn creatable(dir: &Path) -> Check {
     }
 }
 
-/// Whether an endpoint speaking a protocol answers at a base URL; why not,
-/// in words, when it doesn't.
-type Reach = dyn Fn(Protocol, &str) -> Result<(), String>;
+/// Whether an endpoint speaking a protocol answers at a base URL; why not
+/// when it doesn't.
+type Reach = dyn Fn(Protocol, &str) -> Result<(), ReachError>;
 
 /// `base_url` as a line shows it: its scheme, host, port and path, without
 /// the user information or the query, either of which can hold a key.
@@ -454,8 +467,8 @@ fn configuration(
         if check.status == Status::Ok {
             match reach(endpoint.protocol, &endpoint.base_url) {
                 Ok(()) => check.detail.push_str(", reachable"),
-                Err(why) => {
-                    check = Check::new(Status::Fail, check.subject, why);
+                Err(error) => {
+                    check = Check::new(Status::Fail, check.subject, error.to_string());
                     model_reached &= config
                         .model
                         .as_ref()
