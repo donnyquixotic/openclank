@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::frontend::Retry;
 use crate::provider::{ProviderError, UsageSeen};
 use crate::record::{ErrorClass, RequestOutcome, RequestStarted, RequestStatus};
 use fake::failing;
@@ -69,7 +70,12 @@ fn a_transmitted_failure_is_retried_under_the_same_op_and_succeeds() {
     let retrying = events
         .iter()
         .position(|event| {
-            matches!(event.kind, EventKind::Retrying { delay } if delay == Duration::from_secs(1))
+            event.kind
+                == EventKind::Retrying(Retry {
+                    delay: Duration::from_secs(1),
+                    attempt: 2,
+                    cause: status(503, None),
+                })
         })
         .expect("the wait is announced");
     let second_start = events
@@ -103,6 +109,15 @@ fn attempts_stop_at_three_with_backoff_doubling() {
         .collect();
     assert_eq!(numbers, [1, 2, 3]);
     assert_eq!(waited(&h), [Duration::from_secs(1), Duration::from_secs(2)]);
+    let events = h.events.lock().unwrap();
+    let announced: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Retrying(retry) => Some((retry.attempt, retry.cause.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announced, [(2, status(500, None)), (3, status(502, None))]);
 }
 
 #[test]

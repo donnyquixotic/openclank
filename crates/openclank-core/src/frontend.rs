@@ -13,7 +13,7 @@ use crate::workspace::changes::{self, Change};
 use serde::Serialize;
 
 use crate::permissions::{Autonomy, Decision};
-use crate::provider::ModelRef;
+use crate::provider::{ModelRef, ProviderError};
 use crate::record::{
     Appended, Binding, Effort, InputSource, Op, PermissionMode, Seq, SessionId, Spending,
 };
@@ -193,9 +193,9 @@ pub enum EventKind {
     /// What the background command the `shell` call `op` started printed
     /// since its last such event, redacted; nothing after its first 8 MB.
     CommandOutput { op: Op, text: String },
-    /// A failed request is retried after `delay`; the next request's
+    /// A failed request is retried after a wait; the next request's
     /// record, or the turn's end, says the wait is over.
-    Retrying { delay: Duration },
+    Retrying(Retry),
     /// The sandbox is off for the rest of the session, just before the
     /// mode record that switches to auto.
     SandboxOff,
@@ -203,6 +203,16 @@ pub enum EventKind {
     /// changed or dropped, and each file newly left out, a sentence each;
     /// or each new problem with a rules file read again.
     Found(Vec<String>),
+}
+
+/// The wait before a failed request is sent again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Retry {
+    pub delay: Duration,
+    /// The attempt after the wait, from 2, of at most
+    /// [`MAX_ATTEMPTS`](crate::provider::MAX_ATTEMPTS).
+    pub attempt: u32,
+    pub cause: ProviderError,
 }
 
 /// How full a model's context window is.
@@ -399,7 +409,7 @@ impl Event {
                 op: *op,
                 text,
             },
-            EventKind::Retrying { delay } => Transient::Retrying {
+            EventKind::Retrying(Retry { delay, .. }) => Transient::Retrying {
                 session,
                 delay_ms: delay.as_millis(),
             },

@@ -1,4 +1,7 @@
-use openclank_core::frontend::{Event, EventKind, FALLBACK, View};
+use std::time::Duration;
+
+use openclank_core::frontend::{Event, EventKind, FALLBACK, Retry, View};
+use openclank_core::provider::{ProviderError, UsageSeen};
 use openclank_core::record::{
     Appended, Binding, EngineError, ErrorClass, ErrorInfo, Exit, HookRan, HookResult, ModelSet,
     Record, RecordBody, RequestOutcome, RequestStatus, Seq, SessionId, ToolCall, ToolOutcome,
@@ -401,5 +404,43 @@ fn what_a_turn_found_of_skills_and_agents_goes_to_standard_error() {
     assert_eq!(
         String::from_utf8(err).unwrap(),
         "openclank: skill notes added\n"
+    );
+}
+
+#[test]
+fn each_wait_before_a_retry_is_one_line_on_standard_error() {
+    let mut text = Text::new(
+        View::Normal,
+        Terminals {
+            out: false,
+            err: false,
+        },
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let refused = ProviderError::Unreachable {
+        address: "127.0.0.1:9".to_owned(),
+        cause: "connection refused".to_owned(),
+    };
+    let unavailable = ProviderError::Status {
+        code: 503,
+        retry_after: None,
+        body_excerpt: "said by the endpoint".to_owned(),
+        usage: UsageSeen::default(),
+    };
+    for (delay, attempt, cause) in [(1000, 2, refused), (2100, 3, unavailable)] {
+        let retry = Retry {
+            delay: Duration::from_millis(delay),
+            attempt,
+            cause,
+        };
+        let waits = event(EventKind::Retrying(retry));
+        text.print(&waits, &Redactor::new(), &mut out, &mut err)
+            .unwrap();
+    }
+    assert_eq!(out, b"");
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "openclank: couldn't connect · trying again in 1s · attempt 2 of 3\n\
+         openclank: error (503) · trying again in 3s · attempt 3 of 3\n"
     );
 }

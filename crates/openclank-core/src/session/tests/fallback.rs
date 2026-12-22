@@ -10,7 +10,7 @@ use super::delegate::{Delegation, delegating};
 use super::fake::failing;
 use super::full::holding;
 use super::*;
-use crate::frontend::{Command, Event, FALLBACK, ModelRole, Submission};
+use crate::frontend::{Command, Event, FALLBACK, ModelRole, Retry, Submission};
 use crate::provider::{PendingUsage, ProviderError, StreamEvent, UsageSeen};
 use crate::record::{Effort, EngineError, ErrorClass, Money, PermissionMode, RequestOutcome};
 use crate::session::inbox::Inbound;
@@ -163,6 +163,52 @@ fn a_refused_or_still_limited_request_goes_once_more_on_the_fallback() {
         };
         assert_eq!(switches(&h.bodies()), moved, "{case}");
     }
+}
+
+/// The attempt each announced wait leads to, and the failure before it.
+fn announced(h: &Harness) -> Vec<(u32, ProviderError)> {
+    let events = h.events.lock().unwrap();
+    events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Retrying(Retry { attempt, cause, .. }) => Some((*attempt, cause.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_fallbacks_waits_count_its_own_attempts_and_name_its_own_failures() {
+    let fallback = Arc::new(FakeProvider::new(vec![
+        failing(status(503, None)),
+        failing(unreachable("127.0.0.1:9")),
+        reply("From the fallback."),
+    ]));
+    let mut h = with_fallback(thrice(&status(429, None)), &fallback);
+    assert_eq!(h.say("Go.").reason, TurnEnd::Completed);
+    assert_eq!(
+        announced(&h),
+        [
+            (2, status(429, None)),
+            (3, status(429, None)),
+            (2, status(503, None)),
+            (3, unreachable("127.0.0.1:9")),
+        ]
+    );
+}
+
+#[test]
+fn an_endpoint_that_asks_for_no_retry_announces_no_wait() {
+    let refusing = || vec![failing(status(429, Some(Duration::MAX)))];
+    let mut alone = harness(refusing());
+    assert_eq!(alone.say("Go.").reason, TurnEnd::Error);
+    assert_eq!(announced(&alone), []);
+    let fallback = Arc::new(FakeProvider::new(vec![reply("From the fallback.")]));
+    let mut h = with_fallback(refusing(), &fallback);
+    assert_eq!(h.say("Go.").reason, TurnEnd::Completed);
+    assert_eq!(fallback.requests().len(), 1);
+    assert_eq!(announced(&h), []);
+    assert!(h.waits.asked.lock().unwrap().is_empty());
 }
 
 fn unreachable(address: &str) -> ProviderError {
