@@ -6,8 +6,8 @@ use std::fs;
 use super::{Location, Workspace};
 use crate::permissions::Exclusions;
 
-/// The most entries read of one directory, so a huge one can't hold up a
-/// key; those past it are left out.
+/// The most matching names looked up in one directory, so a huge one can't
+/// hold up a key; those past it are left out.
 const MAX_ENTRIES: usize = 2_000;
 
 impl Workspace {
@@ -27,13 +27,13 @@ impl Workspace {
         let mut names: Vec<String> = entries
             .into_iter()
             .flatten()
-            .take(MAX_ENTRIES)
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .filter(|name| {
                 name.starts_with(prefix)
                     && (prefix.starts_with('.') || !name.starts_with('.'))
                     && !name.contains(char::is_whitespace)
             })
+            .take(MAX_ENTRIES)
             .filter_map(|name| self.entry(directory, name, exclusions))
             .collect();
         names.sort_unstable();
@@ -159,12 +159,16 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_directory_is_read_only_to_the_bound() {
+    fn the_bound_counts_only_the_names_that_match() {
         let root = Scratch::new();
         for at in 0..=MAX_ENTRIES {
             root.file(&format!("f{at}"), "");
         }
+        for at in 0..20 {
+            root.file(&format!("g{at}"), "");
+        }
         let workspace = Workspace::open(&root, &[]).unwrap();
+        assert_eq!(workspace.entries("", "g", &none()).len(), 20);
         assert_eq!(workspace.entries("", "f", &none()).len(), MAX_ENTRIES);
     }
 }

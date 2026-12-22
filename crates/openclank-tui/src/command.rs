@@ -397,7 +397,7 @@ const MAX_CANDIDATES: usize = 40;
 
 /// Completes the `@path` that ends `line` from what `entries` finds in its
 /// directory, up to the last `/`, by the start of a name after it; `None`
-/// when `line` ends in no such word or nothing matches.
+/// when `line` ends in no such word, nothing matches or it's complete.
 pub(crate) fn complete_path(
     line: &str,
     entries: impl Fn(&str, &str) -> Vec<String>,
@@ -406,7 +406,11 @@ pub(crate) fn complete_path(
     let name = path.rfind(is_separator).map_or(0, |at| at + 1);
     let (directory, typed) = path.split_at(name);
     let before = &line[..line.len() - typed.len()];
-    let mut completion = completed(before, typed, entries(directory, typed))?;
+    let names = entries(directory, typed);
+    if names == [typed] {
+        return None;
+    }
+    let mut completion = completed(before, typed, names)?;
     if let Completion::Candidates(names) = &mut completion
         && names.len() > MAX_CANDIDATES
     {
@@ -553,6 +557,14 @@ mod tests {
             ]))
         );
         assert_eq!(complete("@src/ap", &[]), None);
+        assert_eq!(complete("@src/ap", &["ap"]), None, "already complete");
+        assert_eq!(
+            complete("@src/ap", &["ap", "app"]),
+            Some(Completion::Candidates(vec![
+                "ap".to_owned(),
+                "app".to_owned()
+            ]))
+        );
         for other in ["", "src/ap", "me@src/ap", "@src/ap then"] {
             assert_eq!(complete(other, &["app.rs"]), None, "{other}");
         }
