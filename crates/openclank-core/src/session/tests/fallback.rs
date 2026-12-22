@@ -1,7 +1,7 @@
-//! `fallback_model`: a request the endpoint refused or kept limiting, with
-//! nothing of a reply accepted, goes once more on the model you named, and
-//! the rest of that turn runs there; the next turn tries the session's own
-//! model first again.
+//! `fallback_model`: a request the endpoint refused or kept limiting, or
+//! that could not reach it, with nothing of a reply accepted, goes once more
+//! on the model you named, and the rest of that turn runs there; the next
+//! turn tries the session's own model first again.
 
 use std::time::Duration;
 
@@ -136,6 +136,103 @@ fn a_refused_or_still_limited_request_goes_once_more_on_the_fallback() {
     }
 }
 
+fn unreachable(address: &str) -> ProviderError {
+    ProviderError::Unreachable {
+        address: address.to_owned(),
+        cause: "connection refused".to_owned(),
+    }
+}
+
+#[test]
+fn a_request_that_cannot_connect_goes_to_the_fallback_after_the_last_attempt() {
+    let fallback = Arc::new(FakeProvider::new(vec![reply("From the fallback.")]));
+    let mut own = thrice(&unreachable("127.0.0.1:11434"));
+    own.push(reply("Mine again."));
+    let mut h = with_fallback(own, &fallback);
+    assert_eq!(h.say("Go.").reason, TurnEnd::Completed);
+    assert_eq!(
+        (h.provider.requests().len(), fallback.requests().len()),
+        (3, 1)
+    );
+    assert_eq!(lines(&h), [LINE]);
+    // The backoff of one second, then two, before the line.
+    let waited: Duration = h.waits.asked.lock().unwrap().iter().sum();
+    assert_eq!(waited, Duration::from_secs(3));
+
+    assert_eq!(h.say("Again.").reason, TurnEnd::Completed);
+    let (model, _) = requests(&h).pop().unwrap();
+    assert_eq!(model, "vendor/model");
+}
+
+#[test]
+fn a_fallback_that_cannot_connect_either_ends_the_turn_with_both_errors() {
+    let fallback = Arc::new(FakeProvider::new(thrice(&unreachable("127.0.0.1:8080"))));
+    let mut h = with_fallback(thrice(&unreachable("127.0.0.1:11434")), &fallback);
+    assert_eq!(h.say("Go.").reason, TurnEnd::Error);
+    let failed: Vec<(String, String)> = requests(&h)
+        .into_iter()
+        .map(|(model, outcome)| (model, outcome.error.unwrap().message))
+        .collect();
+    let own = "couldn't connect to 127.0.0.1:11434: connection refused";
+    let its = "couldn't connect to 127.0.0.1:8080: connection refused";
+    let expected: Vec<(String, String)> = [("vendor/model", own), ("fallback", its)]
+        .into_iter()
+        .flat_map(|(model, message)| std::iter::repeat_n((model.to_owned(), message.to_owned()), 3))
+        .collect();
+    assert_eq!(failed, expected);
+    assert_eq!(lines(&h), [LINE]);
+}
+
+#[test]
+fn a_request_that_cannot_connect_and_has_no_fallback_ends_the_turn_as_before() {
+    let mut own = thrice(&unreachable("127.0.0.1:11434"));
+    own.push(reply("Never."));
+    let mut h = harness(own);
+    assert_eq!(h.say("Go.").reason, TurnEnd::Error);
+    assert_eq!(h.provider.requests().len(), 3);
+    assert_eq!(lines(&h), Vec::<String>::new());
+}
+
+#[test]
+fn a_cancel_during_the_backoff_moves_nothing() {
+    let fallback = Arc::new(FakeProvider::new(vec![reply("Never.")]));
+    let provider = Arc::new(FakeProvider::new(thrice(&unreachable("127.0.0.1:11434"))));
+    let waits = Arc::new(Waits {
+        forever: true,
+        ..Waits::default()
+    });
+    let (sender, commands) = tokio::sync::mpsc::channel(8);
+    sender
+        .try_send(Command::Submit(Submission {
+            text: "Go.".to_owned(),
+            source: InputSource::Tui,
+        }))
+        .unwrap();
+    let sink: EventSink = Box::new(move |event| {
+        let line = event.json_line().unwrap();
+        if line.contains(r#""type":"request_outcome""#) {
+            sender.try_send(Command::Cancel).unwrap();
+        } else if line.contains(r#""type":"turn_finished""#) {
+            sender.try_send(Command::Quit).unwrap();
+        }
+    });
+    let store = Store::new();
+    let mut setup = setup_with(Arc::clone(&provider), &PLAIN, Arc::clone(&waits));
+    setup.models = Arc::new(models(&fallback, &[]));
+    setup.roles = fallback_role("fake/fallback");
+    let session = Session::start(writer(&store), setup, sink).unwrap();
+    let last = block_on(session.run(commands, Ending::Interactive, CancellationToken::new()));
+    assert_eq!(last.unwrap(), Some(TurnEnd::Cancelled));
+    let moved = files::bodies_of(&store)
+        .into_iter()
+        .any(|body| matches!(body, RecordBody::Error(error) if error.class == FALLBACK));
+    assert!(!moved);
+    assert_eq!(
+        (provider.requests().len(), fallback.requests().len()),
+        (1, 0)
+    );
+}
+
 #[test]
 fn nothing_else_goes_to_the_fallback() {
     let mut cases: Vec<(&str, Vec<Vec<Scripted>>)> = vec![
@@ -144,11 +241,6 @@ fn nothing_else_goes_to_the_fallback() {
         ("422", vec![failing(status(422, None))]),
         ("501", vec![failing(status(501, None))]),
     ];
-    let unreachable = ProviderError::Unreachable {
-        address: "127.0.0.1:9".to_owned(),
-        cause: "connection refused".to_owned(),
-    };
-    cases.push(("unreachable", thrice(&unreachable)));
     let dropped = ProviderError::Transport {
         reason: "reset".to_owned(),
         usage: UsageSeen::default(),
@@ -159,18 +251,15 @@ fn nothing_else_goes_to_the_fallback() {
     };
     cases.push(("unsupported", vec![failing(unsupported)]));
     cases.push(("Esc", vec![fake::cancelled_after("Partial")]));
-    for code in [402, 503] {
+    for (case, error) in [
+        ("402 after", status(402, None)),
+        ("503 after", status(503, None)),
+        ("dropped after", dropped),
+    ] {
         let mut cut = fake::cancelled_after("Partial");
         cut.pop();
-        cut.push(Scripted::Yield(Err(status(code, None))));
-        cases.push((
-            if code == 402 {
-                "402 after"
-            } else {
-                "503 after"
-            },
-            vec![cut],
-        ));
+        cut.push(Scripted::Yield(Err(error)));
+        cases.push((case, vec![cut]));
     }
     for (case, script) in cases {
         let fallback = Arc::new(FakeProvider::new(vec![reply("Never.")]));
