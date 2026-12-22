@@ -11,18 +11,13 @@
 
 mod admit;
 mod approval;
+mod attach;
+mod background;
+mod background_command;
+mod bound;
 mod calls;
 mod change_display;
 mod commands;
-use crate::tools::mcp::McpServers;
-use crate::tools::web_fetch::Fetcher;
-use commands::Refusal;
-use std::num::NonZeroUsize;
-mod attach;
-mod background;
-pub use background::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
-mod background_command;
-mod bound;
 mod compact;
 mod delegate;
 mod diff;
@@ -52,6 +47,7 @@ mod web_fetch;
 mod worker;
 
 use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -72,8 +68,12 @@ use crate::record::{
 use crate::redact::Redactor;
 use crate::skills::{Folders, Skills};
 use crate::tools::FileTools;
+use crate::tools::mcp::McpServers;
+use crate::tools::web_fetch::Fetcher;
+pub use background::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
 use calls::{Offering, Registry, registry};
 pub use commands::Ending;
+use commands::Refusal;
 use error::error_message;
 pub use goal::MAX_CONDITION_CHARS;
 use model::{Active, RoleModels};
