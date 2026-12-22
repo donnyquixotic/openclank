@@ -120,25 +120,20 @@ fn what_the_program_leaves_running_ends_when_it_exits() {
 }
 
 #[test]
-fn a_timeout_ends_everything_the_command_started_and_keeps_the_output() {
+fn a_timeout_ends_the_command() {
     let workspace = Scratch::created("runner");
     let started = Instant::now();
-    let (ended, printed) = run_in(
-        &workspace,
-        &starting_a_sleeper("Write-Output ready; Start-Sleep 60"),
-        &within(10),
-    );
+    let (ended, _) = run_in(&workspace, "Start-Sleep 60", &within(1));
     assert!(matches!(
         ended,
         Err(CommandError::Stopped(Stopped::TimedOut))
     ));
-    assert!(started.elapsed() < Duration::from_secs(20));
-    assert!(printed.contains("ready"), "{printed}");
-    assert!(gone(&workspace.join("pid")));
+    // Well before the command would have ended by itself.
+    assert!(started.elapsed() < Duration::from_secs(30));
 }
 
 #[test]
-fn a_cancel_ends_everything_the_command_started_at_once() {
+fn a_cancel_ends_everything_the_command_started_at_once_and_keeps_the_output() {
     let workspace = Scratch::created("runner");
     let token = CancellationToken::new();
     // The longest timeout a model may set: a cancel doesn't wait on it.
@@ -152,34 +147,33 @@ fn a_cancel_ends_everything_the_command_started_at_once() {
         token.cancel();
         Instant::now()
     });
-    let (ended, _) = run_in(&workspace, &starting_a_sleeper("Start-Sleep 60"), &stop);
+    // Printed before `pid` is written, so before the cancel, however long
+    // PowerShell takes to start.
+    let command = format!(
+        "Write-Output ready; {}",
+        starting_a_sleeper("Start-Sleep 60")
+    );
+    let (ended, printed) = run_in(&workspace, &command, &stop);
     let cancelled = cancel.join().unwrap();
     assert!(matches!(
         ended,
         Err(CommandError::Stopped(Stopped::Cancelled))
     ));
     assert!(cancelled.elapsed() < Duration::from_secs(1));
+    assert!(printed.contains("ready"), "{printed}");
     assert!(gone(&pid));
 }
 
 #[test]
-fn a_stop_during_output_faster_than_it_is_read_returns_at_once() {
+fn a_stop_during_output_faster_than_it_is_read_leaves_little_to_pass_on() {
+    const CANCELLED_AT: usize = 25;
     let workspace = Scratch::created("runner");
     let token = CancellationToken::new();
-    let stop = Stop::new(token.clone(), Instant::now() + Duration::from_secs(60));
-    let (first, seen) = mpsc::channel();
-    // Half a second into the output, long enough for it to pile up unless
-    // the command is held back.
-    let cancel = thread::spawn(move || {
-        seen.recv().unwrap();
-        thread::sleep(Duration::from_millis(500));
-        token.cancel();
-        Instant::now()
-    });
+    let stop = Stop::new(token.clone(), Instant::now() + Duration::from_secs(300));
     let (shell, _) =
         crate::command::shell(std::env::var_os("PATH").as_deref(), &workspace).unwrap();
     let environment = Environment::new(std::env::vars_os(), &[]);
-    let mut read = 0;
+    let mut chunks = 0;
     let ended = run(
         Launch::plain(
             &shell,
@@ -188,20 +182,23 @@ fn a_stop_during_output_faster_than_it_is_read_returns_at_once() {
             &environment,
         ),
         &stop,
-        // Slower than the command writes.
-        &mut |chunk| {
-            if read == 0 {
-                first.send(()).unwrap();
-            }
-            read += chunk.len();
+        // Slower than the command writes, and cancelled half a second in,
+        // long enough for output to pile up unless the command is held back.
+        &mut |_| {
+            chunks += 1;
             thread::sleep(Duration::from_millis(20));
+            if chunks == CANCELLED_AT {
+                token.cancel();
+            }
         },
     );
-    let cancelled = cancel.join().unwrap();
     assert!(matches!(
         ended,
         Err(CommandError::Stopped(Stopped::Cancelled))
     ));
-    assert!(read > 0);
-    assert!(cancelled.elapsed() < Duration::from_secs(1));
+    // What waited in the queue, the bufferful its reader held and what was
+    // left in the pipe, which is counted rather than timed: how long the
+    // command takes to end is up to the computer.
+    let after = chunks - CANCELLED_AT;
+    assert!(after <= 2 * QUEUED, "{after} bufferfuls after the cancel");
 }

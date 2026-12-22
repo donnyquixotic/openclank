@@ -9,17 +9,15 @@
 
 use std::sync::Arc;
 
-use super::commands::Refusal;
 use super::compact::text_of;
 use super::model::{Active, Roles};
 use super::{Session, SessionError, Setup};
 use crate::agents::{Agent, AgentModel, Agents};
 use crate::behavior::agent_prompt;
-use crate::frontend::FALLBACK;
 use crate::provider::{ModelRef, SystemBlock};
 use crate::record::{
-    ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, Op, RecordBody, ToolIntent,
-    ToolStatus, TurnEnd, TurnFinished, Writer,
+    ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, Op, RecordBody, Refusal,
+    ToolIntent, ToolStatus, TurnEnd, TurnFinished, Writer,
 };
 use crate::tools::{DelegateArgs, OutputCollector};
 
@@ -272,7 +270,9 @@ fn failure(child: &Session) -> Option<&str> {
             RecordBody::RequestOutcome(outcome) => {
                 outcome.error.as_ref().map(|error| error.message.as_str())
             }
-            RecordBody::Error(error) if error.class != FALLBACK => Some(error.message.as_str()),
+            RecordBody::Error(error) if !error.is(Refusal::Fallback) => {
+                Some(error.message.as_str())
+            }
             _ => None,
         })
 }

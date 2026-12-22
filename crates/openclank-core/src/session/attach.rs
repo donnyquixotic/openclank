@@ -16,11 +16,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use tokio_util::sync::CancellationToken;
 
-use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::permissions::Rules;
 use crate::provider::ImageKind;
-use crate::record::{FileAttached, ImageAttached, InputSource, RecordBody, Seq};
+use crate::record::{FileAttached, ImageAttached, InputSource, RecordBody, Refusal, Seq};
 use crate::tools::{FileTools, MAX_PATH_CHARS, ReadArgs, ReadTool, Stop};
 use crate::workspace::Location;
 

@@ -4,9 +4,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use super::commands::Refusal;
 use super::{Session, SessionError};
-use crate::record::{GoalStop, Money, TurnEnd};
+use crate::record::{GoalStop, Money, Refusal, TurnEnd};
 
 /// A run's limit and what the run has spent, shared by the session and its
 /// agents.
