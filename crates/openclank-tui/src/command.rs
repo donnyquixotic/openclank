@@ -152,13 +152,12 @@ pub(crate) enum PermissionCommand {
     Add(String),
     /// `/permissions remove` and the words of an allow rule to take out.
     Remove(String),
-    /// `/permissions` followed by this, which names no mode.
+    /// `/permissions` followed by this, which is none of the above.
     Usage(String),
 }
 
-/// How `/permissions` switches the mode and changes a rule, for the note
-/// that teaches it.
-pub(crate) const PERMISSIONS_USAGE: &str = "switch with /permissions read, ask, allow, auto or auto --no-sandbox; add or remove an allow rule with /permissions add or remove <words>";
+/// Every form of `/permissions`, for the note that teaches them.
+pub(crate) const PERMISSIONS_USAGE: &str = "Use /permissions alone for the panel, /permissions read, ask, allow, auto or auto --no-sandbox to switch the mode, or /permissions add or remove <words> to change an allow rule.";
 
 /// What `/model` asks for.
 #[derive(Debug, PartialEq, Eq)]

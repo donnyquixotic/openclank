@@ -199,6 +199,9 @@ pub struct ContextUse {
 /// The class of the `error` record that refuses a switch of mode.
 pub const MODE_REFUSED: &str = "mode";
 
+/// The class of the `error` record that refuses a change to the rules.
+pub const RULES_REFUSED: &str = "rules";
+
 /// The class of the `error` record that says the rest of a turn runs on
 /// your fallback model.
 pub const FALLBACK: &str = "fallback";

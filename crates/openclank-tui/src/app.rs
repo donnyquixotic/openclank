@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
-use openclank_core::frontend::{Command, Event, EventKind, MODE_REFUSED, SANDBOX_OFF, Submission};
+use openclank_core::frontend::{
+    Command, Event, EventKind, MODE_REFUSED, RULES_REFUSED, SANDBOX_OFF, Submission,
+};
 use openclank_core::provider::{EndpointId, ModelRef};
 use std::collections::{HashMap, VecDeque};
 
@@ -155,6 +157,9 @@ pub struct App {
     /// The autonomy switch just asked to turn and how, until
     /// `/permissions`' panel opens again.
     turned: Option<(Autonomy, bool)>,
+    /// What `/permissions add` or `remove` did, said once the engine shows
+    /// the rules it changed; a refusal clears it.
+    rule_changed: Option<String>,
     /// The mode Shift+Tab just asked for, until the next mode is recorded.
     cycled_to: Option<PermissionMode>,
     /// Whether `/plan` asked for a plan that is not yet accepted, so each
@@ -768,6 +773,9 @@ impl App {
                 RecordBody::Error(error) if error.class == MODE_REFUSED => {
                     self.cycled_to = None;
                     self.sandbox = SandboxCheck::Unavailable(error.message.clone());
+                }
+                RecordBody::Error(error) if error.class == RULES_REFUSED => {
+                    self.rule_changed = None;
                 }
                 _ => {}
             }
