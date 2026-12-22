@@ -108,8 +108,7 @@ pub struct App {
     mcp: Vec<(String, McpStart)>,
     /// Starts doctor's report, which arrives redacted on the receiver.
     doctor: Option<Box<dyn Fn() -> Receiver<Vec<String>>>>,
-    /// The report `/doctor` waits for.
-    checking: Option<Receiver<Vec<String>>>,
+    checking: Option<doctor::Checking>,
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,

@@ -3148,6 +3148,7 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
     assert_eq!(seconds(&app, later), None);
 }
 
+mod doctor;
 mod fork;
 mod modes;
 mod remote;
@@ -3206,93 +3207,5 @@ fn find_in_scrollback_points_to_the_terminals_own_search() {
     assert_eq!(
         finished(&mut app).last().unwrap(),
         "In scrollback, find with your terminal's own search."
-    );
-}
-
-#[test]
-fn doctor_says_it_is_checking_then_shows_the_report_as_one_note_and_sends_nothing() {
-    let report = vec![
-        "ok    model                echo/echo, built in, offline and free".to_owned(),
-        "note  sandbox              works: bubblewrap".to_owned(),
-    ];
-    let (sender, lines) = std::sync::mpsc::channel();
-    let lines = std::cell::Cell::new(Some(lines));
-    let mut app = app().with_doctor(move || lines.take().unwrap());
-    assert_eq!(submit(&mut app, "/doctor"), None);
-    assert_eq!(finished(&mut app), ["Checking…"]);
-    assert!(!app.refresh_doctor(), "nothing has arrived");
-    sender.send(report.clone()).unwrap();
-    assert!(app.refresh_doctor());
-    let one_note: Vec<String> = std::iter::once(String::new()).chain(report).collect();
-    assert_eq!(finished(&mut app), one_note);
-}
-
-#[test]
-fn a_second_doctor_while_one_runs_starts_nothing() {
-    // Each run's sender is kept, so no report ever arrives.
-    let runs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let started = std::rc::Rc::clone(&runs);
-    let mut app = app().with_doctor(move || {
-        let (sender, lines) = std::sync::mpsc::channel::<Vec<String>>();
-        started.borrow_mut().push(sender);
-        lines
-    });
-    app.apply(&turn_started());
-    assert_eq!(
-        submit(&mut app, "/doctor"),
-        None,
-        "allowed while a turn runs"
-    );
-    assert_eq!(submit(&mut app, "/doctor"), None);
-    assert_eq!(runs.borrow().len(), 1);
-    assert!(
-        screen(&app).contains("Doctor is still checking; its report comes here."),
-        "{}",
-        screen(&app)
-    );
-}
-
-#[test]
-fn a_doctor_that_stops_without_a_report_says_so_and_can_run_again() {
-    let runs = std::rc::Rc::new(std::cell::Cell::new(0));
-    let started = std::rc::Rc::clone(&runs);
-    let mut app = app().with_doctor(move || {
-        started.set(started.get() + 1);
-        // The sender goes at once, as when the report's thread dies.
-        std::sync::mpsc::channel::<Vec<String>>().1
-    });
-    assert_eq!(submit(&mut app, "/doctor"), None);
-    assert!(app.refresh_doctor());
-    assert_eq!(
-        finished(&mut app),
-        ["Checking…", "", "Doctor stopped before it finished."]
-    );
-    assert_eq!(submit(&mut app, "/doctor"), None);
-    assert_eq!(runs.get(), 2, "a later /doctor runs again");
-}
-
-#[test]
-fn doctors_report_is_drawn_redacted_by_the_sessions_redactor() {
-    let mut redactor = openclank_core::redact::Redactor::new();
-    redactor.add_key("mcp-token-0123456789").unwrap();
-    let (sender, lines) = std::sync::mpsc::channel();
-    let lines = std::cell::Cell::new(Some(lines));
-    let mut app = App::new(Arc::new(redactor))
-        .with_screen(crate::settings::Screen::Scrollback)
-        .with_doctor(move || lines.take().unwrap());
-    assert_eq!(submit(&mut app, "/doctor"), None);
-    sender
-        .send(vec![
-            "ok    hook Stop            `notify --token mcp-token-0123456789`".to_owned(),
-        ])
-        .unwrap();
-    assert!(app.refresh_doctor());
-    assert_eq!(
-        finished(&mut app),
-        [
-            "Checking…",
-            "",
-            "ok    hook Stop            `notify --token [REDACTED:credential]`"
-        ]
     );
 }

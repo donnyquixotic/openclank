@@ -33,6 +33,8 @@ const QUERY: &[u8] = b"\x1b[6n";
 mod activity;
 #[path = "pty/attention.rs"]
 mod attention;
+#[path = "pty/doctor.rs"]
+mod doctor;
 #[path = "endpoint/mod.rs"]
 mod endpoint;
 #[path = "pty/keys.rs"]
@@ -122,6 +124,15 @@ impl Terminal {
         Self::spawned(dir, command)
     }
 
+    /// `openclank` with no arguments, as [`Terminal::bare`] starts it, but
+    /// with `path` as its `PATH`.
+    #[cfg(target_os = "linux")]
+    fn with_path(dir: &Path, path: &std::ffi::OsStr) -> Self {
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_openclank"));
+        command.env("PATH", path);
+        Self::spawned(dir, command)
+    }
+
     /// `openclank` with `args`, as [`Terminal::arguments`] starts it, but
     /// under a shell that stays a minute after it, as yours does: the
     /// shell leads the terminal's session, so `openclank`'s exit hangs up
@@ -157,8 +168,13 @@ impl Terminal {
                 pixel_height: 0,
             })
             .unwrap();
+        // A `PATH` the caller set stays.
+        let path = command.get_env("PATH").map_or_else(
+            || std::env::var_os("PATH").unwrap_or_default(),
+            ToOwned::to_owned,
+        );
         command.env_clear();
-        command.env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        command.env("PATH", path);
         command.env("HOME", dir);
         command.env("TERM", "xterm-256color");
         command.env("LANG", "C.UTF-8");

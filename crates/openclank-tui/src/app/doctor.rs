@@ -1,13 +1,25 @@
 //! `/doctor`: doctor's report inside the session, made on a thread of its
 //! own so the screen keeps drawing while endpoints are asked, and shown as
-//! one note once it arrives.
+//! one note once it arrives. One that hasn't arrived by [`DEADLINE`] is
+//! given up on, so the report always ends.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use super::App;
 
 /// What shows when the report's thread ends without sending it.
 const STOPPED: &str = "Doctor stopped before it finished.";
+
+/// How long the report has: each endpoint has 3 seconds to answer, one
+/// after another.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(20);
+
+/// The report `/doctor` waits for, and since when.
+pub(super) struct Checking {
+    lines: Receiver<Vec<String>>,
+    since: Instant,
+}
 
 impl App {
     /// The interface with `doctor` as what starts the report `/doctor`
@@ -28,19 +40,30 @@ impl App {
         let Some(doctor) = &self.doctor else {
             return;
         };
-        self.checking = Some(doctor());
+        self.checking = Some(Checking {
+            lines: doctor(),
+            since: Instant::now(),
+        });
         self.transcript.notice(&["Checking…"]);
     }
 
     /// Shows the report once it has arrived, or says the thread making it
-    /// stopped without one; whether either happened.
-    pub(crate) fn refresh_doctor(&mut self) -> bool {
+    /// stopped without one or that it didn't arrive by `now`'s deadline;
+    /// whether any of these happened.
+    pub(crate) fn refresh_doctor(&mut self, now: Instant) -> bool {
         let Some(checking) = &self.checking else {
             return false;
         };
-        let lines = match checking.try_recv() {
+        let lines = match checking.lines.try_recv() {
             Ok(lines) => lines,
-            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Empty)
+                if now.saturating_duration_since(checking.since) < DEADLINE =>
+            {
+                return false;
+            }
+            Err(TryRecvError::Empty) => {
+                vec![format!("Doctor didn't finish in {} s.", DEADLINE.as_secs())]
+            }
             Err(TryRecvError::Disconnected) => vec![STOPPED.to_owned()],
         };
         self.checking = None;
