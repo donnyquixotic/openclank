@@ -14,6 +14,7 @@ encoding_rs = { workspace = true }
 futures-core = { workspace = true }
 futures-util = { workspace = true }
 html2text = { workspace = true }
+httpdate = { workspace = true }
 memchr = { workspace = true }
 openclank-core = { workspace = true }
 reqwest = { workspace = true }

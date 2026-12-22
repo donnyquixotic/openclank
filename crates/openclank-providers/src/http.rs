@@ -10,11 +10,11 @@ use std::iter;
 use std::pin::pin;
 use std::sync::Once;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use openclank_core::provider::{Protocol, ProviderError, UsageSeen};
 use openclank_core::redact::Redactor;
-use reqwest::header::RETRY_AFTER;
+use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Client, Response, Url};
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
@@ -300,12 +300,7 @@ pub(crate) async fn status_failure(
     idle: Duration,
 ) -> ProviderError {
     let code = response.status().as_u16();
-    let retry_after = response
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(Duration::from_secs);
+    let retry_after = retry_after(response.headers(), SystemTime::now());
     let mut body = Vec::new();
     let whole = loop {
         match race(response.chunk(), cancel, Instant::now() + idle).await {
@@ -325,6 +320,30 @@ pub(crate) async fn status_failure(
         body_excerpt: excerpt(redactor, whole.then_some(body.as_slice())),
         usage: UsageSeen::default(),
     }
+}
+
+/// How long `headers` ask to wait before a retry, `now` being the time a
+/// date is measured from: the first of `retry-after-ms` and `Retry-After`,
+/// in seconds or as a date, that gives a wait at all. `Duration::MAX`, past
+/// any cap, is for `x-should-retry: false` and a number too large to hold.
+fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+    let text = |name| headers.get(name)?.to_str().ok().map(str::trim);
+    if text("x-should-retry") == Some("false") {
+        return Some(Duration::MAX);
+    }
+    let wait = |number: &str, per_second: f64| {
+        let seconds = number.parse::<f64>().ok()? / per_second;
+        (seconds > 0.0).then(|| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
+    };
+    let after = text(RETRY_AFTER.as_str());
+    text("retry-after-ms")
+        .and_then(|value| wait(value, 1000.0))
+        .or_else(|| wait(after?, 1.0))
+        .or_else(|| {
+            let date = httpdate::parse_http_date(after?).ok()?;
+            date.duration_since(now).ok()
+        })
+        .filter(|wait| !wait.is_zero())
 }
 
 /// The excerpt of an error body read whole: redacted, then cut to its first
