@@ -348,11 +348,22 @@ pub(crate) enum Problem {
     )]
     McpTransport(String),
     #[error("MCP server `{0}`: `url` must use https, or http to this machine: {1}")]
-    McpUrl(String, String),
+    McpUrl(String, McpUrlError),
     #[error("hook matcher `{0}` isn't a regular expression: {1}")]
     HookMatcher(String, String),
     #[error("`[colors]`: `{0}` isn't a colour written as #rrggbb")]
     Color(String),
+}
+
+/// Why an MCP server's `url` isn't one its messages may be sent to.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum McpUrlError {
+    #[error(transparent)]
+    Parse(#[from] url::ParseError),
+    #[error("it has no host")]
+    NoHost,
+    #[error("`{scheme}` to {host}")]
+    Scheme { scheme: String, host: String },
 }
 
 /// The file as it is spelled.
@@ -782,7 +793,7 @@ impl RawMcpServer {
                 cwd,
             },
             (None, Some(url)) if !stdio_keys => Transport::Http(HttpServer {
-                url: http_url(&url).map_err(|why| Problem::McpUrl(name.to_owned(), why))?,
+                url: http_url(&url).map_err(|error| Problem::McpUrl(name.to_owned(), error))?,
                 bearer_token_env_var,
                 http_headers,
                 env_http_headers,
@@ -799,21 +810,21 @@ impl RawMcpServer {
 
 /// `url` parsed, when it uses `https`, or `http` to a loopback address,
 /// where nothing it carries leaves the machine.
-fn http_url(url: &str) -> Result<Url, String> {
-    let parsed = Url::parse(url).map_err(|error| error.to_string())?;
+fn http_url(url: &str) -> Result<Url, McpUrlError> {
+    let parsed = Url::parse(url)?;
     let loopback = match parsed.host() {
         Some(Host::Domain(domain)) => domain == "localhost",
         Some(Host::Ipv4(address)) => address.is_loopback(),
         Some(Host::Ipv6(address)) => address.is_loopback(),
-        None => return Err("it has no host".to_owned()),
+        None => return Err(McpUrlError::NoHost),
     };
     match parsed.scheme() {
         "https" => Ok(parsed),
         "http" if loopback => Ok(parsed),
-        scheme => Err(format!(
-            "`{scheme}` to {}",
-            parsed.host_str().unwrap_or_default()
-        )),
+        scheme => Err(McpUrlError::Scheme {
+            scheme: scheme.to_owned(),
+            host: parsed.host_str().unwrap_or_default().to_owned(),
+        }),
     }
 }
 
