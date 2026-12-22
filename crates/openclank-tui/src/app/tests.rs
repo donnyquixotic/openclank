@@ -763,12 +763,12 @@ fn only_a_submitted_permissions_add_or_remove_line_changes_a_rule() {
         Some(Command::AddAllowRule("rm".to_owned()))
     );
     // `allow` names the mode; with words after it, or `add` alone, the
-    // line is refused and says where to go.
+    // line is refused and names every form.
     for line in ["/permissions allow cargo build", "/permissions add"] {
         assert_eq!(submit(&mut app, line), None, "{line}");
         let said = finished(&mut app).join(" ");
         assert!(
-            said.contains("add or remove an allow rule with /permissions add or remove <words>"),
+            said.contains(&format!("`{line}` isn't one of its forms. Use /permissions alone for the panel, /permissions read, ask, allow, auto or auto --no-sandbox to switch the mode, or /permissions add or remove <words> to change an allow rule.")),
             "{said}"
         );
     }
@@ -781,7 +781,10 @@ fn only_a_submitted_permissions_add_or_remove_line_changes_a_rule() {
         finished(&mut app)
     };
     assert!(
-        help.contains(&"  /permissions [mode]  pick a mode; see, add or remove rules".to_owned()),
+        help.contains(
+            &"  /permissions [mode]  pick a mode, or name one; add or remove <words> to change an allow rule"
+                .to_owned()
+        ),
         "{help:?}"
     );
 }
@@ -1660,7 +1663,7 @@ mod permissions {
         assert!(
             finished(&mut app)
                 .join("\n")
-                .contains("switch with /permissions")
+                .contains("`/permissions everything` isn't one of its forms.")
         );
     }
 
@@ -1736,6 +1739,43 @@ mod permissions {
                     .to_owned()
             })
             .collect()
+    }
+
+    #[test]
+    fn add_and_remove_say_what_they_did_and_a_refused_one_says_nothing_later() {
+        let mut app = app();
+        let rules = || {
+            event(EventKind::Permissions(Permissions {
+                mode: PermissionMode::Ask,
+                rules: vec![],
+                problems: vec![],
+                switches: vec![],
+            }))
+        };
+        for (line, said) in [
+            ("/permissions add git status", "Added allow rule: git status"),
+            (
+                "/permissions remove git status",
+                "Removed allow rule: git status",
+            ),
+        ] {
+            submit(&mut app, line);
+            app.apply(&rules());
+            assert!(app.picker.is_none(), "{line}");
+            assert_eq!(finished(&mut app), [said]);
+        }
+        submit(&mut app, "/permissions remove npm test");
+        app.apply(&record(RecordBody::Error(
+            openclank_core::record::EngineError {
+                class: openclank_core::frontend::RULES_REFUSED.to_owned(),
+                message: "No allow rule of yours reads `npm test`.".to_owned(),
+            },
+        )));
+        finished(&mut app);
+        // The Rules tab, from the Modes tab's Tab.
+        app.apply(&rules());
+        assert!(app.picker.is_some());
+        assert_eq!(finished(&mut app), Vec::<String>::new());
     }
 
     #[test]
@@ -3165,7 +3205,7 @@ fn a_mode_or_a_session_number_that_isnt_one_is_named_in_the_answer() {
 
     let said = finished(&mut app).join("\n");
     assert!(
-        said.contains("`bogus` isn't a mode; switch with /permissions"),
+        said.contains("`/permissions bogus` isn't one of its forms."),
         "{said}"
     );
     assert!(said.contains("there's no session 99"), "{said}");

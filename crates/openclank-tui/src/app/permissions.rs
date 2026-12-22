@@ -64,11 +64,18 @@ impl App {
             }
             PermissionCommand::Switch(mode) => Some(Command::SetMode(mode)),
             PermissionCommand::AutoWithoutSandbox => Some(Command::AutoWithoutSandbox),
-            PermissionCommand::Add(rule) => Some(Command::AddAllowRule(rule)),
-            PermissionCommand::Remove(rule) => Some(Command::RemoveAllowRule(rule)),
-            PermissionCommand::Usage(word) => {
-                self.transcript
-                    .notice(&[format!("`{word}` isn't a mode; {PERMISSIONS_USAGE}")]);
+            PermissionCommand::Add(rule) => {
+                self.rule_changed = Some(format!("Added allow rule: {rule}"));
+                Some(Command::AddAllowRule(rule))
+            }
+            PermissionCommand::Remove(rule) => {
+                self.rule_changed = Some(format!("Removed allow rule: {rule}"));
+                Some(Command::RemoveAllowRule(rule))
+            }
+            PermissionCommand::Usage(words) => {
+                self.transcript.notice(&[format!(
+                    "`/permissions {words}` isn't one of its forms. {PERMISSIONS_USAGE}"
+                )]);
                 None
             }
         }
@@ -141,8 +148,13 @@ impl App {
     /// Opens the Rules tab for `permissions`, with the list that turns a
     /// switch on or off when the program can keep them, after one line
     /// naming the switch just asked to turn, once the panel shows it
-    /// turned.
+    /// turned. The rules shown after `/permissions add` or `remove` leave
+    /// its line instead.
     pub(super) fn open_permissions(&mut self, permissions: &Permissions) {
+        if let Some(said) = self.rule_changed.take() {
+            self.transcript.notice(&[said]);
+            return;
+        }
         if let Some((switch, on)) = self.turned.take()
             && permissions.switches.contains(&(switch, on))
         {
