@@ -7,16 +7,14 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
-use openclank_core::frontend::{
-    Command, Event, EventKind, MODE_REFUSED, RULES_REFUSED, SANDBOX_OFF, Submission,
-};
+use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use openclank_core::provider::{EndpointId, ModelRef};
 use std::collections::{HashMap, VecDeque};
 
 use openclank_core::permissions::Autonomy;
 use openclank_core::record::{
     ApprovalRequested, Binding, Effort, ForSession, InputSource, Op, PermissionMode, Record,
-    RecordBody, Seq, SessionId, TurnEnd, since_fork,
+    RecordBody, Refusal, Seq, SessionId, TurnEnd, since_fork,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::AutoRuns;
@@ -771,11 +769,11 @@ impl App {
                 RecordBody::Mode(set) => self.mode_set(set.mode, previous_mode),
                 // A refused switch to auto leaves auto out of the panel
                 // and Shift+Tab until a switch to it is taken.
-                RecordBody::Error(error) if error.class == MODE_REFUSED => {
+                RecordBody::Error(error) if error.is(Refusal::Mode) => {
                     self.cycled_to = None;
                     self.sandbox = SandboxCheck::Unavailable(error.message.clone());
                 }
-                RecordBody::Error(error) if error.class == RULES_REFUSED => {
+                RecordBody::Error(error) if error.is(Refusal::Rules) => {
                     self.rule_changed = None;
                 }
                 _ => {}

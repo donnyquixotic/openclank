@@ -79,7 +79,7 @@ impl Session {
         }
         self.append_synced(RecordBody::ToolIntent(ToolIntent {
             op,
-            tool: "shell".into(),
+            tool: ShellCall::NAME.to_owned(),
             args,
             sandbox: Some(sandbox),
         }))?;

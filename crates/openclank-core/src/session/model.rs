@@ -9,11 +9,11 @@
 
 use std::sync::Arc;
 
-use super::commands::{Ending, Refusal};
+use super::commands::Ending;
 use super::{Session, SessionError};
 use crate::frontend::ModelRole;
 use crate::provider::{ModelRef, Prices, Provider};
-use crate::record::{Binding, Effort, ModelSet, RecordBody};
+use crate::record::{Binding, Effort, ModelSet, RecordBody, Refusal};
 
 /// Makes a model usable: the binary opens one from its catalog and
 /// configuration, and a test from its doubles.

@@ -64,10 +64,10 @@ impl ReadTool {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Glob => "glob",
-            Self::Grep => "grep",
-            Self::List => "list",
-            Self::Read => "read",
+            Self::Glob => GlobArgs::NAME,
+            Self::Grep => GrepArgs::NAME,
+            Self::List => ListArgs::NAME,
+            Self::Read => ReadArgs::NAME,
         }
     }
 
