@@ -413,6 +413,7 @@ fn a_limited_request_moves_the_rest_of_its_turn_and_the_next_starts_on_your_mode
     let fallback = Arc::new(FakeProvider::new(vec![
         calls(&[("c1", "nothing", "{}")]),
         reply("From the fallback."),
+        reply("Never."),
     ]));
     let mut own = thrice(&status(429, None));
     own.push(reply("From yours."));
@@ -712,6 +713,16 @@ fn the_fallback_keeps_the_effort_and_gets_no_provider_state_from_another_endpoin
     };
     assert_eq!(states(&sent.messages), 0);
     assert_eq!(states(&h.provider.requests()[1].messages), 1, "its own");
+}
+
+#[test]
+fn a_limited_turn_takes_its_effort_to_the_fallback() {
+    let fallback = Arc::new(FakeProvider::reasoning(vec![reply("From the fallback.")]));
+    let mut h = with_fallback(thrice(&status(429, None)), &fallback);
+    h.session.implementer.effort = Some(Effort::High);
+    h.say("Go.");
+    let [sent] = fallback.requests().try_into().unwrap();
+    assert_eq!(sent.effort, Some(Effort::High));
 }
 
 #[test]
