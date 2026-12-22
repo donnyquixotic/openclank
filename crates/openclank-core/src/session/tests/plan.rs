@@ -424,3 +424,66 @@ fn a_planner_set_in_the_session_makes_the_next_plan() {
     run(&mut h);
     assert_eq!(turn_models(&h), ["fake/planner"]);
 }
+
+#[test]
+fn a_plan_is_accepted_once_as_the_last_answer_says() {
+    let mut h = planned();
+    send(&mut h, Command::AcceptPlan { clear: true });
+    send(&mut h, Command::AcceptPlan { clear: false });
+    h.session.accept_plan_if_asked().unwrap();
+    let accepted = h.bodies();
+    assert!(
+        !accepted
+            .iter()
+            .any(|body| matches!(body, RecordBody::Compacted(_)))
+    );
+    h.session.accept_plan_if_asked().unwrap();
+    assert_eq!(h.bodies(), accepted);
+    send(&mut h, Command::AcceptPlan { clear: false });
+    h.session.accept_plan_if_asked().unwrap();
+    assert_eq!(errors(&h), ["No plan is waiting: /plan starts one."]);
+}
+
+#[test]
+fn a_clear_start_before_any_plan_is_refused_once_and_planning_goes_on() {
+    let mut h = harness(Vec::new());
+    send(&mut h, Command::Plan("Plan: add x".to_owned()));
+    send(&mut h, Command::AcceptPlan { clear: true });
+    h.session.accept_plan_if_asked().unwrap();
+    h.session.accept_plan_if_asked().unwrap();
+    assert_eq!(errors(&h), ["There is no plan to start from yet."]);
+    assert_eq!(h.session.mode(), PermissionMode::Read);
+    send(&mut h, Command::AcceptPlan { clear: false });
+    h.session.accept_plan_if_asked().unwrap();
+    assert_eq!(h.session.mode(), PermissionMode::Ask);
+}
+
+#[test]
+fn asking_for_auto_leaves_planning_even_when_auto_is_refused() {
+    for (command, mode) in [
+        (Command::SetMode(PermissionMode::Auto), PermissionMode::Read),
+        (Command::AutoWithoutSandbox, PermissionMode::Auto),
+    ] {
+        let mut h = planned();
+        let mut backend = shell::Backend::default();
+        backend.auto = Err("no sandbox".to_owned());
+        h.session.shell = Some(Arc::new(backend));
+        send(&mut h, command);
+        send(&mut h, Command::AcceptPlan { clear: false });
+        h.session.accept_plan_if_asked().unwrap();
+        h.session.accept_plan_if_asked().unwrap();
+        assert_eq!(h.session.mode(), mode);
+        let mut refused = errors(&h);
+        refused.retain(|error| error != "no sandbox");
+        assert_eq!(refused, ["No plan is waiting: /plan starts one."]);
+    }
+}
+
+#[test]
+fn a_switch_outside_planning_says_nothing_of_the_planner() {
+    let planner = Arc::new(FakeProvider::new(Vec::new()));
+    let other = Arc::new(FakeProvider::new(Vec::new()));
+    let mut h = with_planner(Vec::new(), &planner, &other, planner_role());
+    send(&mut h, Command::SetModel(other_model()));
+    assert_eq!(errors(&h), Vec::<String>::new());
+}
