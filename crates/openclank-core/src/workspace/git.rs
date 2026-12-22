@@ -43,7 +43,7 @@ where
 }
 
 /// How many names are tried for an empty hooks folder.
-const NAMES: usize = 100;
+const NAMES_TRIED: usize = 100;
 
 /// An empty folder of its own that `core.hooksPath` names, removed when
 /// dropped.
@@ -51,18 +51,19 @@ pub(super) struct NoHooks(PathBuf);
 
 impl NoHooks {
     /// Makes the folder in `temp` under this process's id and the next
-    /// number of `made`. A name already there is passed over, since what it
+    /// number of `counter`. A name already there is passed over, since what it
     /// holds may be a hook: an ended process may have left it, its id used
     /// again since.
-    fn made(temp: &Path, made: &AtomicU64) -> io::Result<Self> {
+    fn create(temp: &Path, counter: &AtomicU64) -> io::Result<Self> {
         let mut tries = 0;
         loop {
-            let number = made.fetch_add(1, Ordering::Relaxed);
+            let number = counter.fetch_add(1, Ordering::Relaxed);
             let folder = temp.join(format!("openclank-no-hooks-{}-{number}", process::id()));
             tries += 1;
             match fs::create_dir(&folder) {
                 Ok(()) => return Ok(Self(folder)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && tries < NAMES => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists && tries < NAMES_TRIED => {}
                 Err(error) => return Err(error),
             }
         }
@@ -81,7 +82,7 @@ impl Drop for NoHooks {
 /// arguments, and the folder its hooks path names, which must outlive it.
 pub(super) fn restricted(dir: &Path) -> io::Result<(Command, NoHooks)> {
     static MADE: AtomicU64 = AtomicU64::new(0);
-    let hooks = NoHooks::made(&std::env::temp_dir(), &MADE)?;
+    let hooks = NoHooks::create(&std::env::temp_dir(), &MADE)?;
     let mut hooks_path = std::ffi::OsString::from("core.hooksPath=");
     hooks_path.push(&hooks.0);
     let mut command = Command::new("git");
