@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::{Session, SessionError};
 use crate::frontend::{EventKind, ListedRule, Permissions};
 use crate::permissions::{
-    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, Rule, RuleFiles, Rules,
+    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, Rule, RuleFiles,
     always_denied, disallow_in,
 };
 use crate::record::{ModeSet, PermissionMode, RecordBody, Refusal};
@@ -145,7 +145,7 @@ impl Session {
         let changed = self
             .rule_files
             .as_ref()
-            .map(|files| edit_allow_rule(files, &self.rules, text, add, shell));
+            .map(|files| edit_allow_rule(files, text, add, shell));
         // A removal can change one file before failing on the next.
         self.reload_rules()?;
         if let Some(Err(why)) = changed {
@@ -205,24 +205,18 @@ impl Session {
     }
 }
 
-/// Adds the allow rule `text` to `files`' project file, where `last` holds
-/// the rules last read, or takes it out of that file and the global one, leaving their deny and ask rules, their
+/// Adds the allow rule `text` to `files`' project file, or takes it out of
+/// that file and the global one, leaving their deny and ask rules, their
 /// hosts and a repository's configuration as they are; `Err` says why it
 /// didn't, and what it did first.
-fn edit_allow_rule(
-    files: &RuleFiles,
-    last: &Rules,
-    text: &str,
-    add: bool,
-    shell: Shell,
-) -> Result<(), String> {
+fn edit_allow_rule(files: &RuleFiles, text: &str, add: bool, shell: Shell) -> Result<(), String> {
     if add && text.contains(['*', '\'', '"']) {
         return Err(NO_WILDCARD.to_owned());
     }
     let rule = Rule::parse(Decision::Allow, text, files.project())
         .map_err(|invalid| format!("Not a rule: {invalid}"))?;
     if add {
-        if let Some(why) = needless(&rule, files, last, shell) {
+        if let Some(why) = needless(&rule, files, shell) {
             return Err(format!("Not added: {why}"));
         }
         return files
@@ -252,10 +246,10 @@ fn edit_allow_rule(
         .ok_or_else(|| format!("No allow rule of yours reads `{text}`."))
 }
 
-/// Why adding `rule` would change nothing, as `files` read again after `last`: you have it
+/// Why adding `rule` would change nothing, as `files` read now: you have it
 /// already, or a deny refuses all it covers in `shell`.
-fn needless(rule: &Rule, files: &RuleFiles, last: &Rules, shell: Shell) -> Option<String> {
-    let rules = files.reload(last);
+fn needless(rule: &Rule, files: &RuleFiles, shell: Shell) -> Option<String> {
+    let rules = files.load();
     let text = rule.to_string();
     // The project's file is read after the global one, and named when both
     // hold the rule.

@@ -159,6 +159,8 @@ mod endpoint;
 #[cfg(target_os = "linux")]
 #[path = "cli/hooks.rs"]
 mod hooks;
+#[path = "cli/rules.rs"]
+mod rules;
 #[cfg(unix)]
 #[path = "cli/stopping.rs"]
 mod stopping;
@@ -693,21 +695,6 @@ fn an_unreadable_repository_is_a_warning_and_the_session_still_starts() {
         "{stderr}"
     );
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hello.\n");
-}
-
-#[test]
-fn a_bad_rules_file_is_shown_and_the_session_still_starts() {
-    let data = data_dir("exec-bad-rules");
-    std::fs::create_dir_all(data.join("no-config")).unwrap();
-    std::fs::write(data.join("no-config/rules.toml"), "allow = [\"a && b\"]\n").unwrap();
-    let output = exec(&data, &["Hello."], "");
-    assert!(output.status.success(), "{output:?}");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("rules.toml"), "{stderr}");
-    assert!(
-        stderr.contains("every command asks until it is fixed"),
-        "{stderr}"
-    );
 }
 
 /// Writes a delegated agent's session, newer than every other, as the

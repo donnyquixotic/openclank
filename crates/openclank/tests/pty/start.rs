@@ -104,3 +104,58 @@ fn the_trust_question_says_when_the_sandbox_is_unavailable() {
     terminal.send(b"\x1b");
     terminal.wait_for("is not trusted; nothing was started");
 }
+
+/// Breaks the project configuration in `dir`'s `work` folder, and returns
+/// what is said of it then.
+fn broken_rules(dir: &Path) -> String {
+    let config = dir.join("work/.openclank/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "exclude = []\n<<<<<<< HEAD\n").unwrap();
+    let file = fs::canonicalize(config).unwrap();
+    format!("openclank: {}, line 2: ", file.display())
+}
+
+const NOT_STARTED: &str = "; nothing was started. Fix the file and run again.";
+
+#[test]
+fn a_broken_rules_file_starts_no_session_new_or_continued() {
+    let dir = scratch("rules-broken");
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("model = \"echo/echo\"\n{SCROLLBACK}"),
+    )
+    .unwrap();
+    let mut first = Terminal::bare(&dir);
+    first.trust();
+    first.wait_for("○ ask · echo · $0");
+    first.submit("Hello.");
+    first.wait_for("● done");
+    assert!(first.quit());
+    let before = records(&dir);
+    let said = broken_rules(&dir);
+    for args in [&[][..], &["--continue"]] {
+        let mut terminal = Terminal::arguments(&dir, args);
+        terminal.wait_for(NOT_STARTED);
+        assert_eq!(terminal.child.wait().unwrap().exit_code(), 1, "{args:?}");
+        assert!(terminal.shown().starts_with(&said), "{}", terminal.shown());
+        assert!(terminal.cooked());
+    }
+    assert_eq!(records(&dir), before);
+}
+
+#[test]
+fn clear_after_a_rules_file_broke_ends_with_what_is_wrong_on_the_terminal() {
+    let dir = scratch("rules-broken-clear");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("○ ask · echo · $0");
+    let said = broken_rules(&dir);
+    terminal.submit("/clear");
+    terminal.wait_for(NOT_STARTED);
+    assert_eq!(terminal.child.wait().unwrap().exit_code(), 1);
+    let written = terminal.written();
+    let left = written.rfind("\x1b[?1049l").unwrap();
+    assert!(written[left..].contains(&said), "{written}");
+    assert!(terminal.cooked());
+}

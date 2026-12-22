@@ -174,9 +174,6 @@ fn an_added_and_a_removed_rule_apply_while_another_file_is_broken() {
     d.session.change_allow_rule("cargo test", true).unwrap();
     assert_eq!(listed(&d), [test, rm.clone()]);
     d.session.change_allow_rule("cargo test", false).unwrap();
-    assert_eq!(listed(&d), std::slice::from_ref(&rm));
-    // The last read deny still says why a rule would do nothing.
-    d.session.change_allow_rule("rm", true).unwrap();
     assert_eq!(listed(&d), [rm]);
 }
 

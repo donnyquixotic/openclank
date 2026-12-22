@@ -1,5 +1,5 @@
 //! What startup asks or tells on the terminal before the session starts:
-//! the one-time folder trust question, and what is wrong with a rules file.
+//! the one-time folder trust question, and what the session goes without.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -30,19 +30,6 @@ pub(crate) fn say(line: String, kept: &mut Option<Vec<String>>) -> io::Result<()
     writeln!(io::stderr().lock(), "openclank: {line}")
 }
 
-/// Says each problem with a rules file, which makes every command ask.
-pub(super) fn problems(
-    problems: &[String],
-    redactor: &Redactor,
-    kept: &mut Option<Vec<String>>,
-) -> io::Result<()> {
-    problems.iter().try_for_each(|problem| {
-        let problem = escaped(&redactor.redact(problem));
-        let line = format!("{problem}; every command asks until it is fixed");
-        say(line, kept)
-    })
-}
-
 /// Says what is left out of the session, such as a
 /// skill, an agent or a tool an agent names, and why, and which skill
 /// replaces a built-in one.
@@ -70,7 +57,7 @@ pub(super) fn unreadable_git(
 
 /// `text` with every control character written as its escape, so a file's
 /// contents cannot move the cursor or change the terminal.
-fn escaped(text: &str) -> String {
+pub(super) fn escaped(text: &str) -> String {
     text.chars()
         .flat_map(|c| {
             let shown: Vec<char> = if c.is_control() {
