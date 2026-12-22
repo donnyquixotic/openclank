@@ -154,16 +154,25 @@ fn esc_closes_the_list_and_keeps_the_draft() {
 }
 
 #[test]
-fn the_list_takes_the_keys_over_a_task_list_opened_behind_it() {
-    use super::delegation::{CHILD, in_background};
+fn ctrl_t_closes_the_list_and_its_filter_for_tasks_which_take_the_keys() {
+    use super::delegation::{CHILD, id, in_background};
     let mut app = folder();
     app.apply(&in_background(CHILD, "explorer-1"));
     assert_eq!(submit(&mut app, "/resume"), None);
+    typed(&mut app, "retry");
     assert_eq!(app.key(ctrl('t')), None);
-    for c in "xad".chars() {
-        assert_eq!(app.key(key(KeyCode::Char(c))), None, "{c}");
-    }
-    assert!(screen(&app).contains("Filter: xad"), "{}", screen(&app));
+    assert!(app.picker.is_none(), "the list and its filter are gone");
+    assert!(app.tasks.is_some());
+    assert_eq!(
+        app.key(key(KeyCode::Char('x'))),
+        Some(Command::StopAgent(id(CHILD))),
+        "x stops the agent selected in /tasks"
+    );
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
+    assert!(
+        app.picker.is_none() && app.tasks.is_none(),
+        "nothing reopens"
+    );
 }
 
 #[test]

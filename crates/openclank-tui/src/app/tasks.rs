@@ -52,8 +52,8 @@ pub(super) struct Tasks {
 }
 
 impl App {
-    /// Opens `/tasks` with its first task selected, or says there's nothing
-    /// to list.
+    /// Opens `/tasks` with its first task selected in place of a list open
+    /// that isn't a question, or says there's nothing to list.
     pub(super) fn open_tasks(&mut self) {
         if self.background.is_empty() && self.transcript.todo().is_none() {
             self.transcript
@@ -67,6 +67,9 @@ impl App {
         // Keys go to `/tasks` first, so a `/` menu left open would show
         // while they went to the list hidden under it.
         self.menu.close();
+        if self.question().is_none() {
+            self.picker = None;
+        }
         self.tasks = Some(Tasks { selected });
     }
 
