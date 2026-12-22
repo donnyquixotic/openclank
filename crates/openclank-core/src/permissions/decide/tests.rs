@@ -568,20 +568,14 @@ fn allow_runs_file_commands_only_where_an_edit_could_change_files() {
 }
 
 #[test]
-fn a_bad_rules_file_makes_every_command_ask_but_denies_still_refuse() {
-    let fixture = fixture("allow = [\"cargo test\"]\nunknown = 1\n", None);
+fn a_broken_rules_file_changes_no_decision_the_other_files_give() {
+    let global = "allow = [\"cargo test\"]\ndeny = [\"make\"]\n";
+    let fixture = fixture(global, Some("exclude = [\n"));
     fixture.check(&[
-        (AskMode, "ls", Ask),
-        (AskMode, "cargo test", Ask),
-        (Auto, "cargo build", Ask),
-        (Auto, "rm -rf /", Deny),
+        (AskMode, "ls", Allow),
+        (AskMode, "cargo test", Allow),
+        (AskMode, "make", Deny),
     ]);
-    let reason = fixture.verdict(AskMode, "ls").reason;
-    assert!(reason.contains("rules.toml, line 2"), "{reason}");
-    assert!(
-        reason.contains("every command asks until it is fixed"),
-        "{reason}"
-    );
 }
 
 #[test]

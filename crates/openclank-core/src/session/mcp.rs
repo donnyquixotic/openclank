@@ -54,7 +54,6 @@ impl Session {
         }
         let read_only = self.mode() == PermissionMode::Read;
         let allowed = !read_only
-            && self.rules.problems().is_empty()
             && self.rules.matching_tool(Decision::Ask, &name).is_none()
             && self.rules.matching_tool(Decision::Allow, &name).is_some();
         if !allowed {

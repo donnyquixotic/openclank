@@ -200,7 +200,8 @@ pub enum EventKind {
     /// mode record that switches to auto.
     SandboxOff,
     /// What a turn's start found of the skills and agents: each added,
-    /// changed or dropped, and each file newly left out, a sentence each.
+    /// changed or dropped, and each file newly left out, a sentence each;
+    /// or each new problem with a rules file read again.
     Found(Vec<String>),
 }
 
@@ -244,8 +245,8 @@ pub struct Permissions {
     pub mode: PermissionMode,
     /// The built-in rules first, then each file's in the order read.
     pub rules: Vec<ListedRule>,
-    /// What is wrong with a rules file; while there is any, every command
-    /// asks.
+    /// What is wrong with a rules file, whose rules listed are those last
+    /// read from it.
     pub problems: Vec<String>,
     /// Each autonomy switch and whether it's on; none without a
     /// configuration directory to keep them in.

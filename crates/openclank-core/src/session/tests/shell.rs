@@ -553,6 +553,24 @@ fn the_rules_are_read_again_as_the_turn_starts() {
 }
 
 #[test]
+fn a_rules_file_that_broke_since_still_allows_and_denies_as_last_read() {
+    let project = Project::new("allow = [\"make\"]\ndeny = [\"cargo\"]\n");
+    let rules = project.scratch.join("config/rules.toml");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        Ending::Interactive,
+        &["make all", "cargo test"],
+        vec![NO, NO],
+        &[],
+        &|| fs::write(&rules, "allow = [\n").unwrap(),
+        Backend::default(),
+    );
+    assert_eq!(ran.commands, ["make all"]);
+    assert_eq!(ran.prompts(), Vec::<Vec<String>>::new());
+}
+
+#[test]
 fn read_mode_offers_no_always_and_refuses_one() {
     let project = Project::new("");
     let ran = turn(

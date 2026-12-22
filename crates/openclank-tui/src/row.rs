@@ -391,7 +391,8 @@ pub fn inert(text: &str) -> Cow<'_, str> {
 
 /// Control characters, and the formatting characters that reorder text on
 /// screen without being seen.
-const fn is_hidden(c: char) -> bool {
+#[must_use]
+pub const fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }

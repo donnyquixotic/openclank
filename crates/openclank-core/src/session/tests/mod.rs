@@ -16,6 +16,7 @@ mod attach;
 mod background;
 mod background_commands;
 mod behavior;
+mod broken_rules;
 mod commands;
 mod compact;
 mod delegate;

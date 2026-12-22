@@ -3,7 +3,7 @@
 //! any problem reading them, and what each autonomy switch adds and risks,
 //! and turns a switch on or off. The panel leaves nothing behind when it
 //! closes; picking a mode, turning a switch, and `/permissions add` or
-//! `remove` each leave one line.
+//! `remove` each leave one line, and what is wrong with a rules file.
 
 use std::iter;
 
@@ -198,7 +198,8 @@ impl App {
     /// its line instead.
     pub(super) fn open_permissions(&mut self, permissions: &Permissions) {
         if let Some(said) = self.asked.rule_changed.take() {
-            self.transcript.notice(&[said]);
+            let lines: Vec<String> = iter::once(said).chain(broken(permissions)).collect();
+            self.transcript.notice(&lines);
             return;
         }
         if let Some(said) = self.asked.switch_turned(permissions) {
@@ -254,6 +255,12 @@ fn docs_row() -> Row {
     row
 }
 
+/// A line for each rules file in `permissions` that can't be read.
+fn broken(permissions: &Permissions) -> impl Iterator<Item = String> {
+    let problems = permissions.problems.iter();
+    problems.map(|problem| format!("! {problem}; using the rules read before it broke"))
+}
+
 /// The Rules tab's rows: where the docs say it in full, the rules, the
 /// problems, then the switches.
 fn panel(permissions: &Permissions) -> Vec<Row> {
@@ -285,9 +292,9 @@ fn panel(permissions: &Permissions) -> Vec<Row> {
         dim(),
     );
     rows.push(hint);
-    rows.extend(permissions.problems.iter().map(|problem| {
+    rows.extend(broken(permissions).map(|line| {
         let mut row = indented();
-        row.push(&format!("  ! {problem}"), theme::style(Role::Failed));
+        row.push(&format!("  {line}"), theme::style(Role::Failed));
         row
     }));
     if !permissions.switches.is_empty() {

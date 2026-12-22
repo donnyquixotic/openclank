@@ -110,7 +110,7 @@ fn an_invalid_file_is_a_problem_naming_it_and_adds_nothing() {
         "deny = [\"ok\", \"a && b\"]\nexclude = [\"{a\"]\n",
     );
     let rules = files.load();
-    assert_eq!(listed(&rules), [(Decision::Deny, "ok".to_owned())]);
+    assert_eq!(listed(&rules), []);
     let problems = rules.problems();
     assert_eq!(problems.len(), 4, "{problems:?}");
     assert!(problems[0].starts_with(&format!(
@@ -309,6 +309,21 @@ fn fetch_hosts_are_read_saved_once_and_a_malformed_one_is_a_problem() {
         assert!(!rules.allows_fetch(bad), "{bad}");
         assert_eq!(rules.problems().len(), 1, "{bad}");
     }
+}
+
+#[test]
+fn a_file_that_broke_keeps_its_last_hosts_and_adds_none() {
+    let scratch = Scratch::new();
+    let files = files(&scratch);
+    scratch.file("config/rules.toml", "fetch = [\"old.example.com\"]\n");
+    let last = files.load();
+    scratch.file(
+        "config/rules.toml",
+        "allow = [\"a && b\"]\nfetch = [\"new.example.com\"]\n",
+    );
+    let rules = files.reload(&last);
+    let hosts: Vec<&str> = rules.fetch_hosts().map(|(host, _)| host).collect();
+    assert_eq!(hosts, ["old.example.com"]);
 }
 
 #[test]

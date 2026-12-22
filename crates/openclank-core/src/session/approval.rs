@@ -173,8 +173,8 @@ impl Session {
     }
 
     /// Saves `rules` to the project's rules file and applies them at once;
-    /// a failure to save is reported, and the rules apply until the next turn
-    /// reads the files again.
+    /// a failure to save is reported, and the rules apply until a turn
+    /// reads that file again.
     fn save_rules(&mut self, rules: Vec<Rule>) -> Result<(), SessionError> {
         let saved = self.rule_files.as_ref().map(|files| files.save(&rules));
         self.last(Lasting::Rules(rules))?;

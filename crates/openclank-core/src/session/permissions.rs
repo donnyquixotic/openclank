@@ -16,6 +16,9 @@ use crate::tools::command::Shell;
 /// Why `/permissions add` refuses a wildcard or quotes.
 const NO_WILDCARD: &str = "Not a rule: a rule is a command prefix and needs no wildcard or quotes; `cargo` covers `cargo build`.";
 
+/// What a note says of a rules file that broke during the session.
+const STILL_APPLY: &str = "The rules and exclusions read before it broke still apply; your next message after a fix reads it again.";
+
 /// The docs' page that lists the hosts `web_fetch` reaches without asking.
 const DOCUMENTATION_HOSTS_PAGE: &str = "https://openclank.ai/docs/tools";
 
@@ -154,11 +157,28 @@ impl Session {
 
     /// Reads the rules files again, so a change to one applies from this
     /// turn on. The lasting answers any thread gave are taken first, so
-    /// what the files say now wins over an "always" removed from them.
+    /// what the files say now wins over an "always" removed from them. A
+    /// file that broke keeps what was last read from it, and a note says so,
+    /// once for each problem.
     pub(super) fn reload_rules(&mut self) -> Result<(), SessionError> {
         self.take_lasting()?;
-        if let Some(files) = &self.rule_files {
-            self.rules = Arc::new(files.load());
+        let Some(files) = &self.rule_files else {
+            return Ok(());
+        };
+        let rules = files.reload(&self.rules);
+        let notes: Vec<String> = rules
+            .problems()
+            .iter()
+            .filter(|problem| !self.rules.problems().contains(problem))
+            .map(|problem| {
+                self.redactor
+                    .redact(&format!("{problem}. {STILL_APPLY}"))
+                    .into_owned()
+            })
+            .collect();
+        self.rules = Arc::new(rules);
+        if !notes.is_empty() {
+            self.emit(EventKind::Found(notes));
         }
         Ok(())
     }

@@ -76,6 +76,9 @@ pub(crate) enum LaunchError {
     ModelArg(ModelRefError),
     #[error(transparent)]
     Config(#[from] ConfigError),
+    /// What is wrong with each rules file that can't be read.
+    #[error("{}; nothing was started. Fix the file and run again.", .0.join("; "))]
+    Rules(Vec<String>),
     #[error(transparent)]
     Connect(#[from] ConnectError),
     #[error("the working directory: {0}")]
@@ -496,11 +499,11 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
 }
 
 /// Starts the session at `place`: refuses a workspace whose path holds a
-/// configured key, which its records could name only redacted, reads the
-/// rules, and creates the session or resumes it, as `if_held` says when
-/// another process holds it. MCP servers still starting stop on `quit`.
-/// What is wrong or left out joins `kept`, or goes to standard error when
-/// there is none.
+/// configured key, which its records could name only redacted, or a rules
+/// file that can't be read, and creates the session or resumes it, as
+/// `if_held` says when another process holds it. MCP servers still starting
+/// stop on `quit`. What is wrong or left out joins `kept`, or goes to
+/// standard error when there is none.
 #[expect(
     clippy::too_many_arguments,
     reason = "each is a choice its callers make apart from the others"
@@ -529,6 +532,10 @@ pub(crate) fn start(
     let folder = workspace.project_root();
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
+    if !rules.problems().is_empty() {
+        let problems = rules.problems().iter().map(|why| interaction::escaped(why));
+        return Err(LaunchError::Rules(problems.collect()));
+    }
     let folders = Folders {
         skills: config.as_ref().map(|dir| dir.join("skills")),
         agents: config.as_ref().map(|dir| dir.join("agents")),
@@ -538,8 +545,6 @@ pub(crate) fn start(
     };
     let (skills, agents, left_out) = folders.find(rules.exclusions(), &connection.redactor);
     interaction::left_out(&left_out, &connection.redactor, kept).map_err(LaunchError::Output)?;
-    interaction::problems(rules.problems(), &connection.redactor, kept)
-        .map_err(LaunchError::Output)?;
     if let Some(reason) = workspace.unreadable_git() {
         interaction::unreadable_git(reason, &connection.redactor, kept)
             .map_err(LaunchError::Output)?;
@@ -583,8 +588,8 @@ pub(crate) fn start(
     let redactor = Arc::clone(&connection.redactor);
     let fetcher = openclank_providers::WebFetcher::new(&connection.proxy)?;
     let hooks = hook_runner(&connection, files.workspace().root())?;
-    let menu = skill_menu(&folders, &rule_files, &connection.redactor);
-    let path_entries = path_entries(&files, &rule_files);
+    let menu = skill_menu(&folders, &rule_files, &rules, &connection.redactor);
+    let path_entries = path_entries(&files, &rule_files, &rules);
     let mut setup = setup(connection, root.clone(), mode, rules);
     setup.hook_runner = hooks;
     setup.rule_files = Some(rule_files);
@@ -674,12 +679,18 @@ fn open_or_copy(
 
 /// The skills in `folders` as the `/` menu lists them when asked, under
 /// the rules `rule_files` hold then: each name, and the first line of what
-/// it's for.
-fn skill_menu(folders: &Folders, rule_files: &RuleFiles, redactor: &Arc<Redactor>) -> SkillMenu {
-    let (folders, rule_files, redactor) =
-        (folders.clone(), rule_files.clone(), Arc::clone(redactor));
+/// it's for. A file that broke since keeps what `rules` read at the start.
+fn skill_menu(
+    folders: &Folders,
+    rule_files: &RuleFiles,
+    rules: &Rules,
+    redactor: &Arc<Redactor>,
+) -> SkillMenu {
+    let (folders, redactor) = (folders.clone(), Arc::clone(redactor));
+    let (rule_files, rules) = (rule_files.clone(), rules.clone());
     Box::new(move || {
-        let (skills, _) = Skills::discover(&folders, rule_files.load().exclusions(), &redactor);
+        let (skills, _) =
+            Skills::discover(&folders, rule_files.reload(&rules).exclusions(), &redactor);
         let listed = skills.as_slice().iter().map(|skill| {
             let says = skill.description.lines().next().unwrap_or_default();
             (skill.name.clone(), says.trim().to_owned())
@@ -690,13 +701,14 @@ fn skill_menu(folders: &Folders, rule_files: &RuleFiles, redactor: &Arc<Redactor
 
 /// What Tab completes an `@path` with in the workspace `files` read, under
 /// the exclusions `rule_files` hold then, as a turn reads them again before
-/// it attaches a file.
-fn path_entries(files: &Arc<FileTools>, rule_files: &RuleFiles) -> PathEntries {
-    let (files, rule_files) = (Arc::clone(files), rule_files.clone());
+/// it attaches a file. A file that broke since keeps what `rules` read at
+/// the start.
+fn path_entries(files: &Arc<FileTools>, rule_files: &RuleFiles, rules: &Rules) -> PathEntries {
+    let (files, rule_files, rules) = (Arc::clone(files), rule_files.clone(), rules.clone());
     Box::new(move |directory, prefix| {
         files
             .workspace()
-            .entries(directory, prefix, rule_files.load().exclusions())
+            .entries(directory, prefix, rule_files.reload(&rules).exclusions())
     })
 }
 
@@ -873,6 +885,38 @@ mod tests {
     use openclank_tui::Sessions;
 
     use super::*;
+
+    #[test]
+    fn tab_and_the_menu_leave_out_what_a_since_broken_file_excludes() {
+        let scratch = crate::fixture::Scratch::created("offered");
+        let project = std::fs::canonicalize(&*scratch).unwrap();
+        for dir in [".git", "secrets", "src", ".openclank/skills/notes"] {
+            std::fs::create_dir_all(project.join(dir)).unwrap();
+        }
+        let skill = "---\nname: notes\ndescription: Takes notes.\n---\nNote.\n";
+        std::fs::write(project.join(".openclank/skills/notes/SKILL.md"), skill).unwrap();
+        let config = project.join(".openclank/config.toml");
+        std::fs::write(&config, "exclude = [\"secrets/\", \"notes/\"]\n").unwrap();
+        let workspace = Workspace::open(&project, &[]).unwrap();
+        let rule_files = RuleFiles::new(&workspace, None, &project.join("data"));
+        let rules = rule_files.load();
+        let files = FileTools::new(workspace, None, rules.exclusions(), Arc::default());
+        let folders = Folders {
+            skills: None,
+            agents: None,
+            home: None,
+            project,
+            reserved: &[],
+        };
+        let entries = path_entries(&Arc::new(files), &rule_files, &rules);
+        let menu = skill_menu(&folders, &rule_files, &rules, &Arc::default());
+        std::fs::write(&config, "exclude = [\n").unwrap();
+        assert_eq!(entries("", "s"), ["src/"]);
+        assert!(menu().iter().all(|(name, _)| name != "notes"));
+        std::fs::write(&config, "").unwrap();
+        assert_eq!(entries("", "s"), ["secrets/", "src/"]);
+        assert!(menu().iter().any(|(name, _)| name == "notes"));
+    }
 
     #[test]
     fn resume_lists_this_folders_sessions_you_typed_in_by_last_use_with_your_last_message() {
