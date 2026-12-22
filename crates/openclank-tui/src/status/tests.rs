@@ -792,7 +792,7 @@ fn only_a_connection_that_never_opened_says_to_check_the_network() {
 }
 
 #[test]
-fn a_narrow_line_keeps_a_retrys_cause_then_its_wait_then_its_count_whole() {
+fn a_narrow_line_keeps_the_cause_of_a_wait_then_its_time_then_the_attempt() {
     let status = waiting(Duration::from_secs(2), busy());
     let lines = [80, 64, 45, 30, 8].map(|width| {
         let line = status.line(width, false, Instant::now());
