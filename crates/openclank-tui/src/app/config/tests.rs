@@ -675,6 +675,7 @@ fn a_model_lines_choices_narrow_as_you_type_and_other_lines_close() {
     assert_eq!(press(&mut app, KeyCode::Char('z')), None);
     assert_eq!(list(&app)[2], "No model matches");
     assert_eq!(press(&mut app, KeyCode::Enter), None, "nothing to pick");
+    assert_eq!(list(&app)[2], "No model matches", "still open");
     assert_eq!(press(&mut app, KeyCode::Esc), None);
     assert_eq!(list(&app)[1], "Filter: ", "Esc cleared the filter");
     assert_eq!(press(&mut app, KeyCode::Esc), None);

@@ -178,6 +178,7 @@ fn a_number_picks_from_the_list_last_opened_and_keeps_its_numbers_while_filterin
     typed(&mut app, "task 6");
     assert!(screen(&app).contains("❯  6  "), "{}", screen(&app));
     app.key(key(KeyCode::Esc));
+    assert!(app.picker.is_some(), "Esc cleared the filter, not the list");
     assert!(
         !screen(&app).contains("Filter: task"),
         "Esc cleared the filter"
