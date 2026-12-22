@@ -41,7 +41,7 @@ enum Pending {
     /// the fallback model.
     Hint,
     /// The turn moved to the fallback model, whose line already says the
-    /// switch recorded next.
+    /// switch recorded next, if the session moved with it.
     Switch,
 }
 
