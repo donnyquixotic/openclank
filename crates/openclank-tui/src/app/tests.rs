@@ -1753,7 +1753,10 @@ mod permissions {
             }))
         };
         for (line, said) in [
-            ("/permissions add git status", "Added allow rule: git status"),
+            (
+                "/permissions add git status",
+                "Added allow rule: git status",
+            ),
             (
                 "/permissions remove git status",
                 "Removed allow rule: git status",
