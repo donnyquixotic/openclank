@@ -16,12 +16,12 @@ use std::task::{Context, Poll};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::commands::{DRAIN_LIMIT, Refusal};
+use super::commands::DRAIN_LIMIT;
 use super::{Session, SessionError};
 use crate::frontend::Command;
 use crate::permissions::Rule;
 use crate::record::{
-    AgentEnding, AgentReport, PermissionMode, RecordBody, SessionId, TurnEnd, TurnFinished,
+    AgentEnding, AgentReport, PermissionMode, RecordBody, Refusal, SessionId, TurnEnd, TurnFinished,
 };
 
 /// The most background agents that run at once unless your configuration

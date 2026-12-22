@@ -13,12 +13,12 @@ use std::time::Duration;
 use std::{iter, mem};
 
 use openclank_core::frontend::{
-    Activity, Event, EventKind, FALLBACK, Shown, View, command_output, hook_line,
+    Activity, Event, EventKind, Shown, View, command_output, hook_line,
 };
 use openclank_core::provider::ContentBlock;
 use openclank_core::record::{
     CommandRan, ErrorClass, Exit, Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op,
-    Record, RecordBody, RequestOutcome, TurnEnd, TurnFinished, Undone, UserInput, Verdict,
+    Record, RecordBody, Refusal, RequestOutcome, TurnEnd, TurnFinished, Undone, UserInput, Verdict,
 };
 use openclank_core::tools::TodoArgs;
 use ratatui::style::{Modifier, Style};
@@ -387,7 +387,7 @@ impl Transcript {
     /// Takes in one record.
     fn record(&mut self, record: &Record) {
         let body = &record.body;
-        let fallback = matches!(body, RecordBody::Error(error) if error.class == FALLBACK);
+        let fallback = matches!(body, RecordBody::Error(error) if error.is(Refusal::Fallback));
         let pending = self.pending.take();
         if pending == Some(Pending::Hint) && !fallback {
             self.push_unit(vec![note_row(SWITCH_MODEL)], None, true);
