@@ -728,3 +728,121 @@ fn your_rule_overrides_an_exclusion_only_for_the_files_it_names() {
 mod autonomy;
 mod outside;
 mod powershell;
+
+/// Checks `rows` in `shell`: what always denies each rule, or `None`. A rule
+/// said to be always denied is refused as a command with each of `after`
+/// behind its words, though it is one of your allow rules.
+fn check_always_denied(denies: &str, shell: Shell, after: &[&str], rows: &[(&str, Option<&str>)]) {
+    for &(text, expected) in rows {
+        let fixture = fixture(&format!("allow = [\"{text}\"]\n{denies}"), None);
+        let global = fixture.files.global().unwrap();
+        let rule = Rule::parse(Allow, text, global).unwrap();
+        let why = always_denied(&rule, &fixture.files.load(), shell);
+        let expected = expected.map(|why| why.replace("FILE", &global.display().to_string()));
+        assert_eq!(why, expected, "`{text}`");
+        for after in after.iter().filter(|_| why.is_some()) {
+            let command = format!("{text}{after}");
+            let verdict = fixture.verdict_in(shell, AskMode, &command, false);
+            assert_eq!(verdict.decision, Deny, "`{command}`: {verdict:?}");
+        }
+    }
+}
+
+#[test]
+fn a_rule_the_built_in_list_refuses_whatever_follows_is_always_denied_and_a_broader_one_isnt() {
+    let root =
+        Some("the built-in deny list refuses removing / or ~ recursively, and no rule lifts it.");
+    let mkfs = Some("the built-in deny list refuses making a filesystem, and no rule lifts it.");
+    let dd =
+        Some("the built-in deny list refuses writing to a device with dd, and no rule lifts it.");
+    check_always_denied(
+        "",
+        Shell::Bash,
+        &["", " x", " -- -i", " --one-file-system", " of=x"],
+        &[
+            ("rm -rf /", root),
+            ("rm -r --force ~", root),
+            ("/bin/rm -fr -- /", root),
+            ("rm -rf", None),
+            ("rm -r /", None),
+            ("rm -rf /tmp", None),
+            ("rm", None),
+            ("mkfs", mkfs),
+            ("mkfs.ext4", mkfs),
+            ("dd of=/dev/sda", dd),
+            ("dd if=x of=/dev/sda", dd),
+            ("dd", None),
+            ("dd of=disk.img", None),
+            ("format", None),
+            // Bash may run another program than `rm` here, as `$T` expands.
+            ("timeout $T rm -rf /", None),
+        ],
+    );
+}
+
+#[test]
+fn in_powershell_its_own_built_in_list_says_what_is_always_denied() {
+    let root = Some(
+        "the built-in deny list refuses removing a drive or your profile folder recursively, and no rule lifts it.",
+    );
+    let disk =
+        Some("the built-in deny list refuses formatting or clearing a disk, and no rule lifts it.");
+    for shell in [Shell::PowerShell, Shell::WindowsPowerShell] {
+        check_always_denied(
+            "",
+            shell,
+            &["", " x", " -Force", " D:/data"],
+            &[
+                ("Remove-Item -Recurse C:/", root),
+                ("rm ~ -r", root),
+                ("RD /S /Q C:", root),
+                ("Remove-Item -Recurse", None),
+                ("Remove-Item C:/", None),
+                ("Remove-Item", None),
+                ("Format-Volume", disk),
+                ("format.com", disk),
+                ("Clear-Disk", disk),
+                ("mkfs", None),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_rule_your_deny_rule_refuses_whatever_follows_is_always_denied_and_a_broader_one_isnt() {
+    let publish = Some(
+        "the deny rule `npm publish` in FILE refuses it. Take that rule out of the file first.",
+    );
+    let denies = "deny = [\"npm publish\", \"git push origin -u\"]\nask = [\"make\"]\n";
+    let rows = [
+        ("npm publish --tag x", publish),
+        ("npm publish", publish),
+        ("npm", None),
+        ("make clean", None),
+        // Refused alone, as `git push origin -u`, but not with `main` after.
+        ("git push -u origin", None),
+    ];
+    check_always_denied(denies, Shell::Bash, &["", " y"], &rows);
+    check_always_denied(denies, Shell::PowerShell, &["", " y"], &rows);
+    check_always_denied(
+        denies,
+        Shell::PowerShell,
+        &["", " y"],
+        &[("NPM.cmd Publish", publish)],
+    );
+    // An MCP tool's name keeps its case, in PowerShell too.
+    let tool = Some(
+        "the deny rule `mcp__github__search` in FILE refuses it. Take that rule out of the file first.",
+    );
+    check_always_denied(
+        "deny = [\"MCP__GitHub__Search\", \"mcp__github__search\"]\n",
+        Shell::PowerShell,
+        &[],
+        &[("mcp__GitHub__search", None), ("mcp__github__search", tool)],
+    );
+    let push = fixture(denies, None);
+    push.check(&[
+        (AskMode, "git push -u origin", Deny),
+        (AskMode, "git push -u origin main", Ask),
+    ]);
+}

@@ -24,7 +24,7 @@ mod secret_names;
 pub use autonomy::{ANY_HOST, Autonomy};
 pub use command::{CommandLine, Part, Word};
 pub use decide::{
-    BUILT_IN_RULES, Context, Decision, MAX_ALWAYS_RULES, Verdict, Written, decide,
+    BUILT_IN_RULES, Context, Decision, MAX_ALWAYS_RULES, Verdict, Written, always_denied, decide,
     decide_outside_sandbox,
 };
 pub use exclusions::Exclusions;
