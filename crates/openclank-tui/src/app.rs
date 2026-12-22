@@ -46,17 +46,17 @@ use crate::transcript::{Transcript, counted, note_row, push_counted};
 mod agents;
 mod attention;
 mod background_commands;
-mod fork;
-mod model;
-mod review;
-pub(crate) use background_commands::Task;
 mod config;
 mod doctor;
+mod fork;
+mod model;
 mod permissions;
 mod remote;
+mod review;
 mod start;
 mod tasks;
 
+pub(crate) use background_commands::Task;
 use model::Details;
 pub use model::ModelDetails;
 pub use start::{McpStart, SandboxCheck, SkillMenu, Start};
@@ -1021,16 +1021,7 @@ impl App {
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
             )
         {
-            match *tab {
-                Picking::Settings => self.open_status(),
-                Picking::Status => self.open_panel(Setting::Model),
-                // The Rules tab shows what the engine reads.
-                Picking::Modes => return Some(Command::ShowPermissions),
-                Picking::Autonomy(_) | Picking::Permissions => self.open_modes(),
-                Picking::Model if key.code == KeyCode::Tab => return self.pick_default(),
-                _ => return self.picker_key(key.code),
-            }
-            return None;
+            return self.tab_key(*tab, key.code);
         }
         if self.picker.is_some() && !ctrl {
             return self.picker_key(key.code);
@@ -1048,6 +1039,31 @@ impl App {
             return None;
         }
         self.prompt_key(key, ctrl, again)
+    }
+
+    /// What Tab, Shift+Tab, Left or Right, as `code`, does to `list`: goes to
+    /// its other tab, saves `/model`'s choice as the default, or does what
+    /// any key does to a list without tabs.
+    fn tab_key(&mut self, list: Picking, code: KeyCode) -> Option<Command> {
+        match list {
+            Picking::Settings => self.open_status(),
+            Picking::Status => self.open_panel(Setting::Model),
+            // The Rules tab shows what the engine reads.
+            Picking::Modes => return Some(Command::ShowPermissions),
+            Picking::Autonomy(_) | Picking::Permissions => self.open_modes(),
+            Picking::Model if code == KeyCode::Tab => return self.pick_default(),
+            Picking::Model
+            | Picking::Undo(_)
+            | Picking::Plan
+            | Picking::Effort
+            | Picking::Theme
+            | Picking::Mcp
+            | Picking::Remote
+            | Picking::TakeOver(_)
+            | Picking::Setting(_)
+            | Picking::Fork => return self.picker_key(code),
+        }
+        None
     }
 
     /// What `key` does at the prompt, with no picker or panel open.
@@ -1501,7 +1517,7 @@ impl App {
             Some(Open::Picker(picker, _)) if in_view && picker.filter().is_some() => {
                 return picker.filter_more(text);
             }
-            _ => {}
+            Some(Open::Picker(..) | Open::Resume(_) | Open::Changes(_)) | None => {}
         }
         if self.typing_reaches_input() {
             self.picker = None;
@@ -1543,7 +1559,7 @@ impl App {
                 let line = pieces.map(|(piece, style)| Span::styled(piece.to_owned(), style));
                 (line.collect(), body)
             }
-            _ => {
+            Some(Open::Picker(..) | Open::Resume(_) | Open::Changes(_)) | None => {
                 let (head, body) = self.thread_parts()?;
                 (Line::from(screen::cut(&head, width)), body)
             }
@@ -1560,7 +1576,9 @@ impl App {
             Some(Open::Changes(view)) if self.prompt.is_none() && view.is_open() => {
                 Some(format!("file {}", view.selected))
             }
-            _ => self.viewing().map(|task| format!("{task:?}")),
+            Some(Open::Picker(..) | Open::Resume(_) | Open::Changes(_)) | None => {
+                self.viewing().map(|task| format!("{task:?}"))
+            }
         }
     }
 

@@ -273,7 +273,7 @@ impl App {
                 .commands
                 .get(&(session, op))
                 .map_or(0, |command| command.dropped_lines),
-            _ => 0,
+            Some(Task::Agent(_)) | None => 0,
         }
     }
 
