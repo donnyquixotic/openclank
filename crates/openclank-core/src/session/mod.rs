@@ -222,9 +222,6 @@ pub struct Session {
     system: Vec<SystemBlock>,
     /// The running turn's prefix: the system prompt with its guidance.
     prefix: Vec<SystemBlock>,
-    /// About how many tokens the system prompt and tools of the last
-    /// completed request took; `None` before the first.
-    prefix_measured: Option<u64>,
     limits: Limits,
     tools: Registry,
     files: Option<Arc<FileTools>>,
@@ -271,11 +268,8 @@ pub struct Session {
     quitting: bool,
     /// `exec`'s spending limit, shared with the agents; `None` without one.
     limit: Option<Arc<limit::Limit>>,
-    /// Set by `/compact`, with its focus: the conversation is compacted once
-    /// no turn runs.
-    compact_asked: Option<String>,
-    /// The mode before `/plan`, while planning.
-    planned_from: Option<PermissionMode>,
+    compaction: compact::Compaction,
+    planning: plan::Planning,
     /// The goal `/goal` set, while one is.
     goal: Option<goal::Pursuit>,
     hooks: Arc<crate::hooks::Hooks>,
@@ -287,13 +281,8 @@ pub struct Session {
     /// The agent this session runs, as a hook is told; `None` for yours.
     agent_type: Option<String>,
 
-    /// Set by accepting a plan, with whether to clear the context first:
-    /// the work starts once no turn runs.
-    plan_accepted: Option<bool>,
     /// Stops the read of changes running for `/diff` or `v`, if any.
     reading: Option<CancellationToken>,
-    /// The automatic compactions since a request last left enough room.
-    compactions_in_a_row: u32,
     /// The background agents running now, in the order they started.
     background: Vec<background::Running>,
     /// The background agents that ended and aren't reported yet.
@@ -407,7 +396,6 @@ impl Session {
             models: setup.models,
             next: None,
             prefix: setup.system.clone(),
-            prefix_measured: None,
             system: setup.system,
             limits: setup.limits,
             tools: registry(
@@ -438,10 +426,9 @@ impl Session {
             prompt: None,
             inbox: None,
             quitting: false,
-            compact_asked: None,
+            compaction: compact::Compaction::default(),
             limit: None,
-            planned_from: None,
-            plan_accepted: None,
+            planning: plan::Planning::default(),
             goal: None,
             hooks: Arc::clone(&setup.hooks),
             hook_runner: setup.hook_runner.clone(),
@@ -449,7 +436,6 @@ impl Session {
             agent_type: None,
 
             reading: None,
-            compactions_in_a_row: 0,
             background: Vec::new(),
             ended: Vec::new(),
             commands: Vec::new(),
