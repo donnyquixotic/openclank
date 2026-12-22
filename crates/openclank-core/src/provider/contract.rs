@@ -112,7 +112,8 @@ pub enum ProviderError {
     #[error("the endpoint answered {code}{}", said(body_excerpt))]
     Status {
         code: u16,
-        /// As the endpoint asked, before the engine's cap.
+        /// As the endpoint asked, before the engine's cap; `Duration::MAX`
+        /// when it asked for no retry.
         retry_after: Option<Duration>,
         /// Redacted, and bounded by the adapter.
         body_excerpt: String,
