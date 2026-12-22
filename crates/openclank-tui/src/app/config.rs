@@ -258,7 +258,16 @@ impl App {
             .iter()
             .position(|choice| Some(choice) == current.as_ref());
         let items = choices.iter().map(|choice| self.label(choice)).collect();
+        let models = matches!(
+            setting,
+            Setting::Model
+                | Setting::Planner
+                | Setting::Reviewer
+                | Setting::Agents
+                | Setting::Fallback
+        );
         self.picker = Picker::new(setting.label(), items, index.unwrap_or(0))
+            .map(|picker| picker.filtered(models.then_some("model")))
             .map(|picker| Open::Picker(picker, Picking::Setting(setting)));
         if self.picker.is_none() {
             self.open_panel(setting);

@@ -178,6 +178,14 @@ fn a_number_picks_from_the_list_last_opened_and_keeps_its_numbers_while_filterin
     typed(&mut app, "task 6");
     assert!(screen(&app).contains("❯  6  "), "{}", screen(&app));
     app.key(key(KeyCode::Esc));
+    assert!(app.picker.is_some(), "Esc cleared the filter, not the list");
+    assert!(
+        !screen(&app).contains("Filter: task"),
+        "Esc cleared the filter"
+    );
+    assert!(screen(&app).contains("❯  1  "), "{}", screen(&app));
+    app.key(key(KeyCode::Esc));
+    assert!(app.picker.is_none(), "Esc again closed the list");
     assert_eq!(submit(&mut app, "/resume 6"), Some(Command::Quit));
     assert_eq!(app.next(), Some(&crate::Next::Resume(session_id(6))));
 }
@@ -296,4 +304,15 @@ fn a_claim_counts_on_the_session_open_here_unless_another_opens_next() {
         !app.claimed(),
         "a session ending to open another has nothing to hand over"
     );
+}
+
+#[test]
+fn a_long_filter_takes_one_row_cut_to_the_width() {
+    let mut app = folder();
+    assert_eq!(submit(&mut app, "/resume"), None);
+    app.paste(&"x".repeat(100));
+    let shown = format!("{:?}", drawn(&app, 44, 14).0);
+    let rows = shown.lines().filter(|row| row.contains("xxxx")).count();
+    assert_eq!(rows, 1, "{shown}");
+    assert!(shown.contains("No session matches"), "{shown}");
 }

@@ -225,7 +225,11 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &app.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows(80, true).iter().map(Row::text).collect();
+        let rows: Vec<String> = picker
+            .rows(80, true, &app.redactor)
+            .iter()
+            .map(Row::text)
+            .collect();
         assert_eq!(
             rows,
             [
@@ -248,7 +252,11 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &offered.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows(80, true).iter().map(Row::text).collect();
+        let rows: Vec<String> = picker
+            .rows(80, true, &app.redactor)
+            .iter()
+            .map(Row::text)
+            .collect();
         assert!(
             !rows.iter().any(|row| row.contains("Add Context7")),
             "{rows:?}"
@@ -262,7 +270,11 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &none.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows(100, true).iter().map(Row::text).collect();
+        let rows: Vec<String> = picker
+            .rows(100, true, &app.redactor)
+            .iter()
+            .map(Row::text)
+            .collect();
         assert_eq!(
             rows[1..3],
             [

@@ -130,7 +130,7 @@ fn pick(app: &mut App, down: usize) -> Option<Command> {
 fn list(app: &App) -> Vec<String> {
     match &app.picker {
         Some(super::Open::Picker(picker, _)) => picker
-            .rows(80, app.typing_reaches_input())
+            .rows(80, app.typing_reaches_input(), &app.redactor)
             .iter()
             .map(Row::text)
             .collect(),
@@ -332,8 +332,9 @@ fn a_role_set_to_its_fallback_has_its_key_removed() {
     open(&mut app);
     assert_eq!(pick(&mut app, 6), None);
     assert_eq!(
-        list(&app)[1..4],
+        list(&app)[1..5],
         [
+            "Filter: ",
             "  use fallback: session model",
             "  openrouter/vendor/model",
             "❯ openrouter/vendor/next"
@@ -357,7 +358,10 @@ fn the_fallback_model_is_none_until_one_is_picked() {
     let mut app = app(&file);
     open(&mut app);
     assert_eq!(pick(&mut app, 7), None);
-    assert_eq!(list(&app)[1..3], ["❯ none", "  openrouter/vendor/model"]);
+    assert_eq!(
+        list(&app)[1..4],
+        ["Filter: ", "❯ none", "  openrouter/vendor/model"]
+    );
     assert_eq!(pick(&mut app, 1), None);
     assert_eq!(file.saved(), [Change::Fallback(Some(model(MODEL)))]);
     assert!(list(&app).contains(&"❯ Fallback model   openrouter/vendor/model".to_owned()));
@@ -645,4 +649,52 @@ fn mcp_context7_without_a_key_says_where_the_key_goes() {
             && said.ends_with(&format!(" {CONTEXT7_KEY_HINT}")),
         "{said}"
     );
+}
+
+#[test]
+fn a_model_lines_choices_narrow_as_you_type_and_other_lines_close() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 7), None);
+    for typed in "NEXT".chars() {
+        assert_eq!(press(&mut app, KeyCode::Char(typed)), None);
+    }
+    assert_eq!(
+        list(&app),
+        [
+            "Fallback model · 1 of 3 match",
+            "Filter: NEXT",
+            "❯ openrouter/vendor/next",
+            "↑↓ to move, Enter to pick, type to filter, Esc to clear"
+        ]
+    );
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(file.saved(), [Change::Fallback(Some(model(NEXT)))]);
+    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(press(&mut app, KeyCode::Char('z')), None);
+    assert_eq!(list(&app)[2], "No model matches");
+    assert_eq!(press(&mut app, KeyCode::Enter), None, "nothing to pick");
+    assert_eq!(list(&app)[2], "No model matches", "still open");
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert_eq!(list(&app)[1], "Filter: ", "Esc cleared the filter");
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert_eq!(list(&app)[0], " Config   Status ", "Esc again went back");
+    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(press(&mut app, KeyCode::Char('/')), None);
+    assert!(app.picker.is_none(), "/ closed the choices");
+    assert!(app.menu_typed().is_some(), "and opened the / menu");
+}
+
+#[test]
+fn a_line_whose_choices_are_not_models_still_closes_when_you_type() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 3), None);
+    assert!(list(&app).last().unwrap().ends_with("Esc or type to close"));
+    assert_eq!(press(&mut app, KeyCode::Char('v')), None);
+    assert!(app.picker.is_none(), "the Output line's choices closed");
+    assert_eq!(app.input.text().0, "v");
+    assert_eq!(file.saved(), []);
 }

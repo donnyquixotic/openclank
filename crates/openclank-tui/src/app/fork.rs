@@ -53,7 +53,7 @@ impl App {
         });
         let items = iter::once("From here".to_owned()).chain(messages).collect();
         self.picker = Picker::new("Continue in a copy of the conversation:", items, 0)
-            .map(|picker| Open::Picker(picker, Picking::Fork));
+            .map(|picker| Open::Picker(picker.filtered(Some("message")), Picking::Fork));
         None
     }
 
