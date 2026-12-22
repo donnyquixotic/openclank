@@ -7,9 +7,11 @@ use std::sync::Arc;
 use super::{Session, SessionError};
 use crate::frontend::{EventKind, ListedRule, Permissions};
 use crate::permissions::{
-    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, Rule, RuleFiles, disallow_in,
+    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, Rule, RuleFiles,
+    always_denied, disallow_in,
 };
 use crate::record::{ModeSet, PermissionMode, RecordBody, Refusal};
+use crate::tools::command::Shell;
 
 /// Why `/permissions add` refuses a wildcard or quotes.
 const NO_WILDCARD: &str = "Not a rule: a rule is a command prefix and needs no wildcard or quotes; `cargo` covers `cargo build`.";
@@ -128,14 +130,19 @@ impl Session {
 
     /// Adds the allow rule `text` to the project's rules file, or with `add`
     /// false takes it out of that file and your global `rules.toml`; then
-    /// reads the rules again and shows them. Text that isn't a rule, a rule
+    /// reads the rules again and shows them. Text that isn't a rule, one to
+    /// add that you have or a deny always refuses, one to remove that
     /// neither file holds and a failure to change a file are refused, with
     /// why.
     pub(super) fn change_allow_rule(&mut self, text: &str, add: bool) -> Result<(), SessionError> {
+        let shell = self
+            .shell
+            .as_ref()
+            .map_or(Shell::Bash, |shell| shell.shell());
         let changed = self
             .rule_files
             .as_ref()
-            .map(|files| edit_allow_rule(files, text, add));
+            .map(|files| edit_allow_rule(files, text, add, shell));
         // A removal can change one file before failing on the next.
         self.reload_rules()?;
         if let Some(Err(why)) = changed {
@@ -161,7 +168,7 @@ impl Session {
         &'a self,
         workspace: &'a crate::workspace::Workspace,
         locate: &'a (dyn Fn(&str) -> Option<std::path::PathBuf> + Sync),
-        shell: crate::tools::command::Shell,
+        shell: Shell,
     ) -> Context<'a> {
         Context {
             locate,
@@ -182,13 +189,16 @@ impl Session {
 /// that file and the global one, leaving their deny and ask rules, their
 /// hosts and a repository's configuration as they are; `Err` says why it
 /// didn't, and what it did first.
-fn edit_allow_rule(files: &RuleFiles, text: &str, add: bool) -> Result<(), String> {
+fn edit_allow_rule(files: &RuleFiles, text: &str, add: bool, shell: Shell) -> Result<(), String> {
     if add && text.contains(['*', '\'', '"']) {
         return Err(NO_WILDCARD.to_owned());
     }
     let rule = Rule::parse(Decision::Allow, text, files.project())
         .map_err(|invalid| format!("Not a rule: {invalid}"))?;
     if add {
+        if let Some(why) = needless(&rule, files, shell) {
+            return Err(format!("Not added: {why}"));
+        }
         return files
             .save(&[rule])
             .map_err(|error| format!("The rule was not saved: {error}"));
@@ -214,4 +224,24 @@ fn edit_allow_rule(files: &RuleFiles, text: &str, add: bool) -> Result<(), Strin
     removed
         .map(drop)
         .ok_or_else(|| format!("No allow rule of yours reads `{text}`."))
+}
+
+/// Why adding `rule` would change nothing, as `files` read now: you have it
+/// already, or a deny refuses all it covers in `shell`.
+fn needless(rule: &Rule, files: &RuleFiles, shell: Shell) -> Option<String> {
+    let rules = files.load();
+    let text = rule.to_string();
+    // The project's file is read after the global one, and named when both
+    // hold the rule.
+    let yours = rules
+        .rules()
+        .iter()
+        .rfind(|held| held.decision() == Decision::Allow && held.to_string() == text);
+    if let Some(yours) = yours {
+        return Some(format!(
+            "`{text}` is already an allow rule of yours, in {}.",
+            yours.source().display()
+        ));
+    }
+    always_denied(rule, &rules, shell)
 }

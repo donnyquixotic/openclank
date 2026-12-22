@@ -24,14 +24,17 @@ pub(super) fn starts<'w>(rule: &Rule, words: impl ExactSizeIterator<Item = &'w s
             .iter()
             .zip(words)
             .enumerate()
-            .all(|(at, (rule, word))| {
-                let rule = if at == 0 {
-                    program(rule.text())
-                } else {
-                    rule.text().to_lowercase()
-                };
-                rule == word
-            })
+            .all(|(at, (rule, word))| read_as(at, rule) == word)
+}
+
+/// The text PowerShell's names are compared by: the word `at` 0 as the
+/// program it runs, and any other in lower case.
+fn read_as(at: usize, word: &Word) -> String {
+    if at == 0 {
+        program(word.text())
+    } else {
+        word.text().to_lowercase()
+    }
 }
 
 /// The cmdlet or program `name` runs, in lower case: an alias as its
@@ -168,13 +171,18 @@ pub(super) fn read(text: &str) -> Option<CommandLine> {
         .parts
         .into_iter()
         .filter(|words| !words.is_empty())
-        .map(|mut words| {
-            let first = &words[0];
-            words[0] = Word::literal(program(first.text()), first.written().to_owned());
-            Part::of(words)
-        })
+        .map(|words| part(&words))
         .collect();
     parts.iter().all(followed).then(|| CommandLine::of(parts))
+}
+
+/// The part of `words`, a command's or a rule's.
+pub(super) fn part(words: &[Word]) -> Part {
+    let words = words
+        .iter()
+        .enumerate()
+        .map(|(at, word)| Word::literal(read_as(at, word), word.written().to_owned()));
+    Part::of(words.collect())
 }
 
 /// Whether a plain part runs only what its words say: no dot-sourcing, no
