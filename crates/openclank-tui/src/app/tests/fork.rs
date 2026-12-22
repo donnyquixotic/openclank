@@ -187,6 +187,33 @@ fn a_goal_set_during_a_turn_leaves_the_next_message_its_own() {
     );
 }
 
+#[test]
+fn a_resumed_sessions_messages_can_be_forked_from() {
+    let goal = RecordBody::Goal(Goal::Set {
+        condition: "tests pass".to_owned(),
+    });
+    let records: Vec<Record> = [said("fix the parser"), goal, said("tests pass")]
+        .into_iter()
+        .zip(2..)
+        .map(|(body, seq)| Record {
+            seq: Seq(seq),
+            session: SessionId::generate(),
+            at: String::new(),
+            body,
+        })
+        .collect();
+    let mut app = app();
+    app.history(&records);
+    assert_eq!(submit(&mut app, "/fork"), None);
+    let list = screen(&app);
+    assert!(list.contains("  Your message: fix the parser"), "{list}");
+    app.key(key(KeyCode::Down));
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::Fork { at: Some(Seq(3)) })
+    );
+}
+
 /// A request in `session` costing `usd`.
 fn spent(usd: &str) -> RecordBody {
     use openclank_core::record::{Money, RequestOutcome, RequestStatus, Usage};
