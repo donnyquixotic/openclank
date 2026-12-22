@@ -568,6 +568,17 @@ fn allow_runs_file_commands_only_where_an_edit_could_change_files() {
 }
 
 #[test]
+fn a_broken_rules_file_changes_no_decision_the_other_files_give() {
+    let global = "allow = [\"cargo test\"]\ndeny = [\"make\"]\n";
+    let fixture = fixture(global, Some("exclude = [\n"));
+    fixture.check(&[
+        (AskMode, "ls", Allow),
+        (AskMode, "cargo test", Allow),
+        (AskMode, "make", Deny),
+    ]);
+}
+
+#[test]
 fn always_saves_two_words_or_the_exact_command_for_each_part_that_asked() {
     let fixture = fixture("", None);
     assert_eq!(
