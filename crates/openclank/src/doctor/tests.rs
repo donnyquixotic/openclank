@@ -97,10 +97,31 @@ fn a_priced_model_on_usable_endpoints_passes() {
         line(&checks, "endpoint openrouter").detail,
         "https://openrouter.ai/api/v1, key in the keychain, reachable"
     );
-    assert_eq!(line(&checks, "keychain").detail, "available");
+    let keychain = line(&checks, "keychain");
+    assert_eq!(keychain.status, Status::Ok);
+    assert_eq!(keychain.detail, "available");
     assert!(line(&checks, "data").detail.ends_with("data"));
-    assert_eq!(line(&checks, "sandbox").status, Status::Note);
-    assert_eq!(line(&checks, "commands").detail, launch::COMMANDS);
+    let commands = line(&checks, "commands");
+    assert_eq!(commands.status, Status::Ok);
+    assert_eq!(commands.detail, launch::COMMANDS);
+    // Whether this machine has a sandbox or not, its line says which.
+    let sandbox = line(&checks, "sandbox");
+    assert_eq!(
+        sandbox.status == Status::Ok,
+        sandbox.detail.starts_with("works: "),
+        "{sandbox:?}"
+    );
+}
+
+#[test]
+fn what_works_is_ok_and_what_a_session_can_do_without_is_a_note() {
+    let works = Check::ok_or_note("sandbox", Ok("works: bubblewrap".to_owned()));
+    assert_eq!(
+        works,
+        Check::new(Status::Ok, "sandbox", "works: bubblewrap")
+    );
+    let missing = Check::ok_or_note("sandbox", Err("unavailable".to_owned()));
+    assert_eq!(missing, Check::new(Status::Note, "sandbox", "unavailable"));
 }
 
 #[test]
