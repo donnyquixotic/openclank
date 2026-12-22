@@ -1027,6 +1027,7 @@ impl App {
                 // The Rules tab shows what the engine reads.
                 Picking::Modes => return Some(Command::ShowPermissions),
                 Picking::Autonomy(_) | Picking::Permissions => self.open_modes(),
+                Picking::Model if key.code == KeyCode::Tab => return self.pick_default(),
                 _ => return self.picker_key(key.code),
             }
             return None;

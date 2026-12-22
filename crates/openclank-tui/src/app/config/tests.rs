@@ -731,3 +731,5 @@ fn a_line_whose_choices_are_not_models_still_closes_when_you_type() {
     assert_eq!(app.input.text().0, "v");
     assert_eq!(file.saved(), []);
 }
+
+mod default_model;
