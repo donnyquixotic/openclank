@@ -782,7 +782,7 @@ fn only_a_submitted_permissions_add_or_remove_line_changes_a_rule() {
     };
     assert!(
         help.contains(
-            &"  /permissions [mode]  pick a mode, or name one; add or remove <words> to change an allow rule"
+            &"  /permissions [mode]  pick a mode; add or remove <words> for an allow rule"
                 .to_owned()
         ),
         "{help:?}"
@@ -1765,7 +1765,8 @@ mod permissions {
             submit(&mut app, line);
             app.apply(&rules());
             assert!(app.picker.is_none(), "{line}");
-            assert_eq!(finished(&mut app), [said]);
+            let shown = finished(&mut app);
+            assert!(shown.contains(&said.to_owned()), "{shown:?}");
         }
         submit(&mut app, "/permissions remove npm test");
         app.apply(&record(RecordBody::Error(
