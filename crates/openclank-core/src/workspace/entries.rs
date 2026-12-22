@@ -150,6 +150,7 @@ mod tests {
         let work = root.join("work");
         symlink(root.join("beside"), work.join("out")).unwrap();
         symlink(work.join(".env"), work.join("settings")).unwrap();
+        symlink(work.join(".ssh"), work.join("keys")).unwrap();
         let workspace = Workspace::open(&work, &[]).unwrap();
         assert_eq!(workspace.entries("", "", &none()), ["out/"]);
         assert_eq!(workspace.entries("out/", "", &none()), [""; 0]);
