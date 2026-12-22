@@ -1783,6 +1783,37 @@ mod permissions {
     }
 
     #[test]
+    fn a_changed_rule_and_a_turned_switch_are_each_said_once() {
+        use openclank_core::permissions::Autonomy;
+
+        let shown = |git| {
+            event(EventKind::Permissions(Permissions {
+                mode: PermissionMode::Ask,
+                rules: vec![],
+                problems: vec![],
+                switches: vec![
+                    (Autonomy::Git, git),
+                    (Autonomy::PushOrigin, false),
+                    (Autonomy::FetchAny, false),
+                ],
+            }))
+        };
+        let mut app = app();
+        submit(&mut app, "/permissions add git status");
+        app.apply(&shown(false));
+        finished(&mut app);
+        app.apply(&shown(false));
+        assert!(app.picker.is_some());
+        assert_eq!(finished(&mut app), Vec::<String>::new());
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Enter));
+        app.apply(&shown(true));
+        assert!(finished(&mut app).contains(&"Turned on: Git without asking".to_owned()));
+        app.apply(&shown(true));
+        assert_eq!(finished(&mut app), Vec::<String>::new());
+    }
+
+    #[test]
     fn the_rules_tab_shows_each_rule_with_its_source_and_esc_leaves_nothing() {
         let mut app = app();
         app.apply(&event(EventKind::Permissions(Permissions {

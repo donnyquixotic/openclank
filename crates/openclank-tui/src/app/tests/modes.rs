@@ -228,6 +228,24 @@ fn shift_tab_into_auto_says_nothing_and_leaves_the_sandbox_checked() {
 }
 
 #[test]
+fn only_the_switch_shift_tab_asked_for_goes_without_a_line() {
+    let mut app = sandbox(Sandbox::On, PermissionMode::Ask);
+    app.key(shift_tab());
+    in_mode(&mut app, PermissionMode::Allow);
+    in_mode(&mut app, PermissionMode::Ask);
+    finished(&mut app);
+    in_mode(&mut app, PermissionMode::Allow);
+    assert!(finished(&mut app).contains(&"Mode: allow".to_owned()));
+    // A press the engine refused is over too.
+    let mut app = sandbox(Sandbox::On, PermissionMode::Read);
+    app.key(shift_tab());
+    refuse(&mut app);
+    finished(&mut app);
+    in_mode(&mut app, PermissionMode::Auto);
+    assert!(finished(&mut app).contains(&"Mode: auto".to_owned()));
+}
+
+#[test]
 fn the_switch_shows_auto_without_the_sandbox_and_hands_on_that_it_is_off() {
     let mut app = sandbox(Sandbox::On, PermissionMode::Ask);
     assert!(!app.sandbox_off());
