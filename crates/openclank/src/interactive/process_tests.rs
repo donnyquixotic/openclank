@@ -5,8 +5,9 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic;
+use std::path::Path;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
@@ -36,6 +37,9 @@ pub(super) enum Point {
     Engine,
     /// Inside `/setup`, after the session ended.
     Setup,
+    /// After the session ended, with the interface still reading keys.
+    /// Nothing panics there.
+    Ended,
 }
 
 impl Point {
@@ -46,6 +50,7 @@ impl Point {
             Self::Foreground => "foreground",
             Self::Engine => "engine",
             Self::Setup => "setup",
+            Self::Ended => "ended",
         }
     }
 
@@ -59,6 +64,8 @@ struct Injection {
     key: String,
     foreground: ThreadId,
     engine: OnceLock<ThreadId>,
+    /// Held at [`Point::Ended`], so the interface doesn't see the end.
+    events: OnceLock<mpsc::Sender<Event>>,
     control: Mutex<UnixStream>,
     resize: bool,
     notification: UnixStream,
@@ -70,6 +77,21 @@ static INJECTION: OnceLock<Injection> = OnceLock::new();
 pub(super) fn register_engine() {
     if let Some(injection) = INJECTION.get() {
         injection.engine.set(thread::current().id()).unwrap();
+    }
+}
+
+/// Keeps the interface reading keys after the session ended, as a session
+/// that ends while it waits for one does.
+pub(super) fn on_channel(events: &mpsc::Sender<Event>) {
+    if let Some(injection) = INJECTION.get().filter(|i| i.point == Point::Ended) {
+        injection.events.set(events.clone()).unwrap();
+    }
+}
+
+/// Tells the test that the session ended.
+pub(super) fn session_ended() {
+    if let Some(injection) = INJECTION.get().filter(|i| i.point == Point::Ended) {
+        injection.control.lock().unwrap().write_all(b"E\n").unwrap();
     }
 }
 
@@ -163,6 +185,7 @@ fn child() {
         Point::Foreground,
         Point::Engine,
         Point::Setup,
+        Point::Ended,
     ]
     .into_iter()
     .find(|point| point.name() == selected)
@@ -177,6 +200,7 @@ fn child() {
                 key: std::env::var(CHILD_KEY).unwrap(),
                 foreground: thread::current().id(),
                 engine: OnceLock::new(),
+                events: OnceLock::new(),
                 resize,
                 notification: control.try_clone().unwrap(),
                 hook_announced: OnceLock::new(),
@@ -200,7 +224,7 @@ fn child() {
     });
     let expected = match result {
         Ok(code) => point == Point::Engine && code == ExitCode::FAILURE,
-        Err(_) => point != Point::Engine,
+        Err(_) => !matches!(point, Point::Engine | Point::Ended),
     };
     finish(if expected { 77 } else { 78 });
 }
@@ -211,26 +235,7 @@ fn exercise(point: Point, key: &str) {
 
 fn exercise_with_resize(point: Point, key: &str, resize: bool) {
     let scratch = Scratch::created("h");
-    fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = scratch.join("s");
-    let listener = UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let mut terminal = Terminal::start(&scratch, &socket, point, key, resize);
-    let mut connected = None;
-    until(|| match listener.accept() {
-        Ok((stream, _)) => {
-            connected = Some(stream);
-            true
-        }
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
-        Err(error) => panic!("accepting control: {error}"),
-    });
-    let stream = connected.unwrap();
-    // On BSD, accepted sockets inherit the listener's nonblocking flag.
-    stream.set_nonblocking(false).unwrap();
-    stream.set_read_timeout(Some(PATIENCE)).unwrap();
-    stream.set_write_timeout(Some(PATIENCE)).unwrap();
-    let mut control = BufReader::new(stream);
+    let (mut terminal, mut control) = start(&scratch, point, key, resize);
     let mut restore_start = 0;
     if point.running() {
         terminal.wait_for(b"Small");
@@ -293,6 +298,35 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
     let output = terminal.output();
     check_output(output, diagnostic_start, point, key, location);
     check_record(&scratch, point);
+}
+
+/// Starts the child for `point`, and returns its terminal and control.
+fn start(
+    scratch: &Path,
+    point: Point,
+    key: &str,
+    resize: bool,
+) -> (Terminal, BufReader<UnixStream>) {
+    fs::set_permissions(scratch, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = scratch.join("s");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let terminal = Terminal::start(scratch, &socket, point, key, resize);
+    let mut connected = None;
+    until(|| match listener.accept() {
+        Ok((stream, _)) => {
+            connected = Some(stream);
+            true
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
+        Err(error) => panic!("accepting control: {error}"),
+    });
+    let stream = connected.unwrap();
+    // On BSD, accepted sockets inherit the listener's nonblocking flag.
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    stream.set_write_timeout(Some(PATIENCE)).unwrap();
+    (terminal, BufReader::new(stream))
 }
 
 /// The child's next control line, waited for while the terminal answers
@@ -393,7 +427,7 @@ fn check_output(output: &[u8], diagnostic_start: usize, point: Point, key: &str,
     assert!(errors.next().is_none());
 }
 
-fn check_record(scratch: &std::path::Path, point: Point) {
+fn check_record(scratch: &Path, point: Point) {
     let sessions = scratch.join("data/sessions");
     if !point.running() {
         assert!(!sessions.exists());
@@ -460,4 +494,19 @@ fn setup_leaves_the_message_out_of_the_diagnostic() {
 #[test]
 fn resizing_after_the_engine_hook_keeps_the_terminal_restored() {
     exercise_with_resize(Point::Engine, KEY, true);
+}
+
+#[test]
+fn sigterm_then_a_closed_terminal_ends_an_interface_still_reading_keys() {
+    let scratch = Scratch::created("h");
+    let (mut terminal, mut control) = start(&scratch, Point::Ended, KEY, false);
+    terminal.wait_for(b"Small");
+    terminal.terminate();
+    assert_eq!(line(&mut control, &mut terminal), "E\n");
+    terminal.hang_up();
+    assert_eq!(
+        terminal.wait(),
+        0,
+        "the process must end as SIGTERM ends it"
+    );
 }

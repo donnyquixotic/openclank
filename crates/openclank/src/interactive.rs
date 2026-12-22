@@ -15,12 +15,12 @@ use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::{Arc, RwLock, mpsc as std_mpsc};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use openclank_core::frontend::{Command, Event};
-use openclank_core::record::{Effort, PermissionMode, SessionId};
+use openclank_core::record::{Effort, PermissionMode, SessionId, TurnEnd};
 use openclank_core::redact::Redactor;
-use openclank_core::session::{Ending, EventSink, SessionError};
+use openclank_core::session::{Ending, EventSink, Session, SessionError};
 use openclank_tui::settings::ServersChanged;
 use openclank_tui::{App, Next, Questions, Remote};
 use tokio::runtime::Runtime;
@@ -484,18 +484,9 @@ fn run(
     let mut session = started.session;
     let id = session.id();
     session.keep_reads(carried.reads);
-    let runtime = runtime.handle().clone();
-    let (quit, hung_up) = (signals.quit.clone(), signals.hung_up.clone());
+    let returned = CancellationToken::new();
     let (sender, commands) = mpsc::channel(64);
-    let engine = thread::spawn(move || {
-        #[cfg(all(test, unix))]
-        process_tests::register_engine();
-        let ended = runtime.block_on(session.run(commands, Ending::Interactive, quit));
-        if hung_up.is_cancelled() {
-            end_hung_up(ended.is_err());
-        }
-        ended
-    });
+    let engine = start_engine(session, commands, runtime, signals, returned.clone());
     let mut send = |command: Command| {
         #[cfg(all(test, unix))]
         process_tests::on_command(&command);
@@ -508,6 +499,7 @@ fn run(
     // A closed channel ends an interactive session as a quit, so an
     // interface that failed still leaves a clean shutdown behind it.
     drop(sender);
+    returned.cancel();
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
@@ -522,6 +514,35 @@ fn run(
         remote,
         model,
     }))
+}
+
+/// Runs `session` on a thread of its own, which ends once the interface has
+/// `returned` too: until then the terminal can hang up and keep it from
+/// returning, which ends the process.
+fn start_engine(
+    session: Session,
+    commands: mpsc::Receiver<Command>,
+    runtime: &Runtime,
+    signals: &Signals,
+    returned: CancellationToken,
+) -> JoinHandle<Result<Option<TurnEnd>, SessionError>> {
+    let runtime = runtime.handle().clone();
+    let (quit, hung_up) = (signals.quit.clone(), signals.hung_up.clone());
+    thread::spawn(move || {
+        #[cfg(all(test, unix))]
+        process_tests::register_engine();
+        let ended = runtime.block_on(session.run(commands, Ending::Interactive, quit));
+        #[cfg(all(test, unix))]
+        process_tests::session_ended();
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                () = hung_up.cancelled() => end_hung_up(ended.is_err()),
+                () = returned.cancelled() => {}
+            }
+        });
+        ended
+    })
 }
 
 /// The connection a session at `place` runs on: the model `kept`, at its
@@ -544,6 +565,8 @@ fn connection(
 /// Where the session sends its events, and where the interface reads them.
 fn event_channel() -> (EventSink, std_mpsc::Receiver<Event>) {
     let (sink, events) = std_mpsc::channel();
+    #[cfg(all(test, unix))]
+    process_tests::on_channel(&sink);
     // The interface may be gone when an event comes; the record holds it.
     let emit: EventSink = Box::new(move |event| {
         #[cfg(all(test, unix))]
