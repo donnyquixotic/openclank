@@ -2703,15 +2703,12 @@ mod delegation {
             CHILD,
             RecordBody::Error(openclank_core::record::EngineError {
                 class: openclank_core::frontend::FALLBACK.to_owned(),
-                message: "Retrying on fake/fallback, your fallback model, for this turn."
-                    .to_owned(),
+                message: "Switched to fake/fallback, your fallback model.".to_owned(),
             }),
         ));
         let shown = finished(&mut app).join("\n");
         assert!(
-            shown.contains(
-                "explorer: Retrying on fake/fallback, your fallback model, for this turn."
-            ),
+            shown.contains("explorer: Switched to fake/fallback, your fallback model."),
             "{shown}"
         );
         assert!(!shown.contains("error: explorer"), "{shown}");

@@ -59,7 +59,8 @@ pub(crate) struct Status {
     /// The session model's effort, from the same record; `None` for the
     /// model's own default.
     effort: Option<Effort>,
-    /// The model the open turn runs on, which a planner can make another.
+    /// The model the open turn runs on, which a planner or the
+    /// fallback can make another.
     running: Option<String>,
     mode: Option<PermissionMode>,
     /// How auto runs commands, as `--no-sandbox`, a switch to auto
@@ -182,7 +183,10 @@ impl Status {
             RecordBody::CommandStarted(_) => self.working = true,
             RecordBody::RequestStarted(started) => {
                 self.requesting = Some(format!("{}/{}", started.endpoint, started.model));
-                if !self.turn {
+                if self.turn {
+                    // The fallback model takes over inside a turn.
+                    self.running.clone_from(&self.requesting);
+                } else {
                     self.working = true;
                 }
             }

@@ -371,7 +371,7 @@ fn cost_breaks_the_spending_down_by_model_once_there_are_several() {
 
 #[test]
 fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
-    use openclank_core::record::{Binding, ModelSet, RecordBody};
+    use openclank_core::record::{Binding, ModelSet, RecordBody, RequestStarted, Seq};
     let mut status = Status::default();
     status.apply(&record(header("vendor/session")));
     // `turn_started` runs on openrouter/vendor/model, as a planner would.
@@ -388,6 +388,14 @@ fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
     })));
     assert!(shown(&status).contains(" · vendor/model · "));
     assert_eq!(status.model(), Some("openrouter/vendor/next"));
+    // The fallback takes over inside the turn, at its first request.
+    status.apply(&record(RecordBody::RequestStarted(RequestStarted {
+        op: Seq(9),
+        attempt: 1,
+        endpoint: "openrouter".to_owned(),
+        model: "vendor/spare".to_owned(),
+    })));
+    assert!(shown(&status).contains(" · vendor/spare · "));
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(shown(&status).starts_with("○ vendor/next · "));
 }

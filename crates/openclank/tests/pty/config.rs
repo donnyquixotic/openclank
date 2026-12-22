@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use super::{SCROLLBACK, Terminal, failing_server, records, scratch, until};
 
 #[test]
-fn a_fallback_model_picked_in_the_session_is_used_and_once_cleared_is_not() {
+fn a_fallback_model_picked_in_the_session_becomes_its_model_and_not_the_default() {
     let dir = scratch("config-fallback");
     // A port nothing listens on once the listener is dropped.
     let gone = TcpListener::bind("127.0.0.1:0")
@@ -15,18 +15,18 @@ fn a_fallback_model_picked_in_the_session_is_used_and_once_cleared_is_not() {
         .unwrap();
     let endpoint = |id: &str, base_url: &str| {
         format!(
-            "[endpoints.{id}]\nprotocol = \"openai_compatible\"\nbase_url = \"{base_url}\"\n\n[[models]]\nendpoint = \"{id}\"\nmodel = \"m\"\n\n"
+            "[endpoints.{id}]\nprotocol = \"openai_compatible\"\nbase_url = \"{base_url}\"\n\n[[models]]\nendpoint = \"{id}\"\nmodel = \"{id}-m\"\n\n"
         )
     };
     let config = format!(
-        "model = \"gone/m\"\n{SCROLLBACK}\n{}{}",
+        "model = \"gone/gone-m\"\n{SCROLLBACK}\n{}{}",
         endpoint("gone", &format!("http://{gone}/v1")),
         endpoint("other", &failing_server())
     );
     fs::write(dir.join("config/config.toml"), config).unwrap();
     let mut terminal = Terminal::bare(&dir);
     terminal.trust();
-    terminal.wait_for("○ ask · m");
+    terminal.wait_for("○ ask · gone-m");
     // Picks the first match for `filter` on the fallback model's line.
     let pick_fallback = |filter: &str| {
         terminal.submit("/config");
@@ -61,7 +61,12 @@ fn a_fallback_model_picked_in_the_session_is_used_and_once_cleared_is_not() {
     };
     pick_fallback("other");
     turn("One.", 1);
-    terminal.wait_for("Retrying on other/m, your fallback model, for this turn.");
+    terminal.wait_for("Switched to other/other-m, your fallback model; /model switches back.");
+    terminal.wait_for("○ ask · other-m");
+    let saved = fs::read_to_string(dir.join("config/config.toml")).unwrap();
+    assert!(saved.contains("model = \"gone/gone-m\"\n"), "{saved}");
+    terminal.submit("/model gone/gone-m");
+    terminal.wait_for("switched to gone/gone-m, from the next turn");
     pick_fallback("none");
     turn("Two.", 2);
     assert_eq!(count("error", Some("fallback")), 1);
