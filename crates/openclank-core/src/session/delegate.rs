@@ -70,10 +70,13 @@ impl Session {
             return self.not_delegated(op, &text);
         }
         if self.running() >= self.max_agents.get() {
-            let text = format!(
-                "{} agents are running, the most at once; start this one after one of them reports.",
-                self.max_agents
-            );
+            let text = match self.max_agents.get() {
+                1 => "1 agent is running, the most at once; start this one after it reports."
+                    .to_owned(),
+                most => format!(
+                    "{most} agents are running, the most at once; start this one after one of them reports."
+                ),
+            };
             return self.not_delegated(op, &text);
         }
         let model = self.model_of(&agent)?;

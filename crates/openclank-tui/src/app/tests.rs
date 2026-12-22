@@ -546,6 +546,11 @@ fn goal_sets_clears_with_any_of_its_words_and_alone_shows_the_goal() {
         "{shown:?}"
     );
     assert_eq!(shown[2], "last verdict: two tests still fail");
+    app.apply(&turn_started());
+    app.apply(&turn_finished(TurnEnd::Completed));
+    said(&mut app);
+    submit(&mut app, "/goal");
+    assert!(said(&mut app)[1].ends_with(", 1 turn"));
 }
 
 #[test]
@@ -644,6 +649,18 @@ fn compact_asks_the_engine_and_the_record_is_noted() {
         shown
             .iter()
             .any(|line| line == "compacted: turns 1 to 3 are now a summary"),
+        "{shown:?}"
+    );
+    app.apply(&record(RecordBody::Compacted(
+        openclank_core::record::Compacted {
+            op: Seq(12),
+            kept_from: 2,
+            summary: "The summary.".to_owned(),
+        },
+    )));
+    let shown = finished(&mut app);
+    assert!(
+        shown.contains(&"compacted: turn 1 is now a summary".to_owned()),
         "{shown:?}"
     );
 }
