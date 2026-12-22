@@ -13,7 +13,7 @@ use std::task::Poll;
 use tokio_util::sync::CancellationToken;
 
 use super::background::Lasting;
-use super::commands::{Ending, Refusal};
+use super::commands::Ending;
 use super::edit::Settled;
 use super::inbox::Woke;
 use super::{Session, SessionError};
@@ -21,7 +21,7 @@ use crate::frontend::PromptAnswer;
 use crate::permissions::{Decision, MAX_ALWAYS_RULES, Rule};
 use crate::record::{
     Answer, ApprovalAnswered, ApprovalRequested, DenyReason, ForSession, Op, PermissionMode,
-    RecordBody, ToolStatus,
+    RecordBody, Refusal, ToolStatus,
 };
 
 /// What the model is told when the user answers `no`.

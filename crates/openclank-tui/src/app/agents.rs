@@ -8,9 +8,10 @@ use std::collections::HashMap;
 use std::mem;
 use std::time::{Duration, Instant};
 
-use openclank_core::frontend::{Command, Event, EventKind, FALLBACK, PromptAnswer};
+use openclank_core::frontend::{Command, Event, EventKind, PromptAnswer};
 use openclank_core::record::{
-    AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent, Usage,
+    AgentEnding, AgentReport, Delegated, Op, RecordBody, Refusal, SessionId, Spending, ToolIntent,
+    Usage,
 };
 use openclank_core::tools::WebFetchArgs;
 use serde_json::Value;
@@ -131,7 +132,7 @@ impl App {
         let mut asked = None;
         let mut answered = None;
         match body {
-            RecordBody::Error(error) if error.class == FALLBACK => {
+            RecordBody::Error(error) if error.is(Refusal::Fallback) => {
                 self.transcript
                     .notice(&[format!("{}: {}", agent.name, error.message)]);
             }
