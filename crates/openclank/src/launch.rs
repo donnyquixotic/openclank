@@ -25,7 +25,7 @@ use openclank_core::tools::FileTools;
 use openclank_core::tools::command::AutoRuns;
 use openclank_core::tools::mcp::McpServers;
 use openclank_core::workspace::{Names, Workspace};
-use openclank_tui::{Resumable, SandboxCheck, SkillMenu};
+use openclank_tui::{PathEntries, Resumable, SandboxCheck, SkillMenu};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::panel::PersonalFile;
@@ -268,6 +268,8 @@ pub(crate) struct Started {
     pub(crate) start: openclank_tui::Start,
     /// Finds your skills and the project's for the `/` menu.
     pub(crate) menu: SkillMenu,
+    /// Finds what Tab completes an `@path` with.
+    pub(crate) path_entries: PathEntries,
     /// The project's `AGENTS.md` files the session reads, by their names
     /// from the repository's top.
     pub(crate) project_guidance: Vec<String>,
@@ -571,6 +573,7 @@ pub(crate) fn start(
     let fetcher = openclank_providers::WebFetcher::new(&connection.proxy)?;
     let hooks = hook_runner(&connection, files.workspace().root())?;
     let menu = skill_menu(&folders, &rule_files, &connection.redactor);
+    let path_entries = path_entries(&files, &rule_files);
     let mut setup = setup(connection, root.clone(), mode, rules);
     setup.hook_runner = hooks;
     setup.rule_files = Some(rule_files);
@@ -595,6 +598,7 @@ pub(crate) fn start(
         history,
         start,
         menu,
+        path_entries,
         project_guidance,
         others,
     })
@@ -669,6 +673,18 @@ fn skill_menu(folders: &Folders, rule_files: &RuleFiles, redactor: &Arc<Redactor
             (skill.name.clone(), says.trim().to_owned())
         });
         listed.collect()
+    })
+}
+
+/// What Tab completes an `@path` with in the workspace `files` read, under
+/// the exclusions `rule_files` hold then, as a turn reads them again before
+/// it attaches a file.
+fn path_entries(files: &Arc<FileTools>, rule_files: &RuleFiles) -> PathEntries {
+    let (files, rule_files) = (Arc::clone(files), rule_files.clone());
+    Box::new(move |directory, prefix| {
+        files
+            .workspace()
+            .entries(directory, prefix, rule_files.load().exclusions())
     })
 }
 

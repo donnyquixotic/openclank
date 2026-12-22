@@ -351,6 +351,7 @@ pub fn plain(path: &Path) -> PathBuf {
     reason = "plain data: the names of the changes and their kinds carry the meaning"
 )]
 pub mod changes;
+mod entries;
 mod git;
 
 #[cfg(test)]
