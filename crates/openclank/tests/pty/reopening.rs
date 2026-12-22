@@ -52,6 +52,19 @@ fn reopening(terminal: &Terminal, command: &str) {
     );
 }
 
+/// Waits for the process to end and for everything it wrote to be read, and
+/// says whether it ended in success.
+fn ended(terminal: &mut Terminal) -> bool {
+    let status = terminal.child.wait().unwrap();
+    let reader = terminal.reader.take().unwrap();
+    until(
+        || reader.is_finished(),
+        "the output to end",
+        || terminal.shown(),
+    );
+    status.success()
+}
+
 #[test]
 fn the_view_stays_up_until_the_next_session_shows_and_is_left_once_at_the_end() {
     let dir = scratch("view-kept");
@@ -64,7 +77,7 @@ fn the_view_stays_up_until_the_next_session_shows_and_is_left_once_at_the_end() 
     assert_eq!(count(&terminal, start, "\x1b[?1049h"), 0, "entered twice");
     // `Starting…`, whose `a` is already in place from `○ ask`.
     assert_eq!(terminal.shown().matches("ing…").count(), 2);
-    assert!(terminal.quit(), "the session ends cleanly");
+    assert!(terminal.quit() && ended(&mut terminal), "it ends cleanly");
     assert_eq!(count(&terminal, start, LEFT), 1);
     assert!(terminal.cooked());
 }
@@ -89,10 +102,10 @@ fn what_a_start_leaves_out_shows_in_the_next_session_and_not_over_the_view() {
     let sessions = dir.join("data/sessions");
     fs::set_permissions(&sessions, fs::Permissions::from_mode(0o500)).unwrap();
     terminal.submit("/clear");
-    let ended = terminal.child.wait();
+    let started = ended(&mut terminal);
     fs::set_permissions(&sessions, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(!ended.unwrap().success());
-    wait_for_count(&terminal, start, "openclank: ", 2);
+    assert!(!started);
+    assert_eq!(count(&terminal, start, "openclank: "), 2);
     let written = terminal.written();
     let (_, after) = written.rsplit_once(LEFT).unwrap();
     assert!(
@@ -120,7 +133,7 @@ fn a_hang_up_while_the_next_sessions_server_starts_leaves_the_view() {
         .status()
         .unwrap();
     assert!(sent.success());
-    assert!(terminal.child.wait().unwrap().success());
+    assert!(ended(&mut terminal));
     assert_eq!(count(&terminal, start, LEFT), 1);
 }
 
@@ -130,7 +143,7 @@ fn ctrl_c_while_the_next_session_starts_ends_the_process_on_the_main_screen() {
     let (mut terminal, start) = fullscreen(&dir);
     reopening(&terminal, "/clear");
     terminal.send(b"\x03");
-    assert!(terminal.child.wait().unwrap().success());
+    assert!(ended(&mut terminal));
     assert_eq!(count(&terminal, start, LEFT), 1);
     assert!(terminal.cooked());
 }
@@ -141,8 +154,8 @@ fn a_next_session_that_cannot_start_says_why_on_the_main_screen() {
     let (mut terminal, start) = fullscreen(&dir);
     fs::write(dir.join("config/config.toml"), "model = 1\n").unwrap();
     terminal.submit("/clear");
-    assert!(!terminal.child.wait().unwrap().success());
-    wait_for_count(&terminal, start, "openclank: ", 1);
+    assert!(!ended(&mut terminal));
+    assert_eq!(count(&terminal, start, "openclank: "), 1);
     assert_eq!(count(&terminal, start, LEFT), 1);
     let written = terminal.written();
     assert!(written.rfind(LEFT) < written.rfind("openclank: "));
@@ -174,6 +187,6 @@ fn setup_the_trust_question_and_scrollback_leave_the_view_once() {
     fs::write(dir.join("config/config.toml"), config).unwrap();
     terminal.submit("/clear");
     wait_for_count(&terminal, start, LEFT, 1);
-    assert!(terminal.quit(), "the session ends cleanly");
+    assert!(terminal.quit() && ended(&mut terminal), "it ends cleanly");
     assert_eq!(count(&terminal, start, LEFT), 1);
 }
