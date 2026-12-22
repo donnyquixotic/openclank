@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::iter;
+use std::path::is_separator;
 
 use openclank_core::provider::ModelRef;
 use openclank_core::record::PermissionMode;
@@ -108,7 +109,7 @@ const UNDO_KEEPS: &str =
 const HELP_REST: [&str; 17] = [
     "  /<skill> [text]      run a skill with your text",
     "  !command             run a command yourself",
-    "  @path                attach a file to your message",
+    "  @path                attach a file to your message; Tab completes it",
     "keys:",
     "  Enter                send",
     "  Alt+Enter, Ctrl+J    a new line",
@@ -367,12 +368,12 @@ fn model(rest: &str) -> ModelCommand {
     }
 }
 
-/// What Tab does to a `/model` line.
+/// What Tab does to a `/model` line or an `@path`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Completion {
-    /// The line completed as far as the matching models agree.
+    /// The line completed as far as the matching names agree.
     Line(String),
-    /// The models that match, when they agree on nothing more.
+    /// The names that match, when they agree on nothing more.
     Candidates(Vec<String>),
 }
 
@@ -388,6 +389,37 @@ pub(crate) fn complete_model(line: &str, models: &[ModelRef]) -> Option<Completi
         .map(ToString::to_string)
         .filter(|name| name.starts_with(typed))
         .collect();
+    completed("/model ", typed, names)
+}
+
+/// The most names an `@path` lists.
+const MAX_CANDIDATES: usize = 40;
+
+/// Completes the `@path` that ends `line` from what `entries` finds in its
+/// directory, up to the last `/`, by the start of a name after it; `None`
+/// when `line` ends in no such word or nothing matches.
+pub(crate) fn complete_path(
+    line: &str,
+    entries: impl Fn(&str, &str) -> Vec<String>,
+) -> Option<Completion> {
+    let path = line.rsplit(char::is_whitespace).next()?.strip_prefix('@')?;
+    let name = path.rfind(is_separator).map_or(0, |at| at + 1);
+    let (directory, typed) = path.split_at(name);
+    let before = &line[..line.len() - typed.len()];
+    let mut completion = completed(before, typed, entries(directory, typed))?;
+    if let Completion::Candidates(names) = &mut completion
+        && names.len() > MAX_CANDIDATES
+    {
+        let more = names.len() - MAX_CANDIDATES;
+        names.truncate(MAX_CANDIDATES);
+        names.push(format!("… and {more} more"));
+    }
+    Some(completion)
+}
+
+/// `typed`, after `before`, completed as far as `names`, which all start
+/// with it, agree; `None` without any.
+fn completed(before: &str, typed: &str, names: Vec<String>) -> Option<Completion> {
     let first = names.first()?;
     let agreed = names
         .iter()
@@ -395,7 +427,7 @@ pub(crate) fn complete_model(line: &str, models: &[ModelRef]) -> Option<Completi
         .min()
         .unwrap_or(first.len());
     if agreed > typed.len() {
-        Some(Completion::Line(format!("/model {}", &first[..agreed])))
+        Some(Completion::Line(format!("{before}{}", &first[..agreed])))
     } else {
         Some(Completion::Candidates(names))
     }
@@ -493,6 +525,52 @@ mod tests {
         );
         assert_eq!(complete("/model x"), None);
         assert_eq!(complete("/model a b"), None);
+    }
+
+    #[test]
+    fn tab_completes_an_at_path_as_far_as_its_matches_agree() {
+        let complete = |line: &str, names: &[&str]| {
+            complete_path(line, |directory, typed| {
+                assert_eq!((directory, typed), ("src/", "ap"), "{line}");
+                names.iter().map(|&name| name.to_owned()).collect()
+            })
+        };
+        let line = |text: &str| Some(Completion::Line(text.to_owned()));
+        assert_eq!(
+            complete("see @src/ap", &["app.rs"]),
+            line("see @src/app.rs")
+        );
+        assert_eq!(complete("@src/ap", &["api/"]), line("@src/api/"));
+        assert_eq!(
+            complete("one\n@src/ap", &["app.rs", "app/", "apple"]),
+            line("one\n@src/app")
+        );
+        assert_eq!(
+            complete("@src/ap", &["api/", "app.rs"]),
+            Some(Completion::Candidates(vec![
+                "api/".to_owned(),
+                "app.rs".to_owned(),
+            ]))
+        );
+        assert_eq!(complete("@src/ap", &[]), None);
+        for other in ["", "src/ap", "me@src/ap", "@src/ap then"] {
+            assert_eq!(complete(other, &["app.rs"]), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn an_at_path_lists_forty_names_and_how_many_more() {
+        let listed = |count: usize| {
+            let names = |_: &str, _: &str| (0..count).map(|at| format!("{at:02}")).collect();
+            match complete_path("@", names) {
+                Some(Completion::Candidates(names)) => names,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(listed(40).last().unwrap(), "39");
+        let more = listed(43);
+        assert_eq!(more.len(), 41);
+        assert_eq!(more[39..], ["39", "… and 3 more"]);
     }
 
     #[test]

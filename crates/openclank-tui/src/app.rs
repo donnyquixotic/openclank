@@ -57,7 +57,7 @@ mod tasks;
 pub(crate) use background_commands::Task;
 use model::Details;
 pub use model::ModelDetails;
-pub use start::{McpStart, SandboxCheck, SkillMenu, Start};
+pub use start::{McpStart, PathEntries, SandboxCheck, SkillMenu, Start};
 
 /// Whether a model takes an effort level.
 type Reasons = Box<dyn Fn(&ModelRef) -> bool>;
@@ -171,6 +171,8 @@ pub struct App {
     menu: Menu,
     /// Finds the skills the menu lists.
     skill_menu: Option<SkillMenu>,
+    /// Finds what Tab completes an `@path` with.
+    path_entries: Option<PathEntries>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
     /// Where what the interface takes in now was typed.
@@ -1203,14 +1205,21 @@ impl App {
         }
     }
 
-    /// Completes the model a `/model` line names as far as the models
-    /// agree, or lists the ones that match.
+    /// Completes the model a `/model` line names, or the `@path` that ends
+    /// any other, as far as the names that match agree, or lists them.
     fn complete(&mut self) {
         let (line, at_end) = self.input.text();
-        if !at_end {
+        if !at_end || self.input.searching() {
             return;
         }
-        match command::complete_model(line, &self.models) {
+        let completion = if line.starts_with("/model ") {
+            command::complete_model(line, &self.models)
+        } else {
+            self.path_entries
+                .as_ref()
+                .and_then(|entries| command::complete_path(line, entries))
+        };
+        match completion {
             Some(Completion::Line(line)) => self.input.replace(line),
             Some(Completion::Candidates(names)) => {
                 let shown: Vec<String> = names
