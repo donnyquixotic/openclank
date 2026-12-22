@@ -171,6 +171,9 @@ fn permissions_add_and_remove_typed_key_by_key_say_what_they_did() {
     type_keys(&terminal, "/permissions add git status\r");
     terminal.wait_for("Added allow rule: git status");
     assert_eq!(project_rules(&dir), "allow = [\"git status\"]\n");
+    type_keys(&terminal, "/permissions add git status\r");
+    terminal.wait_for("Not added: `git status` is already an allow rule of yours");
+    assert_eq!(project_rules(&dir), "allow = [\"git status\"]\n");
     // Tab completes the name from the menu, then the words.
     type_keys(&terminal, "/perm\tremove git status\r");
     terminal.wait_for("Removed allow rule: git status");

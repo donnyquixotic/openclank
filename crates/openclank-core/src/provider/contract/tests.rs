@@ -91,6 +91,8 @@ fn a_retry_after_is_honored_up_to_thirty_seconds_and_otherwise_final() {
     assert_eq!(asked(7).retry_delay(2, 1.0), Some(Duration::from_secs(7)));
     assert_eq!(asked(30).retry_delay(2, 0.0), Some(Duration::from_secs(30)));
     assert_eq!(asked(31).retry_delay(2, 0.0), None);
+    assert!(!asked(30).asks_too_long());
+    assert!(asked(31).asks_too_long());
 }
 
 fn unreachable() -> ProviderError {
