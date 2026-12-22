@@ -54,6 +54,51 @@ enum ModeChoice {
     WithoutSandbox,
 }
 
+/// What the keys and `/permissions` asked of the engine, until its answer
+/// says it's done.
+#[derive(Default)]
+pub(super) struct Asked {
+    /// The mode Shift+Tab just asked for, until the next mode is recorded.
+    cycled_to: Option<PermissionMode>,
+    /// The autonomy switch just asked to turn and how, until
+    /// `/permissions`' panel opens again.
+    turned: Option<(Autonomy, bool)>,
+    /// What `/permissions add` or `remove` did, said once the engine shows
+    /// the rules it changed; a refusal clears it.
+    rule_changed: Option<String>,
+}
+
+impl Asked {
+    /// Shift+Tab asks for `mode`.
+    pub(super) const fn cycle(&mut self, mode: PermissionMode) {
+        self.cycled_to = Some(mode);
+    }
+
+    /// Whether `mode`, just recorded, is the one Shift+Tab asked for.
+    pub(super) fn mode_cycled(&mut self, mode: PermissionMode) -> bool {
+        self.cycled_to.take() == Some(mode)
+    }
+
+    pub(super) const fn mode_refused(&mut self) {
+        self.cycled_to = None;
+    }
+
+    pub(super) fn rules_refused(&mut self) {
+        self.rule_changed = None;
+    }
+
+    /// The line for the switch asked to turn, once `permissions` shows it
+    /// turned.
+    fn switch_turned(&mut self, permissions: &Permissions) -> Option<String> {
+        let (switch, on) = self
+            .turned
+            .take()
+            .filter(|turned| permissions.switches.contains(turned))?;
+        let state = if on { "on" } else { "off" };
+        Some(format!("Turned {state}: {}", switch.label()))
+    }
+}
+
 impl App {
     /// What `/permissions` with `asked` does: opens the panel, switches
     /// the mode, adds or removes an allow rule, or says how it is used.
@@ -66,11 +111,11 @@ impl App {
             PermissionCommand::Switch(mode) => Some(Command::SetMode(mode)),
             PermissionCommand::AutoWithoutSandbox => Some(Command::AutoWithoutSandbox),
             PermissionCommand::Add(rule) => {
-                self.rule_changed = Some(format!("Added allow rule: {rule}"));
+                self.asked.rule_changed = Some(format!("Added allow rule: {rule}"));
                 Some(Command::AddAllowRule(rule))
             }
             PermissionCommand::Remove(rule) => {
-                self.rule_changed = Some(format!("Removed allow rule: {rule}"));
+                self.asked.rule_changed = Some(format!("Removed allow rule: {rule}"));
                 Some(Command::RemoveAllowRule(rule))
             }
             PermissionCommand::Usage(words) => {
@@ -152,16 +197,12 @@ impl App {
     /// turned. The rules shown after `/permissions add` or `remove` leave
     /// its line instead.
     pub(super) fn open_permissions(&mut self, permissions: &Permissions) {
-        if let Some(said) = self.rule_changed.take() {
+        if let Some(said) = self.asked.rule_changed.take() {
             self.transcript.notice(&[said]);
             return;
         }
-        if let Some((switch, on)) = self.turned.take()
-            && permissions.switches.contains(&(switch, on))
-        {
-            let state = if on { "on" } else { "off" };
-            self.transcript
-                .notice(&[format!("Turned {state}: {}", switch.label())]);
+        if let Some(said) = self.asked.switch_turned(permissions) {
+            self.transcript.notice(&[said]);
         }
         let panel = panel(permissions);
         self.picker = match <[(Autonomy, bool); 3]>::try_from(permissions.switches.as_slice()) {
@@ -196,7 +237,7 @@ impl App {
         index: usize,
     ) -> Option<Command> {
         let &(switch, on) = switches.get(index.checked_sub(1)?)?;
-        self.turned = Some((switch, !on));
+        self.asked.turned = Some((switch, !on));
         Some(Command::SetAutonomy { switch, on: !on })
     }
 }
