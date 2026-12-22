@@ -62,6 +62,9 @@ pub struct Conversation {
     /// How many of `messages` the last completed request held, its reply
     /// included; 0 after a compaction.
     known: usize,
+    /// How many of `messages`, from the first, are a compaction's summary;
+    /// 0 before any.
+    summary: usize,
     /// The model's last reply that `messages` still holds: its operation
     /// and where it is.
     last_reply: Option<(Op, usize)>,
@@ -319,6 +322,13 @@ impl Conversation {
         (at > 0).then(|| &self.messages[..at])
     }
 
+    /// Whether nothing comes before `turn` but a compaction's summary, if
+    /// any.
+    #[must_use]
+    pub fn only_summary_before(&self, turn: u32) -> bool {
+        self.starts.get(&turn) == Some(&self.summary)
+    }
+
     /// The messages of `turn` and the turns after it, as far as `messages`
     /// holds them.
     #[must_use]
@@ -431,6 +441,7 @@ impl Conversation {
             .map(|(op, reply)| (op, reply - at + 1));
         self.context = 0;
         self.known = 0;
+        self.summary = 1;
     }
 
     /// Replaces everything before the reply `compacted.kept_reply` with its
@@ -473,6 +484,7 @@ impl Conversation {
         self.last_reply = Some((op, reply));
         self.context = 0;
         self.known = 0;
+        self.summary = 1;
     }
 
     /// For a fork, counts only what was spent after its point, and tells
