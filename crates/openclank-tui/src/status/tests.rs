@@ -401,6 +401,24 @@ fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
 }
 
 #[test]
+fn a_turn_that_alone_ran_on_the_fallback_gives_the_line_back_to_the_sessions_model() {
+    use openclank_core::record::{RecordBody, RequestStarted, Seq};
+    let mut status = Status::default();
+    status.apply(&record(header("vendor/session")));
+    status.apply(&turn_started());
+    status.apply(&record(RecordBody::RequestStarted(RequestStarted {
+        op: Seq(9),
+        attempt: 1,
+        endpoint: "openrouter".to_owned(),
+        model: "vendor/spare".to_owned(),
+    })));
+    assert!(shown(&status).contains(" · vendor/spare · "));
+    assert_eq!(status.model(), Some("openrouter/vendor/session"));
+    status.apply(&turn_finished(TurnEnd::Completed));
+    assert!(shown(&status).starts_with("○ vendor/session · "));
+}
+
+#[test]
 fn auto_shows_the_network_and_without_the_sandbox_says_so_in_the_warning_color() {
     let mut status = Status::default();
     let auto = RecordBody::Mode(ModeSet {
