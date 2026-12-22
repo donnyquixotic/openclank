@@ -124,6 +124,7 @@ fn only_failures_the_policy_allows_are_retried() {
         status(400, None),
         // A wait longer than the policy honours makes the failure final.
         status(429, Some(Duration::from_secs(40))),
+        status(503, Some(Duration::MAX)),
         ProviderError::Unsupported {
             capability: "images".to_owned(),
         },
@@ -135,10 +136,14 @@ fn only_failures_the_policy_allows_are_retried() {
     }
     let mut h = harness(vec![
         failing(status(429, Some(Duration::from_secs(7)))),
+        failing(status(429, Some(Duration::from_millis(1500)))),
         reply("Ok."),
     ]);
     assert_eq!(h.say("Go.").reason, TurnEnd::Completed);
-    assert_eq!(waited(&h), [Duration::from_secs(7)]);
+    assert_eq!(
+        waited(&h),
+        [Duration::from_secs(7), Duration::from_millis(1500)]
+    );
 }
 
 #[test]

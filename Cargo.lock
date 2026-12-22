@@ -2363,6 +2363,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "html2text",
+ "httpdate",
  "memchr",
  "openclank-core",
  "proptest",
