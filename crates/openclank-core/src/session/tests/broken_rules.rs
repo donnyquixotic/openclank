@@ -178,6 +178,28 @@ fn an_added_and_a_removed_rule_apply_while_another_file_is_broken() {
 }
 
 #[test]
+fn a_rule_added_to_a_broken_file_is_saved_and_shown_with_what_is_wrong_there() {
+    let mut d = session("", PermissionMode::Ask, vec![]);
+    let project = d.session.rule_files.as_ref().unwrap().project().to_owned();
+    fs::create_dir_all(project.parent().unwrap()).unwrap();
+    fs::write(&project, "extra = 1\n").unwrap();
+    d.session.change_allow_rule("cargo test", true).unwrap();
+    let saved = fs::read_to_string(&project).unwrap();
+    assert!(saved.contains("allow = [\"cargo test\"]"), "{saved}");
+    // What the command itself gives, not a `/permissions` after it.
+    let events = d.events.lock().unwrap();
+    let Some(EventKind::Permissions(shown)) = events.last().map(|event| &event.kind) else {
+        panic!("{events:?}");
+    };
+    let [problem] = &shown.problems[..] else {
+        panic!("{:?}", shown.problems);
+    };
+    let named = format!("{}, line 1: unknown field `extra`", project.display());
+    assert!(problem.starts_with(&named), "{problem}");
+    assert!(!shown.rules.iter().any(|rule| rule.rule == "cargo test"));
+}
+
+#[test]
 fn an_always_answer_applies_while_the_file_it_saves_to_is_broken() {
     let mut d = session("", PermissionMode::Ask, vec![reply("One.")]);
     let project = d.session.rule_files.as_ref().unwrap().project().to_owned();

@@ -1839,6 +1839,25 @@ mod permissions {
     }
 
     #[test]
+    fn an_added_rule_says_so_with_what_is_wrong_with_a_rules_file() {
+        let mut app = app();
+        submit(&mut app, "/permissions add git status");
+        app.apply(&event(EventKind::Permissions(Permissions {
+            mode: PermissionMode::Ask,
+            rules: vec![],
+            problems: vec!["/rules.toml, line 2: unknown field `x`".to_owned()],
+            switches: vec![],
+        })));
+        assert!(app.picker.is_none());
+        let shown = finished(&mut app);
+        let said = [
+            "Added allow rule: git status",
+            "! /rules.toml, line 2: unknown field `x`; using the rules read before it broke",
+        ];
+        assert!(shown.ends_with(&said.map(str::to_owned)), "{shown:?}");
+    }
+
+    #[test]
     fn a_changed_rule_and_a_turned_switch_are_each_said_once() {
         use openclank_core::permissions::Autonomy;
 
