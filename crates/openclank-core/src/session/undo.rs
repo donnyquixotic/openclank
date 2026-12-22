@@ -18,7 +18,7 @@ use crate::frontend::EventKind;
 use crate::hash::ContentHash;
 use crate::record::since_fork;
 use crate::record::{FileAtEnd, FileBefore, Op, Record, RecordBody, Seq, ToolStatus, Undone};
-use crate::tools::FileTools;
+use crate::tools::{DelegateArgs, EditArgs, FileTools, ShellCall, WriteArgs};
 use crate::workspace::{Location, Workspace};
 
 const NOTHING: &str = "Nothing to undo.";
@@ -271,13 +271,13 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
                     continue;
                 };
                 match intent.tool.as_str() {
-                    "edit" | "write" => {
+                    EditArgs::NAME | WriteArgs::NAME => {
                         if let Some(path) = intent.args.get("path").and_then(Value::as_str) {
                             started.insert(intent.op, (turn.turn, path.to_owned()));
                         }
                     }
-                    "shell" => turn.commands += 1,
-                    "delegate" => turn.agents.extend(
+                    ShellCall::NAME => turn.commands += 1,
+                    DelegateArgs::NAME => turn.agents.extend(
                         intent
                             .args
                             .get("agent")

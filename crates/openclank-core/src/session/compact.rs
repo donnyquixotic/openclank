@@ -13,12 +13,11 @@ use tokio_util::sync::CancellationToken;
 use super::Session;
 use super::SessionError;
 use super::bound;
-use super::commands::Refusal;
 use super::step::Ended;
 use crate::frontend::EventKind;
 use crate::provider::{Capabilities, ContentBlock, Message, MessageRole, ToolChoice};
 use crate::record::{
-    Compacted, CompactedInTurn, Conversation, Cut, CutAt, ErrorClass, Op, RecordBody,
+    Compacted, CompactedInTurn, Conversation, Cut, CutAt, ErrorClass, Op, RecordBody, Refusal,
     RequestOutcome, RequestStatus,
 };
 

@@ -12,7 +12,9 @@ use tokio_util::sync::CancellationToken;
 use super::inbox::{Inbound, Woke};
 use super::{Session, SessionError, error_message};
 use crate::frontend::Command;
-use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason, TurnEnd};
+use crate::record::{
+    EngineError, InputState, RecordBody, Refusal, Shutdown, ShutdownReason, TurnEnd,
+};
 
 /// What ended a wait between turns.
 enum Idle {
@@ -33,66 +35,6 @@ pub enum Ending {
     /// still delivered, and the session ends with `shutdown {exec_done}`;
     /// only a quit cancels.
     Exec,
-}
-
-/// What a refusal is about, as the `error` record's class names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Refusal {
-    /// A model switch.
-    Model,
-    /// An answer no open prompt takes.
-    Answer,
-    /// A permission mode that cannot be switched to.
-    Mode,
-    /// Rules "always" could not save.
-    Rules,
-    /// A skill that can no longer be used.
-    Skill,
-    /// A file an input named that could not be attached.
-    Attachment,
-    /// A compaction that did not happen.
-    Compact,
-    /// An undo that did not happen, or not all of it.
-    Undo,
-    /// A plan that could not be accepted.
-    Plan,
-    /// An agent that runs on the session's model instead of its own.
-    Delegate,
-    /// A goal that couldn't be set or cleared.
-    Goal,
-    /// A `Stop` hook that kept sending the model back.
-    Hook,
-    /// A reply with neither text nor a call.
-    Reply,
-    /// A request not sent past `exec`'s spending limit.
-    Budget,
-    /// A fork whose copy couldn't be written.
-    Fork,
-    /// A request that goes once more, on the fallback model.
-    Fallback,
-}
-
-impl Refusal {
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Model => "model",
-            Self::Answer => "answer",
-            Self::Mode => crate::frontend::MODE_REFUSED,
-            Self::Rules => crate::frontend::RULES_REFUSED,
-            Self::Skill => "skill",
-            Self::Attachment => "attachment",
-            Self::Compact => "compact",
-            Self::Undo => "undo",
-            Self::Plan => "plan",
-            Self::Delegate => "delegate",
-            Self::Goal => "goal",
-            Self::Hook => "hook",
-            Self::Reply => "reply",
-            Self::Budget => "budget",
-            Self::Fork => "fork",
-            Self::Fallback => crate::frontend::FALLBACK,
-        }
-    }
 }
 
 /// The most commands one drain handles: a full channel's worth.
