@@ -3,7 +3,7 @@
 //! the message that started the turn, that reply and its results stay as
 //! they were.
 
-use std::fs;
+use std::{fs, iter};
 
 use tokio::sync::mpsc;
 
@@ -618,4 +618,22 @@ fn an_automatic_summary_after_a_compact_with_text_sends_the_prompt_alone() {
             "cut: {cut}"
         );
     }
+}
+
+#[test]
+fn compact_with_only_a_cuts_summary_before_the_last_two_turns_sends_nothing() {
+    let filling = filling(reply("The summary."), reply("Done."));
+    let responses = iter::once(reply("Hello."))
+        .chain(filling)
+        .chain([reply("More."), reply("Never.")]);
+    let (mut h, _root) = project(responses.collect());
+    for input in ["hello", "read it all", "go on"] {
+        h.say(input);
+    }
+    assert_eq!(cuts(h.bodies()).len(), 1);
+    let compact = Command::Compact(String::new());
+    h.session.handle(Inbound::Command(compact), None).unwrap();
+    block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
+    assert_eq!(h.provider.requests().len(), 6);
+    assert!(errors(&h)[0].starts_with("Nothing to compact yet"));
 }
