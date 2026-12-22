@@ -1247,9 +1247,10 @@ impl App {
             Some(goal) => {
                 let time = status::elapsed(Instant::now().saturating_duration_since(goal.since));
                 let state = if goal.paused { "paused" } else { "running" };
+                let turns = if goal.turns == 1 { "turn" } else { "turns" };
                 let mut lines = vec![
                     format!("goal: {}", goal.condition),
-                    format!("{state} for {time}, {} turns", goal.turns),
+                    format!("{state} for {time}, {} {turns}", goal.turns),
                 ];
                 lines.extend(
                     goal.reason
