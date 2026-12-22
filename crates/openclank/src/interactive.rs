@@ -462,6 +462,9 @@ fn run(
     asking(runtime, signals, || {
         launch::trust_folder(&mut place, &connection, sandboxing, &signals.quit)
     })?;
+    let mut screen = carried.screen;
+    // Written over the view, these would be gone once the session draws.
+    let mut kept = screen.is_some().then(Vec::new);
     let started = launch::start(
         place,
         connection,
@@ -470,7 +473,9 @@ fn run(
         emit,
         IfHeld::TakeOver,
         &signals.quit,
-    )?;
+        &mut kept,
+    )
+    .map_err(|error| not_started(error, screen.take(), kept.take()))?;
     details.push(project_guidance(&started.project_guidance));
     let mut app = app
         .with_start(&started.start)
@@ -488,9 +493,8 @@ fn run(
     if let Some(draft) = carried.draft {
         app.paste(&draft);
     }
-    if let Some(said) = carried.said {
-        app.notice(&said);
-    }
+    let said = kept.into_iter().flatten().chain(carried.said);
+    said.for_each(|line| app.notice(&line));
     if let Some(changed) = carried.servers {
         app.servers_changed(&changed);
     }
@@ -499,7 +503,7 @@ fn run(
     session.keep_reads(carried.reads);
     // A hang-up seen as the session started ends the process without
     // waiting for the interface to leave the view.
-    let screen = carried.screen.filter(|_| !signals.hung_up.is_cancelled());
+    let screen = screen.filter(|_| !signals.hung_up.is_cancelled());
     let returned = CancellationToken::new();
     let (sender, commands) = mpsc::channel(64);
     let engine = start_engine(session, commands, runtime, signals, returned.clone());
@@ -531,6 +535,21 @@ fn run(
         remote,
         model,
     }))
+}
+
+/// Leaves the view `screen` holds up, then writes the lines `kept` for the
+/// session that didn't start to standard error, above why it didn't.
+fn not_started(
+    error: LaunchError,
+    screen: Option<Restore>,
+    kept: Option<Vec<String>>,
+) -> LaunchError {
+    drop(screen);
+    let written = kept
+        .into_iter()
+        .flatten()
+        .try_for_each(|line| launch::say(line, &mut None));
+    written.map_or_else(LaunchError::Output, |()| error)
 }
 
 /// Runs `session` on a thread of its own, which ends once the interface has

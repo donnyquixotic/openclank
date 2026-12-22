@@ -1,6 +1,8 @@
 //! The fullscreen view while one session ends and the next opens: it stays
 //! up, and every way out of the wait returns to the main screen.
 
+use std::os::unix::fs::PermissionsExt;
+
 use super::*;
 
 const LEFT: &str = "\x1b[?1049l";
@@ -60,6 +62,54 @@ fn the_view_stays_up_until_the_next_session_shows_and_is_left_once_at_the_end() 
     assert!(terminal.quit(), "the session ends cleanly");
     assert_eq!(count(&terminal, start, LEFT), 1);
     assert!(terminal.cooked());
+}
+
+#[test]
+fn what_a_start_leaves_out_shows_in_the_next_session_and_not_over_the_view() {
+    let dir = scratch("view-left-out");
+    let (mut terminal, start) = fullscreen(&dir);
+    reopening(&terminal, "/clear");
+    wait_for_count(&terminal, start, MOUSE_ON, 1);
+    until(
+        || {
+            let shown = terminal.shown().replace(' ', "");
+            shown.contains("MCPserver`slow`didn'tstart:theserverexited")
+        },
+        "the next session to say what didn't start",
+        || terminal.shown(),
+    );
+    assert_eq!(count(&terminal, start, "openclank: "), 0);
+
+    // With no next session, it is on the main screen above why.
+    let sessions = dir.join("data/sessions");
+    fs::set_permissions(&sessions, fs::Permissions::from_mode(0o500)).unwrap();
+    terminal.submit("/clear");
+    assert!(!terminal.child.wait().unwrap().success());
+    wait_for_count(&terminal, start, "openclank: ", 2);
+    fs::set_permissions(&sessions, fs::Permissions::from_mode(0o700)).unwrap();
+    let written = terminal.written();
+    let (_, after) = written.rsplit_once(LEFT).unwrap();
+    assert!(
+        after.contains(
+            "openclank: MCP server `slow` didn't start: the server exited\r\nopenclank: "
+        ),
+        "{after}"
+    );
+}
+
+#[test]
+fn a_hang_up_while_the_next_session_starts_leaves_the_view() {
+    let dir = scratch("view-hang-up");
+    let (mut terminal, start) = fullscreen(&dir);
+    reopening(&terminal, "/clear");
+    let pid = terminal.child.process_id().unwrap().to_string();
+    let sent = std::process::Command::new("kill")
+        .args(["-HUP", &pid])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    assert!(terminal.child.wait().unwrap().success());
+    assert_eq!(count(&terminal, start, LEFT), 1);
 }
 
 #[test]

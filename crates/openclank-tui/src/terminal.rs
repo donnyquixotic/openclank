@@ -54,7 +54,7 @@ mod trust;
 
 pub use clipboard::status as clipboard_status;
 use clipboard::{Copied, NoProgram};
-use fullscreen::{Conversation, Used, WARNING};
+use fullscreen::{Conversation, NOTICE, Used, WARNING};
 use guarded::Guarded;
 pub use questions::Questions;
 pub use trust::ask_trust;
@@ -940,7 +940,7 @@ impl Screen<CrosstermBackend<Stdout>> {
     fn hold(&mut self, app: &mut App) -> io::Result<()> {
         let thread = self.thread.as_mut().map(|(_, thread)| thread);
         if let Some(view) = thread.or(self.conversation.as_mut()) {
-            view.notify(format!("Starting{}", crate::mark::ellipsis()), WARNING);
+            view.notify(format!("Starting{}", crate::mark::ellipsis()), NOTICE);
         }
         self.draw(app, Instant::now())?;
         let mut out = io::stdout();
@@ -993,6 +993,7 @@ fn fitted(wanted: usize, rows: u16) -> u16 {
 
 /// The terminal as [`run`] set it up or left it for the next session;
 /// dropped, it is the shell's again.
+#[must_use]
 pub struct Restore(());
 
 impl Drop for Restore {
