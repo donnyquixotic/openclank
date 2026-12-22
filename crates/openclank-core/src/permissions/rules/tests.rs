@@ -110,7 +110,7 @@ fn an_invalid_file_is_a_problem_naming_it_and_adds_nothing() {
         "deny = [\"ok\", \"a && b\"]\nexclude = [\"{a\"]\n",
     );
     let rules = files.load();
-    assert_eq!(listed(&rules), [(Decision::Deny, "ok".to_owned())]);
+    assert_eq!(listed(&rules), []);
     let problems = rules.problems();
     assert_eq!(problems.len(), 4, "{problems:?}");
     assert!(problems[0].starts_with(&format!(

@@ -374,32 +374,6 @@ fn a_rule_names_one_tool_exactly_or_one_whole_server() {
 }
 
 #[test]
-fn an_allow_rule_asks_while_a_rules_file_cant_be_read() {
-    let scratch = Scratch::new();
-    scratch.file("config/rules.toml", "allow = [\"mcp__github\"]\n");
-    scratch.file(
-        "repo/.openclank/config.toml",
-        "[mcp_servers.tool]\ncommand = \"x\"\n",
-    );
-    let workspace = Workspace::open(&scratch.join("repo"), &[]).unwrap();
-    let files = RuleFiles::new(
-        &workspace,
-        Some(&scratch.join("config")),
-        &scratch.join("data"),
-    );
-    let loaded = files.load();
-    assert_eq!(loaded.problems().len(), 1);
-    let called = call(
-        PermissionMode::Auto,
-        loaded,
-        PromptAnswer::No,
-        servers(found),
-        None,
-    );
-    assert_eq!(called.prompts.len(), 1);
-}
-
-#[test]
 fn a_long_result_shows_its_start_and_end_redacted_and_saves_the_whole() {
     let allowed = || rules(&[(Decision::Allow, TOOL)]);
     let short = call(

@@ -231,9 +231,6 @@ fn decide_line(line: &CommandLine, context: &Context<'_>) -> Verdict {
             always: Vec::new(),
         };
     }
-    if let Some(problem) = context.rules.problems().first() {
-        return asks(&format!("{problem}; every command asks until it is fixed."));
-    }
     if let Some(rule) = line
         .all()
         .find_map(|part| context.matching(Decision::Ask, part))

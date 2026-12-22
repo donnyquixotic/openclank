@@ -1899,7 +1899,7 @@ mod permissions {
             "  ask    git push  built in",
             "  allow  cargo test  /work/config/rules.toml",
             "  /permissions add <words> adds an allow rule; remove <words> takes one out",
-            "  ! /repo/.openclank/config.toml, line 2: unknown field `allow`",
+            "  ! /repo/.openclank/config.toml, line 2: unknown field `allow`; using the rules read before it broke",
             "Tab switches, Esc or type to close",
         ] {
             assert!(shown.iter().any(|row| row == line), "{line}: {shown:#?}");

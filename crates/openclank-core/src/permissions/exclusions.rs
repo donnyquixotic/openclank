@@ -34,6 +34,14 @@ impl Exclusions {
         Ok(())
     }
 
+    /// Puts back the patterns `last` held relative to `root` in place of
+    /// those here.
+    pub(super) fn keep(&mut self, root: &Path, last: &Self) {
+        self.configured.retain(|set| set.path() != root);
+        let kept = last.configured.iter().filter(|set| set.path() == root);
+        self.configured.extend(kept.cloned());
+    }
+
     /// Whether the absolute `path` is secret: a built-in name is any of its
     /// components, or a configured pattern names it or a directory above it.
     #[must_use]

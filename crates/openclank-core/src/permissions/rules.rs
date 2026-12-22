@@ -246,10 +246,21 @@ impl Rules {
     }
 
     /// What is wrong with a file that could not be read, each naming its
-    /// file; while there is any, every command asks.
+    /// file; the rules and exclusions from it are those last read.
     #[must_use]
     pub fn problems(&self) -> &[String] {
         &self.problems
+    }
+
+    /// Puts back the rules and hosts `last` held from the file at `path` in
+    /// place of what it added.
+    fn keep(&mut self, path: &Path, last: &Self) {
+        self.entries.retain(|rule| rule.source != path);
+        let entries = last.entries.iter().filter(|rule| rule.source == path);
+        self.entries.extend(entries.cloned());
+        self.fetch.retain(|(_, source)| source != path);
+        let fetch = last.fetch.iter().filter(|(_, source)| source == path);
+        self.fetch.extend(fetch.cloned());
     }
 
     fn add(&mut self, path: &Path, decision: Decision, texts: &[String]) {
@@ -384,23 +395,39 @@ impl RuleFiles {
     /// read or holds an invalid entry is a problem, and adds nothing.
     #[must_use]
     pub fn load(&self) -> Rules {
+        self.reload(&Rules::default())
+    }
+
+    /// Reads every file again as [`load`](Self::load) does, but one that is
+    /// a problem keeps the rules, hosts and exclusions `last` held from it.
+    #[must_use]
+    pub fn reload(&self, last: &Rules) -> Rules {
         let mut rules = Rules::default();
         for path in self.global.iter().chain([&self.project]) {
+            let earlier = rules.problems.len();
             if let Some(file) = read::<RulesFile>(path, &mut rules.problems) {
                 rules.add(path, Decision::Allow, &file.allow);
                 rules.add(path, Decision::Ask, &file.ask);
                 rules.add(path, Decision::Deny, &file.deny);
                 rules.add_hosts(path, &file.fetch);
             }
+            if rules.problems.len() > earlier {
+                rules.keep(path, last);
+            }
         }
         for path in &self.configs {
+            let earlier = rules.problems.len();
+            let root = path.ancestors().nth(2).unwrap_or(path);
             if let Some(config) = read::<ProjectConfig>(path, &mut rules.problems) {
                 rules.add(path, Decision::Ask, &config.ask);
                 rules.add(path, Decision::Deny, &config.deny);
-                let root = path.ancestors().nth(2).unwrap_or(path);
                 if let Err(error) = rules.exclusions.add(root, &config.exclude) {
                     rules.problems.push(format!("{}: {error}", path.display()));
                 }
+            }
+            if rules.problems.len() > earlier {
+                rules.keep(path, last);
+                rules.exclusions.keep(root, &last.exclusions);
             }
         }
         rules

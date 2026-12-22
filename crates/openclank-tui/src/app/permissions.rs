@@ -287,7 +287,10 @@ fn panel(permissions: &Permissions) -> Vec<Row> {
     rows.push(hint);
     rows.extend(permissions.problems.iter().map(|problem| {
         let mut row = indented();
-        row.push(&format!("  ! {problem}"), theme::style(Role::Failed));
+        row.push(
+            &format!("  ! {problem}; using the rules read before it broke"),
+            theme::style(Role::Failed),
+        );
         row
     }));
     if !permissions.switches.is_empty() {
