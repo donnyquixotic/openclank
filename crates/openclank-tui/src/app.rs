@@ -143,14 +143,7 @@ pub struct App {
     /// How many confirmations a list has asked, `/undo`'s or the offer to
     /// accept a plan, so each is a new question.
     confirmations: u32,
-    /// The autonomy switch just asked to turn and how, until
-    /// `/permissions`' panel opens again.
-    turned: Option<(Autonomy, bool)>,
-    /// What `/permissions add` or `remove` did, said once the engine shows
-    /// the rules it changed; a refusal clears it.
-    rule_changed: Option<String>,
-    /// The mode Shift+Tab just asked for, until the next mode is recorded.
-    cycled_to: Option<PermissionMode>,
+    asked: permissions::Asked,
     /// Whether `/plan` asked for a plan that is not yet accepted, so each
     /// turn that completes offers to accept it.
     planning: bool,
@@ -762,11 +755,11 @@ impl App {
                 // A refused switch to auto leaves auto out of the panel
                 // and Shift+Tab until a switch to it is taken.
                 RecordBody::Error(error) if error.is(Refusal::Mode) => {
-                    self.cycled_to = None;
+                    self.asked.mode_refused();
                     self.sandbox = SandboxCheck::Unavailable(error.message.clone());
                 }
                 RecordBody::Error(error) if error.is(Refusal::Rules) => {
-                    self.rule_changed = None;
+                    self.asked.rules_refused();
                 }
                 _ => {}
             }
@@ -784,7 +777,7 @@ impl App {
         }
         let unsandboxed = mode == PermissionMode::Auto && self.status.auto == AutoRuns::Unsandboxed;
         // The status line shows a mode Shift+Tab switched to.
-        let cycled = self.cycled_to.take() == Some(mode);
+        let cycled = self.asked.mode_cycled(mode);
         let switched = before.is_some_and(|before| before != mode);
         let checked = switched && mode == PermissionMode::Auto && !unsandboxed;
         if checked {
@@ -1109,7 +1102,7 @@ impl App {
             KeyCode::BackTab => {
                 let auto = !self.sandbox_off() && !self.auto_unavailable();
                 let mode = cycled(self.status.mode()?, auto);
-                self.cycled_to = Some(mode);
+                self.asked.cycle(mode);
                 Some(Command::SetMode(mode))
             }
             // As the idle status line's hint says.
