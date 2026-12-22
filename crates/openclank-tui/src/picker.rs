@@ -22,8 +22,9 @@ pub(crate) struct Picker {
     heading: Row,
     /// Whether an item can be picked; a read-only list has no selection.
     picking: bool,
-    /// Whether the heading is a row of tabs, which Tab switches.
-    tabbed: bool,
+    /// What the keys' line says of Tab, whose work is the app's; empty in
+    /// a list that Tab does nothing in.
+    tab: &'static str,
     /// Rows to read between the heading and the items.
     details: Vec<Row>,
     /// Never empty while picking.
@@ -64,7 +65,7 @@ impl Picker {
         (!items.is_empty()).then(|| Self {
             heading: Row::plain(heading),
             picking: true,
-            tabbed: false,
+            tab: "",
             details: Vec::new(),
             selected: selected.min(items.len() - 1),
             entries: None,
@@ -82,7 +83,7 @@ impl Picker {
         Self {
             heading,
             picking: false,
-            tabbed: false,
+            tab: "",
             details: rows,
             items: Vec::new(),
             selected: 0,
@@ -173,7 +174,15 @@ impl Picker {
         }
         Self {
             heading,
-            tabbed: true,
+            tab: "Tab switches, ",
+            ..self
+        }
+    }
+
+    /// The list, whose keys' line says Tab picks an item as the default.
+    pub(crate) fn with_default_key(self) -> Self {
+        Self {
+            tab: "Tab to pick as default, ",
             ..self
         }
     }
@@ -215,11 +224,16 @@ impl Picker {
             KeyCode::Down => self.selected = self.first_pickable(shown.filter(|&at| at > selected)),
             KeyCode::Home => self.selected = self.first_pickable(shown),
             KeyCode::End => self.selected = self.first_pickable(shown.rev()),
-            KeyCode::Enter if self.shown_at().is_some() => return Picked::Chosen(selected),
+            KeyCode::Enter => return self.selection().map_or(Picked::Open, Picked::Chosen),
             KeyCode::Esc => return Picked::Closed,
             _ => {}
         }
         Picked::Open
+    }
+
+    /// The item selected, unless the filter matches none.
+    pub(crate) fn selection(&self) -> Option<usize> {
+        self.shown_at().map(|_| self.selected)
     }
 
     /// Where the selection is among the items shown, unless none is.
@@ -264,7 +278,7 @@ impl Picker {
             None if yields => "Esc or type to close",
             None => "Esc to close",
         };
-        let tab = if self.tabbed { "Tab switches, " } else { "" };
+        let tab = self.tab;
         let mut rows = vec![self.heading.clone()];
         rows.extend(self.details.iter().cloned());
         if !self.picking {

@@ -1,0 +1,16 @@
+---
+source: crates/openclank-tui/src/app/config/tests/default_model.rs
+expression: "drawn(&app, 44)"
+---
+"                                            "
+"Switch the model  prices per million tokens,"
+"in/out                                      "
+"Filter:                                     "
+"❯ ● openrouter/vendor/model  $2/$10  200k   "
+"    openrouter/vendor/next   $2/$10  200k   "
+"↑↓ to move, Enter to pick, Tab to pick as   "
+"default, type to filter, Esc to close       "
+"                                            "
+"────────────────────────────────────────────"
+"❯                                           "
+"○ vendor/model · $0 · ? for help            "
