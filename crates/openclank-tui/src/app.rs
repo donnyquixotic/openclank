@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use openclank_core::permissions::Autonomy;
 use openclank_core::record::{
     ApprovalRequested, Binding, Effort, ForSession, InputSource, Op, PermissionMode, Record,
-    RecordBody, Refusal, Seq, SessionId, TurnEnd, since_fork,
+    RecordBody, Refusal, SessionId, TurnEnd, since_fork,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::AutoRuns;
@@ -82,15 +82,7 @@ pub struct App {
     find: Option<String>,
     /// Whether the terminal's view, then the phone's, has search open.
     searching: [bool; 2],
-    /// Your messages that began a turn, oldest first, which `/fork` can go
-    /// back to: where the fork's copy ends, and what goes into its input.
-    fork_points: Vec<(Seq, String)>,
-    /// The goal set just before the next message, which forking from that
-    /// message leaves out.
-    goal_set: Option<Seq>,
-    /// The message picked for the fork's input, which the fork takes once
-    /// written.
-    fork_draft: Option<String>,
+    fork: fork::Fork,
     /// The sessions of the list `/resume` opened last, by their numbers,
     /// less one, which `/resume` and a number picks from.
     listed: Vec<SessionId>,
@@ -652,7 +644,7 @@ impl App {
     /// Takes in what you sent before the session was opened: Up and Ctrl+R
     /// reach it, and `/fork` can go back to it.
     fn earlier_input(&mut self, record: &Record) {
-        self.fork_point(record);
+        self.fork.note(record);
         if let RecordBody::UserInput(input) = &record.body
             && input.source == InputSource::Tui
             && !command::written_for_you(&input.text)
@@ -699,7 +691,7 @@ impl App {
         if let EventKind::Forked { fork, reads } = &event.kind {
             self.next = Some(Next::Fork {
                 fork: *fork,
-                draft: self.fork_draft.take(),
+                draft: self.fork.take_draft(),
                 reads: reads.clone(),
             });
         }
@@ -723,9 +715,9 @@ impl App {
                 RecordBody::InputReturned(returned) => self.input.prepend(&returned.text),
                 RecordBody::UserInput(_) => {
                     self.sent = true;
-                    self.fork_point(&appended.record);
+                    self.fork.note(&appended.record);
                 }
-                RecordBody::Goal(_) => self.fork_point(&appended.record),
+                RecordBody::Goal(_) => self.fork.note(&appended.record),
                 RecordBody::Delegated(delegated) => {
                     self.delegated(delegated, appended.record.millis(), now);
                 }
