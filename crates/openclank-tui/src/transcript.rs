@@ -436,10 +436,10 @@ impl Transcript {
             },
             RecordBody::CommandRan(ran) => self.command_ran(ran),
             RecordBody::Repair(_) => self.note("a torn last record was cut off"),
-            RecordBody::Compacted(compacted) => self.note(&format!(
-                "compacted: turns 1 to {} are now a summary",
-                compacted.kept_from - 1
-            )),
+            RecordBody::Compacted(compacted) => self.note(&match compacted.kept_from - 1 {
+                1 => "compacted: turn 1 is now a summary".to_owned(),
+                last => format!("compacted: turns 1 to {last} are now a summary"),
+            }),
             RecordBody::CompactedInTurn(_) => {
                 self.note("compacted: this turn's earlier steps are now a summary");
             }
