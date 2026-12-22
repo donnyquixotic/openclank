@@ -288,13 +288,13 @@ fn walk(
 /// `shown` with a note when `unreadable` entries were skipped, so a search
 /// that could not see everything does not read as complete.
 fn with_unreadable(mut shown: String, unreadable: usize) -> String {
-    if unreadable > 0 {
-        // Writing to a String cannot fail.
-        let _ = writeln!(
-            shown,
-            "[{unreadable} entries could not be read and were skipped.]"
-        );
-    }
+    let skipped = match unreadable {
+        0 => return shown,
+        1 => "1 entry could not be read and was skipped".to_owned(),
+        count => format!("{count} entries could not be read and were skipped"),
+    };
+    // Writing to a String cannot fail.
+    let _ = writeln!(shown, "[{skipped}.]");
     shown
 }
 
@@ -381,4 +381,23 @@ fn bounded(items: &[String], limit: usize, what: &str, advice: &str) -> String {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entries_that_could_not_be_read_are_counted_under_the_result() {
+        let shown = |unreadable| with_unreadable("a.txt\n".to_owned(), unreadable);
+        assert_eq!(shown(0), "a.txt\n");
+        assert_eq!(
+            shown(1),
+            "a.txt\n[1 entry could not be read and was skipped.]\n"
+        );
+        assert_eq!(
+            shown(2),
+            "a.txt\n[2 entries could not be read and were skipped.]\n"
+        );
+    }
 }

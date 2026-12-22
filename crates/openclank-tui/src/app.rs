@@ -607,6 +607,7 @@ impl App {
         let (copied, own) = records.split_at(records.len() - since_fork(records).len());
         for record in copied {
             self.earlier_input(record);
+            self.transcript.set_price(self.status.session_price());
             self.transcript.history(record);
             if !matches!(record.body, RecordBody::RequestOutcome(_)) {
                 self.status.record(&record.body);
@@ -1246,9 +1247,10 @@ impl App {
             Some(goal) => {
                 let time = status::elapsed(Instant::now().saturating_duration_since(goal.since));
                 let state = if goal.paused { "paused" } else { "running" };
+                let turns = if goal.turns == 1 { "turn" } else { "turns" };
                 let mut lines = vec![
                     format!("goal: {}", goal.condition),
-                    format!("{state} for {time}, {} turns", goal.turns),
+                    format!("{state} for {time}, {} {turns}", goal.turns),
                 ];
                 lines.extend(
                     goal.reason

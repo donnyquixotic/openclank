@@ -478,10 +478,10 @@ fn an_mcp_server_starts_without_the_variables_a_session_keeps_from_it() {
             .detail
             .clone()
     };
-    assert_eq!(offered(""), "1 tools: mcp__probe__seen");
+    assert_eq!(offered(""), "1 tool: mcp__probe__seen");
     assert_eq!(
         offered(&format!("\"{variable}\"")),
-        "1 tools: mcp__probe__unseen"
+        "1 tool: mcp__probe__unseen"
     );
 }
 
