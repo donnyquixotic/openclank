@@ -100,6 +100,18 @@ fn a_tool_is_named_as_hooks_name_it_with_the_peers_fields() {
 }
 
 #[test]
+fn a_write_is_named_as_hooks_name_it_with_the_peers_fields() {
+    let args: JsonObject = serde_json::from_str(r#"{"path":"a.rs","content":"x"}"#).unwrap();
+    assert_eq!(
+        Hooks::default().tool("write", &args),
+        Some((
+            "Write".to_owned(),
+            json!({"file_path": "a.rs", "content": "x"})
+        ))
+    );
+}
+
+#[test]
 fn a_matcher_picks_its_tools_and_none_takes_them_all() {
     let hook = |matcher: Option<&str>| Hook {
         matcher: matcher.map(|matcher| Regex::new(matcher).unwrap()),

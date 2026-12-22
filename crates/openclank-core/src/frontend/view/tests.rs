@@ -311,6 +311,11 @@ fn verbose_names_what_each_lookup_covered_and_how_much_came_back() {
             "grep fn main in src · 2 lines",
         ),
         (
+            "glob",
+            json!({"pattern": "**/*.rs"}),
+            "glob **/*.rs in . · 2 lines",
+        ),
+        (
             "web_fetch",
             json!({"url": "https://example.com/"}),
             "fetch https://example.com/ · 2 lines",

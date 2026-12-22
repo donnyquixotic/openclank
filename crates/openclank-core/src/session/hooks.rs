@@ -13,7 +13,7 @@ use super::goal::IDLE_TURNS;
 use super::{Session, SessionError};
 use crate::hooks::{self, Answer, Event};
 use crate::record::{
-    GoalStop, HookRan, HookResult, InputSource, InputState, JsonObject, Op, RecordBody,
+    GoalStop, HookRan, HookResult, InputSource, InputState, JsonObject, Op, RecordBody, Refusal,
 };
 use crate::tools::Stop;
 
@@ -198,7 +198,7 @@ impl Session {
                 let text = format!(
                     "The model went {IDLE_TURNS} turns in a row without calling a tool, so the Stop hook doesn't send it back again."
                 );
-                self.refuse(super::commands::Refusal::Hook, &text)?;
+                self.refuse(Refusal::Hook, &text)?;
                 self.pause_goal_for(GoalStop::NoProgress)
             }
             Some(AtStop::Continue(reason)) => self

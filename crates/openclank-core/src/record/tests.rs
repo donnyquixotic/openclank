@@ -761,6 +761,19 @@ fn a_command_intent_says_where_it_runs_and_an_older_one_reads_as_outside() {
 }
 
 #[test]
+fn only_a_shell_call_with_background_starts_a_background_command() {
+    let started = |tool: &str, background: bool| {
+        let args = json!({ "command": "npm run dev", "background": background });
+        let intent: ToolIntent =
+            serde_json::from_value(json!({ "op": 1, "tool": tool, "args": args })).unwrap();
+        intent.background_command().map(str::to_owned)
+    };
+    assert_eq!(started("shell", true).as_deref(), Some("npm run dev"));
+    assert_eq!(started("shell", false), None);
+    assert_eq!(started("mcp__jobs__run", true), None);
+}
+
+#[test]
 fn money_shows_to_at_most_four_decimal_places_and_records_keep_every_digit() {
     let money = |text: &str| text.parse::<Money>().unwrap();
 
@@ -810,4 +823,33 @@ fn a_refused_payment_recorded_as_final_still_reads() {
             .unwrap()
             .starts_with(r#"{"class":"limited","#)
     );
+}
+
+#[test]
+fn an_engine_errors_class_is_written_by_name() {
+    let names = [
+        (Refusal::Model, "model"),
+        (Refusal::Answer, "answer"),
+        (Refusal::Mode, "mode"),
+        (Refusal::Rules, "rules"),
+        (Refusal::Skill, "skill"),
+        (Refusal::Attachment, "attachment"),
+        (Refusal::Compact, "compact"),
+        (Refusal::Undo, "undo"),
+        (Refusal::Plan, "plan"),
+        (Refusal::Delegate, "delegate"),
+        (Refusal::Goal, "goal"),
+        (Refusal::Hook, "hook"),
+        (Refusal::Reply, "reply"),
+        (Refusal::Budget, "budget"),
+        (Refusal::Fork, "fork"),
+        (Refusal::Fallback, "fallback"),
+    ];
+    for (refusal, name) in names {
+        assert_eq!(refusal.as_str(), name);
+    }
+    let unknown = r#"{"class":"weather","message":"it rains"}"#;
+    let error: EngineError = serde_json::from_str(unknown).unwrap();
+    assert!(names.iter().all(|&(refusal, _)| !error.is(refusal)));
+    assert_eq!(serde_json::to_string(&error).unwrap(), unknown);
 }

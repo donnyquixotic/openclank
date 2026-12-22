@@ -4,13 +4,12 @@
 
 use std::sync::Arc;
 
-use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::frontend::{EventKind, ListedRule, Permissions};
 use crate::permissions::{
     Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, Rule, RuleFiles, disallow_in,
 };
-use crate::record::{ModeSet, PermissionMode, RecordBody};
+use crate::record::{ModeSet, PermissionMode, RecordBody, Refusal};
 
 /// Why `/permissions add` refuses a wildcard or quotes.
 const NO_WILDCARD: &str = "Not a rule: a rule is a command prefix and needs no wildcard or quotes; `cargo` covers `cargo build`.";

@@ -38,8 +38,8 @@ impl WriteTool {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Edit => "edit",
-            Self::Write => "write",
+            Self::Edit => EditArgs::NAME,
+            Self::Write => WriteArgs::NAME,
         }
     }
 
@@ -187,6 +187,9 @@ pub struct EditArgs {
 }
 
 impl EditArgs {
+    /// The tool's name.
+    pub const NAME: &str = "edit";
+
     /// As the model wrote it, relative to the workspace.
     #[must_use]
     pub fn path(&self) -> &str {
@@ -215,6 +218,9 @@ pub struct WriteArgs {
 }
 
 impl WriteArgs {
+    /// The tool's name.
+    pub const NAME: &str = "write";
+
     /// As the model wrote it, relative to the workspace.
     #[must_use]
     pub fn path(&self) -> &str {

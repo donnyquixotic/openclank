@@ -1,8 +1,10 @@
 //! Records of tool operations, from the call to its outcome.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::types::{ErrorInfo, JsonObject, Op};
+use crate::tools::ShellCall;
 
 /// A tool call of the model's entered the engine; this record opens the
 /// operation, and its `seq` is the operation's id.
@@ -83,6 +85,18 @@ pub struct ToolIntent {
     /// older than the sandbox, whose commands ran outside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<Sandbox>,
+}
+
+impl ToolIntent {
+    /// The command, as written, that the call started in the background.
+    /// Such an intent is written only as its command starts.
+    #[must_use]
+    pub fn background_command(&self) -> Option<&str> {
+        let started =
+            self.tool == ShellCall::NAME && self.args.get("background") == Some(&true.into());
+        let command = self.args.get("command").and_then(Value::as_str);
+        started.then(|| command.unwrap_or_default())
+    }
 }
 
 /// Where a command runs.
