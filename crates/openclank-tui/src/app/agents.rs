@@ -437,7 +437,7 @@ impl App {
     pub(super) fn show_whole(&mut self, searched: bool, kept_in_thread: Option<bool>) {
         let open = match self.viewing {
             Some(Task::Agent(child)) => Some(child),
-            _ => None,
+            Some(Task::Command(..)) | None => None,
         };
         self.transcript
             .set_searched(searched, kept_in_thread == Some(false));
