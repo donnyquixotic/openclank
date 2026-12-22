@@ -132,12 +132,9 @@ impl Picker {
     }
 
     /// The list, narrowed as you type to the items that hold what is
-    /// typed, which are `entries`.
-    pub(crate) fn filtered(self, entries: &'static str) -> Self {
-        Self {
-            entries: Some(entries),
-            ..self
-        }
+    /// typed when `entries` names what they are.
+    pub(crate) fn filtered(self, entries: Option<&'static str>) -> Self {
+        Self { entries, ..self }
     }
 
     /// What is typed to narrow the list, on one that typing narrows.
@@ -145,14 +142,10 @@ impl Picker {
         self.entries.map(|_| self.filter.typed())
     }
 
-    /// Adds `text`, typed or pasted, to the filter, and says whether the
-    /// list has one.
-    pub(crate) fn filter_more(&mut self, text: &str) -> bool {
-        if self.entries.is_some() {
-            self.filter.push(text);
-            self.narrow();
-        }
-        self.entries.is_some()
+    /// Adds `text`, pasted, to the filter of a list that typing narrows.
+    pub(crate) fn filter_more(&mut self, text: &str) {
+        self.filter.push(text);
+        self.narrow();
     }
 
     /// Keeps the items that hold the filter and selects the first.

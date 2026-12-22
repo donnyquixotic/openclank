@@ -303,24 +303,22 @@ impl Open {
     /// typing, an open file and a question keep their keys.
     fn yields_to_typing(&self) -> bool {
         match self {
-            Self::Picker(picker, picking) => {
-                picker.filter().is_none()
-                    && match picking {
-                        Picking::Model
-                        | Picking::Settings
-                        | Picking::Effort
-                        | Picking::Theme
-                        | Picking::Status
-                        | Picking::Mcp
-                        | Picking::Remote
-                        | Picking::Modes
-                        | Picking::Autonomy(_)
-                        | Picking::Permissions
-                        | Picking::Setting(_)
-                        | Picking::Fork => true,
-                        Picking::Undo(_) | Picking::Plan | Picking::TakeOver(_) => false,
-                    }
-            }
+            Self::Picker(picker, _) if picker.filter().is_some() => false,
+            Self::Picker(_, picking) => match picking {
+                Picking::Model
+                | Picking::Settings
+                | Picking::Effort
+                | Picking::Theme
+                | Picking::Status
+                | Picking::Mcp
+                | Picking::Remote
+                | Picking::Modes
+                | Picking::Autonomy(_)
+                | Picking::Permissions
+                | Picking::Setting(_)
+                | Picking::Fork => true,
+                Picking::Undo(_) | Picking::Plan | Picking::TakeOver(_) => false,
+            },
             Self::Resume(_) => false,
             Self::Changes(view) => !view.is_open(),
         }
@@ -851,25 +849,20 @@ impl App {
     /// Whether what you type goes into the input: nothing open keeps its
     /// keys, and the list open, if any, yields to typing.
     fn typing_reaches_input(&self) -> bool {
-        self.keys_free() && self.picker.as_ref().is_none_or(Open::yields_to_typing)
-    }
-
-    /// Whether `/` typed now closes the list open and opens the `/` menu,
-    /// as typing does over a list that yields to it: over a list that
-    /// filters, while nothing is typed in the filter.
-    fn slash_opens_menu(&self, code: KeyCode) -> bool {
-        code == KeyCode::Char('/')
-            && self.keys_free()
-            && matches!(&self.picker, Some(Open::Picker(picker, _)) if picker.filter() == Some(""))
-    }
-
-    /// Whether no pairing question, approval, `/tasks` or thread keeps
-    /// the keys.
-    const fn keys_free(&self) -> bool {
         self.pairing.is_none()
             && self.prompt.is_none()
             && self.tasks.is_none()
             && self.viewing.is_none()
+            && self.picker.as_ref().is_none_or(Open::yields_to_typing)
+    }
+
+    /// Whether `code` is a `/` over a list with nothing in its filter,
+    /// which opens the `/` menu as it does over the lists typing closes.
+    fn slash_opens_menu(&self, code: KeyCode) -> bool {
+        code == KeyCode::Char('/')
+            && self.tasks.is_none()
+            && self.viewing.is_none()
+            && matches!(&self.picker, Some(Open::Picker(picker, _)) if picker.filter() == Some(""))
     }
 
     /// Whether collapsed output is shown whole, as Ctrl+O switches it.
@@ -1487,16 +1480,12 @@ impl App {
     /// Inserts pasted text into the input, closing a list that yields to
     /// typing, or into the filter of a list that filters.
     pub fn paste(&mut self, text: &str) {
-        let filtered = match &mut self.picker {
-            Some(Open::Resume(list)) => {
-                list.filter_more(text);
-                true
+        match &mut self.picker {
+            Some(Open::Resume(list)) => return list.filter_more(text),
+            Some(Open::Picker(picker, _)) if picker.filter().is_some() => {
+                return picker.filter_more(text);
             }
-            Some(Open::Picker(picker, _)) => picker.filter_more(text),
-            Some(Open::Changes(_)) | None => false,
-        };
-        if filtered {
-            return;
+            _ => {}
         }
         if self.typing_reaches_input() {
             self.picker = None;

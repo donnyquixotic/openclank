@@ -52,8 +52,11 @@ impl App {
                 .iter()
                 .position(|model| model.to_string() == current)
         });
-        let picker = Picker::new("Switch the model", names, 0)
-            .map(|picker| picker.with_columns(COLUMNS, columns).filtered("model"));
+        let picker = Picker::new("Switch the model", names, 0).map(|picker| {
+            picker
+                .with_columns(COLUMNS, columns)
+                .filtered(Some("model"))
+        });
         self.picker = match current {
             Some(current) => picker.map(|picker| picker.with_current(current)),
             None => picker,

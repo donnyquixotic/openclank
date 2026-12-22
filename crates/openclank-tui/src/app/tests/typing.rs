@@ -173,12 +173,12 @@ fn twelve_models() -> App {
     app
 }
 
-fn switch(endpoint: &str, model: &str) -> Option<Command> {
-    Some(Command::SetModel(Binding {
+fn switch(endpoint: &str, model: &str) -> Command {
+    Command::SetModel(Binding {
         endpoint: endpoint.to_owned(),
         model: model.to_owned(),
         effort: None,
-    }))
+    })
 }
 
 #[test]
@@ -200,7 +200,10 @@ fn typing_narrows_the_model_list_and_enter_switches_to_the_match_selected() {
     assert!(shown.contains("type to filter, Esc to clear"), "{shown}");
     assert_eq!(app.key(key(KeyCode::Down)), None);
     assert_eq!(app.key(key(KeyCode::Down)), None, "the last match stays");
-    assert_eq!(app.key(key(KeyCode::Enter)), switch("remote", "alphabet"));
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(switch("remote", "alphabet"))
+    );
     assert_eq!(app.input.text().0, "");
     assert!(app.picker.is_none(), "closed once picked");
 }
@@ -221,7 +224,7 @@ fn esc_clears_the_model_filter_then_closes_and_backspace_stops_at_empty() {
         app.picker.is_some(),
         "Backspace on an empty filter does nothing"
     );
-    assert_eq!(app.key(key(KeyCode::Enter)), switch("local", "alpha"));
+    assert_eq!(app.key(key(KeyCode::Enter)), Some(switch("local", "alpha")));
     assert_eq!(submit(&mut app, "/model"), None);
     assert_eq!(app.key(key(KeyCode::Esc)), None);
     assert!(app.picker.is_none(), "Esc with no filter closes");
@@ -235,7 +238,10 @@ fn a_slash_in_a_model_filter_is_part_of_it_and_a_paste_goes_into_it() {
     assert!(app.menu_typed().is_none(), "no / menu");
     assert!(tall(&app).contains("8 of 12 match"));
     app.paste("ka");
-    assert_eq!(app.key(key(KeyCode::Enter)), switch("remote", "kappa"));
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(switch("remote", "kappa"))
+    );
     assert_eq!(app.input.text().0, "");
 }
 
@@ -245,7 +251,7 @@ fn a_line_from_the_phone_leaves_the_model_list_and_its_filter_as_they_are() {
     typed(&mut app, "bet");
     assert_eq!(app.submit("hi".to_owned()), Some(message("hi")));
     assert!(tall(&app).contains("Filter: bet"));
-    assert_eq!(app.key(key(KeyCode::Enter)), switch("local", "beta"));
+    assert_eq!(app.key(key(KeyCode::Enter)), Some(switch("local", "beta")));
 }
 
 #[test]

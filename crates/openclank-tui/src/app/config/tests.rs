@@ -684,13 +684,17 @@ fn a_model_lines_choices_narrow_as_you_type_and_other_lines_close() {
     assert_eq!(press(&mut app, KeyCode::Char('/')), None);
     assert!(app.picker.is_none(), "/ closed the choices");
     assert!(app.menu_typed().is_some(), "and opened the / menu");
-    assert_eq!(press(&mut app, KeyCode::Esc), None);
-    app.input.clear_into_history();
+}
+
+#[test]
+fn a_line_whose_choices_are_not_models_still_closes_when_you_type() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
     open(&mut app);
     assert_eq!(pick(&mut app, 3), None);
     assert!(list(&app).last().unwrap().ends_with("Esc or type to close"));
     assert_eq!(press(&mut app, KeyCode::Char('v')), None);
     assert!(app.picker.is_none(), "the Output line's choices closed");
     assert_eq!(app.input.text().0, "v");
-    assert_eq!(file.saved(), [Change::Fallback(Some(model(NEXT)))]);
+    assert_eq!(file.saved(), []);
 }
