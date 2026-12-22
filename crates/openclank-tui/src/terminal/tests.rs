@@ -741,3 +741,31 @@ fn without_color_every_cell_is_drawn_in_the_terminals_own_colors() {
     );
     assert!(!colored(&screen));
 }
+
+#[test]
+fn without_color_a_failed_check_in_doctors_report_is_still_bold() {
+    crate::mark::use_no_color();
+    let report = ["ok    data  /data", "fail  model  none", "1 failed: model"];
+    let mut app = scrollback().with_doctor(move || {
+        let (sender, lines) = std::sync::mpsc::channel();
+        sender.send(report.map(str::to_owned).to_vec()).unwrap();
+        lines
+    });
+    app.paste("/doctor");
+    assert_eq!(
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        None
+    );
+    assert!(app.refresh_doctor(*START));
+    let mut screen = open(TestBackend::new(40, 12), 3);
+    screen.draw(&mut app, *START).unwrap();
+    assert!(!colored(&screen));
+    let buffer = screen.terminal.backend().inner().buffer();
+    let bold = |text: &str| {
+        let shown = rows(buffer);
+        let row = shown.iter().position(|row| row == text).unwrap();
+        let cell = &buffer[(0, u16::try_from(row).unwrap())];
+        cell.modifier.contains(ratatui::style::Modifier::BOLD)
+    };
+    assert_eq!(report.map(bold), [false, true, true]);
+}

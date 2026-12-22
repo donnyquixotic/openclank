@@ -5,13 +5,17 @@ use std::time::{Duration, Instant};
 
 use openclank_core::redact::Redactor;
 
+use ratatui::style::{Color, Modifier, Style};
+
 use super::super::doctor::DEADLINE;
 use super::*;
 use crate::testing::texts;
 
-const REPORT: [&str; 2] = [
-    "ok    model                echo/echo, built in, offline and free",
+const REPORT: [&str; 4] = [
+    "ok    configuration        config.toml",
     "note  sandbox              works: bubblewrap",
+    "fail  endpoint ollama      nothing is listening at 127.0.0.1:11434",
+    "1 failed: endpoint ollama",
 ];
 
 /// An interface whose `/doctor` waits on the receiver given back, the
@@ -29,7 +33,7 @@ fn checking(app: &App, now: Instant) -> Option<String> {
 }
 
 #[test]
-fn doctor_shows_a_moving_checking_line_then_the_report_as_one_note_and_sends_nothing() {
+fn doctor_shows_a_moving_checking_line_then_the_report_as_one_block_and_sends_nothing() {
     let (mut app, sender) = doctor(app());
     assert_eq!(submit(&mut app, "/doctor"), None);
     assert_eq!(finished(&mut app), Vec::<String>::new());
@@ -130,5 +134,64 @@ fn doctors_report_is_drawn_redacted_by_the_sessions_redactor() {
     assert_eq!(
         finished(&mut app),
         ["ok    hook Stop            `notify --token [REDACTED:credential]`"]
+    );
+}
+
+/// Each span of the report drawn from `lines`, with its style, a list a
+/// line.
+fn drawn_report(lines: &[&str]) -> Vec<Vec<(String, Style)>> {
+    let (mut app, sender) = doctor(app());
+    assert_eq!(submit(&mut app, "/doctor"), None);
+    let lines = lines.iter().map(|&line| line.to_owned()).collect();
+    sender.send(lines).unwrap();
+    assert!(app.refresh_doctor(Instant::now()));
+    app.take_finished(80)
+        .into_iter()
+        .map(|line| {
+            line.spans
+                .into_iter()
+                .map(|span| (span.content.into_owned(), span.style))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_reports_status_words_are_coloured_and_its_text_is_ordinary_but_for_what_failed() {
+    let drawn = drawn_report(&REPORT);
+    let plain = Style::new();
+    let red = plain.fg(Color::Red);
+    let styles: Vec<[(&str, Style); 2]> = vec![
+        [
+            ("ok", plain.fg(Color::Green)),
+            ("    configuration        config.toml", plain),
+        ],
+        [
+            ("note", plain.add_modifier(Modifier::DIM)),
+            ("  sandbox              works: bubblewrap", plain),
+        ],
+        [
+            ("fail", red.bold()),
+            (
+                "  endpoint ollama      nothing is listening at 127.0.0.1:11434",
+                red,
+            ),
+        ],
+        [("1", red.bold()), (" failed: endpoint ollama", red.bold())],
+    ];
+    let expected: Vec<Vec<(String, Style)>> = styles
+        .into_iter()
+        .map(|line| line.map(|(text, style)| (text.to_owned(), style)).to_vec())
+        .collect();
+    assert_eq!(drawn, expected);
+}
+
+#[test]
+fn a_report_in_which_nothing_failed_ends_in_ordinary_text() {
+    let drawn = drawn_report(&[REPORT[0], REPORT[1], "Nothing failed."]);
+    let last = drawn.last().unwrap();
+    assert!(
+        last.iter().all(|(_, style)| *style == Style::new()),
+        "{last:?}"
     );
 }

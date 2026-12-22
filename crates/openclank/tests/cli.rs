@@ -605,12 +605,13 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
             "note sandbox",
             "ok file",
             "note clipboard",
+            "Nothing failed.",
         ]
     );
 }
 
 #[test]
-fn doctor_fails_an_endpoint_nothing_listens_at_and_notes_its_model() {
+fn doctor_fails_an_endpoint_nothing_listens_at_and_its_model() {
     let config = data_dir("doctor-dead-config");
     let data = data_dir("doctor-dead-data");
     std::fs::create_dir_all(&config).unwrap();
@@ -623,7 +624,12 @@ fn doctor_fails_an_endpoint_nothing_listens_at_and_notes_its_model() {
     let stdout = String::from_utf8(dead.stdout).unwrap();
     let lines: Vec<_> = stdout.lines().collect();
     assert!(
-        lines.contains(&"note  model                openrouter/anthropic/claude-sonnet-5.5: its endpoint can't be reached"),
+        lines.contains(&"fail  model                openrouter/anthropic/claude-sonnet-5.5: its endpoint can't be reached"),
+        "{stdout}"
+    );
+    assert_eq!(
+        lines.last(),
+        Some(&"2 failed: model, endpoint openrouter"),
         "{stdout}"
     );
     // A refused connection on Windows takes about 2 s of the 3 s deadline.

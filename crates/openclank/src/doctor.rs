@@ -1,5 +1,5 @@
 //! `openclank doctor`: checks what a session needs, one line per check, and
-//! says what is wrong. Each configured endpoint is asked for its list of
+//! says what is wrong, a last line naming each check that failed. Each configured endpoint is asked for its list of
 //! models, without its key, to see that something answers there. The exit
 //! code is 1 when any check fails.
 
@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
+use std::iter;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -254,14 +255,27 @@ fn print(out: &mut impl Write, report: &Report) -> io::Result<()> {
         .try_for_each(|line| writeln!(out, "{line}"))
 }
 
-/// The report's checks, one line each, redacted by its redactor, since a
-/// line can quote a URL or a value from the configuration, and any of
-/// those can hold a key.
+/// The report's checks, one line each, then a line naming those that
+/// failed, redacted by its redactor, since a line can quote a URL or a
+/// value from the configuration, and any of those can hold a key.
 fn lines(report: &Report) -> Vec<String> {
+    let failed: Vec<&str> = report
+        .checks
+        .iter()
+        .filter(|check| check.status == Status::Fail)
+        .map(|check| check.subject.as_str())
+        .collect();
+    let last = if failed.is_empty() {
+        "Nothing failed.".to_owned()
+    } else {
+        format!("{} failed: {}", failed.len(), failed.join(", "))
+    };
     report
         .checks
         .iter()
-        .map(|check| report.redactor.redact(&check.to_string()).into_owned())
+        .map(Check::to_string)
+        .chain(iter::once(last))
+        .map(|line| report.redactor.redact(&line).into_owned())
         .collect()
 }
 
@@ -480,8 +494,7 @@ fn model(config: Config, data_dir: Option<&Path>, reached: bool) -> Check {
         Err(error) => return fail(error.to_string()),
     };
     if !reached {
-        let detail = format!("{name}: its endpoint can't be reached");
-        return Check::new(Status::Note, "model", detail);
+        return fail(format!("{name}: its endpoint can't be reached"));
     }
     let Some(entry) = catalog.entry(&model) else {
         return Check::new(
