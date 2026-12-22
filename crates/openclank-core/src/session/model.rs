@@ -247,7 +247,7 @@ impl Session {
         };
         active.effort = binding.effort;
         self.append(RecordBody::Model(ModelSet { model: binding }))?;
-        if self.planned_from.is_some()
+        if self.planning.is_on()
             && let Some(planner) = &self.roles.planner
         {
             let note = format!(
@@ -267,8 +267,8 @@ impl Session {
         if let Some(next) = self.next.take() {
             self.implementer = next;
         }
-        self.active = match (&self.planned_from, &self.roles.planner) {
-            (Some(_), Some(planner)) => planner.clone(),
+        self.active = match (self.planning.is_on(), &self.roles.planner) {
+            (true, Some(planner)) => planner.clone(),
             _ => self.implementer.clone(),
         };
     }

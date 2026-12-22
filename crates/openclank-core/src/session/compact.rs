@@ -38,13 +38,37 @@ const MAX_COMPACTIONS_IN_A_ROW: u32 = 2;
 /// What the model is asked for, after the turns it summarizes.
 pub(super) const SUMMARY_PROMPT: &str = "Summarize the conversation so far, so that you can continue the work from the summary alone. Keep the user's goals and instructions, the decisions made and why, the files read or changed and how, the commands run and what they showed, and what remains to be done. Be specific and brief. Reply with the summary only.";
 
+/// What compaction keeps from one request or turn to the next.
+#[derive(Default)]
+pub(super) struct Compaction {
+    /// Set by `/compact`, with its focus: the conversation is compacted once
+    /// no turn runs.
+    asked: Option<String>,
+    /// The automatic compactions since a request last left enough room.
+    in_a_row: u32,
+    /// About how many tokens the system prompt and tools of the last
+    /// completed request took; `None` before the first.
+    prefix_measured: Option<u64>,
+}
+
+impl Compaction {
+    pub(super) fn ask(&mut self, focus: String) {
+        self.asked = Some(focus);
+    }
+
+    /// Whether the automatic compactions in a row reached their limit.
+    const fn is_spent(&self) -> bool {
+        self.in_a_row >= MAX_COMPACTIONS_IN_A_ROW
+    }
+}
+
 impl Session {
     /// Compacts the conversation when `/compact` asked for it.
     pub(super) async fn compact_if_asked(
         &mut self,
         quit: &CancellationToken,
     ) -> Result<(), SessionError> {
-        let Some(focus) = self.compact_asked.take() else {
+        let Some(focus) = self.compaction.asked.take() else {
             return Ok(());
         };
         if self.quitting {
@@ -233,7 +257,7 @@ impl Session {
         // prefix counts: it may have grown since the context was recorded.
         let prefix_gained = self
             .prefix_tokens()
-            .saturating_sub(self.prefix_measured.unwrap_or(0));
+            .saturating_sub(self.compaction.prefix_measured.unwrap_or(0));
         Ok(Some(
             folded
                 .context
@@ -263,10 +287,10 @@ impl Session {
             .context_needed(&caps)?
             .is_none_or(|needed| needed <= u64::from(caps.max_context))
         {
-            self.compactions_in_a_row = 0;
+            self.compaction.in_a_row = 0;
             return Ok(None);
         }
-        if self.compactions_in_a_row >= MAX_COMPACTIONS_IN_A_ROW {
+        if self.compaction.is_spent() {
             self.refuse(Refusal::Compact, STILL_FULL)?;
             return Ok(Some(STILL_FULL));
         }
@@ -289,7 +313,7 @@ impl Session {
             };
             Some(cut)
         };
-        self.compactions_in_a_row += 1;
+        self.compaction.in_a_row += 1;
         let compacted = match cut {
             // Only `/compact` says there is nothing to compact; this request
             // goes as it is.
@@ -299,10 +323,7 @@ impl Session {
         };
         // The second refusal in a row stops the turn at once; a cancel ends
         // it as a cancel instead.
-        if !compacted
-            && !cancel.is_cancelled()
-            && self.compactions_in_a_row >= MAX_COMPACTIONS_IN_A_ROW
-        {
+        if !compacted && !cancel.is_cancelled() && self.compaction.is_spent() {
             self.refuse(Refusal::Compact, STILL_FULL)?;
             return Ok(Some(STILL_FULL));
         }
@@ -322,7 +343,7 @@ impl Session {
     /// tools took, which the next estimate counts any growth from.
     pub(super) fn append_outcome(&mut self, outcome: RequestOutcome) -> Result<(), SessionError> {
         if outcome.status == RequestStatus::Completed {
-            self.prefix_measured = Some(self.prefix_tokens());
+            self.compaction.prefix_measured = Some(self.prefix_tokens());
         }
         self.append(RecordBody::RequestOutcome(outcome))?;
         Ok(())
