@@ -928,3 +928,52 @@ fn ctrl_t_under_a_question_opens_no_list_and_esc_answers_the_question_no() {
         })
     ));
 }
+
+#[test]
+fn ctrl_t_opens_tasks_in_place_of_a_list_or_notes_that_nothing_ran() {
+    let mut app = app().with_models(vec!["local/qwen".parse().unwrap()]);
+    submit(&mut app, "/theme");
+    app.key(ctrl(KeyCode::Char('t')));
+    assert!(app.picker.is_some(), "nothing to list leaves the list open");
+    assert_eq!(
+        finished(&mut app),
+        ["Nothing has run in the background in this session."]
+    );
+    app.apply(&todo(3, &[("write it", "pending")]));
+    submit(&mut app, "/model");
+    app.key(key(KeyCode::Char('q')));
+    app.key(ctrl(KeyCode::Char('t')));
+    assert!(app.picker.is_none(), "the list and its filter closed");
+    assert!(app.tasks.is_some());
+    app.key(key(KeyCode::Esc));
+    assert!(app.picker.is_none() && app.tasks.is_none());
+    submit(&mut app, "/mcp");
+    assert_eq!(
+        app.submit("/tasks".to_owned()),
+        None,
+        "as the phone sends it"
+    );
+    assert!(app.picker.is_none() && app.tasks.is_some());
+}
+
+#[test]
+fn ctrl_t_or_tasks_leaves_a_confirmation_open_and_answering() {
+    let mut app = app();
+    app.apply(&todo(3, &[("write it", "pending")]));
+    app.apply(&event(EventKind::UndoAsks {
+        turn: 2,
+        text: "Undo turn 2?".to_owned(),
+    }));
+    app.key(ctrl(KeyCode::Char('t')));
+    assert!(app.tasks.is_none());
+    assert_eq!(
+        app.submit("/tasks".to_owned()),
+        None,
+        "as the phone sends it"
+    );
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::Undo { confirmed: Some(2) }),
+        "the confirmation still takes the keys"
+    );
+}
