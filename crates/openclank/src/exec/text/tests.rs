@@ -1,7 +1,8 @@
 use openclank_core::frontend::{Event, EventKind, FALLBACK, View};
 use openclank_core::record::{
-    Appended, EngineError, ErrorClass, ErrorInfo, Exit, HookRan, HookResult, Record, RecordBody,
-    RequestOutcome, RequestStatus, Seq, SessionId, ToolCall, ToolOutcome, ToolStatus, Usage,
+    Appended, Binding, EngineError, ErrorClass, ErrorInfo, Exit, HookRan, HookResult, ModelSet,
+    Record, RecordBody, RequestOutcome, RequestStatus, Seq, SessionId, ToolCall, ToolOutcome,
+    ToolStatus, Usage,
 };
 use openclank_core::redact::Redactor;
 
@@ -257,7 +258,7 @@ fn a_refused_or_still_limited_request_prints_no_hint() {
 
 #[test]
 fn a_move_to_the_fallback_model_is_said_on_standard_error() {
-    let moved = "Retrying on gw/spare, your fallback model, for this turn.";
+    let moved = "Switched to gw/spare, your fallback model; /model switches back.";
     let mut text = Text::new(
         View::Normal,
         Terminals {
@@ -270,8 +271,17 @@ fn a_move_to_the_fallback_model_is_said_on_standard_error() {
         class: FALLBACK.to_owned(),
         message: moved.to_owned(),
     }));
-    text.print(&said, &Redactor::new(), &mut out, &mut err)
-        .unwrap();
+    let switched = record(RecordBody::Model(ModelSet {
+        model: Binding {
+            endpoint: "gw".to_owned(),
+            model: "spare".to_owned(),
+            effort: None,
+        },
+    }));
+    for event in [said, switched] {
+        text.print(&event, &Redactor::new(), &mut out, &mut err)
+            .unwrap();
+    }
     assert_eq!(out, b"");
     assert_eq!(
         String::from_utf8(err).unwrap(),

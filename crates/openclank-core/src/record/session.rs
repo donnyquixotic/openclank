@@ -106,7 +106,8 @@ impl fmt::Display for Binding {
     }
 }
 
-/// The session model from the next turn on.
+/// The session model from the next turn on, or from the next request when
+/// the running turn moved to the fallback model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelSet {
     pub model: Binding,

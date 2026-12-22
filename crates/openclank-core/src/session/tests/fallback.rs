@@ -1,7 +1,7 @@
 //! `fallback_model`: a request the endpoint refused or kept limiting, or
 //! that could not reach it, with nothing of a reply accepted, goes once more
-//! on the model you named, and the rest of that turn runs there; the next
-//! turn tries the session's own model first again.
+//! on the model you named, which becomes the session's model as `/model`
+//! would make it.
 
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use crate::provider::{PendingUsage, ProviderError, StreamEvent, UsageSeen};
 use crate::record::{Effort, EngineError, ErrorClass, Money, PermissionMode, RequestOutcome};
 use crate::session::inbox::Inbound;
 
-const LINE: &str = "Retrying on fake/fallback, your fallback model, for this turn.";
+const LINE: &str = "Switched to fake/fallback, your fallback model; /model switches back.";
 
 fn status(code: u16, retry_after: Option<Duration>) -> ProviderError {
     ProviderError::Status {
@@ -146,9 +146,7 @@ fn unreachable(address: &str) -> ProviderError {
 #[test]
 fn a_request_that_cannot_connect_goes_to_the_fallback_after_the_last_attempt() {
     let fallback = Arc::new(FakeProvider::new(vec![reply("From the fallback.")]));
-    let mut own = thrice(&unreachable("127.0.0.1:11434"));
-    own.push(reply("Mine again."));
-    let mut h = with_fallback(own, &fallback);
+    let mut h = with_fallback(thrice(&unreachable("127.0.0.1:11434")), &fallback);
     assert_eq!(h.say("Go.").reason, TurnEnd::Completed);
     assert_eq!(
         (h.provider.requests().len(), fallback.requests().len()),
@@ -158,10 +156,6 @@ fn a_request_that_cannot_connect_goes_to_the_fallback_after_the_last_attempt() {
     // The backoff of one second, then two, before the line.
     let waited: Duration = h.waits.asked.lock().unwrap().iter().sum();
     assert_eq!(waited, Duration::from_secs(3));
-
-    assert_eq!(h.say("Again.").reason, TurnEnd::Completed);
-    let (model, _) = requests(&h).pop().unwrap();
-    assert_eq!(model, "vendor/model");
 }
 
 #[test]
@@ -323,7 +317,7 @@ fn a_fallback_that_cannot_be_used_says_so_at_the_start_and_is_left_out() {
 }
 
 #[test]
-fn the_planner_does_not_fall_back() {
+fn a_planner_you_named_does_not_fall_back_and_switches_nothing() {
     let fallback = Arc::new(FakeProvider::new(vec![reply("Never.")]));
     let planner = Arc::new(FakeProvider::new(vec![failing(status(402, None))]));
     let roles = Roles {
@@ -335,27 +329,19 @@ fn the_planner_does_not_fall_back() {
         models(&fallback, &[("planner", &planner)]),
         roles,
     );
-    h.session
-        .handle(
-            Inbound::Command(Command::Plan("Plan: add x".to_owned())),
-            None,
-        )
-        .unwrap();
-    let finished = block_on(h.session.run_turn(&CancellationToken::new())).unwrap();
-    assert_eq!(finished.reason, TurnEnd::Error);
+    assert_eq!(plan(&mut h).reason, TurnEnd::Error);
     assert_eq!(fallback.requests().len(), 0);
+    assert_eq!(switches(&h.bodies()), Vec::<String>::new());
+    assert_eq!(lines(&h), Vec::<String>::new());
 }
 
 #[test]
-fn the_next_turn_tries_the_session_model_first_and_the_records_name_who_answered() {
+fn the_fallback_becomes_the_sessions_model_and_the_records_name_who_answered() {
     let fallback = Arc::new(FakeProvider::new(vec![
         reply("From the fallback."),
-        reply("Not the session's."),
+        reply("Again from it."),
     ]));
-    let mut h = with_fallback(
-        vec![failing(status(402, None)), reply("Mine again.")],
-        &fallback,
-    );
+    let mut h = with_fallback(vec![failing(status(402, None)), reply("Never.")], &fallback);
     let first = h.say("Go.");
     assert_eq!(h.say("Again.").reason, TurnEnd::Completed);
     let answered: Vec<(String, Option<Money>)> = requests(&h)
@@ -369,39 +355,169 @@ fn the_next_turn_tries_the_session_model_first_and_the_records_name_who_answered
         [
             ("vendor/model".to_owned(), cost("0")),
             ("fallback".to_owned(), cost("0.0066")),
-            ("vendor/model".to_owned(), cost("0.0033")),
+            ("fallback".to_owned(), cost("0.0066")),
         ]
     );
     assert_eq!(Some(first.cost_usd.usd), cost("0.0066"));
-    let turn_models: Vec<String> = h
+    assert_eq!(lines(&h), [LINE], "said once");
+    let models: Vec<String> = h
         .bodies()
         .into_iter()
         .filter_map(|body| match body {
-            RecordBody::TurnStarted(started) => Some(started.model.to_string()),
-            RecordBody::Model(_) => Some("a switch".to_owned()),
+            RecordBody::TurnStarted(started) => Some(format!("turn on {}", started.model)),
+            RecordBody::Model(set) => Some(format!("switch to {}", set.model)),
             _ => None,
         })
         .collect();
-    assert_eq!(turn_models, ["fake/vendor/model"; 2]);
+    assert_eq!(
+        models,
+        [
+            "turn on fake/vendor/model",
+            "switch to fake/fallback",
+            "turn on fake/fallback"
+        ]
+    );
+}
+
+#[test]
+fn a_resumed_session_comes_back_on_the_fallback() {
+    let fallback = Arc::new(FakeProvider::new(vec![reply("From the fallback.")]));
+    let mut h = with_fallback(vec![failing(status(402, None))], &fallback);
+    h.say("Go.");
     let store = h.store.clone();
     drop(h);
-    let resumed = resume::resume(&store, vec![reply("Back on mine.")]);
-    assert!(
-        !resumed
-            .bodies()
-            .iter()
-            .any(|body| matches!(body, RecordBody::Model(_)))
+    let id = store
+        .session_dir()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
+    // The model the launcher resumes a session on.
+    let model = Conversation::of(&opened.records).unwrap().model;
+    assert_eq!(model.unwrap().to_string(), "fake/fallback");
+}
+
+#[test]
+fn a_failure_after_the_switch_ends_the_turn() {
+    let fallback = Arc::new(FakeProvider::new(vec![
+        reply("From the fallback."),
+        failing(status(402, None)),
+        reply("Never."),
+    ]));
+    let mut h = with_fallback(vec![failing(status(402, None)), reply("Never.")], &fallback);
+    h.say("Go.");
+    assert_eq!(h.say("Again.").reason, TurnEnd::Error);
+    assert_eq!(
+        (h.provider.requests().len(), fallback.requests().len()),
+        (1, 2)
     );
-    assert!(
-        resumed
-            .conversation()
-            .messages
-            .iter()
-            .any(|message| message.content
-                == [ContentBlock::Text {
-                    text: "From the fallback.".to_owned()
-                }])
-    );
+    assert_eq!(lines(&h), [LINE]);
+}
+
+/// Runs two turns, the session's own model refusing the first's request
+/// after `during` arrived: the switches recorded, and how many requests the
+/// session's model, the fallback and `fake/other` got.
+fn commanded_before_falling_back(during: Command) -> (Vec<Binding>, [usize; 3]) {
+    let fallback = Arc::new(FakeProvider::new(vec![reply("One."), reply("Two.")]));
+    let other = Arc::new(FakeProvider::new(vec![reply("From yours.")]));
+    let provider = Arc::new(FakeProvider::new(vec![
+        failing(status(402, None)),
+        reply("Never."),
+    ]));
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.models = Arc::new(models(
+        &fallback,
+        &[("other", &other), ("vendor/model", &provider)],
+    ));
+    setup.roles = fallback_role("fake/fallback");
+    let say = |text: &str| {
+        Command::Submit(Submission {
+            text: text.to_owned(),
+            source: InputSource::Tui,
+        })
+    };
+    let (sender, commands) = tokio::sync::mpsc::channel(8);
+    sender.try_send(say("Go.")).unwrap();
+    let mut during = Some(during);
+    let mut after = vec![Command::Quit, say("Again.")];
+    let sink: EventSink = Box::new(move |event| {
+        let line = event.json_line().unwrap();
+        let next = if line.contains(r#""type":"request_started""#) {
+            during.take()
+        } else if line.contains(r#""type":"turn_finished""#) {
+            after.pop()
+        } else {
+            None
+        };
+        if let Some(command) = next {
+            sender.try_send(command).unwrap();
+        }
+    });
+    let store = Store::new();
+    let session = Session::start(writer(&store), setup, sink).unwrap();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    let switched = files::bodies_of(&store)
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::Model(set) => Some(set.model),
+            _ => None,
+        })
+        .collect();
+    let asked = [&provider, &fallback, &other].map(|model| model.requests().len());
+    (switched, asked)
+}
+
+#[test]
+fn a_model_you_switch_to_while_the_turn_runs_still_takes_over_at_the_next() {
+    let other = Binding {
+        model: "other".to_owned(),
+        ..binding("fake")
+    };
+    let (switched, asked) = commanded_before_falling_back(Command::SetModel(other.clone()));
+    assert_eq!(switched, [other]);
+    assert_eq!(asked, [1, 1, 1]);
+}
+
+#[test]
+fn an_effort_you_set_while_the_turn_runs_goes_to_the_fallback() {
+    let high = |model: &str| Binding {
+        model: model.to_owned(),
+        effort: Some(Effort::High),
+        ..binding("fake")
+    };
+    let (switched, asked) = commanded_before_falling_back(Command::SetEffort(Some(Effort::High)));
+    assert_eq!(switched, [high("vendor/model"), high("fallback")]);
+    assert_eq!(asked, [1, 2, 0]);
+}
+
+#[test]
+fn a_plan_on_the_sessions_model_switches_it_like_any_turn() {
+    let fallback = Arc::new(FakeProvider::new(vec![reply("1. Add x.")]));
+    let mut h = with_fallback(vec![failing(status(402, None))], &fallback);
+    let finished = plan(&mut h);
+    assert_eq!(finished.reason, TurnEnd::Completed);
+    assert_eq!(switches(&h.bodies()), ["fake/fallback"]);
+}
+
+/// Runs `/plan`'s turn.
+fn plan(h: &mut Harness) -> TurnFinished {
+    let command = Command::Plan("Plan: add x".to_owned());
+    h.session.handle(Inbound::Command(command), None).unwrap();
+    block_on(h.session.run_turn(&CancellationToken::new())).unwrap()
+}
+
+/// The models `bodies` switch the session to.
+fn switches(bodies: &[RecordBody]) -> Vec<String> {
+    bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::Model(set) => Some(set.model.to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -426,6 +542,20 @@ fn the_fallback_keeps_the_effort_and_gets_no_provider_state_from_another_endpoin
     };
     assert_eq!(states(&sent.messages), 0);
     assert_eq!(states(&h.provider.requests()[1].messages), 1, "its own");
+}
+
+#[test]
+fn a_fallback_without_reasoning_is_sent_no_effort_and_the_session_keeps_it() {
+    let fallback = Arc::new(FakeProvider::new(vec![reply("From the fallback.")]));
+    let mut h = with_fallback(vec![failing(status(402, None))], &fallback);
+    h.session.implementer.effort = Some(Effort::High);
+    h.say("Go.");
+    assert_eq!(fallback.requests()[0].effort, None);
+    let kept = h.bodies().into_iter().find_map(|body| match body {
+        RecordBody::Model(set) => Some(set.model.effort),
+        _ => None,
+    });
+    assert_eq!(kept, Some(Some(Effort::High)));
 }
 
 #[test]
@@ -474,9 +604,13 @@ fn a_fallback_that_would_pass_the_spending_limit_does_not_start() {
 }
 
 #[test]
-fn an_agents_turn_falls_back_and_the_session_model_stays() {
+fn an_agents_fallback_moves_that_agent_alone() {
+    // The agent's second request goes straight to the fallback.
     let agents = Arc::new(FakeProvider::new(vec![failing(status(402, None))]));
-    let fallback = Arc::new(FakeProvider::new(vec![reply("Found it.")]));
+    let fallback = Arc::new(FakeProvider::new(vec![
+        calls(&[("c1", "nothing", "{}")]),
+        reply("Found it."),
+    ]));
     let roles = Roles {
         agents: Some("fake/agents".parse().unwrap()),
         ..fallback_role("fake/fallback")
@@ -505,11 +639,13 @@ fn an_agents_turn_falls_back_and_the_session_model_stays() {
         &record.body,
         RecordBody::AgentReport(report) if report.text == "Found it."
     )));
-    assert!(
-        !parent
-            .iter()
-            .any(|record| matches!(record.body, RecordBody::Model(_)))
-    );
+    let switched = |records: Vec<Record>| {
+        let bodies: Vec<_> = records.into_iter().map(|record| record.body).collect();
+        switches(&bodies)
+    };
+    assert_eq!(switched(parent), Vec::<String>::new());
+    assert_eq!(switched(child), ["fake/fallback"]);
+    assert_eq!(d.session.implementer.model.to_string(), "fake/vendor/model");
 }
 
 /// Runs `/goal ship it` as `exec` does on a session whose own model
@@ -638,15 +774,17 @@ fn a_fallback_set_or_cleared_in_the_session_applies_to_the_next_request() {
         reply("Never."),
     ]));
     let refused = || failing(status(402, None));
+    let own = Arc::new(FakeProvider::new(vec![refused()]));
     let mut h = opening(
-        vec![refused(), refused(), refused()],
-        models(&fallback, &[]),
+        vec![refused(), refused()],
+        models(&fallback, &[("vendor/model", &own)]),
         Roles::default(),
     );
     assert_eq!(h.say("One.").reason, TurnEnd::Error);
     set_fallback(&mut h, Some("fake/fallback"));
     assert_eq!(h.say("Two.").reason, TurnEnd::Completed);
     assert_eq!(lines(&h), [LINE]);
+    h.session.set_model(binding("fake")).unwrap();
     set_fallback(&mut h, None);
     assert_eq!(h.say("Three.").reason, TurnEnd::Error);
     assert_eq!(fallback.requests().len(), 1);

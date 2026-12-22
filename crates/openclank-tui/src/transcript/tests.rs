@@ -11,7 +11,7 @@ use super::Transcript;
 use crate::row::Row;
 use crate::status::Price;
 use crate::testing::{
-    OP, delta, draw, record, texts, turn_body, turn_finished, turn_started, written,
+    OP, delta, draw, record, switched, texts, turn_body, turn_finished, turn_started, written,
 };
 
 const NONE: [&str; 0] = [];
@@ -242,7 +242,7 @@ fn a_refused_or_still_limited_request_hints_at_another_model() {
 
 #[test]
 fn a_move_to_the_fallback_shows_dim_in_the_hints_place_until_the_fallback_fails_too() {
-    let moved = "Retrying on openrouter/fallback, your fallback model, for this turn.";
+    let moved = "Switched to openrouter/fallback, your fallback model; /model switches back.";
     let mut transcript = transcript();
     transcript.apply(&turn_started());
     transcript.apply(&failed_attempt(1, ErrorClass::Refused, "402 on mine"));
@@ -250,6 +250,8 @@ fn a_move_to_the_fallback_shows_dim_in_the_hints_place_until_the_fallback_fails_
         class: FALLBACK.to_owned(),
         message: moved.to_owned(),
     })));
+    // The line already says it, so the switch itself adds nothing.
+    transcript.apply(&record(switched("fallback")));
     transcript.apply(&failed_attempt(
         1,
         ErrorClass::Refused,

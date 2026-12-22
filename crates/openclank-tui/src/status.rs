@@ -182,7 +182,10 @@ impl Status {
             RecordBody::CommandStarted(_) => self.working = true,
             RecordBody::RequestStarted(started) => {
                 self.requesting = Some(format!("{}/{}", started.endpoint, started.model));
-                if !self.turn {
+                if self.turn {
+                    // The fallback model takes over inside a turn.
+                    self.running.clone_from(&self.requesting);
+                } else {
                     self.working = true;
                 }
             }

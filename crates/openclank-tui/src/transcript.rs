@@ -34,6 +34,17 @@ use crate::theme::{self, Role};
 /// The hint under a request the endpoint refused or kept limiting.
 const SWITCH_MODEL: &str = "/model switches to another model.";
 
+/// What one record leaves to the one after it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    /// [`SWITCH_MODEL`] is owed under the failure, unless the turn moves to
+    /// the fallback model.
+    Hint,
+    /// The turn moved to the fallback model, whose line already says the
+    /// switch recorded next.
+    Switch,
+}
+
 /// Whether collapsed units are shown whole: as Ctrl+O sets, and while a
 /// search is open, whatever Ctrl+O set.
 #[derive(Clone, Copy, Default)]
@@ -83,9 +94,8 @@ pub(crate) struct Transcript {
     /// The request failure shown last, so a retry that fails the same way
     /// isn't shown again.
     failed: Option<(Op, String)>,
-    /// The note owed under the last request failure, shown with the next
-    /// record unless that record says the turn moves to the fallback model.
-    owed_note: Option<&'static str>,
+    /// What the last record leaves to the next one.
+    pending: Option<Pending>,
     /// The call of this session whose display is the last unit finished,
     /// so its result, coming next, hangs under it.
     parent: Option<Op>,
@@ -364,8 +374,8 @@ impl Transcript {
                 self.failed = failed;
             }
             // Only a request's last attempt carries either class.
-            self.owed_note = matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
-                .then_some(SWITCH_MODEL);
+            self.pending = matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
+                .then_some(Pending::Hint);
         }
         // A request's tokens are a note, not a step.
         if let Some(Shown::Line(line)) = self.activity.record(body) {
@@ -378,10 +388,9 @@ impl Transcript {
     fn record(&mut self, record: &Record) {
         let body = &record.body;
         let fallback = matches!(body, RecordBody::Error(error) if error.class == FALLBACK);
-        if let Some(note) = self.owed_note.take()
-            && !fallback
-        {
-            self.push_unit(vec![note_row(note)], None, true);
+        let pending = self.pending.take();
+        if pending == Some(Pending::Hint) && !fallback {
+            self.push_unit(vec![note_row(SWITCH_MODEL)], None, true);
         }
         match body {
             RecordBody::UserInput(input) => self.user_input(input),
@@ -392,6 +401,7 @@ impl Transcript {
             // Under the failure, at once, as the turn goes on.
             RecordBody::Error(error) if fallback => {
                 self.push_unit(vec![note_row(&error.message)], None, true);
+                self.pending = Some(Pending::Switch);
             }
             // An engine error names a command it refused, or a step that
             // ends the turn; either way the reply is left whole.
@@ -401,6 +411,7 @@ impl Transcript {
             }
             RecordBody::Goal(goal) => self.goal(goal),
             RecordBody::HookRan(ran) => self.hook(ran),
+            RecordBody::Model(_) if pending == Some(Pending::Switch) => {}
             RecordBody::Model(set) => {
                 self.notice(&[format!("switched to {}, from the next turn", set.model)]);
             }
