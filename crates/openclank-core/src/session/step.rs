@@ -2,8 +2,8 @@
 //! through the assembler, and the records of what came back and what it
 //! cost. A failed attempt that accepted nothing is retried as the
 //! provider contract's policy allows, up to three attempts under one op; one
-//! the endpoint refused or kept limiting may go once more on the fallback
-//! model; any other failure ends the turn.
+//! the endpoint refused or kept limiting, or that could not reach it, may go
+//! once more on the fallback model; any other failure ends the turn.
 
 use std::pin::pin;
 use std::sync::Arc;
@@ -70,6 +70,9 @@ pub(super) struct Ended {
     /// How long to wait before another attempt, when the retry policy
     /// allows one.
     pub(super) retry: Option<Duration>,
+    /// Set when the last attempt was refused, still limited or never
+    /// connected, with nothing accepted: the turn may move to the fallback.
+    pub(super) may_fall_back: bool,
 }
 
 impl Ended {
@@ -104,6 +107,7 @@ impl Ended {
             stop: completion.stop.clone(),
             end: cut.then_some(TurnEnd::Error),
             retry: None,
+            may_fall_back: false,
             completion: Some(completion),
         }
     }
@@ -129,6 +133,10 @@ impl Ended {
             _ if retryable => ErrorClass::Retryable,
             _ => ErrorClass::Final,
         };
+        let may_fall_back = partial.is_none()
+            && retry.is_none()
+            && (matches!(class, ErrorClass::Refused | ErrorClass::Limited)
+                || matches!(error, ProviderError::Unreachable { .. }));
         Self {
             status: if cancelled {
                 RequestStatus::Cancelled
@@ -150,6 +158,7 @@ impl Ended {
                 TurnEnd::Error
             }),
             retry,
+            may_fall_back,
         }
     }
 }
@@ -233,8 +242,9 @@ impl Session {
     /// Sends the turn's next request, retrying it as
     /// [`ProviderError::retryable`] allows, and
     /// records what came of each attempt; one the endpoint refused or kept
-    /// limiting, with nothing accepted, is sent again by the next step, on
-    /// the fallback model when the turn can move to it.
+    /// limiting, or that could not reach it, with nothing accepted, is sent
+    /// again by the next step, on the fallback model when the turn can move
+    /// to it.
     pub(super) async fn step(
         &mut self,
         cancel: &CancellationToken,
@@ -274,14 +284,9 @@ impl Session {
                 (attempt + 1, self.pause.jitter()),
                 request.limits.max_output_tokens,
             );
-            let retry = ended.retry;
-            // Only the last attempt is classed either way.
-            let refused = ended.completion.is_none()
-                && ended.error.as_ref().is_some_and(|error| {
-                    matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
-                });
+            let (retry, may_fall_back) = (ended.retry, ended.may_fall_back);
             let (next, calls) = self.record_outcome(op, attempt, ended, totals)?;
-            if refused && !cancel.is_cancelled() && self.fall_back()? {
+            if may_fall_back && !cancel.is_cancelled() && self.fall_back()? {
                 return Ok(Next::Continue);
             }
             let ran = match calls {
