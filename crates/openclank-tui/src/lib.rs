@@ -38,7 +38,7 @@ pub use remote::{Asking, Offered, PhoneScreen, Remote, RemoteState};
 pub use resume::{Resumable, Sessions};
 pub use row::inert;
 pub use status::Price;
-pub use terminal::{Questions, ask_trust, clipboard_status, restore, run};
+pub use terminal::{Questions, Restore, ask_trust, clipboard_status, restore, run};
 
 #[cfg(test)]
 mod testing;

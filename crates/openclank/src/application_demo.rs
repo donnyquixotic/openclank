@@ -108,7 +108,7 @@ fn child() {
         });
     }
     let mut app = openclank_tui::App::new(redactor);
-    let shown = openclank_tui::run(&mut app, &events, &mut |command| {
+    let shown = openclank_tui::run(&mut app, None, &events, &mut |command| {
         sender.blocking_send(command).ok();
     });
     openclank_tui::test_support::clear();

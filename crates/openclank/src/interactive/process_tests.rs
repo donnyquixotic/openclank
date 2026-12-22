@@ -35,6 +35,8 @@ pub(super) enum Point {
     Published,
     Foreground,
     Engine,
+    /// After `/clear` ended the session, before the next one starts.
+    Reopening,
     /// Inside `/setup`, after the session ended.
     Setup,
     /// After the session ended, with the interface still reading keys.
@@ -49,13 +51,17 @@ impl Point {
             Self::Published => "published",
             Self::Foreground => "foreground",
             Self::Engine => "engine",
+            Self::Reopening => "reopening",
             Self::Setup => "setup",
             Self::Ended => "ended",
         }
     }
 
     const fn running(self) -> bool {
-        matches!(self, Self::Foreground | Self::Engine | Self::Setup)
+        matches!(
+            self,
+            Self::Foreground | Self::Engine | Self::Reopening | Self::Setup
+        )
     }
 }
 
@@ -184,6 +190,7 @@ fn child() {
         Point::Published,
         Point::Foreground,
         Point::Engine,
+        Point::Reopening,
         Point::Setup,
         Point::Ended,
     ]
@@ -244,10 +251,10 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
             "the running interface must be in raw mode"
         );
         restore_start = terminal.output().len();
-        terminal.send(if point == Point::Setup {
-            b"/setup\r"
-        } else {
-            b"check\r"
+        terminal.send(match point {
+            Point::Reopening => b"/clear\r",
+            Point::Setup => b"/setup\r",
+            _ => b"check\r",
         });
     }
     assert_eq!(
@@ -291,6 +298,12 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
     assert_eq!(terminal.flags(), terminal.baseline());
     let before = terminal.output();
     assert!(has(&before[restore_start..], b"\x1b[?2004l"));
+    if point.running() {
+        let left = before[restore_start..]
+            .windows(8)
+            .filter(|part| *part == b"\x1b[?1049l");
+        assert_eq!(left.count(), 1, "the fullscreen view is left once");
+    }
     assert!(!has(before, b"injected") && !has(before, b"openclank: panicked"));
     let diagnostic_start = before.len();
     control.get_mut().write_all(b"R").unwrap();
@@ -484,6 +497,11 @@ fn engine_restores_before_the_redacted_diagnostic() {
     for key in [KEY, "panicked", "unexpectedly"] {
         exercise(Point::Engine, key);
     }
+}
+
+#[test]
+fn a_panic_before_the_next_session_starts_restores_before_the_redacted_diagnostic() {
+    exercise(Point::Reopening, KEY);
 }
 
 #[test]

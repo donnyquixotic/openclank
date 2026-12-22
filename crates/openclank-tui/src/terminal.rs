@@ -15,8 +15,9 @@
 //! terminal reports losing focus. A connected phone gets its own fullscreen
 //! view, drawn beside the terminal's at the phone's size. Raw mode, paste, focus reports, the title
 //! and the fullscreen view are undone on every way out; on a panic, by
-//! [`restore`], which the program's panic hook calls. On Unix, Ctrl+Z
-//! undoes them too, suspends to the shell, and sets them up again on `fg`.
+//! [`restore`], which the program's panic hook calls. Only the fullscreen
+//! view stays up from one session to the next. On Unix, Ctrl+Z undoes them
+//! too, suspends to the shell, and sets them up again on `fg`.
 
 use std::io::{self, Stdout, Write};
 use std::mem;
@@ -39,7 +40,7 @@ use ratatui::style::Color;
 use ratatui::text::Line;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use crate::app::{App, Question};
+use crate::app::{App, Next, Question};
 use crate::settings;
 
 mod activity;
@@ -82,7 +83,10 @@ const CLAIM_CHECK: Duration = Duration::from_secs(1);
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
 /// Runs the interface on the terminal until the engine stops sending
-/// events, passing each command a key makes to `send`.
+/// events, passing each command a key makes to `send`. It draws on the
+/// fullscreen view the session before it left up, `kept`, and returns its
+/// own when `app` opens another session, but for `/setup`, which asks on
+/// the main screen.
 ///
 /// # Errors
 ///
@@ -90,21 +94,24 @@ static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// terminal is restored either way.
 pub fn run(
     app: &mut App,
+    kept: Option<Restore>,
     events: &Receiver<Event>,
     send: &mut dyn FnMut(Command),
-) -> io::Result<()> {
+) -> io::Result<Option<Restore>> {
+    // Dropped before the setup below, which it would undo.
+    let kept = kept.filter(|_| app.screen() == settings::Screen::Fullscreen);
     let Some(started) = activity::run(|| {
         terminal::enable_raw_mode()?;
-        let restore = Restore;
+        let restore = kept.unwrap_or_else(|| Restore(()));
         if crate::theme::asks_background() {
             crate::theme::set_background(background::background());
         }
         execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
         Screen::new(app).map(|screen| (restore, screen))
     }) else {
-        return Ok(());
+        return Ok(None);
     };
-    let (_restore, mut screen) = started?;
+    let (restore, mut screen) = started?;
     let mut drawn = Drawn {
         // Drawing renders the live rows again, so an idle tick draws
         // nothing.
@@ -121,15 +128,22 @@ pub fn run(
     // line to the last one; one you sent nothing in, which `--continue`
     // passes over, has none.
     let line = (!drawn.taken_over && app.next().is_none() && app.sent()).then_some(CONTINUE);
-    let leave = activity::run(|| {
+    let keep = !drawn.taken_over
+        && screen.conversation.is_some()
+        && app.next().is_some_and(|next| *next != Next::Setup);
+    let left = activity::run(|| {
+        if keep {
+            screen.hold(app)?;
+            return Ok(Some(restore));
+        }
         screen.leave(line)?;
         if drawn.taken_over {
             write!(io::stdout(), "{MOVED}\r\n")?;
         }
-        Ok(())
+        Ok(None)
     })
-    .unwrap_or(Ok(()));
-    result.and(leave)
+    .unwrap_or(Ok(None));
+    result.and(left)
 }
 
 fn drive(
@@ -350,7 +364,7 @@ fn is_suspend(event: &TerminalEvent) -> bool {
 #[cfg(unix)]
 fn suspend(app: &App, screen: &mut Screen<CrosstermBackend<Stdout>>) -> io::Result<()> {
     screen.leave(None)?;
-    restore_terminal();
+    restore_terminal(None);
     // Run by the terminal itself, with no shell to return to, it isn't
     // stopped, so it has nothing to say.
     if rustix::process::getsid(None)? != rustix::process::getpid() {
@@ -535,7 +549,8 @@ trait Surface: Backend {
     /// Clears the screen and the scrollback, leaving the cursor where it was.
     fn purge(&mut self) -> Result<(), Self::Error>;
 
-    /// Switches to the alternate screen and reports the mouse.
+    /// Switches to the alternate screen, unless it is kept up from the
+    /// session before, and reports the mouse.
     fn enter_fullscreen(&mut self) -> Result<(), Self::Error>;
 
     /// Stops reporting the mouse and returns to the main screen as it was,
@@ -577,9 +592,11 @@ impl<W: Write> Surface for CrosstermBackend<W> {
     }
 
     fn enter_fullscreen(&mut self) -> io::Result<()> {
-        queue!(self, terminal::EnterAlternateScreen, EnableMouseCapture)?;
-        FULLSCREEN.store(true, Ordering::Relaxed);
-        Ok(())
+        if !FULLSCREEN.load(Ordering::Relaxed) {
+            queue!(self, terminal::EnterAlternateScreen)?;
+            FULLSCREEN.store(true, Ordering::Relaxed);
+        }
+        queue!(self, EnableMouseCapture)
     }
 
     fn leave_fullscreen(&mut self, line: Option<&str>) -> io::Result<()> {
@@ -916,6 +933,21 @@ impl Screen<CrosstermBackend<Stdout>> {
             |_| CrosstermBackend::new(io::stdout()),
         )
     }
+
+    /// Leaves the fullscreen view up, saying that the next session is
+    /// starting. The terminal is otherwise the shell's until then, so Ctrl+C
+    /// is a signal and not a key nothing reads.
+    fn hold(&mut self, app: &mut App) -> io::Result<()> {
+        let thread = self.thread.as_mut().map(|(_, thread)| thread);
+        if let Some(view) = thread.or(self.conversation.as_mut()) {
+            view.notify(format!("Starting{}", crate::mark::ellipsis()), WARNING);
+        }
+        self.draw(app, Instant::now())?;
+        let mut out = io::stdout();
+        queue!(out, DisableMouseCapture)?;
+        reset(&mut out)?;
+        terminal::disable_raw_mode()
+    }
 }
 
 /// A terminal drawing an inline viewport of `height` rows under the cursor
@@ -959,42 +991,49 @@ fn fitted(wanted: usize, rows: u16) -> u16 {
         .clamp(3, rows.max(3))
 }
 
-/// Undoes what [`run`] set up, when dropped.
-struct Restore;
+/// The terminal as [`run`] set it up or left it for the next session;
+/// dropped, it is the shell's again.
+pub struct Restore(());
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        activity::run(restore_terminal);
+        activity::run(|| restore_terminal(None));
     }
 }
 
 /// Stops interface activity, leaves raw mode and paste, and shows the cursor.
 /// Restoration is best effort because a panic has no further error-reporting path.
 pub fn restore() {
-    activity::stop(restore_terminal);
+    activity::stop(|| restore_terminal(Some(CONTINUE)));
 }
 
-fn restore_terminal() {
+fn restore_terminal(line: Option<&str>) {
+    let _ = undo(io::stdout(), line);
+    // Last, since on Windows stopping the mouse brings raw mode back.
     let _ = terminal::disable_raw_mode();
-    let _ = undo(io::stdout());
 }
 
 /// Writes to `out` what undoes the interface on the screen: the fullscreen
-/// view, if it is shown, left as quitting leaves it, then paste, focus
-/// reports and the tab title, and the cursor shown.
-fn undo<W: Write>(out: W) -> io::Result<()> {
+/// view, if it is shown, left for `line` on the main screen, then the rest,
+/// as [`reset`] does.
+fn undo<W: Write>(out: W, line: Option<&str>) -> io::Result<()> {
     let mut backend = CrosstermBackend::new(out);
     if FULLSCREEN.load(Ordering::Relaxed) {
-        backend.leave_fullscreen(Some(CONTINUE))?;
+        backend.leave_fullscreen(line)?;
     }
-    queue!(
-        backend,
+    reset(&mut backend)
+}
+
+/// Writes to `out` what stops paste and focus reports, clears the tab title
+/// and shows the cursor.
+fn reset<W: Write>(out: &mut W) -> io::Result<()> {
+    execute!(
+        out,
         DisableBracketedPaste,
         DisableFocusChange,
         terminal::SetTitle(""),
         cursor::Show
-    )?;
-    Write::flush(&mut backend)
+    )
 }
 
 #[cfg(test)]

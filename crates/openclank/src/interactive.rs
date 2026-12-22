@@ -5,7 +5,7 @@
 //! end, and what went wrong is said once the terminal is restored. A
 //! session picked with `/resume` opens once the current one has ended, and
 //! `/setup` asks its questions at the terminal between the session's end
-//! and its opening again.
+//! and its opening again; the fullscreen view stays up between any others.
 
 use std::env;
 use std::ffi::OsString;
@@ -22,7 +22,7 @@ use openclank_core::record::{Effort, PermissionMode, SessionId, TurnEnd};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, Session, SessionError};
 use openclank_tui::settings::ServersChanged;
-use openclank_tui::{App, Next, Questions, Remote};
+use openclank_tui::{App, Next, Questions, Remote, Restore};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -115,6 +115,8 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
 /// or setup's, and what setup says; after `/mcp`, what changed.
 #[derive(Default)]
 struct Carried {
+    /// The fullscreen view, still up unless `/setup` asked in between.
+    screen: Option<Restore>,
     mode: Option<PermissionMode>,
     /// The sandbox stays off, as it was in the same session opened again.
     sandbox_off: bool,
@@ -133,6 +135,8 @@ struct Carried {
 /// How a session ended that opens another.
 struct Ended {
     next: Next,
+    /// The fullscreen view, left up for the session opened next.
+    screen: Option<Restore>,
     /// The session that ended, which `/setup` and `/mcp` open again.
     session: SessionId,
     mode: Option<PermissionMode>,
@@ -171,6 +175,7 @@ fn sessions(
         let (mode, sandbox_off) =
             carried_over(&ended.next, ended.mode, ended.sandbox_off, flags.sandboxing);
         carried = Carried {
+            screen: ended.screen,
             mode,
             sandbox_off,
             remote: ended.remote,
@@ -286,20 +291,24 @@ impl Signals {
         Ok(Self { quit, hung_up })
     }
 
-    /// Installs the handlers and listens on `runtime`'s worker: Ctrl-Break
-    /// quits, and a closed window or a logoff ends the session as a hung-up
-    /// terminal does, before Windows ends the process.
+    /// Installs the handlers and listens on `runtime`'s worker: Ctrl-Break,
+    /// or Ctrl+C while no interface reads it as a key, quits, and a closed
+    /// window or a logoff ends the session as a hung-up terminal does,
+    /// before Windows ends the process.
     #[cfg(windows)]
     fn listen(runtime: &Runtime) -> io::Result<Self> {
-        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff};
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff};
         let hung_up = CancellationToken::new();
         let quit = hung_up.child_token();
         let _context = runtime.enter();
-        let (mut broken, mut closed, mut logged_off) =
-            (ctrl_break()?, ctrl_close()?, ctrl_logoff()?);
+        let (mut broken, mut interrupted) = (ctrl_break()?, ctrl_c()?);
+        let (mut closed, mut logged_off) = (ctrl_close()?, ctrl_logoff()?);
         let quitting = quit.clone();
         runtime.spawn(async move {
-            broken.recv().await;
+            tokio::select! {
+                _ = broken.recv() => {}
+                _ = interrupted.recv() => {}
+            }
             quitting.cancel();
         });
         let ending = hung_up.clone();
@@ -415,6 +424,10 @@ fn run(
     runtime: &Runtime,
     signals: &Signals,
 ) -> Result<Option<Ended>, InteractiveError> {
+    #[cfg(all(test, unix))]
+    if carried.screen.is_some() {
+        process_tests::at(process_tests::Point::Reopening);
+    }
     let mut place = launch::place(opening)?;
     let connection = connection(&place, carried.model.as_ref(), flags, redactor)?;
     let mode = carried
@@ -484,6 +497,9 @@ fn run(
     let mut session = started.session;
     let id = session.id();
     session.keep_reads(carried.reads);
+    // A hang-up seen as the session started ends the process without
+    // waiting for the interface to leave the view.
+    let screen = carried.screen.filter(|_| !signals.hung_up.is_cancelled());
     let returned = CancellationToken::new();
     let (sender, commands) = mpsc::channel(64);
     let engine = start_engine(session, commands, runtime, signals, returned.clone());
@@ -493,7 +509,7 @@ fn run(
         // A session that stopped takes no more commands; its events say so.
         let _ = sender.blocking_send(command);
     };
-    let shown = openclank_tui::run(&mut app, &events, &mut send);
+    let shown = openclank_tui::run(&mut app, screen, &events, &mut send);
     #[cfg(all(test, unix))]
     process_tests::interface_returned(shown.as_ref().err().map(|error| format!("{error:?}")));
     // A closed channel ends an interactive session as a quit, so an
@@ -501,13 +517,14 @@ fn run(
     drop(sender);
     returned.cancel();
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
-    shown.map_err(InteractiveError::Terminal)?;
+    let screen = shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
     let (mode, sandbox_off, model) = (app.mode(), app.sandbox_off(), app.model());
     // A session that ends with no other to open takes the remote with it.
     let remote = app.take_remote();
     Ok(app.into_next().map(|next| Ended {
         next,
+        screen,
         session: id,
         mode,
         sandbox_off,

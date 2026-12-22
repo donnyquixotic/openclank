@@ -633,10 +633,10 @@ fn a_panic_leaves_the_fullscreen_view_as_quitting_does() {
         .enter_fullscreen()
         .unwrap();
     let mut restored = Vec::new();
-    undo(&mut restored).unwrap();
+    undo(&mut restored, Some(CONTINUE)).unwrap();
     assert!(restored.starts_with(&quitting), "{restored:?}");
     let mut again = Vec::new();
-    undo(&mut again).unwrap();
+    undo(&mut again, Some(CONTINUE)).unwrap();
     assert_eq!(
         &restored[quitting.len()..],
         &again[..],
