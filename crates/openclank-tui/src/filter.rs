@@ -5,8 +5,8 @@
 use openclank_core::redact::Redactor;
 use ratatui::crossterm::event::KeyCode;
 
-use crate::mark;
 use crate::row::Row;
+use crate::{mark, screen};
 
 /// The text typed and the entries it matches.
 pub(crate) struct Filter {
@@ -59,9 +59,11 @@ impl Filter {
         Edit::Changed
     }
 
-    /// Adds `text`, typed or pasted.
+    /// Adds `text`, typed or pasted, leaving out control characters such
+    /// as a pasted line's end.
     pub(crate) fn push(&mut self, text: &str) {
-        self.typed.push_str(text);
+        self.typed
+            .extend(text.chars().filter(|typed| !typed.is_control()));
     }
 
     /// Keeps the entries, of `count`, that `matches` finds the filter in;
@@ -83,9 +85,11 @@ impl Filter {
         format!("{sep}{} of {total} match", self.matching.len())
     }
 
-    /// The row that shows what is typed, with `redactor`'s keys hidden.
-    pub(crate) fn row(&self, redactor: &Redactor) -> Row {
-        Row::plain(&format!("Filter: {}", redactor.redact(&self.typed)))
+    /// The row that shows what is typed, with `redactor`'s keys hidden,
+    /// cut to `width`.
+    pub(crate) fn row(&self, redactor: &Redactor, width: u16) -> Row {
+        let shown = format!("Filter: {}", redactor.redact(&self.typed));
+        Row::plain(&screen::cut(&shown, width))
     }
 }
 

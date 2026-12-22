@@ -289,7 +289,7 @@ impl Picker {
             rows[0].push(&format!("  {}", self.columns_note), theme::style(Role::Dim));
         }
         if let Some(entries) = self.entries {
-            rows.push(self.filter.row(redactor));
+            rows.push(self.filter.row(redactor, width));
             if matching.is_empty() {
                 rows.push(Row::plain(&format!("No {entries} matches")));
             }
@@ -480,5 +480,17 @@ mod tests {
             .unwrap()
             .with_columns("per unit", vec![cells(["", "32k", ""])]);
         assert_eq!(labels_at(&unpriced, 80)[..2], ["Pick", "❯ b  32k"]);
+    }
+
+    #[test]
+    fn the_filter_row_is_cut_to_the_width() {
+        let items = vec!["alpha".to_owned(), "beta".to_owned()];
+        let mut picker = Picker::new("Pick", items, 0)
+            .unwrap()
+            .filtered(Some("item"));
+        picker.filter_more(&"a".repeat(100));
+        let rows = picker.rows(44, false, &Redactor::default());
+        assert_eq!(rows[1].wrap(44).len(), 1, "{}", rows[1].text());
+        assert_eq!(rows[2].text(), "No item matches");
     }
 }

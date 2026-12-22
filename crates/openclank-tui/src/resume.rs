@@ -138,7 +138,7 @@ impl ResumeList {
                 "{heading}{}",
                 self.filter.count(self.sessions.len())
             )),
-            self.filter.row(redactor),
+            self.filter.row(redactor, width),
         ];
         let first = self
             .selected

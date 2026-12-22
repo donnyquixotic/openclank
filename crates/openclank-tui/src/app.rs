@@ -308,10 +308,8 @@ impl Open {
     /// typing, an open file and a question keep their keys.
     fn yields_to_typing(&self) -> bool {
         match self {
-            Self::Picker(picker, _) if picker.filter().is_some() => false,
-            Self::Picker(_, picking) => match picking {
-                Picking::Model
-                | Picking::Settings
+            Self::Picker(picker, picking) => match picking {
+                Picking::Settings
                 | Picking::Effort
                 | Picking::Theme
                 | Picking::Status
@@ -319,10 +317,14 @@ impl Open {
                 | Picking::Remote
                 | Picking::Modes
                 | Picking::Autonomy(_)
-                | Picking::Permissions
-                | Picking::Setting(_)
-                | Picking::Fork => true,
-                Picking::Undo(_) | Picking::Plan | Picking::TakeOver(_) => false,
+                | Picking::Permissions => true,
+                // A model line's choices filter.
+                Picking::Setting(_) => picker.filter().is_none(),
+                Picking::Model
+                | Picking::Fork
+                | Picking::Undo(_)
+                | Picking::Plan
+                | Picking::TakeOver(_) => false,
             },
             Self::Resume(_) => false,
             Self::Changes(view) => !view.is_open(),
@@ -1486,11 +1488,13 @@ impl App {
     }
 
     /// Inserts pasted text into the input, closing a list that yields to
-    /// typing, or into the filter of a list that filters.
+    /// typing, or into the filter of a list that filters while no
+    /// question covers it.
     pub fn paste(&mut self, text: &str) {
+        let in_view = self.question().is_none();
         match &mut self.picker {
-            Some(Open::Resume(list)) => return list.filter_more(text),
-            Some(Open::Picker(picker, _)) if picker.filter().is_some() => {
+            Some(Open::Resume(list)) if in_view => return list.filter_more(text),
+            Some(Open::Picker(picker, _)) if in_view && picker.filter().is_some() => {
                 return picker.filter_more(text);
             }
             _ => {}

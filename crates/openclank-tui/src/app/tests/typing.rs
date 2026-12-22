@@ -272,6 +272,9 @@ fn typing_narrows_the_fork_list_and_a_slash_before_it_opens_the_menu() {
     app.apply(&said(5, "add a flag"));
     app.apply(&said(8, "fix the docs"));
     assert_eq!(submit(&mut app, "/fork"), None);
+    typed(&mut app, "your");
+    assert!(tall(&app).contains("3 of 4 match"), "lower case finds Your");
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
     typed(&mut app, "fix");
     let shown = tall(&app);
     assert!(shown.contains("2 of 4 match"), "{shown}");
@@ -300,4 +303,32 @@ fn typing_still_closes_theme_and_lands_in_the_input() {
     typed(&mut app, "d");
     assert!(app.picker.is_none(), "the list closed");
     assert_eq!(app.input.text().0, "d");
+}
+
+#[test]
+fn a_pasted_line_end_is_left_out_of_the_model_filter() {
+    let mut app = twelve_models();
+    app.paste("remote/kappa\n");
+    assert!(tall(&app).contains("1 of 12 match"));
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(switch("remote", "kappa"))
+    );
+}
+
+/// What is typed in the filter of the list open, if it filters.
+fn filter(app: &App) -> Option<&str> {
+    match &app.picker {
+        Some(Open::Picker(picker, _)) => picker.filter(),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_paste_under_an_approval_goes_where_it_did_and_not_into_the_filter() {
+    let mut app = twelve_models();
+    asked(&mut app);
+    app.paste("cargo");
+    assert_eq!(app.input.text().0, "cargo", "where a paste went before");
+    assert_eq!(filter(&app), Some(""));
 }

@@ -305,3 +305,14 @@ fn a_claim_counts_on_the_session_open_here_unless_another_opens_next() {
         "a session ending to open another has nothing to hand over"
     );
 }
+
+#[test]
+fn a_long_filter_takes_one_row_cut_to_the_width() {
+    let mut app = folder();
+    assert_eq!(submit(&mut app, "/resume"), None);
+    app.paste(&"x".repeat(100));
+    let shown = format!("{:?}", drawn(&app, 44, 14).0);
+    let rows = shown.lines().filter(|row| row.contains("xxxx")).count();
+    assert_eq!(rows, 1, "{shown}");
+    assert!(shown.contains("No session matches"), "{shown}");
+}
