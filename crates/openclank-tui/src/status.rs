@@ -59,7 +59,8 @@ pub(crate) struct Status {
     /// The session model's effort, from the same record; `None` for the
     /// model's own default.
     effort: Option<Effort>,
-    /// The model the open turn runs on, which a planner can make another.
+    /// The model the open turn runs on, which a planner or the
+    /// fallback can make another.
     running: Option<String>,
     mode: Option<PermissionMode>,
     /// How auto runs commands, as `--no-sandbox`, a switch to auto

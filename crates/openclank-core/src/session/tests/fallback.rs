@@ -16,6 +16,9 @@ use crate::session::inbox::Inbound;
 
 const LINE: &str = "Switched to fake/fallback, your fallback model; /model switches back.";
 
+/// The line where `/model` has nothing to switch back.
+const SHORT_LINE: &str = "Switched to fake/fallback, your fallback model.";
+
 fn status(code: u16, retry_after: Option<Duration>) -> ProviderError {
     ProviderError::Status {
         code,
@@ -94,7 +97,11 @@ fn with_fallback(responses: Vec<Vec<Scripted>>, fallback: &Arc<FakeProvider>) ->
 }
 
 fn lines(h: &Harness) -> Vec<String> {
-    h.bodies()
+    lines_of(h.bodies())
+}
+
+fn lines_of(bodies: Vec<RecordBody>) -> Vec<String> {
+    bodies
         .into_iter()
         .filter_map(|body| match body {
             RecordBody::Error(EngineError { class, message }) if class == FALLBACK => Some(message),
@@ -418,9 +425,9 @@ fn a_failure_after_the_switch_ends_the_turn() {
 }
 
 /// Runs two turns, the session's own model refusing the first's request
-/// after `during` arrived: the switches recorded, and how many requests the
-/// session's model, the fallback and `fake/other` got.
-fn commanded_before_falling_back(during: Command) -> (Vec<Binding>, [usize; 3]) {
+/// after `during` arrived: the switches recorded, the line said, and how
+/// many requests the session's model, the fallback and `fake/other` got.
+fn commanded_before_falling_back(during: Command) -> (Vec<Binding>, String, [usize; 3]) {
     let fallback = Arc::new(FakeProvider::new(vec![reply("One."), reply("Two.")]));
     let other = Arc::new(FakeProvider::new(vec![reply("From yours.")]));
     let provider = Arc::new(FakeProvider::new(vec![
@@ -459,7 +466,9 @@ fn commanded_before_falling_back(during: Command) -> (Vec<Binding>, [usize; 3]) 
     let store = Store::new();
     let session = Session::start(writer(&store), setup, sink).unwrap();
     block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
-    let switched = files::bodies_of(&store)
+    let bodies = files::bodies_of(&store);
+    let [line] = lines_of(bodies.clone()).try_into().unwrap();
+    let switched = bodies
         .into_iter()
         .filter_map(|body| match body {
             RecordBody::Model(set) => Some(set.model),
@@ -467,7 +476,7 @@ fn commanded_before_falling_back(during: Command) -> (Vec<Binding>, [usize; 3]) 
         })
         .collect();
     let asked = [&provider, &fallback, &other].map(|model| model.requests().len());
-    (switched, asked)
+    (switched, line, asked)
 }
 
 #[test]
@@ -476,9 +485,38 @@ fn a_model_you_switch_to_while_the_turn_runs_still_takes_over_at_the_next() {
         model: "other".to_owned(),
         ..binding("fake")
     };
-    let (switched, asked) = commanded_before_falling_back(Command::SetModel(other.clone()));
+    let (switched, line, asked) = commanded_before_falling_back(Command::SetModel(other.clone()));
     assert_eq!(switched, [other]);
+    assert_eq!(line, SHORT_LINE);
     assert_eq!(asked, [1, 1, 1]);
+}
+
+#[test]
+fn the_fallback_you_switch_to_before_the_failure_is_recorded_once_and_stays() {
+    let picked = Binding {
+        model: "fallback".to_owned(),
+        ..binding("fake")
+    };
+    let (switched, line, asked) = commanded_before_falling_back(Command::SetModel(picked.clone()));
+    assert_eq!(switched, [picked]);
+    assert_eq!(line, LINE);
+    assert_eq!(asked, [1, 2, 0]);
+}
+
+#[test]
+fn exec_is_told_of_the_switch_without_a_command_it_lacks() {
+    let fallback = Arc::new(FakeProvider::new(vec![reply("From the fallback.")]));
+    let mut h = with_fallback(vec![failing(status(402, None))], &fallback);
+    h.session
+        .submit("Go.".to_owned(), InputSource::ExecArg)
+        .unwrap();
+    let store = h.store.clone();
+    let (_, commands) = tokio::sync::mpsc::channel(1);
+    let ended = h
+        .session
+        .run(commands, Ending::Exec, CancellationToken::new());
+    assert_eq!(block_on(ended).unwrap(), Some(TurnEnd::Completed));
+    assert_eq!(lines_of(files::bodies_of(&store)), [SHORT_LINE]);
 }
 
 #[test]
@@ -488,8 +526,10 @@ fn an_effort_you_set_while_the_turn_runs_goes_to_the_fallback() {
         effort: Some(Effort::High),
         ..binding("fake")
     };
-    let (switched, asked) = commanded_before_falling_back(Command::SetEffort(Some(Effort::High)));
+    let (switched, line, asked) =
+        commanded_before_falling_back(Command::SetEffort(Some(Effort::High)));
     assert_eq!(switched, [high("vendor/model"), high("fallback")]);
+    assert_eq!(line, LINE);
     assert_eq!(asked, [1, 2, 0]);
 }
 
@@ -637,10 +677,7 @@ fn an_agents_fallback_moves_that_agent_alone() {
     };
     assert_eq!(said(&parent), Vec::<String>::new());
     // `/model` wouldn't switch the agent back.
-    assert_eq!(
-        said(&child),
-        ["Switched to fake/fallback, your fallback model."]
-    );
+    assert_eq!(said(&child), [SHORT_LINE]);
     assert!(parent.iter().any(|record| matches!(
         &record.body,
         RecordBody::AgentReport(report) if report.text == "Found it."

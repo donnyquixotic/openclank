@@ -258,7 +258,7 @@ fn a_refused_or_still_limited_request_prints_no_hint() {
 
 #[test]
 fn a_move_to_the_fallback_model_is_said_on_standard_error() {
-    let moved = "Switched to gw/spare, your fallback model; /model switches back.";
+    let moved = "Switched to gw/spare, your fallback model.";
     let mut text = Text::new(
         View::Normal,
         Terminals {

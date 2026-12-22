@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use super::commands::Refusal;
+use super::commands::{Ending, Refusal};
 use super::{Session, SessionError};
 use crate::frontend::ModelRole;
 use crate::provider::{ModelRef, Prices, Provider};
@@ -168,11 +168,11 @@ impl Session {
         Ok(())
     }
 
-    /// Switches the session to the fallback model, the running turn
-    /// included, saying so, when one is open, the turn runs on the session's
-    /// own model and not on it, and the run's spending limit allows another
-    /// request; returns whether the turn moved. A model you switched to
-    /// while the turn ran still takes over at the next one.
+    /// Switches the session, the running turn included, to the fallback
+    /// model and says so; returns whether it did. It needs a fallback that
+    /// is open and isn't the model that failed, a turn on the session's own
+    /// model, and room under the run's spending limit. A model you switched
+    /// to while the turn ran still takes over at the next one.
     pub(super) fn fall_back(&mut self) -> Result<bool, SessionError> {
         let Some(fallback) = self.roles.fallback.as_ref().filter(|fallback| {
             self.active.model == self.implementer.model && fallback.model != self.active.model
@@ -188,8 +188,10 @@ impl Session {
             effort: waiting.effort,
             ..fallback.clone()
         };
-        // `/model` switches your session, never an agent's.
-        let back = if self.parent.is_none() {
+        let stays = !switched || waiting.model == active.model;
+        // `/model` switches your session, never an agent's, and `exec` has
+        // no such command.
+        let back = if stays && self.parent.is_none() && self.ending == Ending::Interactive {
             "; /model switches back"
         } else {
             ""
