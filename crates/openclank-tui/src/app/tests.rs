@@ -1008,6 +1008,45 @@ fn tab_completes_the_model_a_model_line_names() {
 }
 
 #[test]
+fn tab_completes_an_at_path_then_lists_what_matches() {
+    let mut app = app().with_path_entries(Box::new(|directory, typed| {
+        let names = if directory == "src/" {
+            ["app.rs", "app/"].as_slice()
+        } else {
+            ["notes.txt", "src/"].as_slice()
+        };
+        let matching = names.iter().filter(|name| name.starts_with(typed));
+        matching.map(|&name| name.to_owned()).collect()
+    }));
+    let tab = |app: &mut App| {
+        assert_eq!(app.key(key(KeyCode::Tab)), None);
+        app.input.text().0.to_owned()
+    };
+    app.paste("read @s");
+    assert_eq!(tab(&mut app), "read @src/");
+    assert_eq!(tab(&mut app), "read @src/app");
+    assert!(finished(&mut app).is_empty(), "nothing is listed yet");
+    assert_eq!(tab(&mut app), "read @src/app");
+    assert_eq!(finished(&mut app), ["  app.rs", "  app/"]);
+    app.paste("x");
+    assert_eq!(tab(&mut app), "read @src/appx");
+    assert!(finished(&mut app).is_empty(), "no match says nothing");
+
+    // Not before the end of the input, in Ctrl+R's search or for `/model`.
+    for (draft, first) in [("@s", KeyCode::Left), ("/model @s", KeyCode::End)] {
+        app.key(ctrl('u'));
+        app.paste(draft);
+        app.key(key(first));
+        assert_eq!(tab(&mut app), draft);
+        app.key(key(KeyCode::End));
+    }
+    app.key(ctrl('u'));
+    app.paste("@s");
+    app.key(ctrl('r'));
+    assert_eq!(tab(&mut app), "@s");
+}
+
+#[test]
 fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
     let mut app = app().with_models(vec!["local/qwen".parse().unwrap()]);
     app.apply(&turn_started());

@@ -16,6 +16,11 @@ use crate::theme::{self, Role};
 /// called: each name, and the first line of what it's for.
 pub type SkillMenu = Box<dyn Fn() -> Vec<(String, String)>>;
 
+/// The names an `@path` can go on with: those in a directory, its text up to
+/// the last `/`, that start with the text after it, sorted, a directory's
+/// with a `/` after it.
+pub type PathEntries = Box<dyn Fn(&str, &str) -> Vec<String>>;
+
 /// What launch knows as a session starts, which its first lines, `/mcp`
 /// and the Status tab show.
 #[derive(Clone, Debug)]
@@ -85,6 +90,13 @@ impl App {
     pub fn with_skills(mut self, menu: SkillMenu) -> Self {
         self.skill_menu = Some(menu);
         self.find_skills();
+        self
+    }
+
+    /// The interface completing an `@path` on Tab from what `entries` finds.
+    #[must_use]
+    pub fn with_path_entries(mut self, entries: PathEntries) -> Self {
+        self.path_entries = Some(entries);
         self
     }
 
