@@ -626,15 +626,21 @@ fn an_agents_fallback_moves_that_agent_alone() {
     d.say("Find it.");
     d.finish_agents();
     let (parent, child) = d.records();
-    let said = |records: &[Record]| {
+    let said = |records: &[Record]| -> Vec<String> {
         records
             .iter()
-            .filter(|record| {
-                matches!(&record.body, RecordBody::Error(error) if error.class == FALLBACK)
+            .filter_map(|record| match &record.body {
+                RecordBody::Error(error) if error.class == FALLBACK => Some(error.message.clone()),
+                _ => None,
             })
-            .count()
+            .collect()
     };
-    assert_eq!((said(&parent), said(&child)), (0, 1));
+    assert_eq!(said(&parent), Vec::<String>::new());
+    // `/model` wouldn't switch the agent back.
+    assert_eq!(
+        said(&child),
+        ["Switched to fake/fallback, your fallback model."]
+    );
     assert!(parent.iter().any(|record| matches!(
         &record.body,
         RecordBody::AgentReport(report) if report.text == "Found it."

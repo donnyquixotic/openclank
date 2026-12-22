@@ -188,10 +188,13 @@ impl Session {
             effort: waiting.effort,
             ..fallback.clone()
         };
-        let text = format!(
-            "Switched to {}, your fallback model; /model switches back.",
-            active.model
-        );
+        // `/model` switches your session, never an agent's.
+        let back = if self.parent.is_none() {
+            "; /model switches back"
+        } else {
+            ""
+        };
+        let text = format!("Switched to {}, your fallback model{back}.", active.model);
         self.refuse(Refusal::Fallback, &text)?;
         if !switched {
             self.append(RecordBody::Model(ModelSet {
