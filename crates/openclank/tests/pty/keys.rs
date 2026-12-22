@@ -1,7 +1,8 @@
 //! Keys the terminal sends as escape sequences reach the interface: Shift+Tab
 //! switches the mode in turn and never into auto, and Esc twice clears
 //! a draft into the history, where Up and Ctrl+R find it, the `/` menu
-//! completes and sends a command, and Ctrl+Z leaves the screen and draws it
+//! completes and sends a command, `/permissions add` and `remove` typed
+//! key by key say what they did, and Ctrl+Z leaves the screen and draws it
 //! again once continued.
 
 use super::*;
@@ -133,6 +134,49 @@ fn the_menu_lists_your_skills_completes_with_tab_and_waits_for_plans_task() {
         "{init}"
     );
     assert!(plan.as_str().unwrap().ends_with("The task: look"), "{plan}");
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+/// Types `text` a key at a time, as a person does, so the `/` menu sees
+/// each one.
+fn type_keys(terminal: &Terminal, text: &str) {
+    for key in text.bytes() {
+        terminal.send(&[key]);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The project's rules file of the session in `dir`, empty before one is
+/// written.
+fn project_rules(dir: &Path) -> String {
+    fs::read_dir(dir.join("data/projects"))
+        .into_iter()
+        .flatten()
+        .filter_map(|project| fs::read_to_string(project.unwrap().path().join("rules.toml")).ok())
+        .collect()
+}
+
+#[test]
+fn permissions_add_and_remove_typed_key_by_key_say_what_they_did() {
+    let dir = scratch("permissions-add");
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("{SCROLLBACK}model = \"echo/echo\"\n"),
+    )
+    .unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("? for help");
+    // Straight through, the menu open until the space.
+    type_keys(&terminal, "/permissions add git status\r");
+    terminal.wait_for("Added allow rule: git status");
+    assert_eq!(project_rules(&dir), "allow = [\"git status\"]\n");
+    // Tab completes the name from the menu, then the words.
+    type_keys(&terminal, "/perm\tremove git status\r");
+    terminal.wait_for("Removed allow rule: git status");
+    assert_eq!(project_rules(&dir), "allow = []\n");
+    type_keys(&terminal, "/permissions add\r");
+    terminal.wait_for("`/permissions add` isn't one of its forms.");
     assert!(terminal.quit(), "the session ends cleanly");
 }
 
