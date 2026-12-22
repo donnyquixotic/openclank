@@ -249,11 +249,11 @@ impl Session {
                 self.open_role(role, model.as_ref(), "this session keeps what it had")
             }
             Command::SetMode(mode) => {
-                self.planned_from = None;
+                self.planning.leave();
                 self.set_mode(mode)
             }
             Command::AutoWithoutSandbox => {
-                self.planned_from = None;
+                self.planning.leave();
                 self.set_auto_without_sandbox()
             }
             Command::SetNetwork(network) => {
@@ -270,13 +270,13 @@ impl Session {
             Command::AddAllowRule(text) => self.change_allow_rule(&text, true),
             Command::RemoveAllowRule(text) => self.change_allow_rule(&text, false),
             Command::Compact(focus) => {
-                self.compact_asked = Some(focus);
+                self.compaction.ask(focus);
                 Ok(())
             }
             Command::Undo { confirmed } => self.undo(confirmed, turn.is_some()),
             Command::Plan(text) => self.plan(text, turn.is_some()),
             Command::AcceptPlan { clear } => {
-                self.plan_accepted = Some(clear);
+                self.planning.accept(clear);
                 Ok(())
             }
             Command::TakeBack => self.take_back(turn.is_some()),
