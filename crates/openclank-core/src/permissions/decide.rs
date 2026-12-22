@@ -18,6 +18,7 @@ use super::rules::{Rule, Rules, most_specific};
 use crate::hash::ContentHash;
 use crate::record::PermissionMode;
 use crate::tools::command::Shell;
+use crate::tools::mcp;
 use crate::workspace::Workspace;
 
 pub use outside::decide_outside_sandbox;
@@ -348,6 +349,13 @@ fn asks(reason: &str) -> Verdict {
 /// and the remote a deny rule names, so it isn't read that way here.
 #[must_use]
 pub fn always_denied(rule: &Rule, rules: &Rules, shell: Shell) -> Option<String> {
+    // An MCP tool's name is compared as written in every shell, as bash's
+    // words are.
+    let shell = if rule.to_string().starts_with(mcp::PREFIX) {
+        Shell::Bash
+    } else {
+        shell
+    };
     let part = match shell {
         Shell::Bash | Shell::Sh => Part::of(rule.words().to_vec()),
         Shell::PowerShell | Shell::WindowsPowerShell => powershell::part(rule.words()),

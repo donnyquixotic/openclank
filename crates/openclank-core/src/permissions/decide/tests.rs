@@ -830,6 +830,16 @@ fn a_rule_your_deny_rule_refuses_whatever_follows_is_always_denied_and_a_broader
         &["", " y"],
         &[("NPM.cmd Publish", publish)],
     );
+    // An MCP tool's name keeps its case, in PowerShell too.
+    let tool = Some(
+        "the deny rule `mcp__github__search` in FILE refuses it. Take that rule out of the file first.",
+    );
+    check_always_denied(
+        "deny = [\"MCP__GitHub__Search\", \"mcp__github__search\"]\n",
+        Shell::PowerShell,
+        &[],
+        &[("mcp__GitHub__search", None), ("mcp__github__search", tool)],
+    );
     let push = fixture(denies, None);
     push.check(&[
         (AskMode, "git push -u origin", Deny),
