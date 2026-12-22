@@ -155,7 +155,8 @@ pub(crate) fn status(
                                 .into_iter()
                                 .map(|(tool, _)| tool.name)
                                 .collect();
-                        format!("{} tools: {}", tools.len(), tools.join(", "))
+                        let noun = if tools.len() == 1 { "tool" } else { "tools" };
+                        format!("{} {noun}: {}", tools.len(), tools.join(", "))
                     })
                     .map_err(|error| error.to_string())
             } else {
