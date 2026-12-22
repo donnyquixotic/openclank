@@ -770,7 +770,7 @@ impl App {
                     self.sandbox = SandboxCheck::Unavailable(error.message.clone());
                 }
                 RecordBody::Error(error) if error.class == RULES_REFUSED => {
-                    self.rule_changed = None
+                    self.rule_changed = None;
                 }
                 _ => {}
             }
