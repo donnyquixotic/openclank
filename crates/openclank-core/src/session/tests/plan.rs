@@ -3,7 +3,7 @@
 //! conversation or from the plan alone.
 
 use super::*;
-use crate::frontend::{Command, Submission};
+use crate::frontend::{Command, ModelRole, Submission};
 use crate::record::{Binding, Compacted, InputSource, ModeSet, PermissionMode, UserInput};
 use crate::session::inbox::Inbound;
 
@@ -406,4 +406,21 @@ fn a_switch_that_names_no_effort_keeps_the_sessions() {
         })
         .unwrap();
     assert_eq!(switched.effort, Some(crate::record::Effort::High));
+}
+
+#[test]
+fn a_planner_set_in_the_session_makes_the_next_plan() {
+    let planner = Arc::new(FakeProvider::new(vec![reply("1. Add x.")]));
+    let other = Arc::new(FakeProvider::new(Vec::new()));
+    let mut h = with_planner(vec![reply("Never.")], &planner, &other, Roles::default());
+    send(
+        &mut h,
+        Command::SetRole {
+            role: ModelRole::Planner,
+            model: planner_role().planner,
+        },
+    );
+    send(&mut h, Command::Plan("Plan: add x".to_owned()));
+    run(&mut h);
+    assert_eq!(turn_models(&h), ["fake/planner"]);
 }

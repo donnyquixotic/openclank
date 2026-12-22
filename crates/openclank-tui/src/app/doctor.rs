@@ -1,11 +1,13 @@
 //! `/doctor`: doctor's report inside the session, made on a thread of its
 //! own so the screen keeps drawing while endpoints are asked, and shown as
-//! one note once it arrives. Until then a "Checking" line whose dots move
+//! one block once it arrives, its status words coloured. Until then a "Checking" line whose dots move
 //! shows below the conversation; Esc drops the report, and one that hasn't
 //! arrived by [`DEADLINE`] is given up on, so the line always ends.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
+
+use ratatui::style::{Modifier, Style};
 
 use super::App;
 use crate::row::Row;
@@ -54,26 +56,26 @@ impl App {
         let Some(checking) = &self.checking else {
             return false;
         };
-        let lines = match checking.lines.try_recv() {
-            Ok(lines) => lines,
-            Err(TryRecvError::Empty)
-                if now.saturating_duration_since(checking.since) < DEADLINE =>
-            {
-                return false;
-            }
-            Err(TryRecvError::Empty) => {
-                vec![format!("Doctor didn't finish in {} s.", DEADLINE.as_secs())]
-            }
-            Err(TryRecvError::Disconnected) => vec![STOPPED.to_owned()],
-        };
+        let arrived = checking.lines.try_recv();
+        let waited = now.saturating_duration_since(checking.since);
+        if arrived == Err(TryRecvError::Empty) && waited < DEADLINE {
+            return false;
+        }
         self.checking = None;
-        // The report redacts the keys it read; the session's redactor holds
-        // the rest, such as an MCP server's token.
-        let lines: Vec<_> = lines
-            .iter()
-            .map(|line| self.redactor.redact(line))
-            .collect();
-        self.transcript.notice(&lines);
+        match arrived {
+            // The report redacts the keys it read; the session's redactor
+            // holds the rest, such as an MCP server's token.
+            Ok(lines) => self.transcript.show(
+                lines
+                    .iter()
+                    .map(|line| report_row(&self.redactor.redact(line)))
+                    .collect(),
+            ),
+            Err(TryRecvError::Empty) => self
+                .transcript
+                .notice(&[format!("Doctor didn't finish in {} s.", DEADLINE.as_secs())]),
+            Err(TryRecvError::Disconnected) => self.transcript.notice(&[STOPPED]),
+        }
         true
     }
 
@@ -94,4 +96,24 @@ impl App {
     pub(super) fn doctor_since(&self) -> Option<Instant> {
         self.checking.as_ref().map(|checking| checking.since)
     }
+}
+
+/// A line of the report: a check, drawn as the status it starts with says,
+/// or the last line, which starts with how many checks failed, if any did.
+fn report_row(line: &str) -> Row {
+    let (first, rest) = line.split_at(line.find(' ').unwrap_or(line.len()));
+    let plain = Style::new();
+    let failed = theme::style(Role::Failed);
+    let loud = failed.add_modifier(Modifier::BOLD);
+    let (first_style, rest_style) = match first {
+        "ok" => (theme::style(Role::Finished), plain),
+        "note" => (theme::style(Role::Dim), plain),
+        "fail" => (loud, failed),
+        count if count.parse::<usize>().is_ok() => (loud, loud),
+        _ => (plain, plain),
+    };
+    let mut row = Row::default();
+    row.push(first, first_style);
+    row.push(rest, rest_style);
+    row
 }

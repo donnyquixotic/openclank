@@ -1,17 +1,17 @@
 //! `/config`'s panel, in two tabs that Tab or the side arrows switch. The
 //! Config tab lists the settings with their values in your configuration
-//! file. Enter on one lists its choices, and picking one saves it at once;
-//! effort, the output, the network, the screen and the theme also apply to
-//! this session, and the rest at the next. The Status tab shows the
-//! version, the model, the sandbox, and the files and endpoints in use. Esc
-//! closes the choices, then the panel.
+//! file. Enter on one lists its choices, and picking one saves it at once
+//! and applies it to this session, except for the defaults a session starts
+//! with, its model, its mode and its agents at once, which apply at the
+//! next. The Status tab shows the version, the model, the sandbox, and the
+//! files and endpoints in use. Esc closes the choices, then the panel.
 
 use std::iter;
 use std::num::NonZeroUsize;
 
 use openclank_core::session::MOST_AGENTS;
 
-use openclank_core::frontend::{Command, View};
+use openclank_core::frontend::{Command, ModelRole, View};
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, PermissionMode};
 use openclank_core::tools::command::AutoRuns;
@@ -326,8 +326,16 @@ impl App {
 
     /// What a saved `change` does to this session.
     fn take_effect(&mut self, change: &Change) -> Option<Command> {
+        let set = |role, model: &Option<ModelRef>| {
+            let model = model.clone();
+            Some(Command::SetRole { role, model })
+        };
         match *change {
             Change::Effort(effort) => Some(Command::SetEffort(effort)),
+            Change::Planner(ref model) => set(ModelRole::Planner, model),
+            Change::Reviewer(ref model) => set(ModelRole::Reviewer, model),
+            Change::Agents(ref model) => set(ModelRole::Agents, model),
+            Change::Fallback(ref model) => set(ModelRole::Fallback, model),
             Change::Output(view) => {
                 self.transcript.set_view(view);
                 None
@@ -354,13 +362,7 @@ impl App {
                 theme::switch(chosen);
                 None
             }
-            Change::Model(_)
-            | Change::Mode(_)
-            | Change::Planner(_)
-            | Change::Reviewer(_)
-            | Change::Agents(_)
-            | Change::Fallback(_)
-            | Change::MaxAgents(_) => None,
+            Change::Model(_) | Change::Mode(_) | Change::MaxAgents(_) => None,
         }
     }
 

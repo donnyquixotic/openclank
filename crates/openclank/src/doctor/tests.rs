@@ -205,7 +205,7 @@ fn local_unreached(model: &str) -> Vec<Check> {
 }
 
 #[test]
-fn an_endpoint_that_cant_be_reached_fails_and_notes_its_model() {
+fn an_endpoint_that_cant_be_reached_fails_and_so_does_its_model() {
     let checks = local_unreached("local/qwen3-coder");
     let local = line(&checks, "endpoint local");
     assert_eq!(local.status, Status::Fail);
@@ -214,7 +214,7 @@ fn an_endpoint_that_cant_be_reached_fails_and_notes_its_model() {
         "nothing is listening at 127.0.0.1:8080; start the server there"
     );
     let model = line(&checks, "model");
-    assert_eq!(model.status, Status::Note);
+    assert_eq!(model.status, Status::Fail);
     assert_eq!(
         model.detail,
         "local/qwen3-coder: its endpoint can't be reached"
@@ -399,6 +399,26 @@ fn lines_align_by_status_and_subject() {
     );
 }
 
+#[test]
+fn the_last_line_names_each_check_that_failed() {
+    let mut report = empty();
+    report.redactor.add_key(KEY).unwrap();
+    let mut last = |status, subject: &str| {
+        report.checks.push(Check::new(status, subject, "detail"));
+        printed(&report).lines().last().unwrap().to_owned()
+    };
+    assert_eq!(last(Status::Ok, "model"), "Nothing failed.");
+    assert_eq!(last(Status::Note, "sandbox"), "Nothing failed.");
+    assert_eq!(
+        last(Status::Fail, "endpoint ollama"),
+        "1 failed: endpoint ollama"
+    );
+    assert_eq!(
+        last(Status::Fail, &format!("mcp {KEY}")),
+        "2 failed: endpoint ollama, mcp [REDACTED:credential]"
+    );
+}
+
 /// An MCP server offering one tool, named for whether the variable its
 /// first argument names reached it.
 const PROBE: &str = r#"
@@ -478,6 +498,7 @@ fn the_in_session_report_is_redacted_and_says_what_the_session_started() {
             "ok    mcp one              started, 1 tool",
             "ok    mcp elsewhere        not started here: outside its folders",
             "fail  mcp leaky            rejected [REDACTED:credential]",
+            "1 failed: mcp leaky",
         ]
     );
 }
@@ -494,7 +515,7 @@ fn the_in_session_report_starts_no_mcp_server() {
     fs::write(dir.join(config::FILE), text).unwrap();
     let lines = session_lines(empty(), &[], Some(&dir));
     assert!(!started.exists(), "the server ran");
-    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(lines, ["Nothing failed."]);
 }
 
 #[test]

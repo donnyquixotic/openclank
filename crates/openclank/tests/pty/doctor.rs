@@ -32,6 +32,7 @@ fn doctor_reports_a_session_whose_server_is_gone() {
     terminal.submit("/doctor");
     terminal.wait_for("fail  endpoint local       nothing is listening");
     terminal.wait_for("note  sandbox");
+    terminal.wait_for("2 failed: model, endpoint local");
     assert!(terminal.quit(), "the session ends cleanly");
 }
 

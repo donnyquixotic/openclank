@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use openclank_core::frontend::{Command, EventKind, View};
+use openclank_core::frontend::{Command, EventKind, ModelRole, View};
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, ModeSet, PermissionMode, RecordBody};
 use openclank_core::tools::command::AutoRuns;
@@ -341,11 +341,38 @@ fn a_role_set_to_its_fallback_has_its_key_removed() {
         ]
     );
     assert_eq!(press(&mut app, KeyCode::Home), None);
-    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(pick(&mut app, 0), Some(set(ModelRole::Agents, None)));
     assert_eq!(file.saved(), [Change::Agents(None)]);
     assert_eq!(
         list(&app)[6],
         "❯ Agents           use fallback: session model"
+    );
+}
+
+/// What sets `role` to the model `name` in the running session.
+fn set(role: ModelRole, name: Option<&str>) -> Command {
+    let model = name.map(model);
+    Command::SetRole { role, model }
+}
+
+#[test]
+fn a_planner_or_reviewer_picked_is_saved_and_applies_to_this_session() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 4), None);
+    assert_eq!(pick(&mut app, 2), Some(set(ModelRole::Planner, Some(NEXT))));
+    assert_eq!(pick(&mut app, 1), None);
+    assert_eq!(
+        pick(&mut app, 1),
+        Some(set(ModelRole::Reviewer, Some(MODEL)))
+    );
+    assert_eq!(
+        file.saved(),
+        [
+            Change::Planner(Some(model(NEXT))),
+            Change::Reviewer(Some(model(MODEL)))
+        ]
     );
 }
 
@@ -362,7 +389,10 @@ fn the_fallback_model_is_none_until_one_is_picked() {
         list(&app)[1..4],
         ["Filter: ", "❯ none", "  openrouter/vendor/model"]
     );
-    assert_eq!(pick(&mut app, 1), None);
+    assert_eq!(
+        pick(&mut app, 1),
+        Some(set(ModelRole::Fallback, Some(MODEL)))
+    );
     assert_eq!(file.saved(), [Change::Fallback(Some(model(MODEL)))]);
     assert!(list(&app).contains(&"❯ Fallback model   openrouter/vendor/model".to_owned()));
 }
@@ -669,7 +699,10 @@ fn a_model_lines_choices_narrow_as_you_type_and_other_lines_close() {
             "↑↓ to move, Enter to pick, type to filter, Esc to clear"
         ]
     );
-    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(set(ModelRole::Fallback, Some(NEXT)))
+    );
     assert_eq!(file.saved(), [Change::Fallback(Some(model(NEXT)))]);
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(press(&mut app, KeyCode::Char('z')), None);
