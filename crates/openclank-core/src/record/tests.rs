@@ -811,3 +811,32 @@ fn a_refused_payment_recorded_as_final_still_reads() {
             .starts_with(r#"{"class":"limited","#)
     );
 }
+
+#[test]
+fn an_engine_errors_class_is_written_by_name() {
+    let names = [
+        (Refusal::Model, "model"),
+        (Refusal::Answer, "answer"),
+        (Refusal::Mode, "mode"),
+        (Refusal::Rules, "rules"),
+        (Refusal::Skill, "skill"),
+        (Refusal::Attachment, "attachment"),
+        (Refusal::Compact, "compact"),
+        (Refusal::Undo, "undo"),
+        (Refusal::Plan, "plan"),
+        (Refusal::Delegate, "delegate"),
+        (Refusal::Goal, "goal"),
+        (Refusal::Hook, "hook"),
+        (Refusal::Reply, "reply"),
+        (Refusal::Budget, "budget"),
+        (Refusal::Fork, "fork"),
+        (Refusal::Fallback, "fallback"),
+    ];
+    for (refusal, name) in names {
+        assert_eq!(refusal.as_str(), name);
+    }
+    let unknown = r#"{"class":"weather","message":"it rains"}"#;
+    let error: EngineError = serde_json::from_str(unknown).unwrap();
+    assert!(names.iter().all(|&(refusal, _)| !error.is(refusal)));
+    assert_eq!(serde_json::to_string(&error).unwrap(), unknown);
+}
