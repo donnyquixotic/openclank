@@ -674,6 +674,7 @@ impl<B: Surface> Screen<B> {
 
 /// The rows of `area` as `buffer` shows them, a span to each character.
 fn rows_in(buffer: &Buffer, area: Rect) -> Vec<Fitted> {
+    let area = area.intersection(buffer.area);
     let line = |y| {
         let mut spans = Vec::new();
         let mut x = area.x;

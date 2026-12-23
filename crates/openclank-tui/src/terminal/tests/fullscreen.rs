@@ -609,6 +609,8 @@ fn a_drag_over_blank_cells_leaves_the_clipboard_alone_and_says_nothing() {
 #[test]
 fn a_drag_on_the_search_line_copies_it_with_a_wide_character_whole() {
     let (mut screen, mut app) = fullscreen(60, 12, &paragraphs(20));
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    assert!(jump(&screen).is_some());
     press(
         &mut app,
         &mut screen,
@@ -623,9 +625,11 @@ fn a_drag_on_the_search_line_copies_it_with_a_wide_character_whole() {
             KeyModifiers::NONE,
         );
     }
+    let scrolled = shown(&screen)[0].clone();
     let foot = input_row(&screen) - 3;
     drag(&mut app, &mut screen, (0, foot), (8, foot));
     assert_eq!(clipboard(), "Find: \u{754C}g");
+    assert_eq!(shown(&screen)[0], scrolled, "not a jump");
 }
 
 /// The status row, the screen's last.
