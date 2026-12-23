@@ -228,8 +228,8 @@ const EXIT_AGAIN: &str = "Press Ctrl+C again to exit";
 /// What a fork says where its copy ends.
 const FORKED: &str = "Forked here: the conversation before this is a copy. No file was changed, and the original session keeps its cost, /undo, agents and background commands.";
 
-/// What leaving auto without the sandbox says while an agent or a
-/// background command runs.
+/// What leaving auto without the sandbox says while an agent or a command
+/// runs.
 const STILL_OUTSIDE: &str =
     "Commands already running finish outside the sandbox; agents use it from their next command.";
 
@@ -295,7 +295,8 @@ enum Picking {
 impl Open {
     /// Whether typing closes the list and goes into the input, as for a
     /// list that takes only the arrows, Enter and Esc; one that filters by
-    /// typing, an open file and a question keep their keys.
+    /// typing, an open file, and the questions `/undo` and `/resume` ask
+    /// keep their keys.
     fn yields_to_typing(&self) -> bool {
         match self {
             Self::Picker(picker, picking) => match picking {
@@ -307,13 +308,14 @@ impl Open {
                 | Picking::Remote
                 | Picking::Modes
                 | Picking::Autonomy(_)
-                | Picking::Permissions => true,
+                | Picking::Permissions
+                // What you type goes to the model, still planning.
+                | Picking::Plan => true,
                 // A model line's choices filter.
                 Picking::Setting(_) => picker.filter().is_none(),
                 Picking::Model
                 | Picking::Fork
                 | Picking::Undo(_)
-                | Picking::Plan
                 | Picking::TakeOver(_) => false,
             },
             Self::Resume(_) => false,
@@ -826,7 +828,8 @@ impl App {
         if choice == ModeChoice::AutoWithoutSandbox {
             rows.push(note_row(SANDBOX_OFF));
         } else if before == Some(ModeChoice::AutoWithoutSandbox)
-            && self.agents_running() + self.commands_running() > 0
+            && (self.agents_running() + self.commands_running() > 0
+                || self.transcript.command_outside())
         {
             rows.push(note_row(STILL_OUTSIDE));
         }
@@ -875,13 +878,15 @@ impl App {
     }
 
     /// Whether what you type goes into the input: nothing open keeps its
-    /// keys, and the list open, if any, yields to typing.
+    /// keys, and the list open, if any, yields to typing and isn't a
+    /// question still to be shown.
     fn typing_reaches_input(&self) -> bool {
         self.pairing.is_none()
             && self.prompt.is_none()
             && self.tasks.is_none()
             && self.viewing.is_none()
             && self.picker.as_ref().is_none_or(Open::yields_to_typing)
+            && !(self.answers_blocked && self.question().is_some())
     }
 
     /// Whether `code` is a `/` over a list with nothing in its filter,
@@ -1745,7 +1750,9 @@ impl App {
                     .as_ref()
                     .filter(|_| self.question().is_some())
                     .and_then(|open| match open {
-                        Open::Picker(picker, _) => Some(picker.rows(width, false, &self.redactor)),
+                        Open::Picker(picker, _) => {
+                            Some(picker.rows(width, self.typing_reaches_input(), &self.redactor))
+                        }
                         Open::Resume(_) | Open::Changes(_) => None,
                     })
             })

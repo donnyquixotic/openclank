@@ -2264,6 +2264,37 @@ mod plan {
     }
 
     #[test]
+    fn typing_over_the_offer_sends_what_was_typed_and_keeps_planning() {
+        let mut app = planning();
+        app.apply(&turn_finished(TurnEnd::Completed));
+        let shown = screen(&app);
+        assert!(shown.contains("Esc or type to close"), "{shown}");
+        for c in "hold on".chars() {
+            assert_eq!(app.key(key(KeyCode::Char(c))), None, "{c}");
+        }
+        assert!(!screen(&app).contains("Accept the plan?"), "it closed");
+        assert_eq!(app.input.text().0, "hold on");
+        let sent = app.key(key(KeyCode::Enter));
+        assert!(
+            matches!(&sent, Some(Command::Submit(sent)) if sent.text == "hold on"),
+            "{sent:?}"
+        );
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert!(screen(&app).contains("Accept the plan?"), "still planning");
+    }
+
+    #[test]
+    fn a_paste_before_the_offer_is_shown_leaves_it_open() {
+        let mut app = planning();
+        app.apply(&turn_finished(TurnEnd::Completed));
+        app.block_answers(true);
+        app.paste("hold on");
+        app.block_answers(false);
+        assert!(screen(&app).contains("Accept the plan?"));
+        assert_eq!(app.input.text().0, "hold on");
+    }
+
+    #[test]
     fn switching_the_mode_leaves_planning() {
         let mut app = planning();
         app.apply(&record(RecordBody::Mode(ModeSet {

@@ -23,7 +23,7 @@ Options:
       --continue                Continues the session of this directory used last
       --mode <MODE>             The permission mode to start in, over the configured `mode`; ask by default [possible values: read, ask, allow, auto]
       --model <ENDPOINT/MODEL>  The model, as endpoint/model; it wins over the model variable and the configured model
-      --no-sandbox              Runs auto's commands as you, without the sandbox or asking
+      --no-sandbox              In a start in auto, runs commands as you, without the sandbox or asking; in any mode, puts auto (no sandbox) on Shift+Tab
       --remote                  Turns remote on as the session starts, for your phone
   -v, --version                 Print version
   -h, --help                    Print help

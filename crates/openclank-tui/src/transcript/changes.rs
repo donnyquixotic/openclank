@@ -110,6 +110,11 @@ impl Transcript {
         self.activity.is_command(op)
     }
 
+    /// Whether a command the turn waits for runs outside the sandbox.
+    pub(crate) fn command_outside(&self) -> bool {
+        self.activity.command_outside()
+    }
+
     /// Shows what the view shows of a change allowed without a prompt, the
     /// todo list with each step's mark.
     pub(super) fn change(&mut self, op: Op, display: &str) {
