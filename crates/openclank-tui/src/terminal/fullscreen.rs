@@ -5,9 +5,10 @@
 //! through new output and resizes, with a "Jump to bottom" row at its foot,
 //! until it is jumped or scrolled to the bottom or a message is sent. The
 //! `/` menu and a list opened from the input are drawn over the foot of the
-//! conversation, which stays where it is. A drag selects text, which is
-//! copied on release, and a right-click pastes; how either went shows over
-//! the status line for a moment.
+//! conversation, which stays where it is. A drag selects text in the
+//! conversation or the draft, whichever it began in, which is copied on
+//! release, and a right-click pastes; how either went shows over the status
+//! line for a moment.
 
 use std::time::{Duration, Instant};
 
@@ -200,11 +201,8 @@ impl Conversation {
         if self.search.is_some() && !control {
             return self.search_key(key, reply.len());
         }
-        if let Some(selection) = self.selection.take()
-            && control
-            && key.code == KeyCode::Char('c')
-        {
-            return Used::Copy(self.text(selection, reply));
+        if let Some(text) = self.unselect(key, reply) {
+            return Used::Copy(text);
         }
         match key.code {
             KeyCode::PageUp => self.scroll(-half, reply.len()),
@@ -225,12 +223,21 @@ impl Conversation {
         Used::View
     }
 
+    /// Clears the selection, giving its text when `key` is Ctrl+C.
+    pub(super) fn unselect(&mut self, key: KeyEvent, reply: &[Fitted]) -> Option<String> {
+        let ctrl_c =
+            key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+        let selection = self.selection.take().filter(|_| ctrl_c)?;
+        Some(self.text(selection, reply))
+    }
+
     /// What the mouse does to the view, with `reply` rows after the
     /// finished ones: the wheel scrolls, a click on the foot row jumps to
     /// the bottom, a drag selects and its release copies, and a
     /// right-click pastes.
     pub(super) fn mouse(&mut self, mouse: MouseEvent, reply: &[Fitted]) -> Used {
-        let at = Position::new(mouse.column, mouse.row);
+        // The draft's prompt and hang, before its area, count as its first column.
+        let at = Position::new(mouse.column.max(self.area.x), mouse.row);
         match mouse.kind {
             MouseEventKind::ScrollUp => self.scroll(-NOTCH, reply.len()),
             MouseEventKind::ScrollDown => self.scroll(NOTCH, reply.len()),
@@ -349,7 +356,7 @@ impl Conversation {
 
     /// The conversation's cell at `at` on the screen, held inside the view.
     fn point(&self, at: Position, reply: usize) -> Point {
-        let y = at.y.clamp(self.area.top(), self.foot());
+        let y = at.y.min(self.foot()).max(self.area.top());
         Point {
             row: self.top_row(reply) + usize::from(y - self.area.y),
             column: at.x.saturating_sub(self.area.x),
@@ -594,7 +601,10 @@ impl<B: Surface> Screen<B> {
                 conversation
             };
             draw_over(frame, above, listed);
-            question_shown = app.draw(frame, below, settings::Screen::Fullscreen);
+            let (whole, rows, area) = app.draw(frame, below, settings::Screen::Fullscreen);
+            question_shown = whole;
+            self.draft.replace(vec![rows]);
+            self.draft.draw(frame, area, &[]);
             if let Some(notice) = view.notice(now)
                 && let Some(status) = below.rows().next_back()
             {

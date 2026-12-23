@@ -270,6 +270,137 @@ fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
     );
 }
 
+/// The first row of the input, under the rule.
+fn input_row(screen: &Screen<TestBackend>) -> u16 {
+    let rows = shown(screen);
+    let rule = rows.iter().rposition(|row| row.starts_with('─')).unwrap();
+    u16::try_from(rule + 1).unwrap()
+}
+
+/// The cells drawn reversed, as (column, row).
+fn reversed(screen: &Screen<TestBackend>) -> Vec<(u16, u16)> {
+    let buffer = screen.terminal.backend().inner().buffer();
+    let cells = buffer.area.positions();
+    cells
+        .filter(|&at| buffer[at].modifier.contains(Modifier::REVERSED))
+        .map(|at| (at.x, at.y))
+        .collect()
+}
+
+/// A session with `draft` typed, and the row its text starts on.
+fn drafted(width: u16, draft: &str) -> (Screen<TestBackend>, App, u16) {
+    let (mut screen, mut app) = fullscreen(width, 12, &paragraphs(1));
+    app.paste(draft);
+    screen.draw(&mut app, *START).unwrap();
+    let row = input_row(&screen);
+    (screen, app, row)
+}
+
+#[test]
+fn a_drag_in_the_input_copies_the_draft_and_typing_clears_it() {
+    let (mut screen, mut app, row) = drafted(40, "run three agents");
+    drag(&mut app, &mut screen, (6, row), (10, row));
+    assert_eq!(clipboard(), "three");
+    assert_eq!(status_row(&screen), "Copied with test-copy");
+    let marked: Vec<_> = (6..=10).map(|column| (column, row)).collect();
+    assert_eq!(reversed(&screen), marked);
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    );
+    assert_eq!(clipboard(), "three", "Ctrl+C copied it again");
+    let left = shown(&screen)[usize::from(row)].clone();
+    assert_eq!(left, "❯ run three agents", "and left the draft");
+    drag(&mut app, &mut screen, (6, row), (10, row));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('!'),
+        KeyModifiers::NONE,
+    );
+    assert_eq!(reversed(&screen), []);
+    assert_eq!(shown(&screen)[usize::from(row)], "❯ run three agents!");
+}
+
+#[test]
+fn a_drag_over_the_whole_draft_joins_wrapped_rows_and_keeps_its_own_lines() {
+    let draft = "one two three four five sixseveneightnineteneleven\nnext  line\n\nlast";
+    let (mut screen, mut app, row) = drafted(20, draft);
+    assert!(shown(&screen)[usize::from(row)..].contains(&"  next  line".to_owned()));
+    let last = shown(&screen)
+        .iter()
+        .position(|row| row == "  last")
+        .unwrap();
+    let last = u16::try_from(last).unwrap();
+    drag(&mut app, &mut screen, (0, row), (19, last));
+    assert_eq!(clipboard(), draft);
+    assert!(
+        reversed(&screen).iter().all(|&(column, _)| column >= 2),
+        "the prompt and hang aren't marked"
+    );
+    drag(&mut app, &mut screen, (3, last), (6, row));
+    assert_eq!(clipboard(), draft[4..].trim_end_matches("st"), "dragged up");
+}
+
+#[test]
+fn a_wide_character_in_the_draft_is_copied_from_its_first_cell() {
+    let (mut screen, mut app, row) = drafted(40, "a\u{754C}bc");
+    drag(&mut app, &mut screen, (3, row), (5, row));
+    assert_eq!(clipboard(), "\u{754C}b");
+}
+
+#[test]
+fn a_drag_stays_in_the_part_it_began_in() {
+    let (mut screen, mut app, row) = drafted(40, "first line\nsecond line");
+    drag(&mut app, &mut screen, (4, row + 1), (8, 0));
+    assert_eq!(
+        clipboard(),
+        "line\nsec",
+        "it stops at the draft's first row"
+    );
+    drag(&mut app, &mut screen, (8, row), (7, row + 2));
+    assert_eq!(clipboard(), "line\nsecond", "and at its last");
+    drag(&mut app, &mut screen, (0, 0), (39, row + 1));
+    assert_eq!(clipboard().lines().next(), Some("paragraph 1"));
+    assert!(!clipboard().contains("line"), "{}", clipboard());
+    assert!(reversed(&screen).iter().all(|&(_, y)| y < row));
+}
+
+#[test]
+fn a_click_in_the_input_or_a_drag_over_an_empty_one_copies_nothing() {
+    CLIPBOARD.with(|clipboard| clipboard.replace(None));
+    let (mut screen, mut app, row) = drafted(40, "hello");
+    drag(&mut app, &mut screen, (4, row), (4, row));
+    assert_eq!(reversed(&screen), []);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    );
+    drag(&mut app, &mut screen, (2, row), (9, row));
+    assert_eq!(CLIPBOARD.with(|clipboard| clipboard.borrow().clone()), None);
+}
+
+#[test]
+fn a_key_in_the_draft_is_copied_as_the_marker() {
+    let mut redactor = openclank_core::redact::Redactor::new();
+    redactor.add_key("abcdefgh-1234").unwrap();
+    let mut backend = TestBackend::new(60, 10);
+    backend.set_cursor_position(Position::new(0, 1)).unwrap();
+    let size = backend.size().unwrap();
+    let mut app = App::new(Arc::new(redactor));
+    let mut screen = Screen::start(&app, backend, size, 3, TestBackend::clone).unwrap();
+    app.paste("use abcdefgh-1234 now");
+    screen.draw(&mut app, *START).unwrap();
+    let row = input_row(&screen);
+    drag(&mut app, &mut screen, (2, row), (50, row));
+    assert_eq!(clipboard(), "use [REDACTED:credential] now");
+}
+
 /// The status row, the screen's last.
 fn status_row(screen: &Screen<TestBackend>) -> String {
     shown(screen).pop().unwrap()

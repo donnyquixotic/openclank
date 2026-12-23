@@ -19,6 +19,7 @@ use openclank_core::record::{
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::AutoRuns;
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
@@ -325,7 +326,7 @@ struct View {
     question: Option<usize>,
     /// Where among `live` the selection of the list open begins.
     selected: Option<usize>,
-    input: Vec<Line<'static>>,
+    input: Vec<Fitted>,
     /// Where the cursor sits among the input's lines, if anywhere.
     cursor: Option<Position>,
     status: Line<'static>,
@@ -1772,15 +1773,21 @@ impl App {
     /// Draws the viewport into `area` of `frame` on `screen`: the rule and
     /// the status line always, then as much of the input as fits around
     /// the cursor, and the newest live rows in what is left, down to no
-    /// further than a list's selection; returns
-    /// whether the question open, if any, was drawn whole.
-    pub fn draw(&self, frame: &mut Frame<'_>, area: Rect, screen: Screen) -> bool {
+    /// further than a list's selection; returns whether the question
+    /// open, if any, was drawn whole, and the draft's rows drawn, without
+    /// their prompt and hang, with where they are.
+    pub(crate) fn draw(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        screen: Screen,
+    ) -> (bool, Vec<Fitted>, Rect) {
         let view = self.view(area.width, Instant::now(), screen);
         let height = usize::from(area.height);
         let input_room = height.saturating_sub(FIXED_ROWS).max(1);
         let cursor_row = view.cursor.map_or(0, |cursor| usize::from(cursor.y));
         let skip = cursor_row.saturating_sub(input_room - 1);
-        let input: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
+        let mut input: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
         let live_room = height.saturating_sub(FIXED_ROWS + input.len());
         // Rows above the room go, but never the list's selection.
         let older = view
@@ -1799,7 +1806,8 @@ impl App {
             Paragraph::new(rule).style(theme::style(Role::Dim)),
             rule_area,
         );
-        frame.render_widget(Paragraph::new(input), input_area);
+        let lines: Vec<_> = input.iter().map(|(line, _)| line.clone()).collect();
+        frame.render_widget(Paragraph::new(lines), input_area);
         frame.render_widget(Paragraph::new(view.status), status_area);
         // A cursor with no cell of the input to sit in, or while something
         // else takes what you type, stays hidden.
@@ -1811,7 +1819,17 @@ impl App {
         {
             frame.set_cursor_position(Position::new(input_area.x + cursor.x, input_area.y + row));
         }
-        question_shown
+        let mut draft_area = input_area;
+        if self.input.is_empty() || self.input.searching() {
+            input.clear();
+            draft_area.height = 0;
+        }
+        for (line, _) in &mut input {
+            let lead = line.spans.remove(0).content.cell_width();
+            draft_area.x = input_area.x + lead;
+            draft_area.width = input_area.width - lead;
+        }
+        (question_shown, input, draft_area)
     }
 }
 

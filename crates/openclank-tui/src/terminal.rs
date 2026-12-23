@@ -468,9 +468,15 @@ fn input<B: Surface>(
     if let Some(view) = view {
         let used = match event {
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                view.key(key, &reply, overlay)
+                match screen.draft.unselect(key, &[]) {
+                    Some(text) => Used::Copy(text),
+                    None => view.key(key, &reply, overlay),
+                }
             }
-            TerminalEvent::Mouse(mouse) => view.mouse(mouse, &reply),
+            TerminalEvent::Mouse(mouse) => match screen.draft.mouse(mouse, &[]) {
+                copied @ Used::Copy(_) => copied,
+                _ => view.mouse(mouse, &reply),
+            },
             _ => Used::Not,
         };
         let surface = screen.terminal.backend_mut().inner_mut();
@@ -637,6 +643,9 @@ struct Screen<B: Surface> {
     /// The thread or command output drawn in the conversation's place,
     /// while one is open there.
     thread: Option<(String, Conversation)>,
+    /// The draft's rows as the fullscreen view last drew them, a view of
+    /// their own so that a selection stays inside them.
+    draft: Conversation,
     /// Whether collapsed output was written whole.
     expanded: bool,
 }
@@ -690,6 +699,7 @@ impl<B: Surface> Screen<B> {
             resized: None,
             conversation: None,
             thread: None,
+            draft: Conversation::new(Vec::new(), 0),
             expanded: false,
         }
     }
