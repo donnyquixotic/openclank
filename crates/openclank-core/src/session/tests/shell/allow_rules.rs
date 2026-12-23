@@ -294,6 +294,62 @@ fn add_refuses_a_rule_a_deny_always_refuses_and_says_which() {
 }
 
 #[test]
+fn add_refuses_an_mcp_tool_whose_name_or_server_a_deny_rule_names_and_says_which() {
+    let (project, said) = refused_adds(
+        "allow = [\"mcp__linear\"]\ndeny = [\"mcp__github\", \"mcp__linear__delete\"]\n",
+        "",
+        &["mcp__github__list", "mcp__github", "mcp__linear__delete"],
+        Shell::Bash,
+    );
+    let denied = |rule| {
+        format!(
+            "Not added: the deny rule `{rule}` in {} refuses it. Take that rule out of the file first.",
+            project.files.global().unwrap().display()
+        )
+    };
+    assert_eq!(
+        said,
+        [
+            denied("mcp__github"),
+            denied("mcp__github"),
+            denied("mcp__linear__delete"),
+        ]
+    );
+}
+
+#[test]
+fn add_refuses_a_tool_of_an_mcp_server_you_allow_and_names_that_rule() {
+    let (project, said) = refused_adds(
+        "allow = [\"mcp__github\"]\n",
+        "",
+        &["mcp__github__list"],
+        Shell::Bash,
+    );
+    assert_eq!(
+        said,
+        [format!(
+            "Not added: `mcp__github` is already an allow rule of yours, in {}.",
+            project.files.global().unwrap().display()
+        )]
+    );
+}
+
+#[test]
+fn add_saves_an_mcp_tool_or_server_no_rule_of_yours_settles() {
+    let project = Project::new(
+        "allow = [\"mcp__github__list\"]\ndeny = [\"mcp__linear\", \"mcp__github__delete\"]\n",
+    );
+    let adds = ["mcp__github__search", "mcp__linear2__list", "mcp__github"]
+        .map(|rule| Command::AddAllowRule(rule.to_owned()));
+    let ran = after(&project, &adds, &[]);
+    assert_eq!(refused(&ran), Vec::<&str>::new());
+    assert_eq!(
+        project.saved(),
+        "allow = [\"mcp__github__search\", \"mcp__linear2__list\", \"mcp__github\"]\n"
+    );
+}
+
+#[test]
 fn add_saves_a_rule_only_a_broader_allow_or_a_narrower_deny_rule_of_yours_covers() {
     let project = Project::new("allow = [\"cargo\"]\nask = [\"make\"]\ndeny = [\"npm publish\"]\n");
     let adds = ["cargo build", "make", "npm", "rm", "dd"]
