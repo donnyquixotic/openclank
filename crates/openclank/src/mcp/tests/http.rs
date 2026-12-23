@@ -172,17 +172,11 @@ fn a_server_on_loopback_over_http_takes_the_handshake_and_its_session_and_answer
 fn a_refused_token_says_so_and_names_mcp_remote() {
     let dir = Scratch::created("mcp-http");
     let (url, _) = serve(|_| json("401 Unauthorized", "", "www-authenticate: Bearer\r\n"));
-    let (servers, problems) = started(&dir, &[("remote", at(url))]);
+    let (servers, _) = started(&dir, &[("remote", at(url))]);
     assert_eq!(names(&servers), Vec::<String>::new());
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(
-        problems[0].contains("refused the token (HTTP 401)"),
-        "{problems:?}"
-    );
-    assert!(
-        problems[0].contains("npx -y mcp-remote <url>"),
-        "{problems:?}"
-    );
+    let said = format!("{:?}", servers.found());
+    assert!(said.contains("refused the token (HTTP 401)"), "{said}");
+    assert!(said.contains("npx -y mcp-remote <url>"), "{said}");
 }
 
 #[test]
@@ -308,11 +302,12 @@ fn a_stop_or_the_calls_deadline_ends_a_request_and_tells_the_server() {
 fn a_server_choosing_a_version_openclank_doesnt_speak_is_named() {
     let dir = Scratch::created("mcp-http");
     let (url, _) = serve(|request| answer_at("1999-01-01", request));
-    let (servers, problems) = started(&dir, &[("remote", at(url))]);
+    let (servers, _) = started(&dir, &[("remote", at(url))]);
     assert_eq!(names(&servers), Vec::<String>::new());
+    let said = format!("{:?}", servers.found());
     assert!(
-        problems[0].contains("the server speaks protocol version `1999-01-01`"),
-        "{problems:?}"
+        said.contains("the server speaks protocol version `1999-01-01`"),
+        "{said}"
     );
 }
 
@@ -342,7 +337,7 @@ fn a_failure_quoting_the_token_is_redacted_where_it_is_said_and_kept_for_mcp() {
     let mut redactor = Redactor::new();
     redactor.add_key(token).unwrap();
     let servers = BTreeMap::from([("leaky".to_owned(), server)]);
-    let (servers, problems) = start(
+    let (servers, _) = start(
         &servers,
         &dir,
         &[],
@@ -350,7 +345,7 @@ fn a_failure_quoting_the_token_is_redacted_where_it_is_said_and_kept_for_mcp() {
         &redactor,
         &CancellationToken::new(),
     );
-    let said = format!("{problems:?} {:?}", servers.found());
+    let said = format!("{:?}", servers.found());
     assert!(said.contains("rejected Bearer [REDACTED"), "{said}");
     assert!(!said.contains(token), "{said}");
 }

@@ -364,6 +364,17 @@ fn a_turn_ends_with_how_it_ended_its_time_its_files_and_its_cost_as_a4_draws_it(
 }
 
 #[test]
+fn a_resume_says_only_what_was_interrupted() {
+    let mut transcript = transcript();
+    transcript.apply(&record(RecordBody::Resumed));
+    assert_eq!(finished(&mut transcript), NONE);
+    transcript.apply(&turn_started());
+    transcript.apply(&record(RecordBody::Resumed));
+    transcript.apply(&turn_finished(TurnEnd::Interrupted));
+    assert_eq!(finished(&mut transcript), ["interrupted"]);
+}
+
+#[test]
 fn a_turn_on_a_model_on_this_computer_ends_with_its_tokens_not_a_price() {
     let mut transcript = transcript();
     transcript.set_price(Price::Local);

@@ -85,18 +85,26 @@ fn the_view_stays_up_until_the_next_session_shows_and_is_left_once_at_the_end() 
 #[test]
 fn what_a_start_leaves_out_shows_in_the_next_session_and_not_over_the_view() {
     let dir = scratch("view-left-out");
+    let skill = dir.join("config/skills/broken");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "no front matter\n").unwrap();
     let (mut terminal, start) = fullscreen(&dir);
     reopening(&terminal, "/clear");
     wait_for_count(&terminal, start, MOUSE_ON, 1);
-    until(
-        || {
-            let shown = terminal.shown().replace(' ', "");
-            shown.contains("MCPserver`slow`didn'tstart:theserverexited")
-        },
-        "the next session to say what didn't start",
-        || terminal.shown(),
-    );
+    // Drawn, the words come without some of the spaces between them.
+    let wait_for_words = |words: &str| {
+        until(
+            || terminal.shown().replace(' ', "").contains(words),
+            words,
+            || terminal.shown(),
+        );
+    };
+    wait_for_words("isleftout:SKILL.mdstartswithnofrontmatter");
     assert_eq!(count(&terminal, start, "openclank: "), 0);
+    // The server that failed at both starts is only in `/mcp`.
+    assert!(!terminal.written().contains("`slow`"));
+    terminal.submit("/mcp");
+    wait_for_words("slowdidn'tstart:theserverexited");
 
     // With no next session, it is on the main screen above why.
     let sessions = dir.join("data/sessions");
@@ -109,9 +117,7 @@ fn what_a_start_leaves_out_shows_in_the_next_session_and_not_over_the_view() {
     let written = terminal.written();
     let (_, after) = written.rsplit_once(LEFT).unwrap();
     assert!(
-        after.contains(
-            "openclank: MCP server `slow` didn't start: the server exited\r\nopenclank: "
-        ),
+        after.contains("is left out: SKILL.md starts with no frontmatter\r\nopenclank: "),
         "{after}"
     );
 }

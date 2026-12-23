@@ -30,10 +30,10 @@ pub(crate) fn say(line: String, kept: &mut Option<Vec<String>>) -> io::Result<()
     writeln!(io::stderr().lock(), "openclank: {line}")
 }
 
-/// Says what is left out of the session, such as a
-/// skill, an agent or a tool an agent names, and why, and which skill
-/// replaces a built-in one.
-pub(super) fn left_out(
+/// Says what is left out of the session, such as a skill, an agent, a tool
+/// an agent names or an MCP server, and why, and which skill replaces a
+/// built-in one.
+pub(crate) fn left_out(
     skipped: &[String],
     redactor: &Redactor,
     kept: &mut Option<Vec<String>>,
