@@ -32,7 +32,8 @@ pub(super) struct Backend {
     /// Whether sandboxed commands share your network, which the sandbox
     /// reads too, so a change while it starts reaches it.
     pub(super) network: Arc<AtomicBool>,
-    /// OpenClank's configuration and data directories.
+    /// OpenClank's configuration and data directories and the files linked
+    /// into them.
     pub(super) own: Vec<PathBuf>,
     /// OpenClank's data directory, where the sandbox keeps its lock.
     pub(super) data: PathBuf,

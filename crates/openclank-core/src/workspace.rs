@@ -12,8 +12,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::permissions::Exclusions;
 
 /// The directory a session works in, its temp directory, the Git
-/// repository around it, and the directories OpenClank keeps its own
-/// configuration and data in.
+/// repository around it, and where OpenClank keeps its own configuration
+/// and data.
 #[derive(Clone, Debug)]
 pub struct Workspace {
     root: PathBuf,
@@ -25,6 +25,7 @@ pub struct Workspace {
     /// Why a `.git` around the workspace could not be read, which leaves
     /// the workspace without a repository.
     unreadable_git: Option<String>,
+    /// OpenClank's own directories and files, links resolved.
     own: Vec<PathBuf>,
     names: Names,
 }
@@ -56,11 +57,12 @@ impl Workspace {
     /// Opens the workspace at `start`, finding the Git repository around it;
     /// a `.git` that cannot be read leaves it without one, which
     /// [`Workspace::unreadable_git`] says. `own` lists OpenClank's
-    /// configuration and data directories, which the tools never write.
+    /// configuration and data directories and the files linked into them,
+    /// which the tools never write.
     ///
     /// # Errors
     ///
-    /// Returns the error of a `start` or an `own` directory that cannot be
+    /// Returns the error of a `start` or an `own` path that cannot be
     /// resolved.
     pub fn open(start: &Path, own: &[PathBuf]) -> io::Result<Self> {
         let root = fs::canonicalize(start)?;
@@ -70,7 +72,7 @@ impl Workspace {
         };
         let own = own
             .iter()
-            .map(|dir| resolve(dir))
+            .map(|path| resolve(path))
             .collect::<io::Result<_>>()?;
         Ok(Self {
             root,
@@ -163,13 +165,21 @@ impl Workspace {
     }
 
     /// Whether `location` is somewhere the tools never write: inside any
-    /// `.git`, any `.openclank/config.toml`, or OpenClank's own directories.
+    /// `.git`, any `.openclank/config.toml`, or OpenClank's own directories
+    /// and files.
     #[must_use]
     pub fn is_protected(&self, location: &Location) -> bool {
         [location.requested.as_path(), location.path.as_path()]
             .into_iter()
             .any(|path| protected_name(path, self.names))
-            || self.own.iter().any(|dir| location.path.starts_with(dir))
+            || self.own.iter().any(|own| location.path.starts_with(own))
+    }
+
+    /// Whether one of OpenClank's own directories or files is at `location`
+    /// or below it, so that moving or copying onto it could replace that.
+    #[must_use]
+    pub fn holds_own(&self, location: &Location) -> bool {
+        self.own.iter().any(|own| own.starts_with(&location.path))
     }
 }
 

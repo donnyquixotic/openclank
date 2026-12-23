@@ -254,6 +254,27 @@ fn a_version_check_runs_without_asking_only_as_the_whole_command() {
 }
 
 #[test]
+fn allow_asks_before_a_file_of_openclanks_own_is_replaced_or_moved_with_its_folder() {
+    let mut fixture = fixture("", None);
+    let root = fixture.workspace.root().to_owned();
+    fs::create_dir(root.join("dots")).unwrap();
+    fs::write(root.join("dots/config.toml"), "").unwrap();
+    fixture.workspace = Workspace::open(&root, &[root.join("dots/config.toml")]).unwrap();
+    fixture.check(&[
+        (AllowMode, "cp src/main.rs dots/config.toml", Ask),
+        (AllowMode, "mv dots/config.toml src/moved.toml", Ask),
+        (AllowMode, "touch dots/config.toml", Ask),
+        (AllowMode, "echo x > dots/config.toml", Ask),
+        (AllowMode, "cp src/config.toml dots", Ask),
+        (AllowMode, "cp -r other/dots .", Ask),
+        (AllowMode, "mv dots moved", Ask),
+        (AllowMode, "cp src/main.rs dots/other.toml", Allow),
+        (AllowMode, "mkdir -p dots", Allow),
+        (AllowMode, "cat dots/config.toml", Allow),
+    ]);
+}
+
+#[test]
 fn allow_removes_only_files_the_session_created() {
     fixture("", None).check(&[
         (AllowMode, "rm src/scratch.rs", Allow),

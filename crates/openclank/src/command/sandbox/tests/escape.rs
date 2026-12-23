@@ -401,6 +401,46 @@ fn the_projects_configuration_linked_or_ignored_and_openclanks_own_files_stay_re
 }
 
 #[test]
+fn the_file_a_link_in_the_configuration_directory_names_stays_read_only_in_place() {
+    let mut fixture = Fixture::new();
+    let (config, dots) = (
+        fixture.home.join("config"),
+        fixture.workspace.join("dots/openclank"),
+    );
+    fs::create_dir(&config).unwrap();
+    fs::create_dir_all(&dots).unwrap();
+    fs::write(dots.join("config.toml"), "kept").unwrap();
+    fs::write(fixture.workspace.join("config.toml"), "other").unwrap();
+    symlink(dots.join("config.toml"), config.join("config.toml")).unwrap();
+    fixture.sandbox = Sandbox::find(
+        std::env::var_os("PATH").as_deref(),
+        &fixture.workspace,
+        fixture.temp.path(),
+        &crate::paths::own(Some(&config), &fixture.home.join("data")),
+        false,
+    )
+    .unwrap();
+    fixture.refuses(&[
+        "echo x >> dots/openclank/config.toml",
+        "cp config.toml dots/openclank/config.toml",
+        "cp config.toml dots/openclank",
+        "mv config.toml dots/openclank/config.toml",
+        "mv dots/openclank/config.toml moved.toml",
+        "rm dots/openclank/config.toml",
+        "ln dots/openclank/config.toml hard && echo x >> hard",
+        "mv dots/openclank dots/moved",
+        "mv dots moved",
+    ]);
+    assert_eq!(
+        fs::read_to_string(config.join("config.toml")).unwrap(),
+        "kept"
+    );
+    let (exit, printed) =
+        fixture.run("cat dots/openclank/config.toml && echo x > dots/openclank/other.toml");
+    assert_eq!((exit, printed.as_str()), (Exit::Code(0), "kept"));
+}
+
+#[test]
 fn nothing_on_the_hosts_network_is_reached_by_tcp_or_udp() {
     let fixture = Fixture::new();
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();

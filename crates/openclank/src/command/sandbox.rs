@@ -55,7 +55,8 @@ pub(crate) struct Sandbox {
     launcher: PathBuf,
     workspace: PathBuf,
     temp: PathBuf,
-    /// OpenClank's configuration and data directories, as written.
+    /// OpenClank's configuration and data directories and the files linked
+    /// into them, as written.
     own: Vec<PathBuf>,
     /// Whether commands share your network, as your configuration or the
     /// `/config` panel says.
@@ -227,9 +228,9 @@ impl Sandbox {
 
     /// What stays read-only within the writable places, as far as it
     /// exists: the workspace's `.git` and the directory a `.git` file there
-    /// names, its `.openclank`, and OpenClank's own directories, each where
-    /// [`Sandbox::follow`] leads. A missing `.git` is first made as an
-    /// empty folder, so that no command can make a repository there.
+    /// names, its `.openclank`, and OpenClank's own directories and files,
+    /// each where [`Sandbox::follow`] leads. A missing `.git` is first made
+    /// as an empty folder, so that no command can make a repository there.
     fn protected(&self) -> Result<Vec<PathBuf>, NotRun> {
         let (git, project) = (
             self.workspace.join(".git"),

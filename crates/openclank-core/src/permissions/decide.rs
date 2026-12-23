@@ -996,7 +996,8 @@ impl Context<'_> {
 
     /// Whether `part` is `mkdir`, `touch`, `cp` or `mv` on literal paths an
     /// edit could change without asking. A short option with its value
-    /// attached, such as `-tdir`, asks, since its path is not checked.
+    /// attached, such as `-tdir`, asks, since its path is not checked, and
+    /// so does `cp` or `mv` on a folder that holds OpenClank's own files.
     fn file_command(&self, part: &Part) -> bool {
         let takes_value = match part.program() {
             "cp" | "mv" => "tS",
@@ -1004,6 +1005,7 @@ impl Context<'_> {
             "touch" => "rdt",
             _ => return false,
         };
+        let only_adds = matches!(part.program(), "mkdir" | "touch");
         let literal = part
             .arguments()
             .iter()
@@ -1033,6 +1035,7 @@ impl Context<'_> {
                     && self.workspace.locate(text).is_ok_and(|location| {
                         location.inside()
                             && !self.workspace.is_protected(&location)
+                            && (only_adds || !self.workspace.holds_own(&location))
                             && !self
                                 .workspace
                                 .is_excluded(&location, self.rules.exclusions())
