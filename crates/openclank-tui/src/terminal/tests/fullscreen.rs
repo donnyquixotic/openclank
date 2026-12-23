@@ -6,6 +6,8 @@
 use ratatui::crossterm::event::{Event as TerminalEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Modifier;
 
+use openclank_core::record::{ModeSet, PermissionMode};
+
 use super::*;
 
 use crate::settings::Screen as Setting;
@@ -671,22 +673,72 @@ fn the_notice_goes_two_seconds_after_it_shows_with_one_redraw() {
     assert!(!screen.notice_ended(after(2200)), "it redraws again");
 }
 
-#[test]
-fn a_notice_that_asks_for_an_install_stays_six_seconds() {
-    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+/// What the status row says after [`failed_paste`].
+const FAILED_PASTE: &str = "Couldn't paste: install wl-clipboard, or paste with Ctrl+Shift+V";
+
+/// A right click with no clipboard program to paste from.
+fn failed_paste(app: &mut App, screen: &mut Screen<TestBackend>) {
     CLIPBOARD.with(|clipboard| clipboard.replace(None));
-    mouse(
+    let right = MouseEventKind::Down(MouseButton::Right);
+    mouse(app, screen, right, (2, 3));
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+    assert_eq!(status_row(screen), FAILED_PASTE);
+}
+
+#[test]
+fn a_warning_stays_its_time_while_you_type() {
+    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+    failed_paste(&mut app, &mut screen);
+    for (typed, modifiers) in [('H', KeyModifiers::SHIFT), ('i', KeyModifiers::NONE)] {
+        press(&mut app, &mut screen, KeyCode::Char(typed), modifiers);
+    }
+    assert_eq!(status_row(&screen), FAILED_PASTE);
+    let row = usize::from(input_row(&screen));
+    assert_eq!(shown(&screen)[row], "❯ Hi");
+    screen.draw(&mut app, after(5900)).unwrap();
+    assert_eq!(status_row(&screen), FAILED_PASTE);
+    screen.draw(&mut app, after(6100)).unwrap();
+    assert_ne!(status_row(&screen), FAILED_PASTE);
+}
+
+#[test]
+fn a_key_that_types_nothing_uncovers_the_status_row() {
+    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+    let ask = PermissionMode::Ask;
+    app.apply(&record(RecordBody::Mode(ModeSet { mode: ask })));
+    screen.draw(&mut app, *START).unwrap();
+    let status = status_row(&screen);
+    assert!(status.contains("ask"), "{status}");
+    for (code, modifiers) in [
+        (KeyCode::BackTab, KeyModifiers::SHIFT),
+        (KeyCode::Char('x'), KeyModifiers::ALT),
+    ] {
+        failed_paste(&mut app, &mut screen);
+        press(&mut app, &mut screen, code, modifiers);
+        assert_eq!(status_row(&screen), status, "{code:?}");
+    }
+    failed_paste(&mut app, &mut screen);
+    let ctrl_c = KeyCode::Char('c');
+    press(&mut app, &mut screen, ctrl_c, KeyModifiers::CONTROL);
+    assert_eq!(status_row(&screen), "Press Ctrl+C again to exit");
+}
+
+#[test]
+fn a_typed_character_clears_how_a_copy_went() {
+    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+    let status = status_row(&screen);
+    drag(&mut app, &mut screen, (0, 1), (5, 2));
+    assert_eq!(status_row(&screen), "Copied with test-copy");
+    let typed = KeyCode::Char('x');
+    press(&mut app, &mut screen, typed, KeyModifiers::NONE);
+    assert!(!status_row(&screen).contains("Copied"));
+    press(
         &mut app,
         &mut screen,
-        MouseEventKind::Down(MouseButton::Right),
-        (2, 3),
+        KeyCode::Backspace,
+        KeyModifiers::NONE,
     );
-    let notice = "Couldn't paste: install wl-clipboard, or paste with Ctrl+Shift+V";
-    screen.draw(&mut app, after(5900)).unwrap();
-    assert_eq!(status_row(&screen), notice);
-    screen.draw(&mut app, after(6100)).unwrap();
-    assert_ne!(status_row(&screen), notice);
-    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+    assert_eq!(status_row(&screen), status);
 }
 
 #[test]

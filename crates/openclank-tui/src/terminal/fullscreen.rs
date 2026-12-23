@@ -64,7 +64,7 @@ pub(super) struct Conversation {
     /// search or a list.
     end: u16,
     selection: Option<Selection>,
-    /// A line over the status row, such as how a copy went, until a key.
+    /// A line over the status row, such as how a copy went.
     notice: Option<Notice>,
     search: Option<search::Search>,
     /// The number of the first line, counted from the first the output ever
@@ -168,7 +168,8 @@ impl Conversation {
     }
 
     /// Says `text` over the status row for `lasts` from the first frame
-    /// that shows it, or until a key.
+    /// that shows it, or until a key. A typed character leaves a
+    /// [`WARNING`] up; other keys may change the status row under it.
     pub(super) fn notify(&mut self, text: String, lasts: Duration) {
         self.notice = Some(Notice {
             text,
@@ -201,7 +202,12 @@ impl Conversation {
     pub(super) fn key(&mut self, key: KeyEvent, reply: &[Fitted], overlay: bool) -> Used {
         let half = isize::try_from(self.area.height / 2).map_or(isize::MAX, |half| half.max(1));
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        self.notice = None;
+        let typed = matches!(key.code, KeyCode::Char(_))
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        self.notice
+            .take_if(|notice| !typed || notice.lasts < WARNING);
         if self.search.is_some() && !control {
             return self.search_key(key, reply.len());
         }
