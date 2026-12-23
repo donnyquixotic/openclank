@@ -43,8 +43,9 @@ fn shift_tab_switches_the_mode_in_turn_and_after_no_sandbox_reaches_both_autos()
     terminal.wait_for("· Small ·");
     let started = modes(&dir).len();
     // The status line redraws only the cells that change: auto's `a`
-    // stays for ask, and ask's for allow.
-    for drawn in ["auto", "sk", "llow", "read", "sandbox is off"] {
+    // stays for ask, and ask's for allow. The separator tells auto from
+    // the start's auto (no sandbox).
+    for drawn in ["auto · ", "sk", "llow", "read", "sandbox is off"] {
         let before = terminal.shown().len();
         // Shift+Tab.
         terminal.send(b"\x1b[Z");
