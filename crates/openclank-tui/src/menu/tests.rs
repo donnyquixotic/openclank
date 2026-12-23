@@ -134,7 +134,7 @@ fn help_lists_the_menus_entries_then_the_keys() {
     assert!(help.contains(
         &"  drag                 copy from the full-screen view; right-click pastes".to_owned()
     ));
-    assert_eq!(help.len(), 1 + ENTRIES.len() + 1 + 18);
+    assert_eq!(help.len(), 1 + ENTRIES.len() + 1 + 19);
     assert_eq!(
         help.last().unwrap(),
         "  ?                    this list, when the input is empty"

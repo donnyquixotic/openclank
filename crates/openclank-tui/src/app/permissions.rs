@@ -51,7 +51,7 @@ const fn does(mode: PermissionMode) -> &'static str {
 #[derive(Default)]
 pub(super) struct Asked {
     /// The mode Shift+Tab just asked for, until the next mode is recorded.
-    cycled_to: Option<PermissionMode>,
+    cycled_to: Option<ModeChoice>,
     /// The autonomy switch just asked to turn and how, until
     /// `/permissions`' panel opens again.
     turned: Option<(Autonomy, bool)>,
@@ -61,18 +61,20 @@ pub(super) struct Asked {
 }
 
 impl Asked {
-    /// Shift+Tab asks for `mode`.
-    pub(super) const fn cycle(&mut self, mode: PermissionMode) {
-        self.cycled_to = Some(mode);
+    /// Shift+Tab asks for `choice`.
+    pub(super) const fn cycle(&mut self, choice: ModeChoice) {
+        self.cycled_to = Some(choice);
     }
 
-    /// Whether `mode`, just recorded, is the one Shift+Tab asked for.
-    pub(super) fn mode_cycled(&mut self, mode: PermissionMode) -> bool {
-        self.cycled_to.take() == Some(mode)
+    /// Whether `choice`, just recorded, is the one Shift+Tab asked for.
+    pub(super) fn mode_cycled(&mut self, choice: ModeChoice) -> bool {
+        self.cycled_to.take() == Some(choice)
     }
 
-    pub(super) const fn mode_refused(&mut self) {
-        self.cycled_to = None;
+    /// Takes in a refused switch, and returns what Shift+Tab asked for, if
+    /// it was the key's.
+    pub(super) const fn mode_refused(&mut self) -> Option<ModeChoice> {
+        self.cycled_to.take()
     }
 
     pub(super) fn rules_refused(&mut self) {
@@ -173,8 +175,7 @@ impl App {
     pub(super) fn pick_mode(&self, index: usize) -> Option<Command> {
         match self.mode_choices().get(index)?.0 {
             choice if Some(choice) == self.status.mode() => None,
-            ModeChoice::Mode(mode) => Some(Command::SetMode(mode)),
-            ModeChoice::AutoWithoutSandbox => Some(Command::AutoWithoutSandbox),
+            choice => Some(switch_to(choice)),
         }
     }
 
@@ -227,6 +228,14 @@ impl App {
         let &(switch, on) = switches.get(index.checked_sub(1)?)?;
         self.asked.turned = Some((switch, !on));
         Some(Command::SetAutonomy { switch, on: !on })
+    }
+}
+
+/// What asks the engine for `choice`.
+pub(super) const fn switch_to(choice: ModeChoice) -> Command {
+    match choice {
+        ModeChoice::Mode(mode) => Command::SetMode(mode),
+        ModeChoice::AutoWithoutSandbox => Command::AutoWithoutSandbox,
     }
 }
 

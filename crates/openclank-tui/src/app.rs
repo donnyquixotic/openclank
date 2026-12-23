@@ -496,6 +496,13 @@ impl App {
         self
     }
 
+    /// Sets whether Shift+Tab reaches auto without the sandbox.
+    #[must_use]
+    pub const fn with_unsandboxed_key(mut self, on: bool) -> Self {
+        self.status.unsandboxed_key = on;
+        self
+    }
+
     /// The interface for a workspace in the Git working tree at `git_root`,
     /// whose branch the status line shows.
     #[must_use]
@@ -600,6 +607,13 @@ impl App {
     #[must_use]
     pub const fn mode(&self) -> Option<ModeChoice> {
         self.status.mode()
+    }
+
+    /// Whether Shift+Tab reaches auto without the sandbox, which the session
+    /// opened next keeps.
+    #[must_use]
+    pub const fn unsandboxed_key(&self) -> bool {
+        self.status.unsandboxed_key
     }
 
     /// The session model in force, as `endpoint/model`, and its effort.
@@ -763,9 +777,12 @@ impl App {
                 }
                 RecordBody::Mode(_) => self.mode_set(previous_mode),
                 // A refused switch to auto leaves auto out of the panel
-                // and Shift+Tab until a switch to it is taken.
+                // and Shift+Tab until a switch to it is taken. A folder
+                // where auto without the sandbox is refused takes neither.
                 RecordBody::Error(error) if error.is(Refusal::Mode) => {
-                    self.asked.mode_refused();
+                    if self.asked.mode_refused() == Some(ModeChoice::AutoWithoutSandbox) {
+                        self.status.unsandboxed_key = false;
+                    }
                     self.sandbox = SandboxCheck::Unavailable(error.message.clone());
                 }
                 RecordBody::Error(error) if error.is(Refusal::Rules) => {
@@ -791,7 +808,7 @@ impl App {
             self.planning = false;
         }
         // The status line shows a mode Shift+Tab switched to.
-        let cycled = self.asked.mode_cycled(mode);
+        let cycled = self.asked.mode_cycled(choice);
         let switched = before.is_some_and(|before| before != choice);
         let checked = switched && choice == ModeChoice::Mode(PermissionMode::Auto);
         if checked {
@@ -1119,9 +1136,13 @@ impl App {
                 None
             }
             KeyCode::BackTab => {
-                let mode = cycled(self.status.mode()?.mode(), !self.auto_unavailable());
-                self.asked.cycle(mode);
-                Some(Command::SetMode(mode))
+                let next = cycled(
+                    self.status.mode()?,
+                    !self.auto_unavailable(),
+                    self.status.unsandboxed_key,
+                );
+                self.asked.cycle(next);
+                Some(permissions::switch_to(next))
             }
             // As the idle status line's hint says.
             KeyCode::Char('?') if !ctrl && self.input.is_empty() => {
@@ -1856,15 +1877,18 @@ fn fit_units<'a>(units: impl IntoIterator<Item = &'a [Row]>, width: u16) -> Vec<
         .collect()
 }
 
-/// The mode Shift+Tab switches to from `mode`: ask, allow and read in
-/// turn, then auto in the sandbox when `auto` says it can be had, and ask
-/// after either auto, so no key turns the sandbox off.
-const fn cycled(mode: PermissionMode, auto: bool) -> PermissionMode {
-    match mode {
-        PermissionMode::Ask => PermissionMode::Allow,
-        PermissionMode::Allow => PermissionMode::Read,
-        PermissionMode::Read if auto => PermissionMode::Auto,
-        PermissionMode::Read | PermissionMode::Auto => PermissionMode::Ask,
+/// What Shift+Tab switches to from `current`: ask, allow and read in turn,
+/// then auto without the sandbox when `unsandboxed` says it was chosen
+/// before, then auto in the sandbox when `auto` says it can be had.
+const fn cycled(current: ModeChoice, auto: bool, unsandboxed: bool) -> ModeChoice {
+    use ModeChoice::{AutoWithoutSandbox, Mode};
+    use PermissionMode::{Allow, Ask, Auto, Read};
+    match current {
+        Mode(Ask) => Mode(Allow),
+        Mode(Allow) => Mode(Read),
+        Mode(Read) if unsandboxed => AutoWithoutSandbox,
+        Mode(Read) | AutoWithoutSandbox if auto => Mode(Auto),
+        Mode(Read | Auto) | AutoWithoutSandbox => Mode(Ask),
     }
 }
 
