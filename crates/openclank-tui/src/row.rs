@@ -141,15 +141,22 @@ impl Row {
     /// Appends `text` as [`Row::push`] does, as the row's label: the one
     /// part cut, or left out, for the row to take one line.
     pub(crate) fn push_label(&mut self, text: &str, style: Style) {
-        self.label = Some((self.body.len(), LABEL_CELLS));
-        self.push(text, style);
+        self.push_cut(text, style, LABEL_CELLS);
     }
 
     /// Appends `text` as [`Row::push`] does, left out where the row
     /// wouldn't take one line with it.
     pub(crate) fn push_if_it_fits(&mut self, text: &str, style: Style) {
-        self.label = Some((self.body.len(), screen::width(text)));
-        self.push(text, style);
+        self.push_cut(text, style, screen::width(text));
+    }
+
+    /// Appends `text` as the row's label, cut to no fewer cells than
+    /// `least`.
+    fn push_cut(&mut self, text: &str, style: Style, least: u16) {
+        if !text.is_empty() {
+            self.label = Some((self.body.len(), least));
+            self.push(text, style);
+        }
     }
 
     /// The row with its label, the span `at`, cut to the room the rest
@@ -474,6 +481,13 @@ mod tests {
 
     fn texts(lines: &[Line<'_>]) -> Vec<String> {
         lines.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn an_empty_label_leaves_the_row_wrapping_whole() {
+        let mut row = Row::plain("one two");
+        row.push_label("", Style::new());
+        assert_eq!(texts(&row.wrap(4)), ["one", "two"]);
     }
 
     #[test]

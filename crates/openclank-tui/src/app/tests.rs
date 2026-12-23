@@ -3057,7 +3057,7 @@ mod delegation {
         let row = app
             .agent_task(id(CHILD), std::time::Instant::now())
             .unwrap();
-        assert_eq!(row.counts.split(" · ").last(), Some("100 tokens"));
+        assert_eq!(row.counts.cost.as_deref(), Some("100 tokens"));
         let cost = app.status.cost().join("\n");
         assert!(
             cost.contains("openrouter/vendor/model   100 tokens  1 request")

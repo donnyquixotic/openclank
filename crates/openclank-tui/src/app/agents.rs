@@ -17,7 +17,7 @@ use openclank_core::tools::{ShellCall, WebFetchArgs};
 use serde_json::Value;
 
 use super::background_commands::Task;
-use super::tasks::TaskRow;
+use super::tasks::{Counts, TaskRow};
 use super::{App, kind};
 use crate::mark::{self, Mark};
 use crate::prompt::Prompt;
@@ -76,16 +76,12 @@ impl Agent {
     }
 
     /// Its steps, then `time`, if known, and what it spent.
-    fn numbers(&self, time: Option<Duration>) -> String {
-        [
-            Some(steps(self.steps)),
-            time.map(status::elapsed),
-            Some(self.spending()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(mark::separator())
+    fn counts(&self, time: Option<Duration>) -> Counts {
+        Counts {
+            steps: Some(steps(self.steps)),
+            time: time.map(status::elapsed),
+            cost: Some(self.spending()),
+        }
     }
 
     /// What it spent: its tokens on this computer.
@@ -232,7 +228,7 @@ impl App {
                 agent.ending = Some(report.ending);
                 agent.took = status::between(agent.began, written)
                     .filter(|_| report.ending != AgentEnding::Interrupted);
-                let numbers = format!("{sep}{}", agent.numbers(agent.took));
+                let numbers = format!("{sep}{}", agent.counts(agent.took).joined());
                 (agent.task.as_str(), numbers)
             }
             None => ("", String::new()),
@@ -268,7 +264,7 @@ impl App {
             name: agent.name.clone(),
             work: agent.task.clone(),
             state,
-            counts: agent.numbers(time),
+            counts: agent.counts(time),
         })
     }
 

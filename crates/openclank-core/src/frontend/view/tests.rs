@@ -440,11 +440,18 @@ fn a_hook_shows_when_it_refuses_and_every_run_in_verbose() {
     let refused = ran(HookResult::Refused {
         reason: "no".to_owned(),
     });
+    let failed = ran(HookResult::Failed {
+        why: "exited 2".to_owned(),
+    });
     assert_eq!(super::hook_line(&quiet, View::Normal), None);
     assert_eq!(super::hook_line(&added, View::Normal), None);
     assert_eq!(
         super::hook_line(&refused, View::Normal).as_deref(),
         Some("hook `fmt.sh` refused it: no")
+    );
+    assert_eq!(
+        super::hook_line(&failed, View::Normal).as_deref(),
+        Some("hook `fmt.sh` failed: exited 2")
     );
     assert_eq!(
         super::hook_line(&quiet, View::Verbose).as_deref(),
