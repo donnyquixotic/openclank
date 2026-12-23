@@ -206,7 +206,8 @@ impl Conversation {
             && !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-        self.notice
+        let gone = self
+            .notice
             .take_if(|notice| !typed || notice.lasts < WARNING);
         if self.search.is_some() && !control {
             return self.search_key(key, reply.len());
@@ -214,7 +215,11 @@ impl Conversation {
         if let Some(text) = self.unselect(key, reply) {
             return Used::Copy(text);
         }
+        // Of what shows here, only word of a copy is this brief.
+        let copied = gone.is_some_and(|notice| notice.lasts == NOTICE);
         match key.code {
+            // It meant the text just copied, whose selection may be gone.
+            KeyCode::Char('c') if control && copied => {}
             KeyCode::PageUp => self.scroll(-half, reply.len()),
             KeyCode::PageDown => self.scroll(half, reply.len()),
             KeyCode::Home if control => {
