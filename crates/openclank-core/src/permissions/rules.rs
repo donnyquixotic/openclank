@@ -21,7 +21,7 @@ use super::command::{Part, Word, join, word_lists, words};
 use crate::hash::ContentHash;
 use crate::staged;
 use crate::tools::mcp::server_rule;
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, plain};
 
 /// How many characters of the project's path name its rules file, beside
 /// the hash; its end, since that is the part that tells projects apart.
@@ -269,7 +269,7 @@ impl Rules {
                 Ok(rule) => self.entries.push(rule),
                 Err(error) => self
                     .problems
-                    .push(format!("{}: `{text}`: {error}", path.display())),
+                    .push(format!("{}: `{text}`: {error}", plain(path).display())),
             }
         }
     }
@@ -328,7 +328,7 @@ impl Rules {
                 _ => self.problems.push(format!(
                     "{}: fetch `{host}`: a host is a lowercase name or address, \
                      without a scheme or path",
-                    path.display()
+                    plain(path).display()
                 )),
             }
         }
@@ -422,7 +422,9 @@ impl RuleFiles {
                 rules.add(path, Decision::Ask, &config.ask);
                 rules.add(path, Decision::Deny, &config.deny);
                 if let Err(error) = rules.exclusions.add(root, &config.exclude) {
-                    rules.problems.push(format!("{}: {error}", path.display()));
+                    rules
+                        .problems
+                        .push(format!("{}: {error}", plain(path).display()));
                 }
             }
             if rules.problems.len() > earlier {
@@ -565,7 +567,7 @@ fn read<T: for<'de> Deserialize<'de>>(path: &Path, problems: &mut Vec<String>) -
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => {
-            problems.push(format!("{}: {error}", path.display()));
+            problems.push(format!("{}: {error}", plain(path).display()));
             return None;
         }
     };
@@ -576,7 +578,7 @@ fn read<T: for<'de> Deserialize<'de>>(path: &Path, problems: &mut Vec<String>) -
                 .map_or(1, |span| text[..span.start].matches('\n').count() + 1);
             problems.push(format!(
                 "{}, line {line}: {}",
-                path.display(),
+                plain(path).display(),
                 error.message()
             ));
         })

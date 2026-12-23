@@ -5,19 +5,20 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use openclank_core::redact::Redactor;
+use openclank_tui::Restore;
 use tokio_util::sync::CancellationToken;
 
 /// Asks on the terminal whether you trust the files in `folder`, saying
-/// `sandbox` when set, and returns whether the session may start, which it
-/// may not once `quit` is cancelled.
+/// `sandbox` when set, on the view `kept` holds up, if any, and returns the
+/// view when the session may start, which it may not once `quit` is
+/// cancelled.
 pub(super) fn trust(
     folder: &Path,
     sandbox: Option<&str>,
+    kept: Option<Restore>,
     quit: &CancellationToken,
-) -> io::Result<bool> {
-    openclank_tui::ask_trust(&folder.display().to_string(), sandbox, &|| {
-        quit.is_cancelled()
-    })
+) -> io::Result<Option<Restore>> {
+    openclank_tui::ask_trust(folder, sandbox, kept, &|| quit.is_cancelled())
 }
 
 /// Adds `line` to what is `kept` for the session to show, or else writes it
