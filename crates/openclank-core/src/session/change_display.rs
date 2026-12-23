@@ -21,7 +21,7 @@ pub(super) fn change_display(redactor: &Redactor, raw: &str) -> String {
 
 /// `text` whole when it fits, and otherwise its lines up to the last one
 /// that leaves room for `[… N more lines not shown]`, then that line.
-fn bounded(text: &str) -> Cow<'_, str> {
+pub(crate) fn bounded(text: &str) -> Cow<'_, str> {
     if text.len() <= MAX_DISPLAY_BYTES {
         return Cow::Borrowed(text);
     }

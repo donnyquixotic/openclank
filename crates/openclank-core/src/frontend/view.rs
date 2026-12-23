@@ -12,6 +12,7 @@ use crate::record::{
     Exit, HookRan, HookResult, Money, Op, RecordBody, RequestOutcome, ToolIntent, ToolOutcome,
     ToolStatus,
 };
+use crate::session::change_display::bounded;
 use crate::tools::{
     CHANGED, DelegateArgs, EditArgs, GlobArgs, GrepArgs, ListArgs, ReadArgs, ShellCall, TodoArgs,
     WebFetchArgs, WriteArgs,
@@ -289,7 +290,10 @@ pub fn command_output(result: &str) -> &str {
 #[must_use]
 pub fn recorded_display(intent: &ToolIntent) -> Option<String> {
     match intent.tool.as_str() {
-        ShellCall::NAME => Some(format!("$ {}", argument(intent, "command"))),
+        ShellCall::NAME => {
+            let line = format!("$ {}", argument(intent, "command"));
+            Some(bounded(&line).into_owned())
+        }
         tool @ (EditArgs::NAME | WriteArgs::NAME) => {
             Some(format!("{tool} {}", argument(intent, "path")))
         }

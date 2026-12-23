@@ -270,14 +270,7 @@ impl Transcript {
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
             EventKind::TextDelta { op, attempt, text } => self.stream(*op, *attempt, text),
-            // An approval's display is shown when its question opens, which
-            // may be after other approvals are answered.
-            EventKind::Record(appended) => match &appended.record.body {
-                body @ RecordBody::ApprovalRequested(_) => {
-                    self.activity.record(body);
-                }
-                _ => self.record(&appended.record),
-            },
+            EventKind::Record(appended) => self.record(&appended.record),
             EventKind::Change { op, display } => self.change(*op, display),
             EventKind::UndoAsks { text, .. } => self.notice(&text.lines().collect::<Vec<_>>()),
             EventKind::Found(notes) => self.notice(notes),
@@ -371,7 +364,7 @@ impl Transcript {
 
     /// Takes in one record of a resumed session's history, whose replies
     /// were never streamed: a reply is shown from its recorded text, and a
-    /// call allowed without a prompt from its recorded arguments.
+    /// call from what you were asked or else its recorded arguments.
     pub(crate) fn history(&mut self, record: &Record) {
         if let RecordBody::ModelOutput(output) = &record.body {
             for block in &output.content {
@@ -385,10 +378,16 @@ impl Transcript {
             }
         }
         self.record(record);
-        if let RecordBody::ToolIntent(intent) = &record.body
-            && let Some(display) = recorded_display(intent)
-        {
-            self.change(intent.op, &display);
+        match &record.body {
+            RecordBody::ApprovalRequested(requested) => {
+                self.approval(requested.op, &requested.display);
+            }
+            RecordBody::ToolIntent(intent) => {
+                if let Some(display) = recorded_display(intent) {
+                    self.change(intent.op, &display);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -531,7 +530,11 @@ impl Transcript {
                 self.settle(false);
                 self.show_activity(call.op, body);
             }
-            RecordBody::ApprovalRequested(requested) => self.show_activity(requested.op, body),
+            // Its display is shown when its question opens, which may be
+            // after other approvals are answered.
+            RecordBody::ApprovalRequested(_) => {
+                self.activity.record(body);
+            }
             RecordBody::ToolIntent(intent) => {
                 self.show_activity(intent.op, body);
                 self.delegation(intent);
