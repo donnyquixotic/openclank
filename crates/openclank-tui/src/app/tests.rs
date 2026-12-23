@@ -2275,23 +2275,64 @@ mod plan {
         assert!(!screen(&app).contains("Accept the plan?"), "it closed");
         assert_eq!(app.input.text().0, "hold on");
         let sent = app.key(key(KeyCode::Enter));
-        assert!(
-            matches!(&sent, Some(Command::Submit(sent)) if sent.text == "hold on"),
-            "{sent:?}"
-        );
+        assert!(held_on(sent.as_ref()), "{sent:?}");
         app.apply(&turn_finished(TurnEnd::Completed));
         assert!(screen(&app).contains("Accept the plan?"), "still planning");
     }
 
+    /// Whether `sent` is the message "hold on".
+    fn held_on(sent: Option<&Command>) -> bool {
+        matches!(sent, Some(Command::Submit(sent)) if sent.text == "hold on")
+    }
+
     #[test]
-    fn a_paste_before_the_offer_is_shown_leaves_it_open() {
-        let mut app = planning();
-        app.apply(&turn_finished(TurnEnd::Completed));
-        app.block_answers(true);
-        app.paste("hold on");
-        app.block_answers(false);
-        assert!(screen(&app).contains("Accept the plan?"));
-        assert_eq!(app.input.text().0, "hold on");
+    fn enter_on_a_draft_from_before_the_offer_sends_it_and_keeps_planning() {
+        for pasted in [false, true] {
+            let mut app = planning();
+            if !pasted {
+                for c in "hold on".chars() {
+                    app.key(key(KeyCode::Char(c)));
+                }
+            }
+            app.apply(&turn_finished(TurnEnd::Completed));
+            if pasted {
+                // It lands before the offer is on the screen.
+                app.block_answers(true);
+                app.paste("hold on");
+                app.block_answers(false);
+            }
+            assert!(screen(&app).contains("Accept the plan?"));
+            let sent = app.key(key(KeyCode::Enter));
+            assert!(held_on(sent.as_ref()), "pasted: {pasted}, {sent:?}");
+            assert!(app.input.is_empty());
+            app.apply(&turn_finished(TurnEnd::Completed));
+            assert!(screen(&app).contains("Accept the plan?"), "still planning");
+            assert_eq!(
+                app.key(key(KeyCode::Enter)),
+                Some(Command::AcceptPlan { clear: false }),
+                "nothing is written, so Enter picks"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_after_an_arrow_picks_from_the_offer_over_a_draft() {
+        for (arrows, clear) in [
+            (&[KeyCode::Down][..], true),
+            (&[KeyCode::Down, KeyCode::Up], false),
+        ] {
+            let mut app = planning();
+            app.paste("hold on");
+            app.apply(&turn_finished(TurnEnd::Completed));
+            for &arrow in arrows {
+                assert_eq!(app.key(key(arrow)), None);
+            }
+            assert_eq!(
+                app.key(key(KeyCode::Enter)),
+                Some(Command::AcceptPlan { clear })
+            );
+            assert_eq!(app.input.text().0, "hold on", "the draft stays");
+        }
     }
 
     #[test]

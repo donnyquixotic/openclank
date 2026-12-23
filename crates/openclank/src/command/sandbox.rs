@@ -125,6 +125,14 @@ pub(crate) enum NotRun {
     Request(String),
 }
 
+impl NotRun {
+    /// Why, without saying first that a command didn't run.
+    fn reason(&self) -> String {
+        let said = self.to_string();
+        said.strip_prefix("Not run: ").unwrap_or(&said).to_owned()
+    }
+}
+
 /// Why commands can't run in the sandbox here.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unavailable {
@@ -460,10 +468,11 @@ pub(crate) fn status_here(
     let path = std::env::var_os("PATH");
     // It runs nothing, so it needs no temp directory of its own.
     let found = Sandbox::find(path.as_deref(), workspace, workspace, own, network)
-        .and_then(|sandbox| Ok(sandbox.found()?));
+        .and_then(|sandbox| sandbox.found().map_err(Into::into));
     match found {
+        // Where a missing `.git` couldn't be made, only making it would tell.
         Ok(_) => Ok(works),
-        Err(Unavailable::NotRun(why)) => Err(not_here(&works, &why.to_string())),
+        Err(Unavailable::NotRun(why)) => Err(not_here(&works, &why.reason())),
         Err(error) => Err(unavailable(&error)),
     }
 }
@@ -471,7 +480,6 @@ pub(crate) fn status_here(
 /// `doctor`'s line where the sandbox `works` but auto is refused, for the
 /// reason `why`.
 pub(super) fn not_here(works: &str, why: &str) -> String {
-    let why = why.strip_prefix("Not run: ").unwrap_or(why);
     format!("{works}, but not here: {why}")
 }
 

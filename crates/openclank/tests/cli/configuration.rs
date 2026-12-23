@@ -621,45 +621,6 @@ fn auto_with_no_sandbox_says_so_and_runs() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn json_says_where_auto_runs_commands_on_a_line_of_its_own() {
-    let printed = |ran: Output| -> Vec<Value> {
-        assert!(ran.status.success(), "{ran:?}");
-        String::from_utf8(ran.stdout)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    };
-    for (name, extra, runs) in [
-        ("exec-json-sandboxed", &["--json"][..], "sandboxed"),
-        (
-            "exec-json-unsandboxed",
-            &["--json", "--no-sandbox"],
-            "unsandboxed",
-        ),
-    ] {
-        let lines = printed(auto(name, &worktree(), extra, &[]));
-        let said: Vec<_> = lines
-            .iter()
-            .filter(|line| line["type"] == "auto_runs")
-            .collect();
-        let session = &lines[0]["session"];
-        assert_eq!(
-            said,
-            [&serde_json::json!({"type": "auto_runs", "session": session, "runs": runs})]
-        );
-    }
-    let text = "model = \"echo/echo\"\n";
-    let asking = exec_configured("exec-json-ask", text, &["--json", "--no-sandbox"], None);
-    assert!(
-        printed(asking)
-            .iter()
-            .all(|line| line["type"] != "auto_runs")
-    );
-}
-
 #[test]
 fn no_sandbox_says_nothing_in_another_mode() {
     let text = "model = \"echo/echo\"\nmode = \"ask\"\n";

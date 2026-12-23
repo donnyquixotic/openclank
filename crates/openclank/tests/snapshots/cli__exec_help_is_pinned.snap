@@ -1,0 +1,20 @@
+---
+source: crates/openclank/tests/cli.rs
+expression: "String::from_utf8(output.stdout).unwrap()"
+---
+Runs a prompt without the interface and prints what happens
+
+Usage: openclank exec [OPTIONS] [PROMPT]
+
+Arguments:
+  [PROMPT]  The prompt; piped standard input is attached to it, or is the prompt when this is absent
+
+Options:
+      --continue                Continues the session of this directory used last
+      --json                    Print every record as a JSON line, exactly as the session file holds it
+      --stream                  With --json, also print text, reasoning and spending as they stream
+      --model <ENDPOINT/MODEL>  The model, as endpoint/model; it wins over the model variable and the configured model
+      --mode <MODE>             How calls are decided, over the configured `mode`: in `ask`, the default, anything that would ask is refused, since nobody can answer here; `allow` also allows edits [possible values: read, ask, allow, auto]
+      --no-sandbox              In auto mode, runs commands as you, without the sandbox; in another mode, changes nothing
+      --max-budget-usd <USD>    Sends no further request once the run's spending, its agents' included, reaches this many dollars; replies already on their way can take it past
+  -h, --help                    Print help

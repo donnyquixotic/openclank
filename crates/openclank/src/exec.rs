@@ -2,12 +2,11 @@
 //! `--continue`, the one of this directory used last. The prompt is the
 //! argument; piped standard input is read to its end and attached to it, or
 //! is the prompt when there is no argument. With `--json` every record is
-//! printed as the session file holds it, with a line in auto that says where
-//! commands run, and `--stream` adds the transient events; otherwise the
-//! answer streams as text, and standard error shows the errors and what the
-//! configured view shows of the rest. Anything that would ask is refused,
-//! since nobody can answer, and the run goes on; the exit code says whether
-//! it completed.
+//! printed as the session file holds it, `--stream` adding the transient
+//! events; otherwise the answer streams as text, and standard error shows
+//! the errors and what the configured view shows of the rest. Anything that
+//! would ask is refused, since nobody can answer, and the run goes on; the
+//! exit code says whether it completed.
 
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Read, Write};
@@ -19,7 +18,7 @@ use std::time::Duration;
 use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission, View};
 use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::ModelRef;
-use openclank_core::record::{Goal, GoalStop, InputSource, Money, PermissionMode, RecordBody};
+use openclank_core::record::{Goal, GoalStop, InputSource, Money, RecordBody};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, SessionError};
 use tokio::sync::mpsc;
@@ -65,8 +64,7 @@ pub(crate) struct Args {
     #[arg(long = "continue")]
     continue_session: bool,
     /// Print every record as a JSON line, exactly as the session file holds
-    /// it, and in auto one more that says whether commands run in the
-    /// sandbox.
+    /// it.
     #[arg(long)]
     json: bool,
     /// With --json, also print text, reasoning and spending as they stream.
@@ -215,15 +213,6 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         &quit,
         &mut None,
     )?;
-    if args.json && choice.mode() == PermissionMode::Auto {
-        let runs = Event {
-            session: started.session.id(),
-            kind: EventKind::AutoRuns(started.auto),
-        };
-        if let Err(error) = print_json(&runs, true) {
-            output.fail(error);
-        }
-    }
     if choice == ModeChoice::AutoWithoutSandbox {
         writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
     }

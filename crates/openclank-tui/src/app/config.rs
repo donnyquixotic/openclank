@@ -276,10 +276,10 @@ impl App {
                 | Setting::Fallback
         );
         let details = (setting == Setting::Mode).then(|| Row::plain(MODE_APPLIES));
-        self.picker = Picker::new("", items, index.unwrap_or(0))
+        self.picker = Picker::new(setting.label(), items, index.unwrap_or(0))
             .map(|picker| {
                 picker
-                    .with_details(Row::plain(setting.label()), details.into_iter().collect())
+                    .with_details(details.into_iter().collect())
                     .filtered(models.then_some("model"))
             })
             .map(|picker| Open::Picker(picker, Picking::Setting(setting)));
