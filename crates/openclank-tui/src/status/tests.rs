@@ -364,7 +364,7 @@ fn cost_breaks_the_spending_down_by_model_once_there_are_several() {
     assert_eq!(
         status.cost()[1..3],
         [
-            "  openrouter/vendor/opus    $0.3   1 request",
+            "  openrouter/vendor/opus    $0.30  1 request",
             "  openrouter/vendor/sonnet  $0.12  2 requests",
         ]
     );

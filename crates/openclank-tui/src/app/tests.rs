@@ -481,7 +481,7 @@ fn a_hook_shows_when_it_refuses_or_fails_and_every_run_only_in_verbose() {
         said(&mut app),
         [
             "● hook `guard.sh` refused it: no force pushes",
-            "● hook failed: `guard.sh` exited 127"
+            "● hook `guard.sh` failed: exited 127"
         ]
     );
     let mut verbose = App::new(Arc::default()).with_view(openclank_core::frontend::View::Verbose);
@@ -2069,7 +2069,7 @@ mod permissions {
         in_mode(&mut app, PermissionMode::Auto);
         let switched = app.take_finished(80);
         let texts: Vec<String> = switched.iter().map(ToString::to_string).collect();
-        assert_eq!(texts, ["", "Mode: auto", "● sandbox  ready"]);
+        assert_eq!(texts, ["", "Mode: auto", "● sandbox ready"]);
         assert_eq!(
             switched[2].spans[0].style.fg,
             Some(ratatui::style::Color::Green)

@@ -1835,10 +1835,10 @@ const fn cycled(mode: PermissionMode, auto: bool) -> PermissionMode {
     }
 }
 
-/// The sandbox's check once a switch to auto ran it: `● sandbox  ready`.
+/// The sandbox's check once a switch to auto ran it: `● sandbox ready`.
 fn sandbox_ready_row() -> Row {
     let mut row = Row::new(crate::mark::Mark::Finished.lead(), vec![Span::raw("  ")]);
-    row.push("sandbox  ready", Style::new());
+    row.push("sandbox ready", Style::new());
     row
 }
 

@@ -774,7 +774,7 @@ fn only_a_shell_call_with_background_starts_a_background_command() {
 }
 
 #[test]
-fn money_shows_to_at_most_four_decimal_places_and_records_keep_every_digit() {
+fn money_shows_whole_or_to_two_to_four_decimal_places_and_records_keep_every_digit() {
     let money = |text: &str| text.parse::<Money>().unwrap();
 
     assert_eq!(money("0.0009239").shown(), "$0.0009");
@@ -782,6 +782,10 @@ fn money_shows_to_at_most_four_decimal_places_and_records_keep_every_digit() {
     assert_eq!(money("0.004022300").shown(), "$0.004");
     assert_eq!(money("1.23456").shown(), "$1.2346");
     assert_eq!(money("12").shown(), "$12");
+    assert_eq!(money("0.3").shown(), "$0.30");
+    assert_eq!(money("1.49998").shown(), "$1.50");
+    assert_eq!(money("0.12").shown(), "$0.12");
+    assert_eq!(money("0.0412").shown(), "$0.0412");
     assert_eq!(money("0.0000038").shown(), "<$0.0001");
     assert_eq!(Money::ZERO.shown(), "$0");
     assert_eq!(money("0.0009239").to_string(), "0.0009239");

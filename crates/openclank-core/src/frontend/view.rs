@@ -305,7 +305,7 @@ pub fn hook_line(ran: &HookRan, view: View) -> Option<String> {
     let (event, command) = (&ran.event, &ran.command);
     Some(match &ran.result {
         HookResult::Refused { reason } => format!("hook `{command}` refused it: {reason}"),
-        HookResult::Failed { why } => format!("hook failed: `{command}` {why}"),
+        HookResult::Failed { why } => format!("hook `{command}` failed: {why}"),
         HookResult::Continued { reason } => format!("Stop hook `{command}`: {reason}"),
         HookResult::Ended => format!("Stop hook `{command}` ended the turn"),
         _ if view != View::Verbose => return None,
