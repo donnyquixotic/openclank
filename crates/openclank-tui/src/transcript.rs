@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use std::{iter, mem};
 
-use openclank_core::frontend::{Activity, Event, EventKind, View, command_output, hook_line};
+use openclank_core::frontend::{
+    Activity, Event, EventKind, View, command_output, hook_line, recorded_display,
+};
 use openclank_core::provider::ContentBlock;
 use openclank_core::record::{
     CommandRan, ErrorClass, Exit, Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op,
@@ -298,7 +300,8 @@ impl Transcript {
     }
 
     /// Takes in one record of a resumed session's history, whose replies
-    /// were never streamed: a reply is shown from its recorded text.
+    /// were never streamed: a reply is shown from its recorded text, and a
+    /// call allowed without a prompt from its recorded arguments.
     pub(crate) fn history(&mut self, record: &Record) {
         if let RecordBody::ModelOutput(output) = &record.body {
             for block in &output.content {
@@ -312,6 +315,11 @@ impl Transcript {
             }
         }
         self.record(record);
+        if let RecordBody::ToolIntent(intent) = &record.body
+            && let Some(display) = recorded_display(intent)
+        {
+            self.change(intent.op, &display);
+        }
     }
 
     /// Shows your message, or holds it while it's queued; a goal's next
