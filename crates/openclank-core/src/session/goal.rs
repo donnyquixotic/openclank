@@ -208,9 +208,9 @@ impl Session {
             Verdict::NotMet => {
                 let reason = match self.limit.as_deref() {
                     Some(limit) => format!(
-                        "{reason}\n\nSpent so far: {} of ${}.",
+                        "{reason}\n\nSpent so far: {} of {}.",
                         limit.spent().shown(),
-                        limit.usd
+                        limit.usd.shown()
                     ),
                     None => reason,
                 };

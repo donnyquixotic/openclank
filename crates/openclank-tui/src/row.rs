@@ -125,8 +125,10 @@ impl Row {
     /// Appends `text` as [`Row::push`] does, as the row's label: the one
     /// part cut, or left out, for the row to take one line.
     pub(crate) fn push_label(&mut self, text: &str, style: Style) {
-        self.label = Some(self.body.len());
-        self.push(text, style);
+        if !text.is_empty() {
+            self.label = Some(self.body.len());
+            self.push(text, style);
+        }
     }
 
     /// The row with its label, the span `at`, cut to the room the rest
@@ -451,6 +453,13 @@ mod tests {
 
     fn texts(lines: &[Line<'_>]) -> Vec<String> {
         lines.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn an_empty_label_leaves_the_row_wrapping_whole() {
+        let mut row = Row::plain("one two");
+        row.push_label("", Style::new());
+        assert_eq!(texts(&row.wrap(4)), ["one", "two"]);
     }
 
     #[test]
