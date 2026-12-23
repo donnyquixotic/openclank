@@ -1250,6 +1250,20 @@ fn a_thread_opened_from_another_opens_at_its_own_newest_row() {
 }
 
 #[test]
+fn a_drag_on_a_threads_heading_copies_only_the_heading() {
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    let child = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    agent(&mut app, child, "explorer-1", 3);
+    let ctrl = KeyModifiers::CONTROL;
+    press(&mut app, &mut screen, KeyCode::Char('t'), ctrl);
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let heading = shown(&screen)[0].clone();
+    assert!(heading.contains("Esc returns"), "{heading}");
+    drag(&mut app, &mut screen, (0, 0), (43, 5));
+    assert_eq!(clipboard(), heading);
+}
+
+#[test]
 fn output_arriving_during_a_drag_keeps_a_selection_of_rows_that_stay() {
     let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
     let child = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
