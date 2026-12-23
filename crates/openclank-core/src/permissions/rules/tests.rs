@@ -115,14 +115,14 @@ fn an_invalid_file_is_a_problem_naming_it_and_adds_nothing() {
     assert_eq!(problems.len(), 4, "{problems:?}");
     assert!(problems[0].starts_with(&format!(
         "{}, line 2: unknown field `allow_all`",
-        files.global.as_ref().unwrap().display()
+        plain(files.global.as_ref().unwrap()).display()
     )));
     assert!(
         problems[1].contains("unknown field `allow`"),
         "{problems:?}"
     );
     assert!(problems[2].contains("`a && b`: a rule is a command prefix"));
-    assert!(problems[3].starts_with(&files.configs[1].display().to_string()));
+    assert!(problems[3].starts_with(&plain(&files.configs[1]).display().to_string()));
 }
 
 #[test]
@@ -373,4 +373,12 @@ fn disallow_takes_one_rule_out_and_leaves_a_file_without_it_unwritten() {
     fs::write(&path, without).unwrap();
     assert!(!disallow_in(&path, "mcp__jira").unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), without);
+}
+
+#[test]
+fn a_problem_names_its_file_without_the_prefix_windows_resolves_it_to() {
+    let mut rules = Rules::default();
+    let file = Path::new(r"\\?\C:\repo\.openclank\config.toml");
+    rules.add(file, Decision::Ask, &["a && b".to_owned()]);
+    assert!(rules.problems()[0].starts_with(r"C:\repo\.openclank\config.toml: `a && b`"));
 }

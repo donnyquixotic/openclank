@@ -953,11 +953,17 @@ impl Screen<CrosstermBackend<Stdout>> {
             view.notify(format!("Starting{}", crate::mark::ellipsis()), NOTICE);
         }
         self.draw(app, Instant::now())?;
-        let mut out = io::stdout();
-        queue!(out, DisableMouseCapture)?;
-        reset(&mut out)?;
-        terminal::disable_raw_mode()
+        hand_back()
     }
+}
+
+/// Makes the terminal the shell's again but for the fullscreen view, which
+/// stays up.
+fn hand_back() -> io::Result<()> {
+    let mut out = io::stdout();
+    queue!(out, DisableMouseCapture)?;
+    reset(&mut out)?;
+    terminal::disable_raw_mode()
 }
 
 /// A terminal drawing an inline viewport of `height` rows under the cursor

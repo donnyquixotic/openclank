@@ -79,6 +79,9 @@ pub(crate) fn main(opening: Opening, flags: &Flags) -> ExitCode {
     if !utf8_locale(|name| env::var_os(name)) {
         openclank_tui::use_plain_forms();
     }
+    if cfg!(windows) && !has_heavy_angle(|name| env::var_os(name)) {
+        openclank_tui::use_plain_selector();
+    }
     // As no-color.org asks: set and not empty.
     if env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
         openclank_tui::use_no_color();
@@ -106,6 +109,19 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
             let locale = locale.to_string_lossy().to_ascii_lowercase();
             locale.contains("utf-8") || locale.contains("utf8")
         })
+}
+
+/// Whether `variable` names a Windows terminal known to draw `❯`: a subset of
+/// the variables command-line tools commonly read for Unicode support. The
+/// classic console names itself nowhere, and its font, Consolas, has no `❯`.
+fn has_heavy_angle(variable: impl Fn(&str) -> Option<OsString>) -> bool {
+    let is = |name, known: &str| variable(name).is_some_and(|value| value == known);
+    variable("WT_SESSION").is_some_and(|value| !value.is_empty())
+        || is("TERM_PROGRAM", "vscode")
+        || is("TERM", "xterm-256color")
+        || is("TERM", "alacritty")
+        || is("TERMINAL_EMULATOR", "JetBrains-JediTerm")
+        || is("ConEmuTask", "{cmd::Cmder}")
 }
 
 /// What a session hands the next one `/clear`, `/resume`, `/fork`,
@@ -458,12 +474,12 @@ fn run(
     let prompts = place.prompts();
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
     let (emit, events) = event_channel();
-    asking(runtime, signals, || {
+    let quit = &signals.quit;
+    let mut screen = asking(runtime, signals, || {
         #[cfg(all(test, unix))]
         process_tests::trusting(carried.screen.is_some());
-        launch::trust_folder(&mut place, &connection, sandboxing, &signals.quit)
+        launch::trust_folder(&mut place, &connection, sandboxing, carried.screen, quit)
     })?;
-    let mut screen = carried.screen;
     // Written over the view, these would be gone once the session draws.
     let mut kept = screen.is_some().then(Vec::new);
     let started = launch::start(
@@ -473,7 +489,7 @@ fn run(
         sandboxing,
         emit,
         IfHeld::TakeOver,
-        &signals.quit,
+        quit,
         &mut kept,
     )
     .map_err(|error| not_started(error, screen.take(), kept.take()))?;
@@ -779,6 +795,20 @@ mod tests {
         assert!(locale(["", "C.utf8", "C"]));
         assert!(!locale(["C", "", "en_US.UTF-8"]));
         assert!(!locale(["", "", ""]));
+    }
+
+    #[test]
+    fn only_a_terminal_known_to_draw_the_heavy_angle_has_it() {
+        let named = |name: &str, value: &str| {
+            super::has_heavy_angle(|asked| (asked == name).then(|| value.into()))
+        };
+        assert!(named("WT_SESSION", "0c5b"));
+        assert!(named("TERM_PROGRAM", "vscode"));
+        assert!(named("TERM", "xterm-256color") && named("TERM", "alacritty"));
+        assert!(named("TERMINAL_EMULATOR", "JetBrains-JediTerm"));
+        assert!(named("ConEmuTask", "{cmd::Cmder}"));
+        assert!(!named("PROCESSOR_ARCHITECTURE", "AMD64"));
+        assert!(!named("WT_SESSION", "") && !named("TERM", "cygwin"));
     }
 
     #[test]
