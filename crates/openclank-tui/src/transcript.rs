@@ -64,10 +64,16 @@ pub(crate) struct Transcript {
     /// there.
     whole: BTreeMap<usize, Vec<Row>>,
     expanded: Expanded,
-    /// Whether the next entry starts after a blank row: once any row was
-    /// finished, but for your painted message, whose own rows set it apart.
-    blank_before: bool,
+    /// What the next entry comes after, with units collapsed.
+    above: Above,
+    /// What it comes after, with units whole.
+    above_whole: Above,
     reply: Option<Reply>,
+    /// The finished pieces of a reply the minimal view may yet fold, shown
+    /// live until the turn goes on or ends.
+    settling: Vec<Vec<Row>>,
+    /// How many replies were folded since a closing line last counted them.
+    folded: usize,
     /// Input that arrived while a turn ran, and notes made then, shown live
     /// until the turn takes the input or ends.
     queued: Vec<Held>,
@@ -102,6 +108,24 @@ pub(crate) struct Transcript {
     failure: Option<usize>,
 }
 
+/// What an entry comes after, which decides the blank row before it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Above {
+    /// Nothing, or your painted message, whose own rows set it apart.
+    #[default]
+    Edge,
+    /// A line the minimal view sets close to another.
+    Line,
+    Entry,
+}
+
+impl Above {
+    /// Whether a blank row comes between this and `entry`.
+    fn sets_off(self, entry: Self) -> bool {
+        self != Self::Edge && (self, entry) != (Self::Line, Self::Line)
+    }
+}
+
 /// The turn running, as its records say.
 #[derive(Default)]
 struct Turn {
@@ -112,6 +136,8 @@ struct Turn {
     /// Whether it only took in agents' reports and called no tool, so it
     /// ends without its line while another agent is at work.
     reports_only: bool,
+    /// Whether it started an agent.
+    delegated: bool,
 }
 
 /// The reasoning summary of one attempt, as it streams.
@@ -193,6 +219,17 @@ impl Transcript {
         self.expanded.by_key || self.expanded.searched
     }
 
+    /// Whether the view is the minimal one.
+    fn minimal(&self) -> bool {
+        self.activity.view() == View::Minimal
+    }
+
+    /// Whether the minimal view folds the turn's reply if the turn ends
+    /// now: agents are still at work, so it settles nothing.
+    fn folds_reply(&self) -> bool {
+        self.minimal() && self.agents_working && (self.turn.reports_only || self.turn.delegated)
+    }
+
     /// The finished unit at `index`, as shown now.
     fn unit(&self, index: usize) -> &[Row] {
         match self.whole.get(&index) {
@@ -257,12 +294,17 @@ impl Transcript {
         (from..self.finished.len()).map(|unit| self.unit(unit))
     }
 
-    /// The units still changing: the unfinished end of the reply, then the
-    /// input queued behind it, each with the blank row before it.
+    /// The units still changing: the reply that may yet be folded and its
+    /// unfinished end, then the input queued behind it, each with the blank
+    /// row before it.
     #[must_use]
     pub(crate) fn live(&self) -> Vec<Vec<Row>> {
         let mut units = Vec::new();
-        let mut blank_before = self.blank_before;
+        let mut above = if self.expanded() {
+            self.above_whole
+        } else {
+            self.above
+        };
         let reasoning = self
             .reasoning
             .as_ref()
@@ -279,6 +321,7 @@ impl Transcript {
             .map(|delegation| delegation.rows(self.activity.view()))
             .collect();
         for entry in iter::once(&reasoning)
+            .chain(&self.settling)
             .chain(iter::once(&tail))
             .chain(&delegations)
             .chain(self.queued.iter().map(Held::rows))
@@ -286,13 +329,14 @@ impl Transcript {
             if entry.is_empty() {
                 continue;
             }
+            let kind = self.kind(entry);
             let mut unit = Vec::with_capacity(entry.len() + 1);
-            if blank_before {
+            if above.sets_off(kind) {
                 unit.push(Row::default());
             }
             unit.extend(entry.iter().cloned());
             units.push(unit);
-            blank_before = true;
+            above = kind;
         }
         units
     }
@@ -352,7 +396,7 @@ impl Transcript {
         };
         let mut row = Row::new(mark.lead(), vec![]);
         row.push(&said, Style::new());
-        self.show(vec![row]);
+        self.show(vec![row.close()]);
     }
 
     /// Shows the line a goal's record says, if any.
@@ -360,7 +404,7 @@ impl Transcript {
         if let Some((mark, said)) = goal_line(goal) {
             let mut row = Row::new(mark.lead(), vec![]);
             row.push(&said, Style::new());
-            self.show(vec![row]);
+            self.show(vec![row.close()]);
         }
     }
 
@@ -449,6 +493,7 @@ impl Transcript {
             RecordBody::Undone(undone) => self.notice(&undone_lines(undone)),
             RecordBody::ToolCall(call) => {
                 self.turn.reports_only = false;
+                self.settle(false);
                 self.show_activity(call.op, body);
             }
             RecordBody::ApprovalRequested(requested) => self.show_activity(requested.op, body),
@@ -471,9 +516,13 @@ impl Transcript {
                     began: record.millis(),
                     files: 0,
                     reports_only: started.inputs.is_empty(),
+                    delegated: false,
                 };
             }
-            RecordBody::Delegated(delegated) => self.delegated(delegated),
+            RecordBody::Delegated(delegated) => {
+                self.turn.delegated = true;
+                self.delegated(delegated);
+            }
             RecordBody::TurnFiles(files) => self.turn.files = files.files.len(),
             RecordBody::TurnFinished(finished) => self.turn_finished(finished, record.millis()),
             RecordBody::Header(_)
@@ -534,7 +583,7 @@ impl Transcript {
         reply.source.push_str(text);
         while let Some(cut) = reply.cuts.next(&reply.source) {
             let rows = markdown::render(&reply.source[reply.finished..cut]);
-            self.finish(rows);
+            self.finish_reply(rows);
             reply.finished = cut;
         }
         self.reply = Some(reply);
@@ -559,7 +608,27 @@ impl Transcript {
 
     fn close(&mut self, reply: &Reply) {
         let rows = markdown::render(&reply.source[reply.finished..]);
-        self.finish(rows);
+        self.finish_reply(rows);
+    }
+
+    /// Finishes `rows` of a reply, or keeps them live while the reply may
+    /// yet be folded.
+    fn finish_reply(&mut self, rows: Vec<Row>) {
+        if !self.folds_reply() {
+            self.finish(rows);
+        } else if !rows.is_empty() {
+            self.settling.push(rows);
+        }
+    }
+
+    /// Finishes the reply kept live, if any, folded if `folded` says, which
+    /// the next closing line counts.
+    fn settle(&mut self, folded: bool) {
+        let reply = mem::take(&mut self.settling);
+        self.folded += usize::from(folded && !reply.is_empty());
+        for rows in reply {
+            self.push_unit(rows, folded.then(Vec::new), false);
+        }
     }
 
     /// Finishes `row` in one block with a request's failure when that's the
@@ -579,17 +648,19 @@ impl Transcript {
     fn turn_finished(&mut self, finished: &TurnFinished, written: Option<u64>) {
         self.running = false;
         self.end_reply();
+        let completed = finished.reason == TurnEnd::Completed;
+        self.settle(completed && self.folds_reply());
         let turn = mem::take(&mut self.turn);
-        let quiet =
-            turn.reports_only && self.agents_working && finished.reason == TurnEnd::Completed;
+        let quiet = turn.reports_only && self.agents_working && completed;
         if !quiet {
             let took = status::between(turn.began, written);
             let row = turn_end(finished, took, turn.files, self.price);
-            if finished.reason == TurnEnd::Error {
-                self.finish_failure(row);
-            } else {
-                self.finish(vec![row]);
-            }
+            let counted =
+                (self.folded > 0).then(|| vec![counting(row.clone(), mem::take(&mut self.folded))]);
+            self.end_reasoning();
+            let hung =
+                finished.reason == TurnEnd::Error && self.failure == Some(self.finished.len());
+            self.push_unit(vec![row], counted, hung);
         }
         self.release_held();
     }
@@ -678,9 +749,17 @@ impl Transcript {
         self.push_unit(rows, None, false);
     }
 
+    /// Which kind of entry `rows` are.
+    fn kind(&self, rows: &[Row]) -> Above {
+        match rows {
+            [row] if row.is_close() && self.minimal() => Above::Line,
+            _ => Above::Entry,
+        }
+    }
+
     /// Adds `rows` as a unit, shown as `collapsed` until expanded when
-    /// given, after a blank row when an entry came before, unless the unit
-    /// is `hung` under the one before it.
+    /// given, and not at all when that's empty, after a blank row when what
+    /// came before asks for one, unless the unit is `hung` under it.
     pub(super) fn push_unit(&mut self, rows: Vec<Row>, collapsed: Option<Vec<Row>>, hung: bool) {
         // Reasoning comes before whatever follows it.
         self.end_reasoning();
@@ -688,15 +767,30 @@ impl Transcript {
         if rows.is_empty() {
             return;
         }
-        let blank = (self.blank_before && !hung).then(Row::default);
-        let unit = |rows: Vec<Row>| blank.iter().cloned().chain(rows).collect();
-        if let Some(collapsed) = collapsed {
-            self.whole.insert(self.finished.len(), unit(rows));
-            self.finished.push(unit(collapsed));
+        self.settle(false);
+        let kind = self.kind(&rows);
+        let blank = !hung && self.above.sets_off(kind);
+        let blank_whole = !hung && self.above_whole.sets_off(kind);
+        let led = |blank: bool, rows: Vec<Row>| -> Vec<Row> {
+            blank.then(Row::default).into_iter().chain(rows).collect()
+        };
+        let at = self.finished.len();
+        let mut shown = if let Some(collapsed) = collapsed {
+            self.whole.insert(at, led(blank_whole, rows));
+            collapsed
         } else {
-            self.finished.push(unit(rows));
+            // Set off from what's folded above it, once that shows.
+            if blank != blank_whole {
+                self.whole.insert(at, led(blank_whole, rows.clone()));
+            }
+            rows
+        };
+        if !shown.is_empty() {
+            shown = led(blank, shown);
+            self.above = kind;
         }
-        self.blank_before = true;
+        self.above_whole = kind;
+        self.finished.push(shown);
     }
 
     /// Finishes your message `text` as sent: painted, where the theme
@@ -714,13 +808,14 @@ impl Transcript {
             .chain([pad()])
             .collect();
         self.push_unit(rows, None, true);
-        self.blank_before = false;
+        self.above = Above::Edge;
+        self.above_whole = Above::Edge;
     }
 }
 
 /// An error that no call's line names: "error:", then `message`, red.
 pub(super) fn error_row(message: &str) -> Row {
-    styled_row(&format!("error: {message}"), theme::style(Role::Failed))
+    styled_row(&format!("error: {message}"), theme::style(Role::Failed)).close()
 }
 
 /// `text` in `style`.
@@ -885,6 +980,14 @@ pub(crate) fn ended_row(mark: Mark, how: &str, what: &str, numbers: &str) -> Row
         row.push_label(&format!(": {what}"), style);
     }
     row.push(numbers, OUTPUT_STYLE);
+    row.close()
+}
+
+/// A closing `row` that counts the `replies` folded since the last one.
+fn counting(mut row: Row, replies: usize) -> Row {
+    let noun = if replies == 1 { "reply" } else { "replies" };
+    let count = format!("{}+{replies} {noun} (ctrl+o to expand)", mark::separator());
+    row.push_if_it_fits(&count, OUTPUT_STYLE);
     row
 }
 

@@ -132,7 +132,7 @@ impl Conversation {
     /// scrolled up.
     pub(super) fn extend(&mut self, units: Vec<Vec<Fitted>>) {
         if self.top.is_some() {
-            self.unseen += units.len();
+            self.unseen += units.iter().filter(|unit| !unit.is_empty()).count();
         }
         self.units.extend(units);
     }

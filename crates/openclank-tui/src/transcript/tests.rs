@@ -572,14 +572,7 @@ fn minimal_shows_a_line_per_edit_and_command_and_normal_their_diff_and_output() 
     use openclank_core::frontend::View;
     assert_eq!(
         tools_shown(View::Minimal),
-        [
-            "● edit src/lib.rs (+1 -0)",
-            "",
-            "$ ls (exit 0)",
-            "",
-            "Todo",
-            "● one",
-        ]
+        ["● edit src/lib.rs (+1 -0)", "$ ls (exit 0)",]
     );
     assert_eq!(
         tools_shown(View::Normal),
