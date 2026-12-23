@@ -519,6 +519,33 @@ fn switching_screens_writes_the_conversation_to_scrollback_once_and_back() {
 }
 
 #[test]
+fn whats_folded_while_scrolled_up_is_no_new_message() {
+    use openclank_core::frontend::{EventKind, View};
+    let (mut screen, app) = fullscreen(50, 10, "");
+    let mut app = app.with_view(View::Minimal);
+    app.apply(&delta(1, &paragraphs(20)));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "t".to_owned(),
+        tool: "todo".to_owned(),
+        args_display: String::new(),
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    app.apply(&crate::testing::todo(5, &[("parse", "done")]));
+    app.apply(&crate::testing::event(EventKind::Change {
+        op: Seq(5),
+        display: "Todo\n[x] parse".to_owned(),
+    }));
+    screen.draw(&mut app, *START).unwrap();
+    // The end of the reply before the list is the one message.
+    assert_eq!(
+        jump(&screen).as_deref(),
+        Some("↓ Jump to bottom · 1 new message")
+    );
+}
+
+#[test]
 fn ctrl_o_shows_a_folded_reply_and_folds_it_again_on_either_screen() {
     use openclank_core::frontend::View;
     use openclank_core::record::{Delegated, SessionId, TurnEnd};
