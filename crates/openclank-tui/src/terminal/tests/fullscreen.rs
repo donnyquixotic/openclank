@@ -519,6 +519,52 @@ fn switching_screens_writes_the_conversation_to_scrollback_once_and_back() {
 }
 
 #[test]
+fn ctrl_o_shows_a_folded_reply_and_folds_it_again_on_either_screen() {
+    use openclank_core::frontend::View;
+    use openclank_core::record::{Delegated, SessionId, TurnEnd};
+    let started = record(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child: SessionId::generate(),
+        agent: "explorer".to_owned(),
+        label: "explorer-1".to_owned(),
+    }));
+    let events = [
+        started,
+        turn_started(),
+        delta(1, "explorer-1 is still at work.\n\n"),
+        delta(1, "It will take a minute."),
+        crate::testing::turn_finished(TurnEnd::Completed),
+    ];
+    for setting in [Setting::Fullscreen, Setting::Scrollback] {
+        let mut app = App::new(Arc::default())
+            .with_screen(setting)
+            .with_view(View::Minimal);
+        let backend = TestBackend::new(60, 20);
+        let size = backend.size().unwrap();
+        let mut screen = Screen::start(&app, backend, size, 3, TestBackend::clone).unwrap();
+        let times = |screen: &Screen<TestBackend>, said: &str| {
+            everything(screen, &[]).join("\n").matches(said).count()
+        };
+        for event in &events {
+            app.apply(event);
+            screen.draw(&mut app, *START).unwrap();
+            assert_eq!(times(&screen, "still at work"), 0, "{setting:?}");
+            assert_eq!(times(&screen, "a minute"), 0, "{setting:?}");
+        }
+        for shown in [1, 0, 1] {
+            press(
+                &mut app,
+                &mut screen,
+                KeyCode::Char('o'),
+                KeyModifiers::CONTROL,
+            );
+            assert_eq!(times(&screen, "still at work"), shown, "{setting:?}");
+            assert_eq!(times(&screen, "a minute"), shown, "{setting:?}");
+        }
+    }
+}
+
+#[test]
 fn ctrl_o_expands_and_collapses_a_long_result_in_place() {
     let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
     app.apply(&record(RecordBody::ToolCall(ToolCall {

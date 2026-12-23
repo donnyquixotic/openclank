@@ -31,7 +31,7 @@ fn timed(app: &mut App, start: Instant, seconds: u64, events: impl IntoIterator<
 }
 
 /// `event`, its record written `seconds` into the hour.
-fn written(seconds: u64, mut event: Event) -> Event {
+pub(super) fn written(seconds: u64, mut event: Event) -> Event {
     if let EventKind::Record(appended) = &mut event.kind {
         appended.record.at = format!("2026-11-23T10:{:02}:{:02}.000Z", seconds / 60, seconds % 60);
     }

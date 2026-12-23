@@ -16,7 +16,8 @@ use openclank_core::frontend::{Activity, Event, EventKind, View, command_output,
 use openclank_core::provider::ContentBlock;
 use openclank_core::record::{
     CommandRan, ErrorClass, Exit, Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op,
-    Record, RecordBody, Refusal, RequestOutcome, TurnEnd, TurnFinished, Undone, UserInput, Verdict,
+    PermissionMode, Record, RecordBody, Refusal, RequestOutcome, TurnEnd, TurnFinished, Undone,
+    UserInput, Verdict,
 };
 use openclank_core::tools::TodoArgs;
 use ratatui::style::{Modifier, Style};
@@ -69,8 +70,7 @@ pub(crate) struct Transcript {
     /// What it comes after, with units whole.
     above_whole: Above,
     reply: Option<Reply>,
-    /// The finished pieces of a reply the minimal view may yet fold, shown
-    /// live until the turn goes on or ends.
+    /// The pieces of a reply held back, until the turn goes on or ends.
     settling: Vec<Vec<Row>>,
     /// How many replies were folded since a closing line last counted them.
     folded: usize,
@@ -138,6 +138,9 @@ struct Turn {
     reports_only: bool,
     /// Whether it started an agent.
     delegated: bool,
+    /// Whether it runs in read mode, where its reply can be a plan you're
+    /// asked to accept.
+    read_mode: bool,
 }
 
 /// The reasoning summary of one attempt, as it streams.
@@ -155,6 +158,24 @@ struct Reply {
     /// The byte offset in `source` up to which rows are finished.
     finished: usize,
     cuts: Cuts,
+    /// Whether it isn't drawn while it's written, as the minimal view may
+    /// fold it.
+    held: bool,
+}
+
+impl Reply {
+    /// The rows of the next piece whose end has streamed, if any.
+    fn next_piece(&mut self) -> Option<Vec<Row>> {
+        let cut = self.cuts.next(&self.source)?;
+        let rows = markdown::render(&self.source[self.finished..cut]);
+        self.finished = cut;
+        Some(rows)
+    }
+
+    /// The rows after the last finished piece.
+    fn tail(&self) -> Vec<Row> {
+        markdown::render(&self.source[self.finished..])
+    }
 }
 
 impl Transcript {
@@ -227,7 +248,10 @@ impl Transcript {
     /// Whether the minimal view folds the turn's reply if the turn ends
     /// now: agents are still at work, so it settles nothing.
     fn folds_reply(&self) -> bool {
-        self.minimal() && self.agents_working && (self.turn.reports_only || self.turn.delegated)
+        self.minimal()
+            && self.agents_working
+            && (self.turn.reports_only || self.turn.delegated)
+            && !self.turn.read_mode
     }
 
     /// The finished unit at `index`, as shown now.
@@ -294,8 +318,8 @@ impl Transcript {
         (from..self.finished.len()).map(|unit| self.unit(unit))
     }
 
-    /// The units still changing: the reply that may yet be folded and its
-    /// unfinished end, then the input queued behind it, each with the blank
+    /// The units still changing: the unfinished end of the reply, unless
+    /// it's held back, then the input queued behind it, each with the blank
     /// row before it.
     #[must_use]
     pub(crate) fn live(&self) -> Vec<Vec<Row>> {
@@ -313,7 +337,8 @@ impl Transcript {
         let tail = self
             .reply
             .as_ref()
-            .map(|reply| markdown::render(&reply.source[reply.finished..]))
+            .filter(|reply| !reply.held)
+            .map(Reply::tail)
             .unwrap_or_default();
         let delegations: Vec<Vec<Row>> = self
             .delegations
@@ -321,7 +346,6 @@ impl Transcript {
             .map(|delegation| delegation.rows(self.activity.view()))
             .collect();
         for entry in iter::once(&reasoning)
-            .chain(&self.settling)
             .chain(iter::once(&tail))
             .chain(&delegations)
             .chain(self.queued.iter().map(Held::rows))
@@ -517,6 +541,7 @@ impl Transcript {
                     files: 0,
                     reports_only: started.inputs.is_empty(),
                     delegated: false,
+                    read_mode: started.mode == PermissionMode::Read,
                 };
             }
             RecordBody::Delegated(delegated) => {
@@ -569,7 +594,7 @@ impl Transcript {
             Some(reply) if (reply.op, reply.attempt) == (op, attempt) => reply,
             other => {
                 if let Some(earlier) = other {
-                    self.close(&earlier);
+                    self.close(earlier);
                 }
                 Reply {
                     op,
@@ -577,14 +602,15 @@ impl Transcript {
                     source: String::new(),
                     finished: 0,
                     cuts: Cuts::default(),
+                    held: self.folds_reply(),
                 }
             }
         };
         reply.source.push_str(text);
-        while let Some(cut) = reply.cuts.next(&reply.source) {
-            let rows = markdown::render(&reply.source[reply.finished..cut]);
-            self.finish_reply(rows);
-            reply.finished = cut;
+        if !reply.held {
+            while let Some(rows) = reply.next_piece() {
+                self.finish(rows);
+            }
         }
         self.reply = Some(reply);
     }
@@ -602,26 +628,23 @@ impl Transcript {
     /// Finishes the reply streaming now, if one is.
     pub(super) fn end_reply(&mut self) {
         if let Some(reply) = self.reply.take() {
-            self.close(&reply);
+            self.close(reply);
         }
     }
 
-    fn close(&mut self, reply: &Reply) {
-        let rows = markdown::render(&reply.source[reply.finished..]);
-        self.finish_reply(rows);
-    }
-
-    /// Finishes `rows` of a reply, or keeps them live while the reply may
-    /// yet be folded.
-    fn finish_reply(&mut self, rows: Vec<Row>) {
-        if !self.folds_reply() {
-            self.finish(rows);
-        } else if !rows.is_empty() {
+    fn close(&mut self, mut reply: Reply) {
+        if !reply.held {
+            self.finish(reply.tail());
+            return;
+        }
+        while let Some(rows) = reply.next_piece() {
             self.settling.push(rows);
         }
+        self.settling.push(reply.tail());
+        self.settling.retain(|rows| !rows.is_empty());
     }
 
-    /// Finishes the reply kept live, if any, folded if `folded` says, which
+    /// Finishes the reply held back, if any, folded if `folded` says, which
     /// the next closing line counts.
     fn settle(&mut self, folded: bool) {
         let reply = mem::take(&mut self.settling);
