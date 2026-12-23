@@ -736,6 +736,7 @@ fn a_cmd_exe_in_the_workspace_never_stands_in_for_the_probes() {
 }
 
 #[test]
+#[ignore = "needs MXC"]
 fn the_sandbox_turned_back_on_keeps_commands_in_and_off_again_lets_them_out() {
     use std::sync::OnceLock;
 
