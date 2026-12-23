@@ -192,15 +192,15 @@ const fn terminal_colour(role: Role) -> Color {
 const fn preset_colour(preset: Preset, role: Role) -> Rgb {
     match (preset, role) {
         (Preset::Dark, Role::Working) => Rgb(0xd4, 0xd4, 0xd4),
-        (Preset::Dark, Role::Finished | Role::Added) => Rgb(0x6a, 0xbe, 0x78),
-        (Preset::Dark, Role::NeedsYou) => Rgb(0xe5, 0xc0, 0x7b),
-        (Preset::Dark, Role::Failed | Role::Removed) => Rgb(0xe8, 0x6e, 0x6e),
+        (Preset::Dark, Role::Finished | Role::Added) => Rgb(0x3f, 0xb9, 0x50),
+        (Preset::Dark, Role::NeedsYou) => Rgb(0xd2, 0x99, 0x22),
+        (Preset::Dark, Role::Failed | Role::Removed) => Rgb(0xf8, 0x51, 0x49),
         (Preset::Dark, Role::Dim) => Rgb(0x8a, 0x8a, 0x8a),
         (Preset::Dark, Role::Accent) => Rgb(0x61, 0xaf, 0xef),
         (Preset::Light, Role::Working) => Rgb(0x1e, 0x1e, 0x1e),
-        (Preset::Light, Role::Finished | Role::Added) => Rgb(0x18, 0x80, 0x38),
-        (Preset::Light, Role::NeedsYou) => Rgb(0xa6, 0x68, 0x00),
-        (Preset::Light, Role::Failed | Role::Removed) => Rgb(0xbe, 0x28, 0x28),
+        (Preset::Light, Role::Finished | Role::Added) => Rgb(0x1a, 0x7f, 0x37),
+        (Preset::Light, Role::NeedsYou) => Rgb(0x9a, 0x67, 0x00),
+        (Preset::Light, Role::Failed | Role::Removed) => Rgb(0xd1, 0x24, 0x2f),
         (Preset::Light, Role::Dim) => Rgb(0x6e, 0x6e, 0x6e),
         (Preset::Light, Role::Accent) => Rgb(0x00, 0x66, 0xaa),
     }

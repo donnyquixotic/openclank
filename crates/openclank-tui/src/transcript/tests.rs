@@ -226,7 +226,6 @@ fn a_refused_or_still_limited_request_hints_at_another_model() {
     let hinted = [
         "error: the endpoint said no",
         "/model switches to another model.",
-        "",
         "● failed · $0",
     ];
     assert_eq!(shown(&[Refused]), hinted);
@@ -234,10 +233,76 @@ fn a_refused_or_still_limited_request_hints_at_another_model() {
     for class in [Retryable, Final, Unsupported] {
         assert_eq!(
             shown(&[class]),
-            ["error: the endpoint said no", "", "● failed · $0"],
+            ["error: the endpoint said no", "● failed · $0"],
             "{class:?}"
         );
     }
+}
+
+#[test]
+fn a_failed_turns_line_starts_its_own_block_when_the_failure_isnt_right_above() {
+    use openclank_core::frontend::View::{Normal, Verbose};
+    let shown = |view, between: Option<Event>, end| {
+        let mut transcript = Transcript::new(view);
+        transcript.apply(&turn_started());
+        transcript.apply(&failed_attempt(
+            1,
+            ErrorClass::Final,
+            "the endpoint said no",
+        ));
+        if let Some(between) = between {
+            transcript.apply(&between);
+        }
+        transcript.apply(&turn_finished(end));
+        finished(&mut transcript)
+    };
+    assert_eq!(
+        shown(Normal, Some(delta(2, "A reply.")), TurnEnd::Error),
+        [
+            "error: the endpoint said no",
+            "",
+            "A reply.",
+            "",
+            "● failed · $0"
+        ]
+    );
+    assert_eq!(
+        shown(Normal, None, TurnEnd::Cancelled),
+        ["error: the endpoint said no", "", "● cancelled · $0"]
+    );
+    // The verbose view's request line stays in the block.
+    assert_eq!(
+        shown(Verbose, None, TurnEnd::Error),
+        [
+            "error: the endpoint said no",
+            "request · 0 input · 0 output · cache 0 read, 0 written · price unknown",
+            "● failed · $0"
+        ]
+    );
+}
+
+#[test]
+fn verboses_line_for_a_request_the_fallback_answered_stays_out_of_the_failures_block() {
+    let mut transcript = Transcript::new(openclank_core::frontend::View::Verbose);
+    transcript.apply(&failed_attempt(1, ErrorClass::Refused, "402 on mine"));
+    transcript.apply(&record(RecordBody::Error(EngineError {
+        class: FALLBACK.to_owned(),
+        message: "Switched.".to_owned(),
+    })));
+    transcript.apply(&record(RecordBody::RequestOutcome(RequestOutcome {
+        op: OP,
+        attempt: 1,
+        status: RequestStatus::Completed,
+        error: None,
+        usage: Usage::default(),
+        cost_usd: None,
+        stop_reason: None,
+    })));
+    let request = "request · 0 input · 0 output · cache 0 read, 0 written · price unknown";
+    assert_eq!(
+        finished(&mut transcript),
+        ["error: 402 on mine", request, "Switched.", "", request]
+    );
 }
 
 #[test]
@@ -267,7 +332,6 @@ fn a_move_to_the_fallback_shows_dim_in_the_hints_place_until_the_fallback_fails_
             "",
             "error: 402 on the fallback",
             "/model switches to another model.",
-            "",
             "● failed · $0"
         ]
     );
@@ -650,7 +714,7 @@ fn the_todo_list_marks_each_step_and_says_which_is_working() {
     ));
     transcript.apply(&change(1, "Todo\n[x] parse\n[~] wire\n[ ] test"));
     let (shown, buffer) = finished_drawn(&mut transcript);
-    assert_eq!(shown, ["Todo", "● parse", "• wire · working", "○ test"]);
+    assert_eq!(shown, ["Todo", "● parse", "● wire · working", "○ test"]);
     assert_eq!(buffer[(0, 1)].fg, Color::Green);
     assert!(buffer[(0, 2)].modifier.contains(Modifier::BOLD));
     assert!(buffer[(0, 3)].modifier.contains(Modifier::DIM));
@@ -682,7 +746,7 @@ fn the_plain_forms_change_only_openclanks_own_marks() {
             "",
             "Todo",
             "* été",
-            "o wire | working",
+            "* wire | working",
             "o test"
         ]
     );
@@ -1449,13 +1513,20 @@ fn verboses_request_line_is_a_note_without_a_mark() {
         op: OP,
         attempt: 1,
         status: RequestStatus::Completed,
-        usage: Usage::default(),
-        cost_usd: None,
+        usage: Usage {
+            input: 1_200,
+            output: 300,
+            cache_read: 48_210,
+            cache_write: 0,
+        },
+        cost_usd: Some("0.01".parse().unwrap()),
         error: None,
         stop_reason: None,
     })));
-    let shown = finished(&mut transcript);
-    assert!(shown[0].starts_with("request: 0 input"), "{shown:?}");
+    assert_eq!(
+        finished(&mut transcript),
+        ["request · 1.2k input · 300 output · cache 48.2k read, 0 written · $0.01"]
+    );
 }
 
 #[test]

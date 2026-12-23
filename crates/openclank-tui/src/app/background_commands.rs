@@ -11,14 +11,19 @@ use openclank_core::record::{
 };
 
 use super::App;
-use super::tasks::TaskRow;
+use super::tasks::{Counts, TaskRow};
 use crate::mark::{self, Mark};
 use crate::row::Row;
 use crate::status;
+use crate::transcript;
 
 /// About this much of a command's last output is kept, all of which its
 /// view shows.
 const KEPT_BYTES: usize = 64 * 1024;
+
+/// What an interrupted command's outcome is followed by: nothing saw its
+/// end.
+const MAY_RUN: &str = "may still be running";
 
 /// A row of `/tasks`: a background agent, or a background command by the
 /// session that started it and its `shell` call.
@@ -72,18 +77,27 @@ struct Ended {
 }
 
 impl Ended {
-    /// How it's described.
+    /// How it's described: its outcome, and what else is known of one
+    /// interrupted.
     fn how(self) -> String {
+        match self.ending {
+            CommandEnding::Interrupted => {
+                format!("{}{}{MAY_RUN}", self.outcome(), mark::separator())
+            }
+            CommandEnding::Exited | CommandEnding::Stopped => self.outcome(),
+        }
+    }
+
+    fn outcome(self) -> String {
         match (self.ending, self.exit) {
-            (CommandEnding::Exited, Some(Exit::Code(code))) => format!("exited ({code})"),
+            (CommandEnding::Exited, Some(Exit::Code(0))) => "finished".to_owned(),
+            (CommandEnding::Exited, Some(Exit::Code(code))) => format!("failed (exit {code})"),
             (CommandEnding::Exited, Some(Exit::Signal(signal))) => {
-                format!("exited (signal {signal})")
+                format!("failed (signal {signal})")
             }
             (CommandEnding::Exited, None) => "failed".to_owned(),
             (CommandEnding::Stopped, _) => "stopped".to_owned(),
-            (CommandEnding::Interrupted, _) => {
-                format!("interrupted{}may still be running", mark::separator())
-            }
+            (CommandEnding::Interrupted, _) => "interrupted".to_owned(),
         }
     }
 
@@ -155,9 +169,15 @@ impl App {
             exit: ended.exit,
             took,
         };
-        if own {
-            self.transcript
-                .notice(&[format!("{} {}", command.name, ended.how())]);
+        let said = format!("{} {}", command.name, ended.how());
+        if own && ended.ending == CommandEnding::Interrupted {
+            self.transcript.notice(&[said]);
+        } else if own {
+            let took = took
+                .map(|took| format!("{}{}", mark::separator(), status::elapsed(took)))
+                .unwrap_or_default();
+            let row = transcript::ended_row(ended.mark(), &said, &command.command, &took);
+            self.transcript.show(vec![row]);
         }
         command.ending = Some(ended);
     }
@@ -208,7 +228,7 @@ impl App {
             Some(ended) => ended.took,
         }
         .map(status::elapsed);
-        let (mark, state) = match command.ending {
+        let (mark, state, time) = match command.ending {
             None => {
                 let running =
                     time.map_or_else(|| "running".to_owned(), |time| format!("running {time}"));
@@ -221,11 +241,12 @@ impl App {
                     Some(last) => format!("{running}{sep}{}", last.trim()),
                     None => running,
                 };
-                (Mark::Working, state)
+                (Mark::Working, state, None)
             }
             Some(ended) => {
-                let time = time.map(|time| format!("{sep}{time}")).unwrap_or_default();
-                (ended.mark(), format!("{}{time}", ended.how()))
+                let interrupted = ended.ending == CommandEnding::Interrupted;
+                let time = time.or_else(|| interrupted.then(|| MAY_RUN.to_owned()));
+                (ended.mark(), ended.outcome(), time)
             }
         };
         Some(TaskRow {
@@ -233,7 +254,10 @@ impl App {
             name: command.name.clone(),
             work: command.command.clone(),
             state,
-            counts: String::new(),
+            counts: Counts {
+                time,
+                ..Counts::default()
+            },
         })
     }
 

@@ -12,9 +12,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use std::{iter, mem};
 
-use openclank_core::frontend::{
-    Activity, Event, EventKind, Shown, View, command_output, hook_line,
-};
+use openclank_core::frontend::{Activity, Event, EventKind, View, command_output, hook_line};
 use openclank_core::provider::ContentBlock;
 use openclank_core::record::{
     CommandRan, ErrorClass, Exit, Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op,
@@ -99,6 +97,9 @@ pub(crate) struct Transcript {
     /// The call of this session whose display is the last unit finished,
     /// so its result, coming next, hangs under it.
     parent: Option<Op>,
+    /// How many units were finished once a request's failure was, so what
+    /// else is said of it, coming next, hangs under it.
+    failure: Option<usize>,
 }
 
 /// The turn running, as its records say.
@@ -363,24 +364,27 @@ impl Transcript {
         }
     }
 
-    /// Shows how an attempt ended, `body` being its record: a failure once
-    /// however many attempts fail alike, and the tokens it took.
-    fn request_outcome(&mut self, outcome: &RequestOutcome, body: &RecordBody) {
+    /// Shows how an attempt ended: a failure once however many attempts fail
+    /// alike, and in the verbose view the tokens it took.
+    fn request_outcome(&mut self, outcome: &RequestOutcome) {
         self.end_reply_of(outcome.op, outcome.attempt);
         if let Some(error) = &outcome.error {
             let failed = Some((outcome.op, error.message.clone()));
             if self.failed != failed {
-                self.error(&error.message);
+                self.finish(vec![error_row(&error.message)]);
+                self.failure = Some(self.finished.len());
                 self.failed = failed;
             }
             // Only a request's last attempt carries either class.
             self.pending = matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
                 .then_some(Pending::Hint);
+        } else {
+            self.failure = None;
         }
         // A request's tokens are a note, not a step.
-        if let Some(Shown::Line(line)) = self.activity.record(body) {
+        if self.activity.view() == View::Verbose {
             self.end_reply();
-            self.finish(vec![note_row(&line)]);
+            self.finish_failure(note_row(&status::request(outcome)));
         }
     }
 
@@ -390,17 +394,17 @@ impl Transcript {
         let fallback = matches!(body, RecordBody::Error(error) if error.is(Refusal::Fallback));
         let pending = self.pending.take();
         if pending == Some(Pending::Hint) && !fallback {
-            self.push_unit(vec![note_row(SWITCH_MODEL)], None, true);
+            self.finish_failure(note_row(SWITCH_MODEL));
         }
         match body {
             RecordBody::UserInput(input) => self.user_input(input),
             RecordBody::ModelOutput(output) => {
                 self.end_reply_of(output.op, output.attempt);
             }
-            RecordBody::RequestOutcome(outcome) => self.request_outcome(outcome, body),
+            RecordBody::RequestOutcome(outcome) => self.request_outcome(outcome),
             // Under the failure, at once, as the turn goes on.
             RecordBody::Error(error) if fallback => {
-                self.push_unit(vec![note_row(&error.message)], None, true);
+                self.finish_failure(note_row(&error.message));
                 self.pending = Some(Pending::Switch);
             }
             // An engine error names a command it refused, or a step that
@@ -558,9 +562,15 @@ impl Transcript {
         self.finish(rows);
     }
 
-    fn error(&mut self, message: &str) {
-        let rows = vec![error_row(message)];
-        self.finish(rows);
+    /// Finishes `row` in one block with a request's failure when that's the
+    /// last unit finished, and otherwise as an entry of its own.
+    fn finish_failure(&mut self, row: Row) {
+        self.end_reasoning();
+        let hung = self.failure == Some(self.finished.len());
+        self.push_unit(vec![row], None, hung);
+        if hung {
+            self.failure = Some(self.finished.len());
+        }
     }
 
     /// Ends the turn `finished`, written at `written`, with its line, and
@@ -575,7 +585,11 @@ impl Transcript {
         if !quiet {
             let took = status::between(turn.began, written);
             let row = turn_end(finished, took, turn.files, self.price);
-            self.finish(vec![row]);
+            if finished.reason == TurnEnd::Error {
+                self.finish_failure(row);
+            } else {
+                self.finish(vec![row]);
+            }
         }
         self.release_held();
     }
@@ -853,12 +867,13 @@ fn turn_end(finished: &TurnFinished, took: Option<Duration>, files: usize, price
         .flatten()
         .flat_map(|number| [mark::separator(), number])
         .collect();
-    ended_row(mark, how, &numbers)
+    ended_row(mark, how, "", &numbers)
 }
 
-/// A line saying how something ended: `mark`, then `how`, red when it
-/// failed and plain otherwise, then `numbers`, dim.
-pub(crate) fn ended_row(mark: Mark, how: &str, numbers: &str) -> Row {
+/// A line saying how something ended: `mark`, then `how` and `what` it
+/// was, if given, red when it failed and plain otherwise, then `numbers`,
+/// dim. `what` is cut for the line to fit one row.
+pub(crate) fn ended_row(mark: Mark, how: &str, what: &str, numbers: &str) -> Row {
     let style = if mark == Mark::Failed {
         mark.style()
     } else {
@@ -866,6 +881,9 @@ pub(crate) fn ended_row(mark: Mark, how: &str, numbers: &str) -> Row {
     };
     let mut row = Row::new(mark.lead(), vec![Span::raw("  ")]);
     row.push(how, style);
+    if !what.is_empty() {
+        row.push_label(&format!(": {what}"), style);
+    }
     row.push(numbers, OUTPUT_STYLE);
     row
 }

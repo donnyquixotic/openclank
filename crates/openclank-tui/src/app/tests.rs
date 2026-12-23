@@ -481,7 +481,7 @@ fn a_hook_shows_when_it_refuses_or_fails_and_every_run_only_in_verbose() {
         said(&mut app),
         [
             "● hook `guard.sh` refused it: no force pushes",
-            "● hook failed: `guard.sh` exited 127"
+            "● hook `guard.sh` failed: exited 127"
         ]
     );
     let mut verbose = App::new(Arc::default()).with_view(openclank_core::frontend::View::Verbose);
@@ -2069,7 +2069,7 @@ mod permissions {
         in_mode(&mut app, PermissionMode::Auto);
         let switched = app.take_finished(80);
         let texts: Vec<String> = switched.iter().map(ToString::to_string).collect();
-        assert_eq!(texts, ["", "Mode: auto", "● sandbox  ready"]);
+        assert_eq!(texts, ["", "Mode: auto", "● sandbox ready"]);
         assert_eq!(
             switched[2].spans[0].style.fg,
             Some(ratatui::style::Color::Green)
@@ -2724,8 +2724,7 @@ mod delegation {
     }
 
     #[test]
-    fn a_failed_agents_line_leads_with_a_red_mark_a_stopped_ones_a_dim_mark_and_a_finished_ones_none()
-     {
+    fn an_ended_agents_mark_is_green_when_it_finished_red_when_it_failed_and_dim_when_stopped() {
         use ratatui::style::{Color, Modifier, Style};
         let line = |ending| {
             let mut app = app();
@@ -2754,7 +2753,17 @@ mod delegation {
         assert!(stopped.spans[0].style.add_modifier.contains(Modifier::DIM));
         assert_eq!(stopped.spans[1].style, Style::new());
         let finished = line(AgentEnding::Finished);
-        assert_eq!(finished.to_string(), "explorer-1 finished · 1 step · $0.01");
+        assert_eq!(
+            finished.to_string(),
+            "● explorer-1 finished · 1 step · $0.01"
+        );
+        assert_eq!(finished.spans[0].style.fg, Some(Color::Green));
+        assert_eq!(finished.spans[1].style, Style::new());
+        let interrupted = line(AgentEnding::Interrupted);
+        assert_eq!(
+            interrupted.to_string(),
+            "explorer-1 interrupted · 1 step · $0.01"
+        );
     }
 
     /// `child`'s task, as its session records it.
@@ -2908,7 +2917,7 @@ mod delegation {
         app.history(&records);
         let text = finished(&mut app).join("\n");
         assert!(
-            text.contains("explorer-1 finished · 1 step · $0.01"),
+            text.contains("● explorer-1 finished: Find the retries. · 1 step · $0.01"),
             "{text}"
         );
         app.submitted("/tasks".to_owned());
@@ -3048,7 +3057,7 @@ mod delegation {
         let row = app
             .agent_task(id(CHILD), std::time::Instant::now())
             .unwrap();
-        assert_eq!(row.counts.split(" · ").last(), Some("100 tokens"));
+        assert_eq!(row.counts.cost.as_deref(), Some("100 tokens"));
         let cost = app.status.cost().join("\n");
         assert!(
             cost.contains("openrouter/vendor/model   100 tokens  1 request")
