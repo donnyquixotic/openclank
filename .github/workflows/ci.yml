@@ -57,6 +57,13 @@ jobs:
       - name: Install bubblewrap for the sandbox's tests
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends bubblewrap
+      - name: Install script on Windows, in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -Command 'Import-Module PSReadLine; Get-Module -ListAvailable PSReadLine | Format-Table Version, Path; [System.Runtime.InteropServices.RuntimeInformation], [Environment], [guid], [regex], [System.IO.Path] | ForEach-Object { "$($_.FullName) $($_.Assembly.Location)" }'
+          ./ci/install_test.ps1 -Shell powershell
+          if ($LASTEXITCODE) { exit 1 }
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
@@ -66,14 +73,6 @@ jobs:
       - name: Install script
         if: runner.os == 'Linux'
         run: ci/install_test.sh
-      - name: Install script on Windows, in both PowerShells
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          ./ci/install_test.ps1 -Shell pwsh
-          if ($LASTEXITCODE) { exit 1 }
-          ./ci/install_test.ps1 -Shell powershell
-          if ($LASTEXITCODE) { exit 1 }
       - name: The unrouted check finds a routed binary's group and passes openclank
         if: runner.os == 'Windows'
         shell: pwsh

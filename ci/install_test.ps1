@@ -2,8 +2,9 @@
 # this machine's archive is found and installed, a newer one replaces it, a
 # mismatched sum installs nothing and leaves an install as it was, and the
 # PATH line, which works for a folder with an apostrophe, is printed only
-# when needed, `iex` leaves the caller's shell as it was, and each architecture
-# Windows names gets its own archive or is told there is none. Runs from the
+# when needed, `iex` leaves the caller's shell as it was, a session with
+# PSReadLine, as every console has, installs too, and each architecture Windows
+# names gets its own archive or is told there is none. Runs from the
 # repository's root in the PowerShell given as -Shell, as CI runs it in Windows
 # PowerShell 5.1 and in PowerShell 7.
 
@@ -43,13 +44,12 @@ function Release([string] $Version, [string] $Folder, [string] $Target = $script
 }
 
 # Runs install.ps1 from release folder $From into $Into, with $Into on the
-# PATH when $OnPath says; gives its output and whether it succeeded. With
-# $Architecture, a function that shadows Get-ItemPropertyValue names that one
-# as Windows's own.
-function Install([string] $From, [string] $Into, [bool] $OnPath, [string] $Architecture) {
+# PATH when $OnPath says; gives its output and whether it succeeded. The
+# session runs $Before first, when given.
+function Install([string] $From, [string] $Into, [bool] $OnPath, [string] $Before) {
     $script = Join-Path $root 'install.ps1'
-    $run = if ($Architecture) {
-        '-Command', "function Get-ItemPropertyValue { '$Architecture' }; & '$script'"
+    $run = if ($Before) {
+        '-Command', "$Before; & '$script'"
     } else {
         '-File', $script
     }
@@ -78,7 +78,12 @@ function Added([string] $Output) {
 }
 
 function Installed([string] $Into) {
-    Get-Content -LiteralPath (Join-Path $Into 'openclank.exe') -Raw
+    Get-Content -LiteralPath (Join-Path $Into 'openclank.exe') -Raw -ErrorAction SilentlyContinue
+}
+
+# Shadows the cmdlet install.ps1 reads Windows's architecture with.
+function Naming([string] $Architecture) {
+    "function Get-ItemPropertyValue { '$Architecture' }"
 }
 
 try {
@@ -105,10 +110,15 @@ try {
     $none = Install $bad $fresh $false
     Check 'a mismatched sum installs nothing' "$($none.Succeeded) $(@(Get-ChildItem -LiteralPath $fresh -Force -ErrorAction SilentlyContinue).Count)" 'False 0'
 
+    $console = Join-Path $work 'console'
+    $null = Install (Join-Path $work 'two') $console $true 'Import-Module PSReadLine'
+    Check 'a session with PSReadLine installs' (Installed $console) 'openclank 2.0.0'
+
     $env:OPENCLANK_DOWNLOAD_URL = Join-Path $work 'two'
     $env:OPENCLANK_INSTALL_DIR = Join-Path $work 'piped'
     $left = & $Shell -NoProfile -Command {
         param($script)
+        Import-Module PSReadLine
         Get-Content -Raw -LiteralPath $script | Invoke-Expression 6> $null
         "$ErrorActionPreference $([bool](Get-Command Get-Release -ErrorAction SilentlyContinue))"
     } -args (Join-Path $root 'install.ps1')
@@ -127,10 +137,10 @@ try {
         $folder = Join-Path $work $architecture
         Release '4.0.0' $folder $its
         $into = Join-Path $folder 'bin'
-        $null = Install $folder $into $true $architecture
-        Check "Windows on $architecture installs the $its archive" (Get-Content -LiteralPath (Join-Path $into 'openclank.exe') -Raw -ErrorAction SilentlyContinue) 'openclank 4.0.0'
+        $null = Install $folder $into $true (Naming $architecture)
+        Check "Windows on $architecture installs the $its archive" (Installed $into) 'openclank 4.0.0'
     }
-    $x86 = Install (Join-Path $work 'two') (Join-Path $work 'never') $true 'x86'
+    $x86 = Install (Join-Path $work 'two') (Join-Path $work 'never') $true (Naming 'x86')
     Check 'Windows on x86 fails' $x86.Succeeded $false
     Check 'Windows on x86 is told there is no release' ([bool]($x86.Output -match 'there is no release for Windows on x86')) $true
 } finally {
