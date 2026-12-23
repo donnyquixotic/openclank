@@ -763,10 +763,7 @@ fn the_sandbox_turned_back_on_keeps_commands_in_and_off_again_lets_them_out() {
         // The fixture's names `openclank` as its launcher, not this test.
         sandbox: OnceLock::from(fixture.sandbox),
     };
-    let command = format!(
-        "Set-Content -Path ran.txt -Value x; Set-Content -Path '{}' -Value x",
-        outside.display()
-    );
+    let command = format!("Set-Content ran.txt x; Set-Content {} x", literal(&outside));
     let gets_out = |choice| {
         let placed = match backend.switch(choice).unwrap() {
             AutoRuns::Unsandboxed => Placed::Outside,
