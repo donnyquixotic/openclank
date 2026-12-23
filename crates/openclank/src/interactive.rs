@@ -138,7 +138,7 @@ struct Carried {
     /// The fullscreen view, still up unless `/setup` asked in between.
     screen: Option<Restore>,
     mode: Option<ModeChoice>,
-    unsandboxed_key: bool,
+    unsandboxed_key: Option<bool>,
     /// The same remote, on or off, so a paired phone stays connected.
     remote: Option<Box<dyn Remote>>,
     draft: Option<String>,
@@ -195,7 +195,7 @@ fn sessions(
         carried = Carried {
             screen: ended.screen,
             mode: ended.mode,
-            unsandboxed_key: ended.unsandboxed_key,
+            unsandboxed_key: Some(ended.unsandboxed_key),
             remote: ended.remote,
             model: model_kept(&ended.next, ended.model),
             ..Carried::default()
@@ -450,6 +450,9 @@ fn run(
     let mode = carried
         .mode
         .unwrap_or_else(|| launch::mode(flags.mode, connection.mode, flags.no_sandbox));
+    let unsandboxed_key = carried.unsandboxed_key.unwrap_or_else(|| {
+        flags.no_sandbox || connection.mode == Some(ModeChoice::AutoWithoutSandbox)
+    });
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
     // No key is read after this until the next session, so the hook's copy
@@ -493,7 +496,7 @@ fn run(
     let mut app = app
         .with_start(&started.start)
         .with_auto(started.auto)
-        .with_unsandboxed_key(flags.no_sandbox || carried.unsandboxed_key)
+        .with_unsandboxed_key(unsandboxed_key)
         .with_skills(started.menu)
         .with_path_entries(started.path_entries)
         .with_details(details)

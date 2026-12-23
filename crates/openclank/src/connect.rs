@@ -14,8 +14,9 @@ use std::sync::Arc;
 use std::{env, iter};
 
 use openclank_core::frontend::View;
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider, Reasoning};
-use openclank_core::record::{Binding, PermissionMode};
+use openclank_core::record::Binding;
 use openclank_core::redact::{RedactError, Redactor};
 use openclank_core::session::{ModelUnavailable, Models, Opened, Roles};
 use openclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
@@ -38,7 +39,7 @@ pub(crate) struct Connection {
     /// Holds the endpoint's key; the session's writer must use this one.
     pub(crate) redactor: Arc<Redactor>,
     /// The mode the configuration starts sessions in, if it names one.
-    pub(crate) mode: Option<PermissionMode>,
+    pub(crate) mode: Option<ModeChoice>,
     pub(crate) models: Switchable,
     /// The variables commands are not given.
     pub(crate) excluded_variables: Vec<String>,

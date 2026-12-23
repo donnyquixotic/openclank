@@ -1,7 +1,8 @@
 use std::fs;
 
 use openclank_core::frontend::View;
-use openclank_core::record::{Effort, PermissionMode};
+use openclank_core::permissions::ModeChoice;
+use openclank_core::record::Effort;
 use openclank_tui::settings::{Change, Personal, Screen, UsageShown, Values};
 use std::num::NonZeroUsize;
 
@@ -60,7 +61,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
     for change in [
         Change::Model(next),
         Change::Planner(Some("openrouter/vendor/model".parse().unwrap())),
-        Change::Mode(PermissionMode::Allow),
+        Change::Mode(ModeChoice::AutoWithoutSandbox),
         Change::Effort(Some(Effort::Low)),
         Change::Output(View::Verbose),
         Change::Reviewer(Some("openrouter/vendor/model".parse().unwrap())),
@@ -85,7 +86,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
     }
     for saved in [
         "model = \"openrouter/vendor/next\"",
-        "mode = \"allow\"",
+        "mode = \"auto-no-sandbox\"",
         "effort = \"low\"",
         "output = \"verbose\"",
         "reviewer = \"openrouter/vendor/model\"",
@@ -97,7 +98,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         assert!(text.contains(saved), "{saved}: {text}");
     }
     let values = file.read().unwrap();
-    assert_eq!(values.mode, Some(PermissionMode::Allow));
+    assert_eq!(values.mode, Some(ModeChoice::AutoWithoutSandbox));
     assert_eq!(values.output, View::Verbose);
     assert!(values.network);
     assert_eq!(values.screen, Screen::Fullscreen);

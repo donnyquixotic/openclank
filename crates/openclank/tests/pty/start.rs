@@ -48,6 +48,69 @@ fn a_start_shows_the_version_alone_and_the_trust_screen_tells_of_no_sandbox() {
     assert!(terminal.quit(), "the session ends cleanly");
 }
 
+#[test]
+fn a_saved_auto_without_the_sandbox_shows_at_each_start_and_puts_it_on_the_key() {
+    let dir = scratch("start-saved");
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("model = \"echo/echo\"\nmode = \"auto-no-sandbox\"\n{SCROLLBACK}"),
+    )
+    .unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    // The trust screen is drawn cell by cell, so its spaces aren't written.
+    terminal.wait_for("Security");
+    let asked = terminal.shown().replace(' ', "");
+    assert!(
+        asked.contains("Sandboxoff,asmodeinconfig.tomlasks"),
+        "{asked}"
+    );
+    terminal.trust();
+    terminal.wait_for("○ auto (no sandbox) · echo");
+    terminal.wait_for("The sandbox is off: commands run as you, without asking.");
+    assert!(terminal.quit(), "the session ends cleanly");
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "ask"]);
+    terminal.wait_for("○ ask · echo");
+    assert!(!terminal.shown().contains("sandbox is off"));
+    let drawn = ["llow", "read", "auto (no sandbox)"];
+    let (modes, _) = resume::pressed(&dir, &terminal, &drawn);
+    assert_eq!(modes, ["allow", "read", "auto"]);
+    terminal.wait_for("The sandbox is off: commands run as you, without asking.");
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+#[test]
+fn auto_without_the_sandbox_saved_in_a_session_stays_off_the_key_until_the_next_start() {
+    let dir = scratch("start-saved-later");
+    let config = dir.join("config/config.toml");
+    fs::write(&config, format!("model = \"echo/echo\"\n{SCROLLBACK}")).unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("○ ask · echo");
+    terminal.submit("/config");
+    // The mode's line, then the last of its choices, from ask.
+    terminal.send(b"\x1b[B\r\x1b[B\x1b[B\x1b[B\r");
+    let saved = || fs::read_to_string(&config).unwrap();
+    until(
+        || saved().contains("mode = \"auto-no-sandbox\""),
+        "the mode to be saved",
+        saved,
+    );
+    // Typing closes the panel.
+    let starts = || terminal.shown().matches("openclank v").count();
+    let before = starts();
+    terminal.submit("/clear");
+    until(
+        || starts() > before,
+        "the next session",
+        || terminal.shown(),
+    );
+    let drawn = ["llow", "read", "auto", "sk"];
+    let (modes, off) = resume::pressed(&dir, &terminal, &drawn);
+    assert_eq!(modes, ["allow", "read", "auto", "ask"]);
+    assert!(!off, "{}", terminal.shown());
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
 /// The trust question for `dir`'s `work` folder, a repository, asked from
 /// its `sub` folder with `path` as the `PATH`, of a start with `args`.
 #[cfg(target_os = "linux")]

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use openclank_core::frontend::View;
 use openclank_core::hooks::{self, Hook, Hooks};
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::{
     Capabilities, EndpointId, IdError, ModelRef, ModelRefError, Protocol, Provider,
 };
@@ -53,7 +54,7 @@ pub(crate) struct Config {
     pub(crate) model: Option<ModelRef>,
     /// The mode a session starts in when `--mode` names none; `None` for
     /// ask.
-    pub(crate) mode: Option<PermissionMode>,
+    pub(crate) mode: Option<ModeChoice>,
     pub(crate) endpoints: BTreeMap<EndpointId, EndpointConfig>,
     /// Entries that replace or extend the catalog's.
     pub(crate) models: Vec<CatalogEntry>,
@@ -372,7 +373,7 @@ pub(crate) enum McpUrlError {
 struct RawConfig {
     model: Option<String>,
     fallback_model: Option<String>,
-    mode: Option<PermissionMode>,
+    mode: Option<RawMode>,
     effort: Option<Effort>,
     output: Option<View>,
     /// The older name of `output`, still read.
@@ -402,6 +403,30 @@ struct RawConfig {
     hooks: BTreeMap<String, Vec<RawHookGroup>>,
     #[serde(default)]
     remote: remote::RawRemote,
+}
+
+/// `mode`: the four modes, and auto without the sandbox, which `--mode`
+/// has no name for.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum RawMode {
+    Read,
+    Ask,
+    Allow,
+    Auto,
+    AutoNoSandbox,
+}
+
+impl From<RawMode> for ModeChoice {
+    fn from(mode: RawMode) -> Self {
+        match mode {
+            RawMode::Read => PermissionMode::Read.into(),
+            RawMode::Ask => PermissionMode::Ask.into(),
+            RawMode::Allow => PermissionMode::Allow.into(),
+            RawMode::Auto => PermissionMode::Auto.into(),
+            RawMode::AutoNoSandbox => Self::AutoWithoutSandbox,
+        }
+    }
 }
 
 /// `[[hooks.<Event>]]`: the tools it matches, and its commands.
@@ -638,7 +663,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         .map_err(Problem::Model)?;
     Ok(Config {
         model,
-        mode: raw.mode,
+        mode: raw.mode.map(ModeChoice::from),
         endpoints,
         models: raw.models,
         env_exclude: raw.env_exclude,

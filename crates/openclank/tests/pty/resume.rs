@@ -492,7 +492,7 @@ fn every_next_session_starts_in(terminal: &Terminal, mode: &str) {
 /// The modes Shift+Tab records in `terminal`, whose sessions are in `dir`,
 /// pressed once for each of `drawn`, what the status line then draws; and
 /// whether the presses say the sandbox is off.
-fn pressed(dir: &Path, terminal: &Terminal, drawn: &[&str]) -> (Vec<Value>, bool) {
+pub(super) fn pressed(dir: &Path, terminal: &Terminal, drawn: &[&str]) -> (Vec<Value>, bool) {
     // The sessions' files come in no order, so by when each was recorded.
     let modes = || {
         let mut switched: Vec<Value> = records(dir)

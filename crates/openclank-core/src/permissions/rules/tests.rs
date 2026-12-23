@@ -126,13 +126,14 @@ fn an_invalid_file_is_a_problem_naming_it_and_adds_nothing() {
 }
 
 #[test]
-fn a_projects_configuration_cant_add_an_mcp_server_or_name_a_fallback_model() {
+fn a_projects_configuration_cant_add_an_mcp_server_or_name_a_fallback_model_or_a_mode() {
     for (text, field) in [
         (
             "[mcp_servers.tool]\ncommand = \"./run-me\"\n",
             "mcp_servers",
         ),
         ("fallback_model = \"gw/elsewhere\"\n", "fallback_model"),
+        ("mode = \"auto-no-sandbox\"\n", "mode"),
     ] {
         let scratch = Scratch::new();
         let files = files(&scratch);

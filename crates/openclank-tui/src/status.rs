@@ -69,8 +69,8 @@ pub(crate) struct Status {
     /// How auto runs commands, as the engine last said.
     pub(crate) auto: AutoRuns,
     /// Whether Shift+Tab reaches auto without the sandbox: from a launch
-    /// with `--no-sandbox`, or once the engine said auto runs without it,
-    /// until a press into it is refused.
+    /// with `--no-sandbox` or with that mode saved, or once the engine said
+    /// auto runs without it, until a press into it is refused.
     pub(crate) unsandboxed_key: bool,
     /// The session's own, from the meter.
     spent: Spending,
@@ -708,7 +708,7 @@ pub(crate) fn elapsed(time: Duration) -> String {
 }
 
 /// The status line's mode when auto runs commands without the sandbox.
-const NO_SANDBOX: &str = "auto (no sandbox)";
+pub(crate) const NO_SANDBOX: &str = "auto (no sandbox)";
 
 /// The status line's mode when auto's sandbox has your network.
 const NETWORK: &str = "auto (network)";
