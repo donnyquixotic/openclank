@@ -340,9 +340,20 @@ fn checks(
     checks.push(Check::new(Status::Ok, "commands", launch::COMMANDS));
     checks.push(Check::ok_or_note(
         "sandbox",
-        crate::command::sandbox::status(network),
+        sandbox(network, config_dir, data_dir),
     ));
     Report { checks, redactor }
+}
+
+/// Whether auto's sandbox works in the working directory, or why not.
+fn sandbox(
+    network: bool,
+    config_dir: Option<&Path>,
+    data_dir: Option<&Path>,
+) -> Result<String, String> {
+    let here = env::current_dir().unwrap_or_default();
+    let own = data_dir.map_or_else(Vec::new, |data| paths::own(config_dir, data));
+    crate::command::status(network, &here, &own)
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,

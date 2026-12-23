@@ -120,6 +120,32 @@ fn a_refused_switch_back_to_auto_changes_nothing() {
 }
 
 #[test]
+fn a_switch_to_auto_without_the_sandbox_is_told_once_until_you_leave_it() {
+    let off = Command::AutoWithoutSandbox;
+    let ran = switched(
+        &[
+            off.clone(),
+            off.clone(),
+            Command::SetMode(PermissionMode::Ask),
+            off,
+        ],
+        &["make"],
+        Backend::default(),
+    );
+    assert_eq!(
+        ran.modes(),
+        [
+            PermissionMode::Ask,
+            PermissionMode::Auto,
+            PermissionMode::Ask,
+            PermissionMode::Auto,
+        ]
+    );
+    assert_eq!(auto_runs(&ran.events).len(), 3);
+    assert_eq!(ran.placed, [Sandbox::Outside]);
+}
+
+#[test]
 fn leaving_auto_for_another_mode_is_never_refused_and_turns_the_sandbox_on() {
     for mode in [
         PermissionMode::Read,

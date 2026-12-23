@@ -247,12 +247,18 @@ impl Sandbox {
     /// As [`Sandbox::follow`], [`NotRun::Missing`] for a link to a file a
     /// command could make, and [`NotRun::NoGit`].
     fn protected(&self) -> Result<Vec<PathBuf>, NotRun> {
+        let git = self.workspace.join(".git");
+        // Git takes an empty `.git` for no repository.
+        stood_in(fs::create_dir(&git), &git)?;
+        self.found()
+    }
+
+    /// What of [`Sandbox::protected`] is there now, making nothing.
+    fn found(&self) -> Result<Vec<PathBuf>, NotRun> {
         let (git, project) = (
             self.workspace.join(".git"),
             self.workspace.join(".openclank"),
         );
-        // Git takes an empty `.git` for no repository.
-        stood_in(fs::create_dir(&git), &git)?;
         // Read only as a plain file no larger than Git reads, so that a pipe
         // or a huge file a command made in its place can't stall the launch.
         let file = fs::symlink_metadata(&git)
@@ -440,6 +446,33 @@ fn status_line(
         Ok(works) => Ok(format!("works: {works}")),
         Err(error) => Err(unavailable(&error)),
     }
+}
+
+/// [`status`], or what of `workspace` or `own`, OpenClank's own directories
+/// and files, keeps the sandbox from starting there. It writes nothing in
+/// the workspace.
+pub(crate) fn status_here(
+    network: bool,
+    workspace: &Path,
+    own: &[PathBuf],
+) -> Result<String, String> {
+    let works = status(network)?;
+    let path = std::env::var_os("PATH");
+    // It runs nothing, so it needs no temp directory of its own.
+    let found = Sandbox::find(path.as_deref(), workspace, workspace, own, network)
+        .and_then(|sandbox| Ok(sandbox.found()?));
+    match found {
+        Ok(_) => Ok(works),
+        Err(Unavailable::NotRun(why)) => Err(not_here(&works, &why.to_string())),
+        Err(error) => Err(unavailable(&error)),
+    }
+}
+
+/// `doctor`'s line where the sandbox `works` but auto is refused, for the
+/// reason `why`.
+pub(super) fn not_here(works: &str, why: &str) -> String {
+    let why = why.strip_prefix("Not run: ").unwrap_or(why);
+    format!("{works}, but not here: {why}")
 }
 
 /// What auto needs where nothing can be done for the sandbox.
