@@ -633,7 +633,7 @@ impl App {
         for record in own {
             self.command_record(record.session, record, None);
             if self.agents.contains_key(&record.session) {
-                self.agent_record(record.session, &record.body);
+                self.agent_record(record.session, record);
                 continue;
             }
             self.earlier_input(record);

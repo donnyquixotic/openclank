@@ -1317,6 +1317,17 @@ fn a_result_after_an_agents_request_keeps_its_blank_row_at_the_edge() {
 }
 
 #[test]
+fn a_call_that_timed_out_failed() {
+    use openclank_core::record::ToolStatus;
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ sleep 9"));
+    transcript.apply(&record(ended(1, ToolStatus::Timeout, "Timed out.")));
+    let shown = finished(&mut transcript);
+    assert_eq!(shown.last().unwrap(), "● $ sleep 9 failed");
+}
+
+#[test]
 fn a_call_stopped_by_esc_ends_under_it_and_nothing_hangs_under_the_turns_end() {
     use openclank_core::record::ToolStatus;
     let mut stopped = transcript();
@@ -1325,10 +1336,15 @@ fn a_call_stopped_by_esc_ends_under_it_and_nothing_hangs_under_the_turns_end() {
     stopped.apply(&change(1, "$ sleep 9"));
     stopped.apply(&record(ended(1, ToolStatus::Cancelled, "Stopped.")));
     stopped.apply(&turn_finished(TurnEnd::Cancelled));
+    let lines = stopped.units().concat();
+    let closing = lines.iter().find(|row| row.text().contains("cancelled"));
+    let line = closing.unwrap().wrap(80).remove(0);
+    assert_eq!(line.spans[0].style, crate::mark::Mark::Stopped.style());
+    assert_eq!(line.spans[1].style, crate::mark::Mark::Stopped.style());
     let shown = finished(&mut stopped);
     assert_eq!(
         shown[..3],
-        ["$ sleep 9", "  └ Stopped.", "● $ sleep 9 failed"]
+        ["$ sleep 9", "  └ Stopped.", "● $ sleep 9 cancelled"]
     );
     assert_eq!(shown[3], "", "{shown:?}");
 
@@ -1341,7 +1357,7 @@ fn a_call_stopped_by_esc_ends_under_it_and_nothing_hangs_under_the_turns_end() {
     late.apply(&record(ended(1, ToolStatus::Cancelled, "Stopped.")));
     let shown = finished(&mut late);
     assert!(
-        shown.ends_with(&["", "Stopped.", "● $ sleep 9 failed"].map(str::to_owned)),
+        shown.ends_with(&["", "Stopped.", "● $ sleep 9 cancelled"].map(str::to_owned)),
         "{shown:?}"
     );
 }
