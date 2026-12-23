@@ -489,6 +489,37 @@ fn every_next_session_starts_in(terminal: &Terminal, mode: &str) {
     opened(&|| terminal.submit("/mcp remove files"));
 }
 
+/// The modes Shift+Tab records in `terminal`, whose sessions are in `dir`,
+/// pressed once for each of `drawn`, what the status line then draws; and
+/// whether the presses say the sandbox is off.
+fn pressed(dir: &Path, terminal: &Terminal, drawn: &[&str]) -> (Vec<Value>, bool) {
+    // The sessions' files come in no order, so by when each was recorded.
+    let modes = || {
+        let mut switched: Vec<Value> = records(dir)
+            .into_iter()
+            .filter(|record| record["type"] == "mode")
+            .collect();
+        switched.sort_by_key(|record| record["at"].to_string());
+        switched
+    };
+    let started = modes().len();
+    let shown = terminal.shown().len();
+    for drawn in drawn {
+        let before = terminal.shown().len();
+        terminal.send(b"\x1b[Z");
+        // The next press goes on from the mode shown.
+        until(
+            || terminal.shown()[before..].contains(drawn),
+            &format!("the press to show {drawn}"),
+            || terminal.shown(),
+        );
+    }
+    let off = terminal.shown()[shown..].contains("The sandbox is off");
+    let recorded = modes().split_off(started);
+    let modes = recorded.iter().map(|record| record["mode"].clone());
+    (modes.collect(), off)
+}
+
 #[test]
 fn each_next_session_starts_as_the_last_one_stood_and_a_new_process_as_its_launch_says() {
     let dir = scratch("carried-mode");
@@ -511,12 +542,23 @@ fn each_next_session_starts_as_the_last_one_stood_and_a_new_process_as_its_launc
     terminal.submit("/permissions auto");
     terminal.wait_for("● sandbox ready");
     every_next_session_starts_in(&terminal, "auto");
+    // Each handed on that Shift+Tab reaches auto without the sandbox.
+    // The status line redraws only the cells that change: auto's `a` stays
+    // for ask, and ask's for allow. The separator tells auto from auto (no
+    // sandbox).
+    let both = ["sk", "llow", "read", "auto (no sandbox)", "auto · ", "sk"];
+    let (modes, off) = pressed(&dir, &terminal, &both);
+    assert_eq!(modes, ["ask", "allow", "read", "auto", "auto", "ask"]);
+    assert!(off, "{}", terminal.shown());
     terminal.submit("/permissions auto --no-sandbox");
     terminal.wait_for("auto (no sandbox) · echo");
     every_next_session_starts_in(&terminal, "auto (no sandbox)");
     assert!(terminal.quit(), "{}", terminal.shown());
     let mut terminal = Terminal::bare(&dir);
     terminal.wait_for("○ ask · echo");
+    let (modes, off) = pressed(&dir, &terminal, &["llow", "read", "auto", "sk"]);
+    assert_eq!(modes, ["allow", "read", "auto", "ask"]);
+    assert!(!off, "{}", terminal.shown());
     assert!(terminal.quit(), "{}", terminal.shown());
 }
 

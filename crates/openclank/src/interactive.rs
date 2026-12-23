@@ -129,14 +129,16 @@ fn has_heavy_angle(variable: impl Fn(&str) -> Option<OsString>) -> bool {
 
 /// What a session hands the next one `/clear`, `/resume`, `/fork`,
 /// `/setup` or `/mcp` opens: the mode it ended in, not the one the program
-/// started in, and the phone remote; for a fork the message picked, for its
-/// input, and the reads outside the folder you allowed; the model in force,
-/// or setup's, and what setup says; after `/mcp`, what changed.
+/// started in, whether Shift+Tab reaches auto without the sandbox, and the
+/// phone remote; for a fork the message picked, for its input, and the
+/// reads outside the folder you allowed; the model in force, or setup's,
+/// and what setup says; after `/mcp`, what changed.
 #[derive(Default)]
 struct Carried {
     /// The fullscreen view, still up unless `/setup` asked in between.
     screen: Option<Restore>,
     mode: Option<ModeChoice>,
+    unsandboxed_key: bool,
     /// The same remote, on or off, so a paired phone stays connected.
     remote: Option<Box<dyn Remote>>,
     draft: Option<String>,
@@ -157,6 +159,7 @@ struct Ended {
     /// The session that ended, which `/setup` and `/mcp` open again.
     session: SessionId,
     mode: Option<ModeChoice>,
+    unsandboxed_key: bool,
     remote: Option<Box<dyn Remote>>,
     /// The session model in force, as `endpoint/model`, and its effort.
     model: Option<(String, Option<Effort>)>,
@@ -192,6 +195,7 @@ fn sessions(
         carried = Carried {
             screen: ended.screen,
             mode: ended.mode,
+            unsandboxed_key: ended.unsandboxed_key,
             remote: ended.remote,
             model: model_kept(&ended.next, ended.model),
             ..Carried::default()
@@ -489,6 +493,7 @@ fn run(
     let mut app = app
         .with_start(&started.start)
         .with_auto(started.auto)
+        .with_unsandboxed_key(flags.no_sandbox || carried.unsandboxed_key)
         .with_skills(started.menu)
         .with_path_entries(started.path_entries)
         .with_details(details)
@@ -532,6 +537,7 @@ fn run(
     let screen = shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
     let (mode, model) = (app.mode(), app.model());
+    let unsandboxed_key = app.unsandboxed_key();
     // A session that ends with no other to open takes the remote with it.
     let remote = app.take_remote();
     Ok(app.into_next().map(|next| Ended {
@@ -539,6 +545,7 @@ fn run(
         screen,
         session: id,
         mode,
+        unsandboxed_key,
         remote,
         model,
     }))

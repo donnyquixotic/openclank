@@ -1,5 +1,5 @@
 //! Keys the terminal sends as escape sequences reach the interface: Shift+Tab
-//! switches the mode in turn and never into auto, and Esc twice clears
+//! switches the mode in turn, and Esc twice clears
 //! a draft into the history, where Up and Ctrl+R find it, the `/` menu
 //! completes and sends a command, `/permissions add` and `remove` typed
 //! key by key say what they did, and Ctrl+Z leaves the screen and draws it
@@ -34,7 +34,7 @@ fn modes(dir: &Path) -> Vec<Value> {
 }
 
 #[test]
-fn shift_tab_switches_the_mode_in_turn_and_reaches_auto_only_in_the_sandbox() {
+fn shift_tab_switches_the_mode_in_turn_and_after_no_sandbox_reaches_both_autos() {
     let dir = scratch("shift-tab");
     let (port, _server) = serve(Vec::<String>::new());
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
@@ -43,29 +43,27 @@ fn shift_tab_switches_the_mode_in_turn_and_reaches_auto_only_in_the_sandbox() {
     terminal.wait_for("· Small ·");
     let started = modes(&dir).len();
     // The status line redraws only the cells that change: auto's `a`
-    // stays for ask, and ask's for allow.
-    for drawn in ["sk", "llow", "read", "auto"] {
+    // stays for ask, and ask's for allow. The separator tells auto from
+    // the start's auto (no sandbox).
+    for drawn in ["auto · ", "sk", "llow", "read", "sandbox is off"] {
         let before = terminal.shown().len();
         // Shift+Tab.
         terminal.send(b"\x1b[Z");
         until(
             || terminal.shown()[before..].contains(drawn),
-            &format!("the status line to show {drawn}"),
+            &format!("the press to show {drawn}"),
             || terminal.shown(),
         );
     }
     until(
-        || modes(&dir).len() == started + 4,
-        "the four switches to be recorded",
+        || modes(&dir).len() == started + 5,
+        "the five switches to be recorded",
         || format!("{:?}", modes(&dir)),
     );
     assert_eq!(
         modes(&dir)[started..],
-        [json!("ask"), json!("allow"), json!("read"), json!("auto")]
+        ["auto", "ask", "allow", "read", "auto"].map(|mode| json!(mode))
     );
-    let last = terminal.shown();
-    let after_read = last.rsplit("read").next().unwrap();
-    assert!(!after_read.contains("no sandbox"), "{last}");
     assert!(terminal.quit(), "the session ends cleanly");
 }
 
