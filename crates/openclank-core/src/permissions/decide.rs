@@ -369,7 +369,11 @@ pub fn always_denied(rule: &Rule, rules: &Rules, shell: Shell) -> Option<String>
                 Shell::PowerShell | Shell::WindowsPowerShell => powershell::matches(deny, &part),
             }
     });
-    most_specific(denies).map(|deny| {
+    // A rule for a whole MCP server refuses its tools, though it isn't a
+    // prefix of their names' words.
+    let deny =
+        most_specific(denies).or_else(|| rules.matching_tool(Decision::Deny, &rule.to_string()));
+    deny.map(|deny| {
         format!(
             "the deny rule `{deny}` in {} refuses it. Take that rule out of the file first.",
             deny.source().display()

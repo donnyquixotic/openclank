@@ -247,7 +247,8 @@ fn edit_allow_rule(files: &RuleFiles, text: &str, add: bool, shell: Shell) -> Re
 }
 
 /// Why adding `rule` would change nothing, as `files` read now: you have it
-/// already, or a deny refuses all it covers in `shell`.
+/// already, a deny refuses all it covers in `shell`, or it names a tool of an
+/// MCP server you allow.
 fn needless(rule: &Rule, files: &RuleFiles, shell: Shell) -> Option<String> {
     let rules = files.load();
     let text = rule.to_string();
@@ -257,11 +258,14 @@ fn needless(rule: &Rule, files: &RuleFiles, shell: Shell) -> Option<String> {
         .rules()
         .iter()
         .rfind(|held| held.decision() == Decision::Allow && held.to_string() == text);
-    if let Some(yours) = yours {
-        return Some(format!(
-            "`{text}` is already an allow rule of yours, in {}.",
-            yours.source().display()
-        ));
-    }
-    always_denied(rule, &rules, shell)
+    let already = |held: &Rule| {
+        format!(
+            "`{held}` is already an allow rule of yours, in {}.",
+            held.source().display()
+        )
+    };
+    yours
+        .map(already)
+        .or_else(|| always_denied(rule, &rules, shell))
+        .or_else(|| rules.matching_tool(Decision::Allow, &text).map(already))
 }
