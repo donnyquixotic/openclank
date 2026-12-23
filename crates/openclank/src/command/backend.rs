@@ -112,7 +112,7 @@ impl Backend {
             .is_some_and(|path| path.parent().is_none())
             || std::env::home_dir().is_some_and(|home| real(&home) == workspace)
         {
-            return Err("Auto mode doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Start it in a project folder.".to_owned());
+            return Err("Auto mode doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Start it in a project folder, or start here with --mode ask.".to_owned());
         }
         Ok(())
     }

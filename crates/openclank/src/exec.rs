@@ -175,9 +175,6 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let unpriced = args
         .max_budget_usd
         .map(|usd| (usd, connection.models.prices()));
-    if choice == ModeChoice::AutoWithoutSandbox {
-        writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
-    }
     // The signal listener runs on the worker, so a session that never
     // yields cannot keep a stop signal from being seen, and listens before
     // the start, so a stop while MCP servers start still stops them.
@@ -215,6 +212,9 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         &quit,
         &mut None,
     )?;
+    if choice == ModeChoice::AutoWithoutSandbox {
+        writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
+    }
     say_unstarted(&started.start.mcp, redactor).map_err(ExecError::Output)?;
     if let Some(note) = &started.start.model_note {
         writeln!(
