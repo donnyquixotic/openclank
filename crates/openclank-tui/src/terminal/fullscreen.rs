@@ -5,20 +5,21 @@
 //! through new output and resizes, with a "Jump to bottom" row at its foot,
 //! until it is jumped or scrolled to the bottom or a message is sent. The
 //! `/` menu and a list opened from the input are drawn over the foot of the
-//! conversation, which stays where it is. A drag selects text, which is
-//! copied on release, and a right-click pastes; how either went shows over
-//! the status line for a moment.
+//! conversation, which stays where it is. A drag selects text in the
+//! part it began in, the conversation, the draft or what is around them,
+//! which is copied on release, and a right-click pastes; how either went
+//! shows over the status line for a moment.
 
 use std::time::{Duration, Instant};
 
 use ratatui::backend::{Backend, ClearType};
-use ratatui::buffer::CellWidth;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Constraint, Layout, Position, Rect, Size};
 use ratatui::style::Modifier;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use unicode_segmentation::UnicodeSegmentation;
@@ -59,6 +60,9 @@ pub(super) struct Conversation {
     unseen: usize,
     /// Where the last frame drew the conversation.
     area: Rect,
+    /// The screen row past the last not covered there by the jump row,
+    /// search or a list.
+    end: u16,
     selection: Option<Selection>,
     /// A line over the status row, such as how a copy went, until a key.
     notice: Option<Notice>,
@@ -116,6 +120,7 @@ impl Conversation {
             top: None,
             unseen: 0,
             area: Rect::ZERO,
+            end: 0,
             selection: None,
             notice: None,
             search: None,
@@ -200,11 +205,8 @@ impl Conversation {
         if self.search.is_some() && !control {
             return self.search_key(key, reply.len());
         }
-        if let Some(selection) = self.selection.take()
-            && control
-            && key.code == KeyCode::Char('c')
-        {
-            return Used::Copy(self.text(selection, reply));
+        if let Some(text) = self.unselect(key, reply) {
+            return Used::Copy(text);
         }
         match key.code {
             KeyCode::PageUp => self.scroll(-half, reply.len()),
@@ -225,21 +227,33 @@ impl Conversation {
         Used::View
     }
 
+    /// Clears the selection, giving its text, unless blank, on Ctrl+C.
+    pub(super) fn unselect(&mut self, key: KeyEvent, reply: &[Fitted]) -> Option<String> {
+        let ctrl_c =
+            key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+        let selection = self.selection.take().filter(|_| ctrl_c)?;
+        Some(self.text(selection, reply)).filter(|text| !text.trim().is_empty())
+    }
+
     /// What the mouse does to the view, with `reply` rows after the
     /// finished ones: the wheel scrolls, a click on the foot row jumps to
     /// the bottom, a drag selects and its release copies, and a
     /// right-click pastes.
     pub(super) fn mouse(&mut self, mouse: MouseEvent, reply: &[Fitted]) -> Used {
-        let at = Position::new(mouse.column, mouse.row);
+        // The draft's prompt and hang, before its area, count as its first column.
+        let at = Position::new(mouse.column.max(self.area.x), mouse.row);
         match mouse.kind {
             MouseEventKind::ScrollUp => self.scroll(-NOTCH, reply.len()),
             MouseEventKind::ScrollDown => self.scroll(NOTCH, reply.len()),
             MouseEventKind::Down(MouseButton::Right) => return Used::Paste,
             MouseEventKind::Down(MouseButton::Left) => {
                 self.selection = None;
-                if self.top.is_some() && at.y == self.foot() {
+                let jump = self.top.is_some() && self.search.is_none() && self.end == self.foot();
+                if jump && at.y == self.end {
                     self.follow();
-                } else if self.area.contains(at) {
+                } else if at.y >= self.end || !self.area.contains(at) {
+                    return Used::Not;
+                } else {
                     let point = self.point(at, reply.len());
                     self.selection = Some(Selection {
                         anchor: point,
@@ -257,15 +271,19 @@ impl Conversation {
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 return match self.selection.take() {
-                    Some(selection) if selection.dragging && selection.anchor != selection.head => {
+                    Some(selection) if selection.dragging => {
+                        let text = self.text(selection, reply);
+                        // A click selects nothing, nor does a drag over blanks.
+                        if selection.anchor == selection.head || text.trim().is_empty() {
+                            return Used::View;
+                        }
                         self.selection = Some(Selection {
                             dragging: false,
                             ..selection
                         });
-                        Used::Copy(self.text(selection, reply))
+                        Used::Copy(text)
                     }
-                    // A click without a drag selects nothing.
-                    _ => Used::View,
+                    _ => Used::Not,
                 };
             }
             _ => return Used::Not,
@@ -314,8 +332,20 @@ impl Conversation {
         }
         frame.render_widget(Paragraph::new(shown), area);
         self.mark_matches(frame.buffer_mut(), marked, top);
+        self.end = marked.bottom();
+        self.mark(frame.buffer_mut(), top);
+    }
+
+    /// Shows this over all of `area`.
+    const fn place(&mut self, area: Rect) {
+        self.area = area;
+        self.end = area.bottom();
+    }
+
+    /// Reverses the selection where it was drawn, from row `top` on.
+    fn mark(&self, buffer: &mut Buffer, top: usize) {
+        let area = self.area.intersection(buffer.area);
         if let Some(selection) = self.selection {
-            let buffer = frame.buffer_mut();
             for y in area.top()..area.bottom() {
                 let row = top + usize::from(y - area.y);
                 let Some((from, to)) = selection.columns(row) else {
@@ -349,7 +379,7 @@ impl Conversation {
 
     /// The conversation's cell at `at` on the screen, held inside the view.
     fn point(&self, at: Position, reply: usize) -> Point {
-        let y = at.y.clamp(self.area.top(), self.foot());
+        let y = at.y.min(self.end.saturating_sub(1)).max(self.area.top());
         Point {
             row: self.top_row(reply) + usize::from(y - self.area.y),
             column: at.x.saturating_sub(self.area.x),
@@ -521,6 +551,7 @@ impl<B: Surface> Screen<B> {
     /// frame is drawn whole. The backend clears it, since ratatui's clear
     /// asks the terminal where the cursor is.
     fn open_fullscreen(&mut self, size: Size) -> Result<(), B::Error> {
+        self.rest.selection = None;
         let backend = Guarded::new((self.fresh)(self.terminal.backend().inner()), size);
         self.terminal = Terminal::with_options(
             backend,
@@ -581,7 +612,7 @@ impl<B: Surface> Screen<B> {
             size.height,
         ));
         let mut question_shown = false;
-        self.terminal.draw(|frame| {
+        let drawn = self.terminal.draw(|frame| {
             let [above, below] = Layout::vertical([Constraint::Fill(1), input]).areas(frame.area());
             let view = if let Some((head, view)) = thread {
                 let [head_area, rest] =
@@ -593,8 +624,18 @@ impl<B: Surface> Screen<B> {
                 conversation.draw(frame, above, &reply);
                 conversation
             };
-            draw_over(frame, above, listed);
-            question_shown = app.draw(frame, below, settings::Screen::Fullscreen);
+            view.end = view.end.min(draw_over(frame, above, listed));
+            let drawn = app.draw(frame, below, settings::Screen::Fullscreen);
+            question_shown = drawn.question_shown;
+            let buffer = frame.buffer_mut();
+            self.draft.replace(vec![drawn.draft]);
+            self.draft.place(drawn.draft_area);
+            self.draft.mark(buffer, 0);
+            // Rows kept during a drag; after it, they are those shown.
+            if self.rest.selection.is_some_and(|held| !held.dragging) {
+                self.rest.replace(vec![rows_in(buffer, self.rest.area)]);
+            }
+            self.rest.mark(buffer, 0);
             if let Some(notice) = view.notice(now)
                 && let Some(status) = below.rows().next_back()
             {
@@ -605,8 +646,47 @@ impl<B: Surface> Screen<B> {
                 );
             }
         })?;
+        self.shown.clone_from(drawn.buffer);
         Ok(question_shown)
     }
+
+    /// Keeps the rows around screen row `row`, up to the conversation and
+    /// the rule over the draft, as they are now, for a drag there to select.
+    pub(super) fn keep_around(&mut self, row: u16) {
+        let (screen, draft) = (self.shown.area, self.draft.area);
+        let Some((top, end)) = self.shown_view().map(|view| (view.area.y, view.end)) else {
+            return;
+        };
+        let (from, to) = if row < top {
+            (screen.y, top)
+        } else if row < draft.bottom() {
+            (end, draft.y.saturating_sub(1))
+        } else {
+            (draft.bottom(), screen.bottom())
+        };
+        let area = Rect::new(screen.x, from, screen.width, to.saturating_sub(from));
+        self.rest
+            .rewrap(vec![rows_in(&self.shown, area)], screen.width);
+        self.rest.place(area);
+        self.draft.selection = None;
+    }
+}
+
+/// The rows of `area` as `buffer` shows them, a span to each character.
+fn rows_in(buffer: &Buffer, area: Rect) -> Vec<Fitted> {
+    let area = area.intersection(buffer.area);
+    let line = |y| {
+        let mut spans = Vec::new();
+        let mut x = area.x;
+        while x < area.right() {
+            let symbol = buffer[(x, y)].symbol();
+            spans.push(Span::raw(symbol.to_owned()));
+            // The cells after a wide character are blank.
+            x += symbol.cell_width().max(1);
+        }
+        (Line::from(spans), Join::New)
+    };
+    (area.top()..area.bottom()).map(line).collect()
 }
 
 /// The `count` lines of `units` from the line `from` on.
@@ -622,14 +702,14 @@ fn lines(units: &[Vec<Fitted>], from: usize, count: usize) -> impl Iterator<Item
 /// Draws the list's `lines` over the foot of `area` with a blank row above
 /// them, so the conversation keeps its place under them; when they don't
 /// all fit, their last rows, but none past the line where the selection
-/// begins.
+/// begins. Returns the first screen row it covers.
 fn draw_over(
     frame: &mut Frame<'_>,
     area: Rect,
     (mut lines, selected): (Vec<Line<'static>>, Option<usize>),
-) {
+) -> u16 {
     if lines.is_empty() {
-        return;
+        return area.bottom();
     }
     let room = usize::from(area.height);
     let older = lines
@@ -647,6 +727,8 @@ fn draw_over(
         }
     };
     let shown = lines.len();
-    frame.render_widget(Clear, foot((shown + 1).min(room)));
+    let covered = foot((shown + 1).min(room));
+    frame.render_widget(Clear, covered);
     frame.render_widget(Paragraph::new(lines), foot(shown));
+    covered.y
 }
