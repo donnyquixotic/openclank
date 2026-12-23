@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use openclank_core::frontend::{Command, Event, EventKind, PromptAnswer};
 use openclank_core::record::{
-    AgentEnding, AgentReport, Delegated, Op, RecordBody, Refusal, SessionId, Spending, ToolIntent,
-    Usage,
+    AgentEnding, AgentReport, Delegated, Op, Record, RecordBody, Refusal, SessionId, Spending,
+    ToolIntent, Usage,
 };
 use openclank_core::tools::{ShellCall, WebFetchArgs};
 use serde_json::Value;
@@ -54,8 +54,8 @@ pub(super) struct Agent {
     started: Option<Instant>,
     /// When it started, in milliseconds since 1970, as its record says.
     began: Option<u64>,
-    /// How long it ran, from its records; `None` for one interrupted,
-    /// whose end is written on resume.
+    /// How long it ran, from its records, once its turn ended; `None` for
+    /// one interrupted, whose end is written on resume.
     took: Option<Duration>,
 }
 
@@ -133,7 +133,7 @@ impl App {
             return true;
         };
         let body = &appended.record.body;
-        self.agent_record(event.session, body);
+        self.agent_record(event.session, &appended.record);
         let Some(agent) = self.agents.get(&event.session) else {
             return true;
         };
@@ -180,11 +180,11 @@ impl App {
     /// Takes one record of the agent `session` into what is known of it, as
     /// it happens or from a resumed session's history: its requests count
     /// with the session's.
-    pub(super) fn agent_record(&mut self, session: SessionId, body: &RecordBody) {
+    pub(super) fn agent_record(&mut self, session: SessionId, record: &Record) {
         let Some(agent) = self.agents.get_mut(&session) else {
             return;
         };
-        match body {
+        match &record.body {
             RecordBody::RequestStarted(started) => {
                 if started.attempt == 1 {
                     agent.steps += 1;
@@ -206,6 +206,9 @@ impl App {
                 agent.tools.insert(call.op, call.tool.clone());
             }
             RecordBody::ToolIntent(intent) => agent.latest = Some(step(intent)),
+            RecordBody::TurnFinished(_) => {
+                agent.took = status::between(agent.began, record.millis());
+            }
             RecordBody::UserInput(input) if agent.task.is_empty() => {
                 input
                     .text
@@ -226,7 +229,11 @@ impl App {
         let (task, numbers) = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
-                agent.took = status::between(agent.began, written)
+                // Its report waits for a safe point of the session's turn, so
+                // it's timed from its own last record, if it wrote one.
+                agent.took = agent
+                    .took
+                    .or_else(|| status::between(agent.began, written))
                     .filter(|_| report.ending != AgentEnding::Interrupted);
                 let numbers = format!("{sep}{}", agent.counts(agent.took).joined());
                 (agent.task.as_str(), numbers)
@@ -249,12 +256,10 @@ impl App {
     /// approval stands in `/tasks`' place until it's answered.
     pub(super) fn agent_task(&self, child: SessionId, now: Instant) -> Option<TaskRow> {
         let agent = self.agents.get(&child)?;
-        let time = match agent.ending {
-            None => agent
-                .started
-                .map(|started| now.saturating_duration_since(started)),
-            Some(_) => agent.took,
-        };
+        let time = agent.took.or_else(|| {
+            let started = agent.started.filter(|_| agent.ending.is_none())?;
+            Some(now.saturating_duration_since(started))
+        });
         let (mark, state) = match agent.ending {
             None => (Mark::Working, agent.latest.clone().unwrap_or_default()),
             Some(ending) => (ending_mark(ending), ended(ending).to_owned()),

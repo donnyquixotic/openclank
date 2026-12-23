@@ -607,6 +607,34 @@ fn every_record_type_as_1_0_0_wrote_it_still_reads() {
     }
 }
 
+#[test]
+fn a_background_commands_end_says_how_long_it_ran_when_that_is_known() {
+    let with = json!({
+        "type": "background_command_ended",
+        "op": 8,
+        "ending": "exited",
+        "exit": { "code": 0 },
+        "duration_ms": 1004,
+        "text": "It ended.",
+    });
+    let mut without = with.clone();
+    without.as_object_mut().unwrap().remove("duration_ms");
+    for (written, duration_ms) in [(with, Some(1004)), (without, None)] {
+        let body: RecordBody = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(
+            body,
+            RecordBody::BackgroundCommandEnded(BackgroundCommandEnded {
+                op: Seq(8),
+                ending: CommandEnding::Exited,
+                exit: Some(Exit::Code(0)),
+                duration_ms,
+                text: "It ended.".to_owned(),
+            })
+        );
+        assert_eq!(serde_json::to_value(body).unwrap(), written);
+    }
+}
+
 /// Whether `read` holds everything `written` does, with the same values.
 fn holds(read: &serde_json::Value, written: &serde_json::Value) -> bool {
     use serde_json::Value;

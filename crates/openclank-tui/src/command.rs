@@ -106,7 +106,7 @@ const UNDO_KEEPS: &str =
     "(a command's or an agent's changes stay, except to a file the turn's edits changed)";
 
 /// What `/help` shows after the menu's entries.
-const HELP_REST: [&str; 17] = [
+const HELP_REST: [&str; 18] = [
     "  /<skill> [text]      run a skill with your text",
     "  !command             run a command yourself",
     "  @path                attach a file to your message; Tab completes it",
@@ -120,6 +120,7 @@ const HELP_REST: [&str; 17] = [
     "  Ctrl+O               show long output whole, or collapse it again",
     "  Ctrl+R               search what you sent earlier",
     "  Ctrl+F               search the full-screen view; /find does too",
+    "  drag                 copy from the full-screen view; right-click pastes",
     "  Ctrl+T               /tasks; Enter there opens an agent's thread",
     "  Shift+Tab            next mode: ask, allow, read, auto, auto (no sandbox)",
     "  /                    the commands and skills; Tab completes, Enter runs",

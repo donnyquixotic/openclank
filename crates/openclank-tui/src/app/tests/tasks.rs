@@ -38,6 +38,16 @@ pub(super) fn written(seconds: u64, mut event: Event) -> Event {
     event
 }
 
+/// The background command's end `event`, after it ran `ms` milliseconds.
+fn ran(ms: Option<u64>, mut event: Event) -> Event {
+    if let EventKind::Record(appended) = &mut event.kind
+        && let RecordBody::BackgroundCommandEnded(ended) = &mut appended.record.body
+    {
+        ended.duration_ms = ms;
+    }
+    event
+}
+
 /// `child`'s request as op `op`, costing `usd`.
 fn costing(child: &str, op: u64, usd: &str) -> [Event; 2] {
     [
@@ -649,11 +659,9 @@ fn an_open_tasks_list_advances_a_background_commands_time_and_mark_each_second()
         &mut app,
         start,
         5,
-        [command_ended(
-            PARENT,
-            9,
-            CommandEnding::Exited,
-            Some(Exit::Code(0)),
+        [ran(
+            Some(5_000),
+            command_ended(PARENT, 9, CommandEnding::Exited, Some(Exit::Code(0))),
         )],
     );
     assert_eq!(app.running_time(start + Duration::from_secs(8)), None);
@@ -880,6 +888,92 @@ fn a_resumed_session_shows_the_times_its_records_give_as_they_were_shown_live() 
     assert_eq!(shown(&mut live), (rows, done));
 }
 
+#[test]
+fn what_ends_while_the_turn_runs_shows_when_it_ended_live_and_resumed() {
+    let start = Instant::now();
+    let turn_finished = |reason| {
+        RecordBody::TurnFinished(TurnFinished {
+            turn: 1,
+            reason,
+            steps: 1,
+            usage: Usage::default(),
+            cost_usd: Spending::default(),
+        })
+    };
+    let ended = |ms| {
+        let exited = CommandEnding::Exited;
+        ran(ms, command_ended(PARENT, 9, exited, Some(Exit::Code(0))))
+    };
+    // Both ends are recorded once the turn is over.
+    let events = |ms| {
+        let command = background_command(PARENT, 9, "make", ToolStatus::Ok);
+        [
+            (0, record(turn_body())),
+            (0, in_background(CHILD, "explorer-1")),
+            (0, tasked(CHILD, "look")),
+            (1, in_session(CHILD, turn_finished(TurnEnd::Completed))),
+            (12, record(turn_finished(TurnEnd::Completed))),
+            (12, finished_report(CHILD, "explorer-1")),
+            (12, ended(ms)),
+        ]
+        .into_iter()
+        .chain(command.into_iter().map(|event| (0, event)))
+        .map(|(seconds, event)| (seconds, written(seconds, event)))
+        .collect::<Vec<_>>()
+    };
+    let lines = |app: &mut App| {
+        let mut rows = finished(app);
+        rows.retain(|row| row.contains("-1 ") || row.contains("command-9 "));
+        rows
+    };
+    // An older session's record says nothing of how long the command ran.
+    for (ms, command) in [
+        (Some(1_004), "● command-9 finished: make · 1s"),
+        (None, "● command-9 finished: make"),
+    ] {
+        let mut events = events(ms);
+        events.sort_by_key(|(seconds, _)| *seconds);
+        let expected = ["● explorer-1 finished: look · 0 steps · 1s · $0", command];
+        let mut live = app();
+        for (seconds, event) in &events {
+            live.apply_at(event, start + Duration::from_secs(*seconds));
+        }
+        assert_eq!(lines(&mut live), expected);
+        let records: Vec<Record> = events
+            .into_iter()
+            .map(|(_, event)| match event.kind {
+                EventKind::Record(appended) => appended.record,
+                _ => unreachable!(),
+            })
+            .collect();
+        let mut resumed = app();
+        resumed.history(&records);
+        assert_eq!(lines(&mut resumed), expected);
+    }
+}
+
+#[test]
+fn an_agents_time_in_tasks_stops_when_its_turn_ends() {
+    let start = Instant::now();
+    let mut app = app();
+    let done = TurnFinished {
+        turn: 1,
+        reason: TurnEnd::Completed,
+        steps: 1,
+        usage: Usage::default(),
+        cost_usd: Spending::default(),
+    };
+    timed(&mut app, start, 0, [in_background(CHILD, "explorer-1")]);
+    let time = |app: &App, seconds| {
+        let row = app.agent_task(id(CHILD), start + Duration::from_secs(seconds));
+        row.unwrap().counts.time.unwrap()
+    };
+    assert_eq!(time(&app, 1), "1s");
+    let done = in_session(CHILD, RecordBody::TurnFinished(done));
+    timed(&mut app, start, 2, [done]);
+    assert_eq!(time(&app, 9), "2s");
+}
+
 /// The rows at `width` that say how the agent or command `events` start
 /// ended, `end` coming 65 seconds after them.
 fn ending(events: impl IntoIterator<Item = Event>, end: Event, width: u16) -> Vec<Line<'static>> {
@@ -1004,7 +1098,7 @@ fn a_commands_end_shows_a_line_and_a_resume_shows_one_without_an_end_interrupted
     assert_eq!(
         task_lines(&resumed),
         [
-            "❯ ● command-9   make         stopped",
+            "❯ ● command-9   make         stopped · 1m 05s",
             "  ● command-12  npm run dev  interrupted · may still be running",
         ]
     );

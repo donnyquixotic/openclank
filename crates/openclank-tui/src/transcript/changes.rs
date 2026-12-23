@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::{iter, mem};
 
 use openclank_core::frontend::{Shown, View, delegation, delegation_line};
-use openclank_core::record::{Delegated, Op, RecordBody, ToolIntent};
+use openclank_core::record::{Delegated, Op, RecordBody, ToolIntent, ToolStatus};
 use openclank_core::tools::{TodoArgs, TodoStatus};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
@@ -173,12 +173,20 @@ impl Transcript {
             Some(Shown::Failed {
                 text,
                 call: named,
-                refused,
+                status,
             }) => {
-                let how = if refused { " refused" } else { " failed" };
+                let (mark, how) = match status {
+                    ToolStatus::Denied => (Mark::Failed, " refused"),
+                    ToolStatus::Cancelled => (Mark::Stopped, " cancelled"),
+                    ToolStatus::Ok
+                    | ToolStatus::Error
+                    | ToolStatus::Timeout
+                    | ToolStatus::NotExecuted
+                    | ToolStatus::Interrupted => (Mark::Failed, " failed"),
+                };
                 let room = CALL_CELLS.saturating_sub(screen::width(how));
                 let ended = format!("{}{how}", screen::cut(&named, room));
-                let closing = marked(Mark::Failed, &ended, Mark::Failed.style());
+                let closing = marked(mark, &ended, mark.style());
                 self.result(op, call, &text, Some(closing));
             }
             None => {
