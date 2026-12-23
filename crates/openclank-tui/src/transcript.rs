@@ -97,6 +97,9 @@ pub(crate) struct Transcript {
     /// The call of this session whose display is the last unit finished,
     /// so its result, coming next, hangs under it.
     parent: Option<Op>,
+    /// How many units were finished once a request's failure was, so what
+    /// else is said of it, coming next, hangs under it.
+    failure: Option<usize>,
 }
 
 /// The turn running, as its records say.
@@ -368,17 +371,20 @@ impl Transcript {
         if let Some(error) = &outcome.error {
             let failed = Some((outcome.op, error.message.clone()));
             if self.failed != failed {
-                self.error(&error.message);
+                self.finish(vec![error_row(&error.message)]);
+                self.failure = Some(self.finished.len());
                 self.failed = failed;
             }
             // Only a request's last attempt carries either class.
             self.pending = matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
                 .then_some(Pending::Hint);
+        } else {
+            self.failure = None;
         }
         // A request's tokens are a note, not a step.
         if self.activity.view() == View::Verbose {
             self.end_reply();
-            self.finish(vec![note_row(&status::request(outcome))]);
+            self.finish_failure(note_row(&status::request(outcome)));
         }
     }
 
@@ -388,7 +394,7 @@ impl Transcript {
         let fallback = matches!(body, RecordBody::Error(error) if error.is(Refusal::Fallback));
         let pending = self.pending.take();
         if pending == Some(Pending::Hint) && !fallback {
-            self.push_unit(vec![note_row(SWITCH_MODEL)], None, true);
+            self.finish_failure(note_row(SWITCH_MODEL));
         }
         match body {
             RecordBody::UserInput(input) => self.user_input(input),
@@ -398,7 +404,7 @@ impl Transcript {
             RecordBody::RequestOutcome(outcome) => self.request_outcome(outcome),
             // Under the failure, at once, as the turn goes on.
             RecordBody::Error(error) if fallback => {
-                self.push_unit(vec![note_row(&error.message)], None, true);
+                self.finish_failure(note_row(&error.message));
                 self.pending = Some(Pending::Switch);
             }
             // An engine error names a command it refused, or a step that
@@ -556,9 +562,15 @@ impl Transcript {
         self.finish(rows);
     }
 
-    fn error(&mut self, message: &str) {
-        let rows = vec![error_row(message)];
-        self.finish(rows);
+    /// Finishes `row` in one block with a request's failure when that's the
+    /// last unit finished, and otherwise as an entry of its own.
+    fn finish_failure(&mut self, row: Row) {
+        self.end_reasoning();
+        let hung = self.failure == Some(self.finished.len());
+        self.push_unit(vec![row], None, hung);
+        if hung {
+            self.failure = Some(self.finished.len());
+        }
     }
 
     /// Ends the turn `finished`, written at `written`, with its line, and
@@ -573,7 +585,11 @@ impl Transcript {
         if !quiet {
             let took = status::between(turn.began, written);
             let row = turn_end(finished, took, turn.files, self.price);
-            self.finish(vec![row]);
+            if finished.reason == TurnEnd::Error {
+                self.finish_failure(row);
+            } else {
+                self.finish(vec![row]);
+            }
         }
         self.release_held();
     }
