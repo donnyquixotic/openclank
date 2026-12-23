@@ -143,7 +143,11 @@ impl App {
     /// How many things need you: the approval open and those waiting behind
     /// it. One your typing holds back, with none open, doesn't yet.
     pub(super) fn needs_you(&self) -> usize {
-        self.prompt.as_ref().map_or(0, |_| 1 + self.waiting.len())
+        if self.prompt.is_some() {
+            1 + self.waiting.len()
+        } else {
+            0
+        }
     }
 
     /// Each background agent and command with its row at `now`: what needs

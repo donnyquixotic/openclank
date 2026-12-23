@@ -133,10 +133,10 @@ pub struct App {
     next: Option<Next>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
-    /// The approvals asked while one was open or you were typing, oldest
-    /// first.
+    /// The approvals asked and not yet opened, oldest first.
     waiting: VecDeque<Prompt>,
-    /// When the input box last took a key or a paste.
+    /// When the input box or a list's filter last took what you typed or
+    /// pasted.
     typed: Option<Instant>,
     /// Answers to waiting requests that "don't ask again" settled, sent
     /// after its own.
@@ -296,6 +296,15 @@ enum Picking {
 }
 
 impl Open {
+    /// Whether typing narrows the list.
+    fn filters(&self) -> bool {
+        match self {
+            Self::Picker(picker, _) => picker.filter().is_some(),
+            Self::Resume(_) => true,
+            Self::Changes(_) => false,
+        }
+    }
+
     /// Whether typing closes the list and goes into the input, as for a
     /// list that takes only the arrows, Enter and Esc; one that filters by
     /// typing, an open file and a question keep their keys.
@@ -375,10 +384,6 @@ const TAKE_OVER_CHOICES: [&str; 2] = ["Yes, take it over", "No, stay here"];
 
 /// What `/undo`'s confirmation offers, yes first.
 const UNDO_CHOICES: [&str; 2] = ["Yes, undo", "No, cancel"];
-
-/// How long the input box takes no key and no paste before an approval
-/// opens, so what you're typing never answers it.
-const TYPING_IDLE: Duration = Duration::from_secs(1);
 
 /// The rule and the status line.
 const FIXED_ROWS: usize = 2;
@@ -1054,10 +1059,10 @@ impl App {
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
             )
         {
-            return self.tab_key(*tab, key.code);
+            return self.tab_key(*tab, key.code, now);
         }
         if self.picker.is_some() && !ctrl {
-            return self.picker_key(key.code);
+            return self.picker_key(key.code, now);
         }
         if Menu::takes(key.code) && key.modifiers.is_empty() && self.menu_typed().is_some() {
             self.typed = Some(now);
@@ -1079,7 +1084,7 @@ impl App {
     /// What Tab, Shift+Tab, Left or Right, as `code`, does to `list`: goes to
     /// its other tab, saves `/model`'s choice as the default, or does what
     /// any key does to a list without tabs.
-    fn tab_key(&mut self, list: Picking, code: KeyCode) -> Option<Command> {
+    fn tab_key(&mut self, list: Picking, code: KeyCode, now: Instant) -> Option<Command> {
         match list {
             Picking::Settings => self.open_status(),
             Picking::Status => self.open_panel(Setting::Model),
@@ -1096,7 +1101,7 @@ impl App {
             | Picking::Remote
             | Picking::TakeOver(_)
             | Picking::Setting(_)
-            | Picking::Fork => return self.picker_key(code),
+            | Picking::Fork => return self.picker_key(code, now),
         }
         None
     }
@@ -1391,9 +1396,13 @@ impl App {
         }
     }
 
-    /// What `code` does to the list open.
-    fn picker_key(&mut self, code: KeyCode) -> Option<Command> {
-        let picked = match self.picker.as_mut()? {
+    /// What `code`, typed at `now`, does to the list open.
+    fn picker_key(&mut self, code: KeyCode, now: Instant) -> Option<Command> {
+        let list = self.picker.as_mut()?;
+        if list.filters() && matches!(code, KeyCode::Char(_) | KeyCode::Backspace) {
+            self.typed = Some(now);
+        }
+        let picked = match list {
             Open::Picker(picker, picking) => (picker.key(code), Some(*picking)),
             Open::Resume(list) => (list.key(code), None),
             Open::Changes(_) => return self.changes_key(code),
@@ -1577,6 +1586,7 @@ impl App {
 
     /// As [`App::paste`], of text pasted at `now`.
     fn paste_at(&mut self, text: &str, now: Instant) {
+        self.typed = Some(now);
         let in_view = self.question().is_none();
         match &mut self.picker {
             Some(Open::Resume(list)) if in_view => return list.filter_more(text),
@@ -1588,7 +1598,6 @@ impl App {
         if self.typing_reaches_input() {
             self.picker = None;
         }
-        self.typed = Some(now);
         self.input.paste(text);
         self.menu.edited(self.input.text().0);
     }

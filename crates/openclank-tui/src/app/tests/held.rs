@@ -8,7 +8,8 @@ use openclank_core::record::{Answer, ApprovalAnswered};
 
 use super::delegation::{CHILD, PARENT, SECOND, asking, id, in_background, in_session};
 use super::*;
-use crate::app::Question;
+use crate::app::{Open, Question};
+use crate::resume::{Resumable, ResumeList};
 use crate::testing::event;
 
 /// A session with a turn and two background agents running, at the moment
@@ -142,6 +143,69 @@ fn each_key_and_paste_the_input_box_takes_restarts_the_second() {
     desk.press(6_000, key(KeyCode::Enter));
     assert!(!desk.opens(6_999));
     assert!(desk.opens(7_000));
+}
+
+#[test]
+fn a_tab_a_search_key_and_up_for_what_is_queued_each_restart_the_second() {
+    for (before, pressed) in [
+        (None, key(KeyCode::Tab)),
+        (Some(ctrl('r')), key(KeyCode::Char('x'))),
+        (None, key(KeyCode::Up)),
+    ] {
+        let mut desk = Desk::new(View::Normal);
+        desk.apply(0, &record(queued("after this")));
+        if let Some(before) = before {
+            desk.press(0, before);
+        }
+        let sent = desk.press(2_000, pressed);
+        let up = pressed.code == KeyCode::Up;
+        assert_eq!(sent, up.then_some(Command::TakeBack));
+        desk.asks(2_100, PARENT, "make deploy");
+        assert!(!desk.opens(2_999), "{pressed:?}");
+        assert!(desk.opens(3_000), "{pressed:?}");
+    }
+}
+
+/// `/model`'s list open, then `/resume`'s, each over one entry.
+fn filtering() -> [Desk; 2] {
+    let mut models = Desk::new(View::Normal);
+    models.app.models = vec!["local/small".parse().unwrap()];
+    let start = models.start;
+    models.app.paste_at("/model", start);
+    assert_eq!(models.press(0, key(KeyCode::Enter)), None);
+    let mut sessions = Desk::new(View::Normal);
+    let listed = Resumable {
+        id: id(PARENT),
+        used: None,
+        first: "a small fix".to_owned(),
+        last: None,
+        fork: false,
+    };
+    sessions.app.picker = ResumeList::new(vec![listed]).map(Open::Resume);
+    [models, sessions]
+}
+
+#[test]
+fn what_a_lists_filter_takes_restarts_the_second_and_its_other_keys_do_not() {
+    for mut desk in filtering() {
+        for (ms, code) in [(2_000, KeyCode::Char('a')), (2_500, KeyCode::Backspace)] {
+            assert_eq!(desk.press(ms, key(code)), None);
+        }
+        desk.asks(2_600, PARENT, "make deploy");
+        assert!(!desk.opens(3_499));
+        let pasted = desk.at(3_499);
+        desk.app.paste_at("small", pasted);
+        assert_eq!(desk.draft(), "", "the filter took it");
+        assert!(!desk.opens(4_498));
+        assert!(desk.opens(4_499));
+    }
+    for pressed in [KeyCode::Down, KeyCode::Up, KeyCode::Esc] {
+        for mut desk in filtering() {
+            desk.press(2_000, key(pressed));
+            desk.asks(2_000, PARENT, "make deploy");
+            assert_eq!(desk.app.question(), Some(question(PARENT)), "{pressed}");
+        }
+    }
 }
 
 #[test]

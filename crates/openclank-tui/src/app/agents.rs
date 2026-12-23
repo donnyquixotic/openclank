@@ -18,12 +18,16 @@ use serde_json::Value;
 
 use super::background_commands::Task;
 use super::tasks::{Counts, TaskRow};
-use super::{App, TYPING_IDLE, kind};
+use super::{App, kind};
 use crate::mark::{self, Mark};
 use crate::prompt::Prompt;
 use crate::row::Row;
 use crate::status::{self, Price};
 use crate::transcript::{self, Transcript};
+
+/// How long you type and paste nothing, in the input box or a list's
+/// filter, before an approval opens, so what you're typing never answers it.
+const TYPING_IDLE: Duration = Duration::from_secs(1);
 
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
