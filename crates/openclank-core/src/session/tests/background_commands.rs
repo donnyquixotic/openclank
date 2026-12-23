@@ -184,9 +184,13 @@ fn ctrl_c_on_the_turn_leaves_it_running() {
 fn one_that_exits_by_itself_reaches_the_next_step_with_its_output_saved_whole() {
     let Running { mut d, exit, .. } =
         running(vec![starting("make watch"), reply("Watching.")], "built\n");
+    let began = Instant::now();
     d.say("Watch the build.");
     *exit.lock().unwrap() = Some(2);
     d.wait_for_ends();
+    let ended = began.elapsed();
+    // Its end waits for a safe point, which its time doesn't count.
+    std::thread::sleep(Duration::from_millis(50));
     d.session.report_ended().unwrap();
     let records = d.records().0;
     let op = started(&records);
@@ -195,6 +199,8 @@ fn one_that_exits_by_itself_reaches_the_next_step_with_its_output_saved_whole() 
     };
     assert_eq!(end.ending, CommandEnding::Exited);
     assert_eq!(end.exit, Some(Exit::Code(2)));
+    let ran = Duration::from_millis(end.duration_ms.unwrap());
+    assert!(ran <= ended, "{ran:?} of {ended:?}");
     assert_eq!(
         end.text,
         format!(
@@ -505,6 +511,7 @@ fn after_a_crash_between_its_start_and_its_outcome_a_resume_shows_it_interrupted
         panic!("{:?}", ends(&records));
     };
     assert_eq!((end.op, end.ending), (op, CommandEnding::Interrupted));
+    assert_eq!(end.duration_ms, None);
 }
 
 #[test]

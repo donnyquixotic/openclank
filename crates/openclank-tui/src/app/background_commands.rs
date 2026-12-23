@@ -61,8 +61,6 @@ pub(super) struct BackgroundCommand {
     /// When it started, as the interface saw it; `None` from a resumed
     /// session's history.
     started: Option<Instant>,
-    /// When it started, in milliseconds since 1970, as its record says.
-    began: Option<u64>,
 }
 
 /// How a background command ended.
@@ -71,8 +69,8 @@ struct Ended {
     ending: CommandEnding,
     /// Its exit, for one that exited.
     exit: Option<Exit>,
-    /// How long it ran, from its records; `None` for one interrupted,
-    /// whose end is written on resume.
+    /// How long it ran, as its end's record says; `None` for one
+    /// interrupted, whose end nothing saw.
     took: Option<Duration>,
 }
 
@@ -138,32 +136,25 @@ impl App {
                     dropped_lines: 0,
                     ending: None,
                     started: at,
-                    began: record.millis(),
                 };
                 self.commands.insert((session, intent.op), started);
                 self.background.push(Task::Command(session, intent.op));
             }
             RecordBody::BackgroundCommandEnded(ended) => {
-                self.command_ended(session, ended, record.millis());
+                self.command_ended(session, ended);
             }
             _ => {}
         }
     }
 
-    /// Notes how the background command of `ended` ended, its record
-    /// written at `written`, with a line for one of the session's own.
-    fn command_ended(
-        &mut self,
-        session: SessionId,
-        ended: &BackgroundCommandEnded,
-        written: Option<u64>,
-    ) {
+    /// Notes how the background command of `ended` ended, with a line for
+    /// one of the session's own.
+    fn command_ended(&mut self, session: SessionId, ended: &BackgroundCommandEnded) {
         let own = !self.agents.contains_key(&session);
         let Some(command) = self.commands.get_mut(&(session, ended.op)) else {
             return;
         };
-        let took = status::between(command.began, written)
-            .filter(|_| ended.ending != CommandEnding::Interrupted);
+        let took = ended.duration_ms.map(Duration::from_millis);
         let ended = Ended {
             ending: ended.ending,
             exit: ended.exit,

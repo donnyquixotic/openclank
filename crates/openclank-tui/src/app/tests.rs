@@ -3228,6 +3228,8 @@ mod delegation {
         ]
     }
 
+    /// The background command of `session` started as op `op`, ended as
+    /// `ending` and `exit` say, after 65 seconds unless interrupted.
     pub(super) fn command_ended(
         session: &str,
         op: u64,
@@ -3240,6 +3242,7 @@ mod delegation {
                 op: Seq(op),
                 ending,
                 exit,
+                duration_ms: (ending != CommandEnding::Interrupted).then_some(65_000),
                 text: String::new(),
             }),
         )

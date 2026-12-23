@@ -116,6 +116,7 @@ impl Session {
                 op,
                 ending: CommandEnding::Interrupted,
                 exit: None,
+                duration_ms: None,
                 text: format!(
                     "The session ended while the background command command-{op} `{command}` ran, without recording its end, so it may still be running. Nothing restarted it."
                 ),
