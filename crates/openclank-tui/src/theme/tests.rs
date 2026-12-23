@@ -86,13 +86,74 @@ fn a_role_draws_in_its_preset_its_override_or_the_terminals_own_colour() {
     assert_eq!(style(Role::Failed), Style::new().fg(Color::Red));
 }
 
+/// The contrast between two colours, as WCAG 2 has it.
+fn contrast(one: Rgb, other: Rgb) -> f64 {
+    let luminance = |Rgb(red, green, blue): Rgb| {
+        let linear = |part: u8| {
+            let part = f64::from(part) / 255.0;
+            if part <= 0.040_45 {
+                part / 12.92
+            } else {
+                ((part + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    };
+    let (one, other) = (luminance(one), luminance(other));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
 #[test]
-fn the_light_themes_green_is_the_same_for_whats_finished_and_added_at_either_depth() {
-    for role in [Role::Finished, Role::Added] {
-        let green = preset_colour(Preset::Light, role);
-        assert_eq!(depth(green, true), Color::Rgb(0x15, 0x75, 0x32));
-        // The cube's (0, 135, 95).
-        assert_eq!(depth(green, false), Color::Indexed(29));
+fn a_presets_state_and_diff_colours_read_on_its_background_at_either_depth() {
+    let white = Rgb(0xff, 0xff, 0xff);
+    let black = Rgb(0x1e, 0x1e, 0x1e);
+    let finished = [Role::Finished, Role::Added];
+    let needs_you = [Role::NeedsYou; 2];
+    let failed = [Role::Failed, Role::Removed];
+    // Each with its contrast, and its stand-in among the 256.
+    for (preset, background, roles, colour, reads, index, stand_in) in [
+        (
+            Preset::Light,
+            white,
+            finished,
+            "#1a7f37",
+            5.1,
+            29,
+            "#00875f",
+        ),
+        (
+            Preset::Light,
+            white,
+            needs_you,
+            "#9a6700",
+            4.9,
+            94,
+            "#875f00",
+        ),
+        (Preset::Light, white, failed, "#d1242f", 5.2, 160, "#d70000"),
+        (Preset::Dark, black, finished, "#3fb950", 6.6, 71, "#5faf5f"),
+        (
+            Preset::Dark,
+            black,
+            needs_you,
+            "#d29922",
+            6.6,
+            172,
+            "#d78700",
+        ),
+        (Preset::Dark, black, failed, "#f85149", 5.0, 203, "#ff5f5f"),
+    ] {
+        let colour = Rgb::parse(colour).unwrap();
+        for role in roles {
+            assert_eq!(preset_colour(preset, role), colour, "{preset:?} {role:?}");
+        }
+        assert!(
+            (contrast(colour, background) - reads).abs() < 0.05,
+            "{colour:?}"
+        );
+        assert_eq!(depth(colour, false), Color::Indexed(index), "{colour:?}");
+        let stand_in = Rgb::parse(stand_in).unwrap();
+        assert!(contrast(stand_in, background) >= 4.5, "{stand_in:?}");
     }
 }
 
