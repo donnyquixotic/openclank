@@ -186,6 +186,8 @@ fn one_that_exits_by_itself_reaches_the_next_step_with_its_output_saved_whole() 
         running(vec![starting("make watch"), reply("Watching.")], "built\n");
     let began = Instant::now();
     d.say("Watch the build.");
+    let least = Duration::from_millis(20);
+    std::thread::sleep(least);
     *exit.lock().unwrap() = Some(2);
     d.wait_for_ends();
     let ended = began.elapsed();
@@ -200,7 +202,7 @@ fn one_that_exits_by_itself_reaches_the_next_step_with_its_output_saved_whole() 
     assert_eq!(end.ending, CommandEnding::Exited);
     assert_eq!(end.exit, Some(Exit::Code(2)));
     let ran = Duration::from_millis(end.duration_ms.unwrap());
-    assert!(ran <= ended, "{ran:?} of {ended:?}");
+    assert!(least <= ran && ran <= ended, "{ran:?} of {ended:?}");
     assert_eq!(
         end.text,
         format!(

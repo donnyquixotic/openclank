@@ -1317,6 +1317,17 @@ fn a_result_after_an_agents_request_keeps_its_blank_row_at_the_edge() {
 }
 
 #[test]
+fn a_call_that_timed_out_failed() {
+    use openclank_core::record::ToolStatus;
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ sleep 9"));
+    transcript.apply(&record(ended(1, ToolStatus::Timeout, "Timed out.")));
+    let shown = finished(&mut transcript);
+    assert_eq!(shown.last().unwrap(), "● $ sleep 9 failed");
+}
+
+#[test]
 fn a_call_stopped_by_esc_ends_under_it_and_nothing_hangs_under_the_turns_end() {
     use openclank_core::record::ToolStatus;
     let mut stopped = transcript();

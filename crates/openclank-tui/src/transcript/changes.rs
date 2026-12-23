@@ -178,7 +178,11 @@ impl Transcript {
                 let (mark, how) = match status {
                     ToolStatus::Denied => (Mark::Failed, " refused"),
                     ToolStatus::Cancelled => (Mark::Stopped, " cancelled"),
-                    _ => (Mark::Failed, " failed"),
+                    ToolStatus::Ok
+                    | ToolStatus::Error
+                    | ToolStatus::Timeout
+                    | ToolStatus::NotExecuted
+                    | ToolStatus::Interrupted => (Mark::Failed, " failed"),
                 };
                 let room = CALL_CELLS.saturating_sub(screen::width(how));
                 let ended = format!("{}{how}", screen::cut(&named, room));
