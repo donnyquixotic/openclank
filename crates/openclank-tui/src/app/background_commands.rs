@@ -15,6 +15,7 @@ use super::tasks::TaskRow;
 use crate::mark::{self, Mark};
 use crate::row::Row;
 use crate::status;
+use crate::transcript;
 
 /// About this much of a command's last output is kept, all of which its
 /// view shows.
@@ -75,9 +76,10 @@ impl Ended {
     /// How it's described.
     fn how(self) -> String {
         match (self.ending, self.exit) {
-            (CommandEnding::Exited, Some(Exit::Code(code))) => format!("exited ({code})"),
+            (CommandEnding::Exited, Some(Exit::Code(0))) => "finished".to_owned(),
+            (CommandEnding::Exited, Some(Exit::Code(code))) => format!("failed (exit {code})"),
             (CommandEnding::Exited, Some(Exit::Signal(signal))) => {
-                format!("exited (signal {signal})")
+                format!("failed (signal {signal})")
             }
             (CommandEnding::Exited, None) => "failed".to_owned(),
             (CommandEnding::Stopped, _) => "stopped".to_owned(),
@@ -155,9 +157,15 @@ impl App {
             exit: ended.exit,
             took,
         };
-        if own {
-            self.transcript
-                .notice(&[format!("{} {}", command.name, ended.how())]);
+        let said = format!("{} {}", command.name, ended.how());
+        if own && ended.ending == CommandEnding::Interrupted {
+            self.transcript.notice(&[said]);
+        } else if own {
+            let took = took
+                .map(|took| format!("{}{}", mark::separator(), status::elapsed(took)))
+                .unwrap_or_default();
+            let row = transcript::ended_row(ended.mark(), &said, &command.command, &took);
+            self.transcript.show(vec![row]);
         }
         command.ending = Some(ended);
     }

@@ -65,15 +65,27 @@ impl Agent {
         &self.name
     }
 
-    /// What it did last, if `latest`, then its steps and what it spent.
-    fn progress(&self, latest: bool) -> String {
+    /// What it did last, then its steps and what it spent.
+    fn progress(&self) -> String {
         self.latest
             .iter()
-            .filter(|_| latest)
             .cloned()
             .chain([steps(self.steps), self.spending()])
             .collect::<Vec<_>>()
             .join(mark::separator())
+    }
+
+    /// Its steps, then `time`, if known, and what it spent.
+    fn numbers(&self, time: Option<Duration>) -> String {
+        [
+            Some(steps(self.steps)),
+            time.map(status::elapsed),
+            Some(self.spending()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(mark::separator())
     }
 
     /// What it spent: its tokens on this computer.
@@ -215,27 +227,23 @@ impl App {
     pub(super) fn reported(&mut self, report: &AgentReport, written: Option<u64>) {
         let sep = mark::separator();
         let how = ended(report.ending);
-        let numbers = match self.agents.get_mut(&report.child) {
+        let (task, numbers) = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
                 agent.took = status::between(agent.began, written)
                     .filter(|_| report.ending != AgentEnding::Interrupted);
-                format!("{sep}{}", agent.progress(false))
+                let numbers = format!("{sep}{}", agent.numbers(agent.took));
+                (agent.task.as_str(), numbers)
             }
-            None => String::new(),
+            None => ("", String::new()),
         };
         let said = format!("{} {how}", report.label);
-        // An agent that failed or was stopped says so as a turn does; one
-        // that finished or was cut off stays a note.
-        match report.ending {
-            AgentEnding::Failed | AgentEnding::Stopped => {
-                let mark = ending_mark(report.ending);
-                let row = transcript::ended_row(mark, &said, &numbers);
-                self.transcript.show(vec![row]);
-            }
-            AgentEnding::Finished | AgentEnding::Interrupted => {
-                self.transcript.notice(&[format!("{said}{numbers}")]);
-            }
+        if report.ending == AgentEnding::Interrupted {
+            self.transcript.notice(&[format!("{said}{numbers}")]);
+        } else {
+            let mark = ending_mark(report.ending);
+            let row = transcript::ended_row(mark, &said, task, &numbers);
+            self.transcript.show(vec![row]);
         }
     }
 
@@ -244,16 +252,13 @@ impl App {
     /// steps, time and cost. An agent that asks shows as running, since its
     /// approval stands in `/tasks`' place until it's answered.
     pub(super) fn agent_task(&self, child: SessionId, now: Instant) -> Option<TaskRow> {
-        let sep = mark::separator();
         let agent = self.agents.get(&child)?;
         let time = match agent.ending {
             None => agent
                 .started
                 .map(|started| now.saturating_duration_since(started)),
             Some(_) => agent.took,
-        }
-        .map(status::elapsed);
-        let counts = [Some(steps(agent.steps)), time, Some(agent.spending())];
+        };
         let (mark, state) = match agent.ending {
             None => (Mark::Working, agent.latest.clone().unwrap_or_default()),
             Some(ending) => (ending_mark(ending), ended(ending).to_owned()),
@@ -263,7 +268,7 @@ impl App {
             name: agent.name.clone(),
             work: agent.task.clone(),
             state,
-            counts: counts.into_iter().flatten().collect::<Vec<_>>().join(sep),
+            counts: agent.numbers(time),
         })
     }
 
@@ -422,7 +427,7 @@ impl App {
     fn agent_thread(&self, child: SessionId) -> Option<(String, String, String, Vec<Vec<Row>>)> {
         let sep = mark::separator();
         let agent = self.agents.get(&child)?;
-        let progress = agent.progress(true);
+        let progress = agent.progress();
         let state = match agent.ending {
             None => progress,
             Some(ending) => format!("{}{sep}{progress}", ended(ending)),

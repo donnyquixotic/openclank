@@ -7,6 +7,7 @@ use openclank_core::record::{
     RequestStarted, RequestStatus, Spending, ToolIntent, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
 use ratatui::style::{Color, Modifier};
+use ratatui::text::Line;
 use serde_json::json;
 
 use super::delegation::{
@@ -14,6 +15,7 @@ use super::delegation::{
     id, in_background, in_session, requested, tasked,
 };
 use super::*;
+use crate::mark::Mark;
 use crate::testing::{event, header, texts, todo, turn_body};
 
 const REVIEWER: &str = "019a6d0e-7c00-7000-8000-0000000000c3";
@@ -591,10 +593,7 @@ fn an_open_tasks_list_advances_a_background_commands_time_and_mark_each_second()
         )],
     );
     assert_eq!(app.running_time(start + Duration::from_secs(8)), None);
-    assert_eq!(
-        row(&app, 8).0,
-        "❯ ● command-9  npm run dev  exited (0) · 5s"
-    );
+    assert_eq!(row(&app, 8).0, "❯ ● command-9  npm run dev  finished · 5s");
 }
 
 #[test]
@@ -817,6 +816,95 @@ fn a_resumed_session_shows_the_times_its_records_give_as_they_were_shown_live() 
     assert_eq!(shown(&mut live), (rows, done));
 }
 
+/// The rows at `width` that say how the agent or command `events` start
+/// ended, `end` coming 65 seconds after them.
+fn ending(events: impl IntoIterator<Item = Event>, end: Event, width: u16) -> Vec<Line<'static>> {
+    let start = Instant::now();
+    let mut app = app();
+    timed(&mut app, start, 0, events);
+    app.take_finished(width);
+    timed(&mut app, start, 65, [end]);
+    let mut rows = app.take_finished(width);
+    rows.retain(|row| row.width() > 0);
+    rows
+}
+
+fn strings(rows: &[Line<'_>]) -> Vec<String> {
+    rows.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn an_ended_agents_line_cuts_its_task_to_fit_one_row_and_keeps_its_numbers() {
+    let agent = |width| {
+        let task = "Find where the retries of a request are configured.\nThen report.";
+        let mut events = vec![in_background(CHILD, "explorer-1"), tasked(CHILD, task)];
+        events.extend(costing(CHILD, 40, "0.0173"));
+        strings(&ending(events, finished_report(CHILD, "explorer-1"), width))
+    };
+    assert_eq!(
+        agent(120),
+        [
+            "● explorer-1 finished: Find where the retries of a request are configured. · 1 step · 1m 05s · $0.0173"
+        ]
+    );
+    assert_eq!(
+        agent(80),
+        ["● explorer-1 finished: Find where the retries of a … · 1 step · 1m 05s · $0.0173"]
+    );
+    // Without room for any of the task, the line does without it.
+    assert_eq!(
+        agent(50),
+        ["● explorer-1 finished · 1 step · 1m 05s · $0.0173"]
+    );
+    assert_eq!(
+        agent(30),
+        ["● explorer-1 finished · 1 step", "  · 1m 05s · $0.0173"]
+    );
+}
+
+#[test]
+fn an_ended_commands_line_says_its_outcome_the_command_and_its_time() {
+    let command = |how, exit, width| {
+        let events = background_command(PARENT, 9, "npm run build -- --watch", ToolStatus::Ok);
+        ending(events, command_ended(PARENT, 9, how, exit), width)
+    };
+    let mark = |how, exit| command(how, exit, 80)[0].spans[0].style;
+    assert_eq!(
+        [
+            mark(CommandEnding::Exited, Some(Exit::Code(0))),
+            mark(CommandEnding::Exited, Some(Exit::Code(1))),
+            mark(CommandEnding::Stopped, None),
+        ],
+        [Mark::Finished, Mark::Failed, Mark::Stopped].map(Mark::style)
+    );
+    let command = |how, exit, width| strings(&command(how, exit, width));
+    let exited = |exit, width| command(CommandEnding::Exited, Some(exit), width);
+    assert_eq!(
+        [120, 50, 30].map(|width| exited(Exit::Code(0), width).join("|")),
+        [
+            "● command-9 finished: npm run build -- --watch · 1m 05s",
+            "● command-9 finished: npm run build -- -… · 1m 05s",
+            "● command-9 finished · 1m 05s",
+        ]
+    );
+    assert_eq!(
+        exited(Exit::Code(1), 80),
+        ["● command-9 failed (exit 1): npm run build -- --watch · 1m 05s"]
+    );
+    assert_eq!(
+        exited(Exit::Signal(9), 80),
+        ["● command-9 failed (signal 9): npm run build -- --watch · 1m 05s"]
+    );
+    assert_eq!(
+        command(CommandEnding::Stopped, None, 80),
+        ["● command-9 stopped: npm run build -- --watch · 1m 05s"]
+    );
+    assert_eq!(
+        command(CommandEnding::Interrupted, None, 80),
+        ["command-9 interrupted · may still be running"]
+    );
+}
+
 #[test]
 fn a_commands_end_shows_a_line_and_a_resume_shows_one_without_an_end_interrupted() {
     let mut app = app();
@@ -832,7 +920,7 @@ fn a_commands_end_shows_a_line_and_a_resume_shows_one_without_an_end_interrupted
     assert!(
         finished(&mut app)
             .join("\n")
-            .contains("command-9 exited (1)")
+            .contains("● command-9 failed (exit 1): make")
     );
     assert_eq!(activity(&app, 80), None);
     let mut resumed = super::app();

@@ -853,12 +853,13 @@ fn turn_end(finished: &TurnFinished, took: Option<Duration>, files: usize, price
         .flatten()
         .flat_map(|number| [mark::separator(), number])
         .collect();
-    ended_row(mark, how, &numbers)
+    ended_row(mark, how, "", &numbers)
 }
 
-/// A line saying how something ended: `mark`, then `how`, red when it
-/// failed and plain otherwise, then `numbers`, dim.
-pub(crate) fn ended_row(mark: Mark, how: &str, numbers: &str) -> Row {
+/// A line saying how something ended: `mark`, then `how` and `what` it
+/// was, if given, red when it failed and plain otherwise, then `numbers`,
+/// dim. `what` is cut for the line to fit one row.
+pub(crate) fn ended_row(mark: Mark, how: &str, what: &str, numbers: &str) -> Row {
     let style = if mark == Mark::Failed {
         mark.style()
     } else {
@@ -866,6 +867,9 @@ pub(crate) fn ended_row(mark: Mark, how: &str, numbers: &str) -> Row {
     };
     let mut row = Row::new(mark.lead(), vec![Span::raw("  ")]);
     row.push(how, style);
+    if !what.is_empty() {
+        row.push_label(&format!(": {what}"), style);
+    }
     row.push(numbers, OUTPUT_STYLE);
     row
 }

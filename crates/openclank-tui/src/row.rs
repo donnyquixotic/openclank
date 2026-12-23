@@ -38,6 +38,9 @@ pub(crate) struct Row {
     /// What the row is painted in, to the window's edge, under its own
     /// styles; `None` for none.
     fill: Option<Style>,
+    /// The span of `body` cut so that the row takes one line; `None` for a
+    /// row that wraps whole.
+    label: Option<usize>,
 }
 
 /// How a row sits under the call or heading above it: [`NEST`] cells in,
@@ -61,6 +64,9 @@ const NESTED_FROM: u16 = 50;
 /// What a wide tab becomes; no terminal tab stop survives wrapping.
 const TAB: &str = "    ";
 
+/// The fewest cells a label is cut to; with less room it's left out.
+const LABEL_CELLS: u16 = 8;
+
 impl Row {
     /// A row whose first wrapped line starts with `lead` and whose later
     /// ones start with `hang`.
@@ -72,6 +78,7 @@ impl Row {
             needs: None,
             nest: None,
             fill: None,
+            label: None,
         }
     }
 
@@ -115,6 +122,29 @@ impl Row {
         }
     }
 
+    /// Appends `text` as [`Row::push`] does, as the row's label: the one
+    /// part cut, or left out, for the row to take one line.
+    pub(crate) fn push_label(&mut self, text: &str, style: Style) {
+        self.label = Some(self.body.len());
+        self.push(text, style);
+    }
+
+    /// The row with its label, the span `at`, cut to the room the rest
+    /// leaves it in `width` columns.
+    fn labelled(&self, at: usize, width: u16) -> Self {
+        let mut row = Self {
+            label: None,
+            ..self.clone()
+        };
+        let label = mem::take(&mut row.body[at].content);
+        let rest = spans_width(&self.prefixes(width).0) + spans_width(&row.body);
+        let room = width.saturating_sub(u16::try_from(rest).unwrap_or(u16::MAX));
+        if room >= LABEL_CELLS || label.cell_width() <= room {
+            row.body[at].content = screen::cut(&label, room).into();
+        }
+        row
+    }
+
     /// The row wrapped to `width` columns: broken at the last space that
     /// fits, or inside a word longer than the line, never inside a
     /// grapheme, each measured as ratatui draws it so no line it is given is
@@ -133,6 +163,9 @@ impl Row {
     pub(crate) fn wrap_joined(&self, width: u16) -> Vec<(Line<'static>, Join)> {
         if width == 0 || self.needs.is_some_and(|needs| width < needs) {
             return Vec::new();
+        }
+        if let Some(at) = self.label {
+            return self.labelled(at, width).wrap_joined(width);
         }
         let (lead, hang) = self.prefixes(width);
         // A prefix leaves at least one cell, so every row advances.

@@ -2724,8 +2724,7 @@ mod delegation {
     }
 
     #[test]
-    fn a_failed_agents_line_leads_with_a_red_mark_a_stopped_ones_a_dim_mark_and_a_finished_ones_none()
-     {
+    fn an_ended_agents_mark_is_green_when_it_finished_red_when_it_failed_and_dim_when_stopped() {
         use ratatui::style::{Color, Modifier, Style};
         let line = |ending| {
             let mut app = app();
@@ -2754,7 +2753,17 @@ mod delegation {
         assert!(stopped.spans[0].style.add_modifier.contains(Modifier::DIM));
         assert_eq!(stopped.spans[1].style, Style::new());
         let finished = line(AgentEnding::Finished);
-        assert_eq!(finished.to_string(), "explorer-1 finished · 1 step · $0.01");
+        assert_eq!(
+            finished.to_string(),
+            "● explorer-1 finished · 1 step · $0.01"
+        );
+        assert_eq!(finished.spans[0].style.fg, Some(Color::Green));
+        assert_eq!(finished.spans[1].style, Style::new());
+        let interrupted = line(AgentEnding::Interrupted);
+        assert_eq!(
+            interrupted.to_string(),
+            "explorer-1 interrupted · 1 step · $0.01"
+        );
     }
 
     /// `child`'s task, as its session records it.
@@ -2908,7 +2917,7 @@ mod delegation {
         app.history(&records);
         let text = finished(&mut app).join("\n");
         assert!(
-            text.contains("explorer-1 finished · 1 step · $0.01"),
+            text.contains("● explorer-1 finished: Find the retries. · 1 step · $0.01"),
             "{text}"
         );
         app.submitted("/tasks".to_owned());
