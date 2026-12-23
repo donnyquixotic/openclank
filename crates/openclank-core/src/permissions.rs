@@ -13,6 +13,7 @@ mod command;
 mod decide;
 mod exclusions;
 mod fetch;
+mod mode;
 mod powershell;
 #[expect(
     missing_docs,
@@ -29,5 +30,6 @@ pub use decide::{
 };
 pub use exclusions::Exclusions;
 pub use fetch::{DOCUMENTATION_HOSTS, fetch_allowed};
+pub use mode::ModeChoice;
 pub use rules::{InvalidRule, Rule, RuleFiles, Rules, SaveError, allow_in, disallow_in};
 pub use secret_names::matches_builtin_secret_name;

@@ -408,6 +408,7 @@ fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line
     assert_eq!(pick(&mut app, 8), None);
     assert_eq!(pick(&mut app, 1), Some(Command::SetNetwork(true)));
     assert_eq!(file.saved(), [Change::Network(true)]);
+    app.apply(&event(EventKind::AutoRuns(AutoRuns::SandboxedWithNetwork)));
     assert!(
         app.status
             .line(120, false, std::time::Instant::now())
@@ -420,6 +421,7 @@ fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line
         press(&mut app, KeyCode::Enter),
         Some(Command::SetNetwork(false))
     );
+    app.apply(&event(EventKind::AutoRuns(AutoRuns::Sandboxed)));
     assert!(
         !app.status
             .line(120, false, std::time::Instant::now())

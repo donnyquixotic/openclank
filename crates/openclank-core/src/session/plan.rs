@@ -5,6 +5,7 @@
 
 use super::compact::text_of;
 use super::{Refusal, Session, SessionError};
+use crate::permissions::ModeChoice;
 use crate::record::{Compacted, InputSource, InputState, Op, PermissionMode, RecordBody};
 
 /// What accepting a plan sends the model, recorded as typed input.
@@ -15,7 +16,7 @@ pub const IMPLEMENT: &str = "The plan is accepted, and the session is back in th
 #[derive(Default)]
 pub(super) struct Planning {
     /// The mode before `/plan`, while planning.
-    from: Option<PermissionMode>,
+    from: Option<ModeChoice>,
     /// Set by accepting a plan, with whether to clear the context first:
     /// the work starts once no turn runs.
     accepted: Option<bool>,
@@ -27,7 +28,7 @@ impl Planning {
     }
 
     /// Starts planning from `mode`; planning again keeps the first one.
-    fn start(&mut self, mode: PermissionMode) {
+    fn start(&mut self, mode: ModeChoice) {
         self.from.get_or_insert(mode);
     }
 
@@ -44,8 +45,8 @@ impl Session {
     /// Switches to read mode, remembering the mode to come back to,
     /// and records `text` as input, queued while a turn runs.
     pub(super) fn plan(&mut self, text: String, running: bool) -> Result<(), SessionError> {
-        self.planning.start(self.mode());
-        self.change_mode(PermissionMode::Read)?;
+        self.planning.start(self.mode_choice());
+        self.change_mode(PermissionMode::Read.into())?;
         let state = if running {
             InputState::Queued
         } else {
@@ -62,19 +63,26 @@ impl Session {
         let Some(mode) = self.planning.from else {
             return self.refuse(Refusal::Plan, "No plan is waiting: /plan starts one.");
         };
-        if clear {
-            let Some((op, plan)) = self.last_reply() else {
+        let plan = if clear {
+            let Some(plan) = self.last_reply() else {
                 return self.refuse(Refusal::Plan, "There is no plan to start from yet.");
             };
+            Some(plan)
+        } else {
+            None
+        };
+        if !self.change_mode(mode)? {
+            return Ok(());
+        }
+        self.planning.leave();
+        if let Some((op, summary)) = plan {
             let kept_from = self.fold()?.turn + 1;
             self.append(RecordBody::Compacted(Compacted {
                 op,
                 kept_from,
-                summary: plan,
+                summary,
             }))?;
         }
-        self.planning.leave();
-        self.change_mode(mode)?;
         self.record_input(
             IMPLEMENT.to_owned(),
             InputSource::Tui,

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use openclank_core::agents::Agents;
 use openclank_core::hooks::HookRunner;
-use openclank_core::permissions::{RuleFiles, Rules};
+use openclank_core::permissions::{ModeChoice, RuleFiles, Rules};
 use openclank_core::provider::{Limits, ModelRefError};
 use openclank_core::record::{
     Binding, Conversation, InputSource, OpenError, Opened, PermissionMode, Record, RecordBody,
@@ -137,35 +137,21 @@ impl From<Mode> for PermissionMode {
     }
 }
 
-/// The mode a session starts in: the one `flag` names, or else the
-/// configuration's, or else ask.
-pub(crate) fn mode(flag: Option<Mode>, configured: Option<PermissionMode>) -> PermissionMode {
-    flag.map_or(configured, |flag| Some(flag.into()))
-        .unwrap_or(PermissionMode::Ask)
-}
-
-/// Whether auto's commands run in the sandbox, as `--no-sandbox` says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Sandboxing {
-    On,
-    /// `--no-sandbox`: auto runs commands as you, without asking.
-    Off,
-}
-
-impl Sandboxing {
-    /// What `--no-sandbox`'s presence says.
-    pub(crate) const fn from_flag(no_sandbox: bool) -> Self {
-        if no_sandbox { Self::Off } else { Self::On }
-    }
-
-    /// How auto runs commands: in the sandbox, with your network when
-    /// `network` says, or as you when the sandbox is off.
-    pub(crate) const fn auto(self, network: bool) -> AutoRuns {
-        match (self, network) {
-            (Self::Off, _) => AutoRuns::Unsandboxed,
-            (Self::On, false) => AutoRuns::Sandboxed,
-            (Self::On, true) => AutoRuns::SandboxedWithNetwork,
-        }
+/// What a session starts in: the mode `flag` names, or else the
+/// configuration's, or else ask; auto without the sandbox when
+/// `no_sandbox`, which says nothing of another mode.
+pub(crate) fn mode(
+    flag: Option<Mode>,
+    configured: Option<PermissionMode>,
+    no_sandbox: bool,
+) -> ModeChoice {
+    let mode = flag
+        .map_or(configured, |flag| Some(flag.into()))
+        .unwrap_or(PermissionMode::Ask);
+    if no_sandbox && mode == PermissionMode::Auto {
+        ModeChoice::AutoWithoutSandbox
+    } else {
+        mode.into()
     }
 }
 
@@ -275,6 +261,8 @@ pub(crate) struct Started {
     pub(crate) history: Vec<Record>,
     /// What the session's first lines say.
     pub(crate) start: openclank_tui::Start,
+    /// How auto runs commands as the session starts.
+    pub(crate) auto: AutoRuns,
     /// Finds your skills and the project's for the `/` menu.
     pub(crate) menu: SkillMenu,
     /// Finds what Tab completes an `@path` with.
@@ -508,15 +496,10 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
 /// `if_held` says when another process holds it. MCP servers still starting
 /// stop on `quit`. What is wrong or left out joins `kept`, or goes to
 /// standard error when there is none.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each is a choice its callers make apart from the others"
-)]
 pub(crate) fn start(
     place: Place,
     connection: Connection,
-    mode: PermissionMode,
-    sandboxing: Sandboxing,
+    choice: ModeChoice,
     events: EventSink,
     if_held: IfHeld,
     quit: &CancellationToken,
@@ -557,16 +540,12 @@ pub(crate) fn start(
     let shell = crate::command::open(
         &mut workspace,
         &connection.excluded_variables,
-        sandboxing.auto(connection.network),
+        connection.network,
         &own,
         &data,
     )
     .map_err(LaunchError::Commands)?;
-    if mode == PermissionMode::Auto
-        && let Err(why) = shell.auto()
-    {
-        return Err(LaunchError::Auto(why));
-    }
+    let auto = shell.switch(choice).map_err(LaunchError::Auto)?;
     let mcp = mcp_servers(&connection, workspace.root(), quit, kept)?;
     let mcp_found = mcp
         .as_ref()
@@ -584,7 +563,7 @@ pub(crate) fn start(
         model_note: connection.assumed.then(connect::assumed_limits),
         offer_init: just_trusted && resume.is_none() && files.project_guidance().is_empty(),
         mcp: mcp_found,
-        sandbox: sandbox_check(mode, sandboxing),
+        sandbox: sandbox_check(choice),
         copied: None,
     };
     let project_guidance = files.project_guidance().to_vec();
@@ -594,7 +573,7 @@ pub(crate) fn start(
     let hooks = hook_runner(&connection, files.workspace().root())?;
     let menu = skill_menu(&folders, &rule_files, &rules, &connection.redactor);
     let path_entries = path_entries(&files, &rule_files, &rules);
-    let mut setup = setup(connection, root.clone(), mode, rules);
+    let mut setup = setup(connection, root.clone(), choice.mode(), rules);
     setup.hook_runner = hooks;
     setup.rule_files = Some(rule_files);
     setup.folders = Some(folders);
@@ -617,6 +596,7 @@ pub(crate) fn start(
         session,
         history,
         start,
+        auto,
         menu,
         path_entries,
         project_guidance,
@@ -716,15 +696,13 @@ fn path_entries(files: &Arc<FileTools>, rule_files: &RuleFiles, rules: &Rules) -
     })
 }
 
-/// What a start in `mode` says of the sandbox: only auto probes it,
+/// What a start in `choice` says of the sandbox: only auto in it probes it,
 /// and an auto start that couldn't use it has stopped.
-const fn sandbox_check(mode: PermissionMode, sandboxing: Sandboxing) -> SandboxCheck {
-    match (mode, sandboxing) {
-        (PermissionMode::Auto, Sandboxing::On) => SandboxCheck::Ready,
-        (PermissionMode::Auto, Sandboxing::Off) => SandboxCheck::Off,
-        (PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow, _) => {
-            SandboxCheck::NotChecked
-        }
+const fn sandbox_check(choice: ModeChoice) -> SandboxCheck {
+    match choice {
+        ModeChoice::Mode(PermissionMode::Auto) => SandboxCheck::Ready,
+        ModeChoice::Mode(PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow)
+        | ModeChoice::AutoWithoutSandbox => SandboxCheck::NotChecked,
     }
 }
 
@@ -775,7 +753,7 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
 pub(crate) fn trust_folder(
     place: &mut Place,
     connection: &Connection,
-    sandboxing: Sandboxing,
+    choice: ModeChoice,
     screen: Option<Restore>,
     quit: &CancellationToken,
 ) -> Result<Option<Restore>, LaunchError> {
@@ -786,9 +764,9 @@ pub(crate) fn trust_folder(
     if trust::trusted(&place.data, folder).map_err(LaunchError::Trust)? {
         return Ok(screen);
     }
-    let sandbox = match sandboxing {
-        Sandboxing::Off => Some("Sandbox off, as --no-sandbox asked".to_owned()),
-        Sandboxing::On => crate::command::sandbox::status_outside(connection.network, folder)
+    let sandbox = match choice {
+        ModeChoice::AutoWithoutSandbox => Some("Sandbox off, as --no-sandbox asked".to_owned()),
+        ModeChoice::Mode(_) => crate::command::sandbox::status_outside(connection.network, folder)
             .err()
             .map(|unavailable| format!("Sandbox {unavailable}")),
     };
@@ -1117,25 +1095,18 @@ mod tests {
 
     #[test]
     fn only_an_auto_start_says_whether_the_sandbox_is_ready() {
-        for mode in [
-            PermissionMode::Read,
-            PermissionMode::Ask,
-            PermissionMode::Allow,
+        for unchecked in [
+            PermissionMode::Read.into(),
+            PermissionMode::Ask.into(),
+            PermissionMode::Allow.into(),
+            ModeChoice::AutoWithoutSandbox,
         ] {
-            for sandboxing in [Sandboxing::On, Sandboxing::Off] {
-                assert_eq!(sandbox_check(mode, sandboxing), SandboxCheck::NotChecked);
-            }
+            assert_eq!(sandbox_check(unchecked), SandboxCheck::NotChecked);
         }
-        let auto = |sandboxing| sandbox_check(PermissionMode::Auto, sandboxing);
-        assert_eq!(auto(Sandboxing::On), SandboxCheck::Ready);
-        assert_eq!(auto(Sandboxing::Off), SandboxCheck::Off);
-    }
-
-    #[test]
-    fn auto_has_the_network_only_in_the_sandbox_and_only_when_turned_on() {
-        assert_eq!(Sandboxing::On.auto(false), AutoRuns::Sandboxed);
-        assert_eq!(Sandboxing::On.auto(true), AutoRuns::SandboxedWithNetwork);
-        assert_eq!(Sandboxing::Off.auto(true), AutoRuns::Unsandboxed);
+        assert_eq!(
+            sandbox_check(PermissionMode::Auto.into()),
+            SandboxCheck::Ready
+        );
     }
 
     #[test]
@@ -1159,11 +1130,27 @@ mod tests {
 
     #[test]
     fn the_flag_wins_over_the_configured_mode() {
-        assert_eq!(mode(None, None), PermissionMode::Ask);
+        let starts = |flag, configured| mode(flag, configured, false);
+        assert_eq!(starts(None, None), PermissionMode::Ask.into());
         let configured = Some(PermissionMode::Read);
-        assert_eq!(mode(None, configured), PermissionMode::Read);
-        assert_eq!(mode(Some(Mode::Allow), configured), PermissionMode::Allow);
-        assert_eq!(mode(Some(Mode::Auto), None), PermissionMode::Auto);
+        assert_eq!(starts(None, configured), PermissionMode::Read.into());
+        let allow = Some(Mode::Allow);
+        assert_eq!(starts(allow, configured), PermissionMode::Allow.into());
+        assert_eq!(starts(Some(Mode::Auto), None), PermissionMode::Auto.into());
+    }
+
+    #[test]
+    fn no_sandbox_means_auto_without_it_and_nothing_in_another_mode() {
+        for auto in [
+            mode(Some(Mode::Auto), None, true),
+            mode(None, Some(PermissionMode::Auto), true),
+        ] {
+            assert_eq!(auto, ModeChoice::AutoWithoutSandbox);
+        }
+        for flag in [None, Some(Mode::Read), Some(Mode::Ask), Some(Mode::Allow)] {
+            let configured = flag.map(|_| PermissionMode::Auto);
+            assert_eq!(mode(flag, configured, true), mode(flag, configured, false));
+        }
     }
 
     #[test]

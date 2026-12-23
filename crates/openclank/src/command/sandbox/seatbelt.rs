@@ -8,6 +8,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use super::{NotRun, Sandbox, Unavailable, real, status_line};
 use crate::command::environment::Environment;
@@ -76,7 +77,7 @@ impl Sandbox {
             workspace: real(workspace),
             temp: real(temp),
             own: own.to_vec(),
-            network: network.into(),
+            network: Arc::new(network.into()),
             lock: None,
         })
     }

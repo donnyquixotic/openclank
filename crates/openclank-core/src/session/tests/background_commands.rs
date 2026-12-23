@@ -560,3 +560,28 @@ fn after_a_crash_an_agents_command_with_no_end_is_named_in_its_report() {
         "{report}"
     );
 }
+
+#[test]
+fn a_command_already_running_as_you_runs_on_when_the_sandbox_goes_back_on() {
+    let mut r = running(vec![starting("npm run dev"), reply("Up.")], "ready");
+    let mut send = |command| {
+        r.d.session.handle(Inbound::Command(command), None).unwrap();
+    };
+    send(Command::AutoWithoutSandbox);
+    r.d.say("Start it.");
+    let op = started(&r.d.records().0);
+    r.d.wait_for_output(op);
+    r.d.session
+        .handle(
+            Inbound::Command(Command::SetMode(PermissionMode::Auto)),
+            None,
+        )
+        .unwrap();
+    assert_eq!(*r.placed.lock().unwrap(), [Sandbox::Outside]);
+    assert_eq!(
+        ends(&r.d.records().0),
+        Vec::<&BackgroundCommandEnded>::new()
+    );
+    *r.exit.lock().unwrap() = Some(0);
+    r.d.wait_for_ends();
+}

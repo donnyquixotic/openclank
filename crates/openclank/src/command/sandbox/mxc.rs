@@ -12,6 +12,7 @@ use std::ffi::OsStr;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use mxc_sdk::v1::configs::ProcessContainerConfig;
 use mxc_sdk::v1::{
@@ -91,7 +92,7 @@ impl Sandbox {
             workspace,
             temp,
             own: own.to_vec(),
-            network: network.into(),
+            network: Arc::new(network.into()),
             lock: None,
         })
     }

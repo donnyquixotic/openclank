@@ -34,7 +34,7 @@ fn modes(dir: &Path) -> Vec<Value> {
 }
 
 #[test]
-fn shift_tab_switches_the_mode_in_turn_and_never_into_auto() {
+fn shift_tab_switches_the_mode_in_turn_and_reaches_auto_only_in_the_sandbox() {
     let dir = scratch("shift-tab");
     let (port, _server) = serve(Vec::<String>::new());
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
@@ -44,7 +44,7 @@ fn shift_tab_switches_the_mode_in_turn_and_never_into_auto() {
     let started = modes(&dir).len();
     // The status line redraws only the cells that change: auto's `a`
     // stays for ask, and ask's for allow.
-    for drawn in ["sk", "llow", "read", "ask"] {
+    for drawn in ["sk", "llow", "read", "auto"] {
         let before = terminal.shown().len();
         // Shift+Tab.
         terminal.send(b"\x1b[Z");
@@ -61,8 +61,11 @@ fn shift_tab_switches_the_mode_in_turn_and_never_into_auto() {
     );
     assert_eq!(
         modes(&dir)[started..],
-        [json!("ask"), json!("allow"), json!("read"), json!("ask")]
+        [json!("ask"), json!("allow"), json!("read"), json!("auto")]
     );
+    let last = terminal.shown();
+    let after_read = last.rsplit("read").next().unwrap();
+    assert!(!after_read.contains("no sandbox"), "{last}");
     assert!(terminal.quit(), "the session ends cleanly");
 }
 

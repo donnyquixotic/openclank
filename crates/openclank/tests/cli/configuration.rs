@@ -604,7 +604,7 @@ fn auto_without_a_sandbox_refuses_with_doctors_line() {
     let said = String::from_utf8(refused.stderr).unwrap();
     assert_eq!(
         said.trim_end(),
-        "openclank: sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
+        "openclank: sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions"
     );
 }
 
@@ -617,6 +617,14 @@ fn auto_with_no_sandbox_says_so_and_runs() {
         String::from_utf8(ran.stderr).unwrap(),
         "The sandbox is off: commands run as you, without asking.\n"
     );
+}
+
+#[test]
+fn no_sandbox_says_nothing_in_another_mode() {
+    let text = "model = \"echo/echo\"\nmode = \"ask\"\n";
+    let ran = exec_configured("exec-ask-no-sandbox", text, &["--no-sandbox"], None);
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(String::from_utf8(ran.stderr).unwrap(), "");
 }
 
 #[cfg(unix)]

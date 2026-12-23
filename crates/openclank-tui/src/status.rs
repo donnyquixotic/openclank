@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use openclank_core::frontend::{ContextUse, Event, EventKind, Retry};
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::{MAX_ATTEMPTS, ModelRef, ProviderError};
 use openclank_core::record::{
     Effort, Goal, InputSource, Money, PermissionMode, RecordBody, Refusal, RequestOutcome,
@@ -63,9 +64,9 @@ pub(crate) struct Status {
     /// The model the open turn runs on, which a planner or the
     /// fallback can make another.
     running: Option<String>,
-    mode: Option<PermissionMode>,
-    /// How auto runs commands, as `--no-sandbox`, a switch to auto
-    /// without the sandbox and the network setting say.
+    /// As last recorded, auto as `auto` said then.
+    mode: Option<ModeChoice>,
+    /// How auto runs commands, as the engine last said.
     pub(crate) auto: AutoRuns,
     /// The session's own, from the meter.
     spent: Spending,
@@ -112,7 +113,7 @@ impl Status {
             EventKind::Retrying(retry) => {
                 self.retry = Some((Instant::now() + retry.delay, retry.clone()));
             }
-            EventKind::SandboxOff => self.auto = AutoRuns::Unsandboxed,
+            EventKind::AutoRuns(runs) => self.auto = *runs,
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
@@ -152,7 +153,12 @@ impl Status {
                 self.model = Some(set.model.to_string());
                 self.effort = set.model.effort;
             }
-            RecordBody::Mode(set) => self.mode = Some(set.mode),
+            RecordBody::Mode(set) => {
+                self.mode = Some(match (set.mode, self.auto) {
+                    (PermissionMode::Auto, AutoRuns::Unsandboxed) => ModeChoice::AutoWithoutSandbox,
+                    (mode, _) => mode.into(),
+                });
+            }
             RecordBody::RequestOutcome(outcome) => {
                 self.used = self.used.saturating_add(outcome.usage);
                 self.requests = self.requests.saturating_add(1);
@@ -321,10 +327,10 @@ impl Status {
             (false, Some(time)) => State::working(time),
             (false, None) => State::idle(),
         };
-        let mode = self.mode.map(|mode| match (mode, self.auto) {
+        let mode = self.mode.map(|choice| match (choice.mode(), self.auto) {
             (PermissionMode::Auto, AutoRuns::Unsandboxed) => Mode::Warning(NO_SANDBOX),
             (PermissionMode::Auto, AutoRuns::SandboxedWithNetwork) => Mode::Warning(NETWORK),
-            _ => Mode::Plain(mode_name(mode)),
+            (mode, _) => Mode::Plain(mode_name(mode)),
         });
         let mut parts = Vec::new();
         if let Some(mode) = mode {
@@ -712,7 +718,7 @@ pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
 
 impl Status {
     /// The session's mode, once the records name it.
-    pub(crate) const fn mode(&self) -> Option<PermissionMode> {
+    pub(crate) const fn mode(&self) -> Option<ModeChoice> {
         self.mode
     }
 

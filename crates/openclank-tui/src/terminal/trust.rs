@@ -377,7 +377,7 @@ mod tests {
     /// What the sandbox's check says where bubblewrap is missing.
     const UNAVAILABLE: &str = "Sandbox unavailable: bubblewrap isn't installed. Install your \
                                distribution's bubblewrap package, then switch to auto \
-                               again; or run auto without the sandbox, as you: start with \
+                               again; or run auto without the sandbox, as you: start with --mode auto \
                                --no-sandbox, or pick auto (no sandbox) in /permissions";
 
     #[test]
@@ -393,13 +393,13 @@ mod tests {
         let (_, unavailable) = answered_at(24, Some(UNAVAILABLE), esc);
         assert!(unavailable[8].starts_with("Sandbox unavailable: bubblewrap isn't"));
         assert!(
-            unavailable[8..12]
-                .join(" ")
-                .contains("start with --no-sandbox, or pick auto (no sandbox) in /permissions"),
+            unavailable[8..13].join(" ").contains(
+                "start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions"
+            ),
             "{unavailable:?}"
         );
         assert!(
-            unavailable[13].starts_with("Permissions"),
+            unavailable[14].starts_with("Permissions"),
             "{unavailable:?}"
         );
         assert!(unavailable.contains(&"❯ 1. Trust and continue".to_owned()));

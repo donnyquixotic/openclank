@@ -205,11 +205,11 @@ mod tests {
             workspace,
             environment: environment::Environment::new([("Path".into(), path)], &[]),
             unsandboxed: true.into(),
-            network: false.into(),
+            network: std::sync::Arc::new(false.into()),
             own: Vec::new(),
             data: root.join("data"),
             temp: temp::TempDir::create().unwrap(),
-            auto: std::sync::OnceLock::new(),
+            sandbox: std::sync::OnceLock::new(),
         };
         // The workspace's script comes first, so `git --version` can't be
         // taken for the program outside.

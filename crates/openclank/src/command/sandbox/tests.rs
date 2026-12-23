@@ -279,7 +279,7 @@ fn no_bubblewrap_on_the_path_is_said_so_with_what_to_do() {
     assert!(matches!(found, Err(Unavailable::Missing)));
     assert_eq!(
         unavailable(&Unavailable::Missing),
-        "unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
+        "unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions"
     );
 }
 
@@ -288,11 +288,11 @@ fn no_bubblewrap_on_the_path_is_said_so_with_what_to_do() {
 fn a_sandbox_you_can_fix_says_where_and_one_you_cant_stays_short() {
     assert_eq!(
         unavailable(&Unavailable::Namespaces),
-        "unavailable: this system stops bubblewrap creating a user namespace (Ubuntu's AppArmor restriction, or a container). See https://openclank.ai/docs/sandbox for the fix, then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
+        "unavailable: this system stops bubblewrap creating a user namespace (Ubuntu's AppArmor restriction, or a container). See https://openclank.ai/docs/sandbox for the fix, then switch to auto again; or run auto without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions"
     );
     assert_eq!(
         unavailable(&Unavailable::Processor),
-        "unavailable: the sandbox has no socket filter for this processor. Auto mode runs here only without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
+        "unavailable: the sandbox has no socket filter for this processor. Auto mode runs here only without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions"
     );
 }
 
@@ -466,7 +466,7 @@ fn nothing_runs_and_the_probe_refuses_when_a_protected_folder_is_reached_through
         assert_eq!(
             sandbox.probe().unwrap_err().to_string(),
             format!(
-                "Not run: the sandbox can't protect `{}`, because `{}` is a link a command could change. Replace the link with what it points to, or use another mode or `--no-sandbox`.",
+                "Not run: the sandbox can't protect `{}`, because `{}` is a link a command could change. Replace the link with what it points to, or use another mode or auto (no sandbox).",
                 path.display(),
                 link.display()
             )

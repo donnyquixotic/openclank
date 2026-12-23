@@ -453,7 +453,7 @@ fn yes_for_the_session_to_an_edit_reaches_an_agent_already_running() {
     );
     d.say("Look.");
     // As an approval in this session does for edits.
-    d.session.change_mode(PermissionMode::Allow).unwrap();
+    d.session.change_mode(PermissionMode::Allow.into()).unwrap();
     d.session.last(Lasting::Edits).unwrap();
     gate.store(true, Ordering::SeqCst);
     d.run_agents_until(0);
