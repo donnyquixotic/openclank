@@ -17,8 +17,8 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::mark;
-use crate::row::{self, HANG};
-use crate::screen;
+use crate::row::{self, HANG, Join};
+use crate::screen::{self, Fitted};
 use crate::theme::{self, Role};
 
 /// The text being written, the cursor in it, and what was submitted before.
@@ -348,12 +348,14 @@ impl Input {
     /// the cursor sits among those lines, if anywhere. It is shown as typed,
     /// with what a terminal would act on stood in for and each key
     /// `redactor` holds replaced. What is submitted is the text as typed.
+    /// Each line's first span is its prompt or hang, which its join doesn't
+    /// count.
     #[must_use]
     pub(crate) fn layout(
         &self,
         width: u16,
         redactor: &Redactor,
-    ) -> (Vec<Line<'static>>, Option<Position>) {
+    ) -> (Vec<Fitted>, Option<Position>) {
         if width == 0 {
             return (Vec::new(), None);
         }
@@ -368,13 +370,13 @@ impl Input {
         let lead = screen::fitting_prefix(SEARCH, width - 1);
         let (query, end) = displayed(&search.query, search.query.len(), redactor);
         let (mut lines, cursor) = Laid::out(&query, end, width, lead, hang).into_parts();
-        match search.found {
-            Some(found) => {
-                let (shown, _) = displayed(&self.history[found], 0, redactor);
-                let (found, _) = Laid::out(&shown, usize::MAX, width, prompt, hang).into_parts();
-                lines.extend(found);
-            }
-            None => lines.push(Line::styled("no match", theme::style(Role::Dim))),
+        if let Some(found) = search.found {
+            let (shown, _) = displayed(&self.history[found], 0, redactor);
+            let (found, _) = Laid::out(&shown, usize::MAX, width, prompt, hang).into_parts();
+            lines.extend(found);
+        } else {
+            let none = Line::styled("no match", theme::style(Role::Dim));
+            lines.push((none, Join::New));
         }
         (lines, cursor)
     }
@@ -415,6 +417,8 @@ fn displayed(text: &str, cursor: usize, redactor: &Redactor) -> (String, usize) 
 struct Laid {
     /// Each line's graphemes, after its prompt or hang.
     lines: Vec<Vec<String>>,
+    /// The lines that follow a line feed, in order.
+    breaks: Vec<usize>,
     prompt: &'static str,
     hang: &'static str,
     /// The cursor's line, and the cells before it on that line.
@@ -434,6 +438,7 @@ impl Laid {
         let room = usize::from(width) - usize::from(prompt.cell_width());
         let mut laid = Self {
             lines: vec![Vec::new()],
+            breaks: Vec::new(),
             prompt,
             hang,
             cursor: None,
@@ -442,6 +447,7 @@ impl Laid {
         let mut at = 0;
         for (index, logical) in text.split('\n').enumerate() {
             if index > 0 {
+                laid.breaks.push(laid.lines.len());
                 laid.lines.push(Vec::new());
                 used = 0;
                 at += 1;
@@ -516,7 +522,7 @@ impl Laid {
         used
     }
 
-    fn into_parts(self) -> (Vec<Line<'static>>, Option<Position>) {
+    fn into_parts(self) -> (Vec<Fitted>, Option<Position>) {
         let style = row::PROMPT_STYLE;
         let (prompt, hang) = (self.prompt, self.hang);
         let cursor = self.cursor.map(|(at, used)| {
@@ -526,15 +532,22 @@ impl Laid {
                 u16::try_from(at).unwrap_or(u16::MAX),
             )
         });
+        let mut space = false;
         let lines = self
             .lines
             .into_iter()
             .enumerate()
             .map(|(row, graphemes)| {
                 let lead = if row == 0 { prompt } else { hang };
+                let join = if row == 0 || self.breaks.binary_search(&row).is_ok() {
+                    Join::New
+                } else {
+                    Join::Wrapped { hang: 0, space }
+                };
+                space = graphemes.last().is_some_and(|last| last == " ");
                 let mut spans = vec![Span::styled(lead, style)];
                 spans.extend(graphemes.into_iter().map(Span::raw));
-                Line::from(spans)
+                (Line::from(spans), join)
             })
             .collect();
         (lines, cursor)

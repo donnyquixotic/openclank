@@ -27,11 +27,11 @@ use std::time::{Duration, Instant};
 
 use openclank_core::frontend::{Command, Event};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
-use ratatui::buffer::Cell;
+use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::event::{
     self as terminal_event, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture,
     EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event as TerminalEvent, KeyCode,
-    KeyEventKind, KeyModifiers,
+    KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::style::Print;
 use ratatui::crossterm::{cursor, execute, queue, terminal};
@@ -455,6 +455,11 @@ fn input<B: Surface>(
         screen.find(app, String::new());
         return None;
     }
+    if let TerminalEvent::Mouse(mouse) = event
+        && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+    {
+        screen.keep_around(mouse.row);
+    }
     let in_thread = screen.thread.is_some();
     // A thread open takes the view's keys, and Esc goes back from it.
     let (view, reply, overlay) = match (screen.thread.as_mut(), screen.conversation.as_mut()) {
@@ -468,9 +473,21 @@ fn input<B: Surface>(
     if let Some(view) = view {
         let used = match event {
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                view.key(key, &reply, overlay)
+                let draft = screen.draft.unselect(key, &[]);
+                match screen.rest.unselect(key, &[]).or(draft) {
+                    Some(text) => Used::Copy(text),
+                    None => view.key(key, &reply, overlay),
+                }
             }
-            TerminalEvent::Mouse(mouse) => view.mouse(mouse, &reply),
+            TerminalEvent::Mouse(mouse) => {
+                let mut used = view.mouse(mouse, &reply);
+                for part in [&mut screen.draft, &mut screen.rest] {
+                    if used == Used::Not {
+                        used = part.mouse(mouse, &[]);
+                    }
+                }
+                used
+            }
             _ => Used::Not,
         };
         let surface = screen.terminal.backend_mut().inner_mut();
@@ -637,6 +654,14 @@ struct Screen<B: Surface> {
     /// The thread or command output drawn in the conversation's place,
     /// while one is open there.
     thread: Option<(String, Conversation)>,
+    /// The draft's rows as the fullscreen view last drew them, a view of
+    /// their own so that a selection stays inside them.
+    draft: Conversation,
+    /// The rows around the conversation and the draft that the button last
+    /// went down among, as [`Screen::keep_around`] kept them.
+    rest: Conversation,
+    /// The fullscreen view's last frame.
+    shown: Buffer,
     /// Whether collapsed output was written whole.
     expanded: bool,
 }
@@ -675,12 +700,7 @@ impl<B: Surface> Screen<B> {
         ))
     }
 
-    const fn with(
-        terminal: Terminal<Guarded<B>>,
-        size: Size,
-        height: u16,
-        fresh: fn(&B) -> B,
-    ) -> Self {
+    fn with(terminal: Terminal<Guarded<B>>, size: Size, height: u16, fresh: fn(&B) -> B) -> Self {
         Self {
             terminal,
             height,
@@ -690,6 +710,9 @@ impl<B: Surface> Screen<B> {
             resized: None,
             conversation: None,
             thread: None,
+            draft: Conversation::new(Vec::new(), 0),
+            rest: Conversation::new(Vec::new(), 0),
+            shown: Buffer::default(),
             expanded: false,
         }
     }
