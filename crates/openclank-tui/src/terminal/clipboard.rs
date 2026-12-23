@@ -333,11 +333,12 @@ fn read_from((program, args): Program, limit: Duration) -> io::Result<String> {
         let Ok(text) = receiver.recv_timeout(limit) else {
             // The thread ends once nothing holds the pipe, and `wl-paste`
             // hands it to a child, so the whole group is killed.
+            // A signal that fails found the group already gone, as wanted.
             #[cfg(unix)]
-            rustix::process::kill_process_group(
+            let _ = rustix::process::kill_process_group(
                 rustix::process::Pid::from_child(&child),
                 rustix::process::Signal::KILL,
-            )?;
+            );
             #[cfg(not(unix))]
             child.kill()?;
             child.wait()?;
@@ -486,9 +487,9 @@ mod tests {
     fn a_paste_ends_the_program_and_tries_no_other_when_the_clipboard_does_not_answer() {
         const SECOND: Program = ("printf", &["pasted"]);
         for readers in [
-            local(&[("sleep", &["30"]), SECOND], None),
+            local(&[("sleep", &["15"]), SECOND], None),
             // One whose own child holds the output, as `wl-paste` has.
-            local(&[("sh", &["-c", "sleep 30; true"]), SECOND], None),
+            local(&[("sh", &["-c", "sleep 15; true"]), SECOND], None),
         ] {
             let started = Instant::now();
             let why = paste_from(readers, Duration::from_millis(100)).unwrap_err();
@@ -499,7 +500,8 @@ mod tests {
                 "Couldn't paste: the clipboard didn't answer; copy the text again"
             );
         }
-        // An ended program nobody waited for would still be listed.
+        // The `sleep` run directly was waited for: ended and not, it would
+        // still be listed.
         let listed = Command::new("ps")
             .args(["-A", "-o", "ppid=,comm="])
             .output()
