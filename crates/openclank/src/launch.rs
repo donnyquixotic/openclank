@@ -839,7 +839,8 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
 }
 
 /// The MCP servers the configuration starts in `workspace`, with a line
-/// said for each problem; none without a configured server.
+/// said for each name whose tools are left out; none without a configured
+/// server.
 fn mcp_servers(
     connection: &Connection,
     workspace: &Path,
