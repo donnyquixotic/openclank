@@ -17,6 +17,7 @@ use crate::provider::{ModelRef, ProviderError};
 use crate::record::{
     Appended, Binding, Effort, InputSource, Op, PermissionMode, Seq, SessionId, Spending,
 };
+use crate::tools::command::AutoRuns;
 
 mod view;
 
@@ -66,9 +67,12 @@ pub enum Command {
     },
     /// Changes the permission mode from the next decision on.
     SetMode(PermissionMode),
-    /// Switches to auto with the sandbox off for the rest of the session:
-    /// commands run as you, without asking.
+    /// Switches to auto with the sandbox off until
+    /// [`Command::SetModeInSandbox`]: commands run as you, without asking.
     AutoWithoutSandbox,
+    /// Turns the sandbox back on, then changes the mode as
+    /// [`Command::SetMode`] does.
+    SetModeInSandbox(PermissionMode),
     /// Whether sandboxed commands share your network, from the next one on.
     SetNetwork(bool),
     /// Asks for the mode and the rules in force.
@@ -196,9 +200,9 @@ pub enum EventKind {
     /// A failed request is retried after a wait; the next request's
     /// record, or the turn's end, says the wait is over.
     Retrying(Retry),
-    /// The sandbox is off for the rest of the session, just before the
-    /// mode record that switches to auto.
-    SandboxOff,
+    /// The sandbox went off or back on, so auto runs commands this way,
+    /// just before the record of the mode switched to with it.
+    AutoRuns(AutoRuns),
     /// What a turn's start found of the skills and agents: each added,
     /// changed or dropped, and each file newly left out, a sentence each;
     /// or each new problem with a rules file read again.
@@ -321,8 +325,9 @@ enum Transient<'a> {
         session: SessionId,
         fork: SessionId,
     },
-    SandboxOff {
+    AutoRuns {
         session: SessionId,
+        runs: AutoRuns,
     },
     Found {
         session: SessionId,
@@ -413,7 +418,10 @@ impl Event {
                 session,
                 delay_ms: delay.as_millis(),
             },
-            EventKind::SandboxOff => Transient::SandboxOff { session },
+            EventKind::AutoRuns(runs) => Transient::AutoRuns {
+                session,
+                runs: *runs,
+            },
             EventKind::Found(notes) => Transient::Found { session, notes },
         };
         serde_json::to_string(&transient).map(Cow::Owned)

@@ -31,7 +31,7 @@ fn sandboxed(shell: &Path, work: &Path, runs: AutoRuns) -> Backend {
         data: work.join("../data"),
         #[cfg(unix)]
         temp: TempDir::create().unwrap(),
-        auto: OnceLock::new(),
+        sandbox: OnceLock::new(),
     }
 }
 
@@ -416,6 +416,28 @@ fn turning_the_sandbox_off_mid_session_runs_auto_as_you_and_never_at_a_root() {
         why.starts_with("Auto mode doesn't start in your home directory or at a root")
     }));
     assert_eq!(at_root.runs(), AutoRuns::Sandboxed);
+}
+
+#[cfg(unix)]
+#[test]
+fn turning_the_sandbox_back_on_runs_auto_in_it_with_the_network_as_last_set() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = fs::canonicalize(&root).unwrap().join("work");
+    fs::create_dir(&work).unwrap();
+    // Started without it, auto ran as you first.
+    let backend = sandboxed(Path::new("/bin/sh"), &work, AutoRuns::Unsandboxed);
+    assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
+    backend.set_network(true);
+    assert_eq!(backend.restore_sandbox(), AutoRuns::SandboxedWithNetwork);
+    assert_eq!(backend.auto(), Ok(AutoRuns::SandboxedWithNetwork));
+    assert_eq!(
+        placed(&backend, "true", Sandbox::SandboxedWithNetwork).unwrap(),
+        Exit::Code(0)
+    );
+    let outside = root.join("outside");
+    let write = format!("echo no > {}", outside.display());
+    placed(&backend, &write, Sandbox::SandboxedWithNetwork).unwrap();
+    assert!(!outside.exists(), "a command wrote outside the sandbox");
 }
 
 /// Copies the sample `name` to `to`, outside the sandbox.

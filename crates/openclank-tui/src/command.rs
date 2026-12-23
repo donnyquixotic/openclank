@@ -121,7 +121,7 @@ const HELP_REST: [&str; 17] = [
     "  Ctrl+R               search what you sent earlier",
     "  Ctrl+F               search the full-screen view; /find does too",
     "  Ctrl+T               /tasks; Enter there opens an agent's thread",
-    "  Shift+Tab            switch to ask, allow, read or auto in turn",
+    "  Shift+Tab            next mode: ask, allow, read, auto, auto (no sandbox)",
     "  /                    the commands and skills; Tab completes, Enter runs",
     "  ?                    this list, when the input is empty",
 ];

@@ -63,9 +63,6 @@ pub enum SandboxCheck {
     NotChecked,
     /// It was probed, and it works.
     Ready,
-    /// Off, by `--no-sandbox` or a switch to auto without it: auto runs
-    /// commands as you.
-    Off,
     /// A switch to auto was refused, as this says.
     Unavailable(String),
 }

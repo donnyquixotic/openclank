@@ -96,7 +96,7 @@ impl Text {
             | EventKind::Changes { .. }
             | EventKind::Forked { .. }
             | EventKind::CommandOutput { .. }
-            | EventKind::SandboxOff => Ok(()),
+            | EventKind::AutoRuns(_) => Ok(()),
         }
     }
 

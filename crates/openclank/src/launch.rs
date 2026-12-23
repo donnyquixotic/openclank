@@ -721,8 +721,8 @@ fn path_entries(files: &Arc<FileTools>, rule_files: &RuleFiles, rules: &Rules) -
 const fn sandbox_check(mode: PermissionMode, sandboxing: Sandboxing) -> SandboxCheck {
     match (mode, sandboxing) {
         (PermissionMode::Auto, Sandboxing::On) => SandboxCheck::Ready,
-        (PermissionMode::Auto, Sandboxing::Off) => SandboxCheck::Off,
-        (PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow, _) => {
+        (PermissionMode::Auto, Sandboxing::Off)
+        | (PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow, _) => {
             SandboxCheck::NotChecked
         }
     }
@@ -1128,7 +1128,7 @@ mod tests {
         }
         let auto = |sandboxing| sandbox_check(PermissionMode::Auto, sandboxing);
         assert_eq!(auto(Sandboxing::On), SandboxCheck::Ready);
-        assert_eq!(auto(Sandboxing::Off), SandboxCheck::Off);
+        assert_eq!(auto(Sandboxing::Off), SandboxCheck::NotChecked);
     }
 
     #[test]

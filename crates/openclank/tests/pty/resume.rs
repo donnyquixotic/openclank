@@ -1,6 +1,7 @@
 //! Resuming at the terminal: the recorded conversation is shown and goes on
 //! where it stopped, in the folder it belongs to.
 
+use super::keys::shift_tab;
 use super::*;
 use std::process::{Command, Output, Stdio};
 
@@ -448,15 +449,24 @@ fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() 
     assert!(terminal.quit());
 }
 
+/// Turns the sandbox off with the command.
+fn by_the_command(terminal: &Terminal) {
+    terminal.submit("/permissions auto --no-sandbox");
+}
+
 /// Starts a session on the echo model in `dir`, turns the sandbox off,
 /// submits `then`, and clears: the mode the next session records first,
 /// and what was drawn after the clear.
-fn cleared_after_the_sandbox_went_off(dir: &Path, then: Option<&str>) -> (Value, String) {
+fn cleared_after_the_sandbox_went_off(
+    dir: &Path,
+    turn_off: fn(&Terminal),
+    then: Option<&str>,
+) -> (Value, String) {
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     let mut terminal = Terminal::arguments(dir, &[]);
     terminal.trust();
     terminal.wait_for("○ ask · echo");
-    terminal.submit("/permissions auto --no-sandbox");
+    turn_off(&terminal);
     terminal.wait_for("The sandbox is off");
     if let Some(then) = then {
         terminal.submit(then);
@@ -519,18 +529,23 @@ fn modes(dir: &Path) -> Vec<Value> {
 
 #[test]
 fn clear_starts_as_the_program_did_after_the_sandbox_went_off_in_auto() {
-    let dir = scratch("clear-sandbox-off");
-    let (mode, after) = cleared_after_the_sandbox_went_off(&dir, None);
-    assert_eq!(mode, "ask", "{after}");
-    assert!(after.contains("ask · echo"), "{after}");
-    assert!(!after.contains("no sandbox"), "{after}");
-    fs::remove_dir_all(dir).unwrap();
+    let by_shift_tab =
+        |terminal: &Terminal| shift_tab(terminal, &["llow", "read", "auto", "(no sandbox)"]);
+    for turn_off in [by_the_command, by_shift_tab] {
+        let dir = scratch("clear-sandbox-off");
+        let (mode, after) = cleared_after_the_sandbox_went_off(&dir, turn_off, None);
+        assert_eq!(mode, "ask", "{after}");
+        assert!(after.contains("ask · echo"), "{after}");
+        assert!(!after.contains("no sandbox"), "{after}");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
 fn clear_keeps_another_mode_picked_after_the_sandbox_went_off() {
     let dir = scratch("clear-sandbox-off-read");
-    let (mode, after) = cleared_after_the_sandbox_went_off(&dir, Some("/permissions read"));
+    let (mode, after) =
+        cleared_after_the_sandbox_went_off(&dir, by_the_command, Some("/permissions read"));
     assert_eq!(mode, "read", "{after}");
     assert!(after.contains("read · echo"), "{after}");
     fs::remove_dir_all(dir).unwrap();

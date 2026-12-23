@@ -804,7 +804,6 @@ impl App {
             }
         }
         if unsandboxed {
-            self.sandbox = SandboxCheck::Off;
             rows.push(note_row(SANDBOX_OFF));
         }
         if !rows.is_empty() {
@@ -1112,12 +1111,7 @@ impl App {
                 self.transcript.toggle_expanded();
                 None
             }
-            KeyCode::BackTab => {
-                let auto = !self.sandbox_off() && !self.auto_unavailable();
-                let mode = cycled(self.status.mode()?, auto);
-                self.asked.cycle(mode);
-                Some(Command::SetMode(mode))
-            }
+            KeyCode::BackTab => self.cycle_mode(),
             // As the idle status line's hint says.
             KeyCode::Char('?') if !ctrl && self.input.is_empty() => {
                 self.transcript.notice(&command::help());
@@ -1849,18 +1843,6 @@ fn fit_units<'a>(units: impl IntoIterator<Item = &'a [Row]>, width: u16) -> Vec<
         .into_iter()
         .map(|unit| screen::fit_unit_joined(unit, width))
         .collect()
-}
-
-/// The mode Shift+Tab switches to from `mode`: ask, allow and read in
-/// turn, then auto when `auto` says it can be had in the sandbox, and ask
-/// after it, so no key turns the sandbox off.
-const fn cycled(mode: PermissionMode, auto: bool) -> PermissionMode {
-    match mode {
-        PermissionMode::Ask => PermissionMode::Allow,
-        PermissionMode::Allow => PermissionMode::Read,
-        PermissionMode::Read if auto => PermissionMode::Auto,
-        PermissionMode::Read | PermissionMode::Auto => PermissionMode::Ask,
-    }
 }
 
 /// The sandbox's check once a switch to auto ran it: `● sandbox ready`.

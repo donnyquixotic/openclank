@@ -36,14 +36,8 @@ pub(super) struct Backend {
     pub(super) data: PathBuf,
     /// The session's temp directory, where sandboxed commands write.
     pub(super) temp: TempDir,
-    /// How auto runs commands, settled the first time it starts.
-    pub(super) auto: OnceLock<Placing>,
-}
-
-/// Where auto runs the commands it doesn't ask about.
-pub(super) enum Placing {
-    Sandbox(sandbox::Sandbox),
-    Unsandboxed,
+    /// The sandbox, kept once auto first starts in it.
+    pub(super) sandbox: OnceLock<sandbox::Sandbox>,
 }
 
 /// The backend for commands in `workspace`: the shell found on the `PATH`,
@@ -76,7 +70,7 @@ pub(crate) fn open(
         own: own.to_vec(),
         data: data.to_owned(),
         temp,
-        auto: OnceLock::new(),
+        sandbox: OnceLock::new(),
     }))
 }
 
@@ -89,17 +83,6 @@ impl Backend {
             AutoRuns::SandboxedWithNetwork
         } else {
             AutoRuns::Sandboxed
-        }
-    }
-
-    /// Starts auto: never in your home directory or at a root, and only
-    /// once one command ran in the sandbox, unless it is off.
-    fn start_auto(&self) -> Result<Placing, String> {
-        self.in_a_project()?;
-        match self.runs() {
-            AutoRuns::Unsandboxed => Ok(Placing::Unsandboxed),
-            AutoRuns::Sandboxed => self.sandbox(false),
-            AutoRuns::SandboxedWithNetwork => self.sandbox(true),
         }
     }
 
@@ -119,8 +102,9 @@ impl Backend {
         Ok(())
     }
 
-    /// The sandbox for auto, with the `network` or without.
-    fn sandbox(&self, network: bool) -> Result<Placing, String> {
+    /// The sandbox for auto, with the `network` or without, once one
+    /// command ran in it.
+    fn start_sandbox(&self, network: bool) -> Result<sandbox::Sandbox, String> {
         sandbox::Sandbox::find(
             self.environment.path(),
             &self.workspace,
@@ -130,7 +114,7 @@ impl Backend {
         )
         .and_then(|mut found| {
             found.share_lock(&self.data);
-            found.probe().map(|_| Placing::Sandbox(found))
+            found.probe().map(|_| found)
         })
         .map_err(|error| match error {
             sandbox::Unavailable::NotRun(
@@ -146,17 +130,14 @@ impl Backend {
 
     /// How `call` starts where `sandbox` says.
     fn launch(&self, call: &ShellCall, sandbox: Sandbox) -> Result<Launch, CommandError> {
-        match (sandbox, self.auto.get()) {
+        match (sandbox, self.sandbox.get()) {
             (Sandbox::Outside, _) => Ok(Launch::plain(
                 &self.shell,
                 call.command(),
                 &self.workspace,
                 &self.environment,
             )),
-            (
-                Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork,
-                Some(Placing::Sandbox(sandbox)),
-            ) => sandbox
+            (Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork, Some(sandbox)) => sandbox
                 .launch(&self.shell, call.command(), &self.environment)
                 .map_err(|error| match error {
                     #[cfg(target_os = "linux")]
@@ -195,12 +176,16 @@ impl CommandBackend for Backend {
     }
 
     fn auto(&self) -> Result<AutoRuns, String> {
-        // A refusal isn't kept, so the next try sees what you fixed.
-        if self.auto.get().is_none() {
-            let started = self.start_auto()?;
-            self.auto.get_or_init(|| started);
+        let runs = self.runs();
+        if runs == AutoRuns::Unsandboxed {
+            self.in_a_project()?;
+        } else if self.sandbox.get().is_none() {
+            // A refusal isn't kept, so the next try sees what you fixed.
+            self.in_a_project()?;
+            let started = self.start_sandbox(runs == AutoRuns::SandboxedWithNetwork)?;
+            self.sandbox.get_or_init(|| started);
         }
-        Ok(self.runs())
+        Ok(runs)
     }
 
     fn drop_sandbox(&self) -> Result<(), String> {
@@ -209,13 +194,18 @@ impl CommandBackend for Backend {
         Ok(())
     }
 
+    fn restore_sandbox(&self) -> AutoRuns {
+        self.unsandboxed.store(false, Ordering::Relaxed);
+        self.runs()
+    }
+
     fn shell(&self) -> Shell {
         self.runs_in
     }
 
     fn set_network(&self, network: bool) {
         self.network.store(network, Ordering::Relaxed);
-        if let Some(Placing::Sandbox(sandbox)) = self.auto.get() {
+        if let Some(sandbox) = self.sandbox.get() {
             sandbox.share_network(network);
         }
     }

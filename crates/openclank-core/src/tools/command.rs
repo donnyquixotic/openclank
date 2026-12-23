@@ -5,6 +5,8 @@
 use std::io;
 use std::path::PathBuf;
 
+use serde::Serialize;
+
 use super::{ShellCall, Stop, Stopped};
 use crate::record::{Exit, Sandbox};
 
@@ -35,21 +37,26 @@ pub trait CommandBackend: Send + Sync {
 
     /// Whether auto may start here, and how it runs the commands it
     /// doesn't ask about; the same answer for the whole session but for
-    /// what [`CommandBackend::set_network`] and [`CommandBackend::drop_sandbox`] change.
+    /// what [`CommandBackend::set_network`], [`CommandBackend::drop_sandbox`]
+    /// and [`CommandBackend::restore_sandbox`] change.
     ///
     /// # Errors
     ///
     /// Returns why auto can't start, in words for the user.
     fn auto(&self) -> Result<AutoRuns, String>;
 
-    /// Turns the sandbox off for the rest of the session: from the next
-    /// command on, auto runs commands as you.
+    /// Turns the sandbox off: from the next command on, auto runs commands
+    /// as you.
     ///
     /// # Errors
     ///
     /// Returns why auto can't start here, in words for the user; the
     /// sandbox stays as it was.
     fn drop_sandbox(&self) -> Result<(), String>;
+
+    /// Turns the sandbox back on from the next command on, and says how
+    /// auto runs commands then.
+    fn restore_sandbox(&self) -> AutoRuns;
 
     /// Whether sandboxed commands share your network, from the next one on;
     /// nothing changes when auto runs commands without the sandbox.
@@ -74,7 +81,8 @@ pub enum Shell {
 }
 
 /// How auto runs the commands it doesn't ask about.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AutoRuns {
     /// In the sandbox.
     #[default]

@@ -46,11 +46,11 @@ const fn does(mode: PermissionMode) -> &'static str {
     }
 }
 
-/// What a row of the Modes tab switches to.
+/// What a row of the Modes tab, or Shift+Tab, switches to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModeChoice {
     Mode(PermissionMode),
-    /// Auto, with the sandbox off for the rest of the session.
+    /// Auto, with the sandbox off.
     WithoutSandbox,
 }
 
@@ -58,8 +58,11 @@ enum ModeChoice {
 /// says it's done.
 #[derive(Default)]
 pub(super) struct Asked {
-    /// The mode Shift+Tab just asked for, until the next mode is recorded.
-    cycled_to: Option<PermissionMode>,
+    /// What Shift+Tab just asked for, until the next mode is recorded.
+    cycled_to: Option<ModeChoice>,
+    /// Shift+Tab was refused auto even without the sandbox, as in your home
+    /// directory, so it goes on to ask.
+    no_auto: bool,
     /// The autonomy switch just asked to turn and how, until
     /// `/permissions`' panel opens again.
     turned: Option<(Autonomy, bool)>,
@@ -69,18 +72,16 @@ pub(super) struct Asked {
 }
 
 impl Asked {
-    /// Shift+Tab asks for `mode`.
-    pub(super) const fn cycle(&mut self, mode: PermissionMode) {
-        self.cycled_to = Some(mode);
-    }
-
     /// Whether `mode`, just recorded, is the one Shift+Tab asked for.
     pub(super) fn mode_cycled(&mut self, mode: PermissionMode) -> bool {
-        self.cycled_to.take() == Some(mode)
+        self.cycled_to.take().is_some_and(|asked| match asked {
+            ModeChoice::Mode(asked) => asked == mode,
+            ModeChoice::WithoutSandbox => mode == PermissionMode::Auto,
+        })
     }
 
-    pub(super) const fn mode_refused(&mut self) {
-        self.cycled_to = None;
+    pub(super) fn mode_refused(&mut self) {
+        self.no_auto |= self.cycled_to.take() == Some(ModeChoice::WithoutSandbox);
     }
 
     pub(super) fn rules_refused(&mut self) {
@@ -189,6 +190,28 @@ impl App {
             ModeChoice::Mode(mode) => Some(Command::SetMode(mode)),
             ModeChoice::WithoutSandbox => Some(Command::AutoWithoutSandbox),
         }
+    }
+
+    /// Shift+Tab: switches to ask, allow, read, auto and auto without the
+    /// sandbox in turn, past either auto once it was refused. Only the last
+    /// has the sandbox off: every other step turns it back on.
+    pub(super) fn cycle_mode(&mut self) -> Option<Command> {
+        use PermissionMode::{Allow, Ask, Auto, Read};
+        let off = self.sandbox_off();
+        let next = match self.status.mode()? {
+            Ask => ModeChoice::Mode(Allow),
+            Allow => ModeChoice::Mode(Read),
+            Read if !matches!(self.sandbox, SandboxCheck::Unavailable(_)) => ModeChoice::Mode(Auto),
+            Auto if off => ModeChoice::Mode(Ask),
+            Read | Auto if self.asked.no_auto => ModeChoice::Mode(Ask),
+            Read | Auto => ModeChoice::WithoutSandbox,
+        };
+        self.asked.cycled_to = Some(next);
+        Some(match next {
+            ModeChoice::Mode(mode) if off => Command::SetModeInSandbox(mode),
+            ModeChoice::Mode(mode) => Command::SetMode(mode),
+            ModeChoice::WithoutSandbox => Command::AutoWithoutSandbox,
+        })
     }
 
     /// Opens the Rules tab for `permissions`, with the list that turns a

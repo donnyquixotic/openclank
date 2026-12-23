@@ -248,14 +248,12 @@ impl Session {
             Command::SetRole { role, model } => {
                 self.open_role(role, model.as_ref(), "this session keeps what it had")
             }
-            Command::SetMode(mode) => {
-                self.planning.leave();
-                self.set_mode(mode)
-            }
+            Command::SetMode(mode) => self.set_mode(mode),
             Command::AutoWithoutSandbox => {
                 self.planning.leave();
                 self.set_auto_without_sandbox()
             }
+            Command::SetModeInSandbox(mode) => self.set_mode_in_sandbox(mode),
             Command::SetNetwork(network) => {
                 if let Some(shell) = &self.shell {
                     shell.set_network(network);

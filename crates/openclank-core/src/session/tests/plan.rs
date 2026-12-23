@@ -463,6 +463,10 @@ fn asking_for_auto_leaves_planning_even_when_auto_is_refused() {
     for (command, mode) in [
         (Command::SetMode(PermissionMode::Auto), PermissionMode::Read),
         (Command::AutoWithoutSandbox, PermissionMode::Auto),
+        (
+            Command::SetModeInSandbox(PermissionMode::Auto),
+            PermissionMode::Read,
+        ),
     ] {
         let mut h = planned();
         let mut backend = shell::Backend::default();

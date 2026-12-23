@@ -1,6 +1,6 @@
 //! Keys the terminal sends as escape sequences reach the interface: Shift+Tab
-//! switches the mode in turn and never into auto, and Esc twice clears
-//! a draft into the history, where Up and Ctrl+R find it, the `/` menu
+//! goes through the modes and auto without the sandbox, and Esc twice
+//! clears a draft into the history, where Up and Ctrl+R find it, the `/` menu
 //! completes and sends a command, `/permissions add` and `remove` typed
 //! key by key say what they did, and Ctrl+Z leaves the screen and draws it
 //! again once continued.
@@ -33,20 +33,12 @@ fn modes(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
-#[test]
-fn shift_tab_switches_the_mode_in_turn_and_never_into_auto() {
-    let dir = scratch("shift-tab");
-    let (port, _server) = serve(Vec::<String>::new());
-    fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
-    let mut terminal = Terminal::arguments(&dir, &["--mode", "auto", "--no-sandbox"]);
-    terminal.trust();
-    terminal.wait_for("· Small ·");
-    let started = modes(&dir).len();
-    // The status line redraws only the cells that change: auto's `a`
-    // stays for ask, and ask's for allow.
-    for drawn in ["sk", "llow", "read", "ask"] {
+/// Presses Shift+Tab once for each of `drawn`, waiting for the status line
+/// to draw it. The line redraws only the cells that change: the `a` of auto
+/// stays for ask, and that of ask for allow.
+pub(super) fn shift_tab(terminal: &Terminal, drawn: &[&str]) {
+    for drawn in drawn {
         let before = terminal.shown().len();
-        // Shift+Tab.
         terminal.send(b"\x1b[Z");
         until(
             || terminal.shown()[before..].contains(drawn),
@@ -54,14 +46,81 @@ fn shift_tab_switches_the_mode_in_turn_and_never_into_auto() {
             || terminal.shown(),
         );
     }
-    until(
-        || modes(&dir).len() == started + 4,
-        "the four switches to be recorded",
-        || format!("{:?}", modes(&dir)),
-    );
+}
+
+/// How often `terminal` was told the sandbox is off, in scrollback, which
+/// draws each line once.
+fn told_off(terminal: &Terminal) -> usize {
+    terminal.shown().matches("The sandbox is off").count()
+}
+
+#[test]
+fn shift_tab_goes_through_the_modes_and_auto_without_the_sandbox() {
+    for (name, args, start) in [
+        ("shift-tab", &[][..], &["llow", "read", "auto"][..]),
+        (
+            "shift-tab-off",
+            &["--mode", "auto", "--no-sandbox"],
+            &["sk", "llow", "read", "auto"],
+        ),
+    ] {
+        let dir = scratch(name);
+        let config = format!("model = \"echo/echo\"\n{SCROLLBACK}");
+        fs::write(dir.join("config/config.toml"), &config).unwrap();
+        let mut terminal = Terminal::arguments(&dir, args);
+        terminal.trust();
+        terminal.wait_for("· echo ·");
+        let (recorded, told) = (modes(&dir).len(), told_off(&terminal));
+        shift_tab(&terminal, start);
+        assert_eq!(told_off(&terminal), told, "{}", terminal.shown());
+        shift_tab(&terminal, &["(no sandbox)"]);
+        assert_eq!(told_off(&terminal), told + 1, "{}", terminal.shown());
+        shift_tab(&terminal, &["sk", "llow", "read", "auto"]);
+        assert_eq!(told_off(&terminal), told + 1, "{}", terminal.shown());
+        shift_tab(&terminal, &["(no sandbox)"]);
+        assert_eq!(told_off(&terminal), told + 2, "{}", terminal.shown());
+        let lap = ["ask", "allow", "read", "auto", "auto"].map(Value::from);
+        assert_eq!(
+            modes(&dir)[recorded..],
+            [&lap[5 - start.len() - 1..], &lap].concat()
+        );
+        // Nothing of it is kept for the next session.
+        assert_eq!(
+            fs::read_to_string(dir.join("config/config.toml")).unwrap(),
+            config
+        );
+        assert!(terminal.quit(), "the session ends cleanly");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shift_tab_passes_over_auto_where_there_is_no_sandbox() {
+    let dir = scratch("shift-tab-unavailable");
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("model = \"echo/echo\"\n{SCROLLBACK}"),
+    )
+    .unwrap();
+    let mut terminal = Terminal::with_path(&dir, std::ffi::OsStr::new("/nonexistent"));
+    terminal.trust();
+    terminal.wait_for("· echo ·");
+    let recorded = modes(&dir).len();
+    shift_tab(&terminal, &["llow", "read"]);
+    // The press that finds out says why and stays in read.
+    shift_tab(&terminal, &["bubblewrap isn't installed"]);
+    shift_tab(&terminal, &["(no sandbox)", "sk", "llow", "read"]);
+    shift_tab(&terminal, &["(no sandbox)"]);
+    let lap = ["allow", "read", "auto", "ask"].map(Value::from);
+    assert_eq!(modes(&dir)[recorded..], [&lap[..], &lap[..3]].concat());
     assert_eq!(
-        modes(&dir)[started..],
-        [json!("ask"), json!("allow"), json!("read"), json!("ask")]
+        terminal
+            .shown()
+            .matches("error: sandbox unavailable")
+            .count(),
+        1,
+        "{}",
+        terminal.shown()
     );
     assert!(terminal.quit(), "the session ends cleanly");
 }

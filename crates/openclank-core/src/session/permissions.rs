@@ -11,7 +11,7 @@ use crate::permissions::{
     always_denied, disallow_in,
 };
 use crate::record::{ModeSet, PermissionMode, RecordBody, Refusal};
-use crate::tools::command::Shell;
+use crate::tools::command::{AutoRuns, Shell};
 
 /// Why `/permissions add` refuses a wildcard or quotes.
 const NO_WILDCARD: &str = "Not a rule: a rule is a command prefix and needs no wildcard or quotes; `cargo` covers `cargo build`.";
@@ -23,9 +23,10 @@ const STILL_APPLY: &str = "The rules and exclusions read before it broke still a
 const DOCUMENTATION_HOSTS_PAGE: &str = "https://openclank.ai/docs/tools";
 
 impl Session {
-    /// Switches to `mode`, recording the change. Auto mode is refused, with
-    /// why, where it can't start.
+    /// Leaves planning and switches to `mode`, recording the change. Auto
+    /// mode is refused, with why, where it can't start.
     pub(super) fn set_mode(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
+        self.planning.leave();
         if mode == PermissionMode::Auto
             && let Some(why) = self.auto_refused()
         {
@@ -34,17 +35,25 @@ impl Session {
         self.change_mode(mode)
     }
 
-    /// Switches to auto with the sandbox off for the rest of the session,
-    /// recording the switch even in auto already, so the interface shows
-    /// it; refused, with why, where auto can't start.
+    /// Switches to auto with the sandbox off, recording the switch even in
+    /// auto already, so the interface shows it; refused, with why, where
+    /// auto can't start.
     pub(super) fn set_auto_without_sandbox(&mut self) -> Result<(), SessionError> {
         if let Some(Err(why)) = self.shell.as_ref().map(|shell| shell.drop_sandbox()) {
             return self.refuse(Refusal::Mode, &why);
         }
-        self.emit(EventKind::SandboxOff);
+        self.emit(EventKind::AutoRuns(AutoRuns::Unsandboxed));
         self.mode = PermissionMode::Auto;
         self.append(RecordBody::Mode(ModeSet { mode: self.mode }))?;
         Ok(())
+    }
+
+    /// Turns the sandbox back on, then switches to `mode` as
+    /// [`Session::set_mode`] does.
+    pub(super) fn set_mode_in_sandbox(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
+        let restored = self.shell.as_ref().map(|shell| shell.restore_sandbox());
+        self.emit(EventKind::AutoRuns(restored.unwrap_or_default()));
+        self.set_mode(mode)
     }
 
     /// Why auto can't start, as the command backend says; nothing

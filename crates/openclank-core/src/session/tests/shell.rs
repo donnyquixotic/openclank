@@ -108,6 +108,11 @@ impl CommandBackend for Backend {
         Ok(())
     }
 
+    fn restore_sandbox(&self) -> AutoRuns {
+        *self.dropped.lock().unwrap() = false;
+        self.auto().unwrap_or_default()
+    }
+
     fn set_network(&self, network: bool) {
         *self.network.lock().unwrap() = Some(network);
     }
@@ -1169,7 +1174,7 @@ fn the_switch_without_the_sandbox_records_auto_alone_and_runs_every_command_as_y
     let off = ran
         .events
         .iter()
-        .position(|event| event.kind == EventKind::SandboxOff)
+        .position(|event| event.kind == EventKind::AutoRuns(AutoRuns::Unsandboxed))
         .unwrap();
     let modes: Vec<(usize, serde_json::Value)> = ran
         .events
@@ -1196,6 +1201,42 @@ fn the_switch_without_the_sandbox_records_auto_alone_and_runs_every_command_as_y
 }
 
 #[test]
+fn a_switch_in_the_sandbox_turns_it_back_on_before_the_mode_is_recorded() {
+    let project = Project::new("");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Read,
+        Ending::Interactive,
+        &["cargo test"],
+        Vec::new(),
+        &[
+            Command::AutoWithoutSandbox,
+            Command::SetModeInSandbox(PermissionMode::Ask),
+            Command::SetMode(PermissionMode::Auto),
+        ],
+        &|| {},
+        Backend::default(),
+    );
+    assert_eq!(ran.placed, [Sandbox::Sandboxed]);
+    let switches: Vec<String> = ran
+        .events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::AutoRuns(runs) => Some(format!("{runs:?}")),
+            EventKind::Record(appended) => match &appended.record.body {
+                RecordBody::Mode(set) => Some(format!("{:?}", set.mode)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        switches,
+        ["Read", "Unsandboxed", "Auto", "Sandboxed", "Ask", "Auto"]
+    );
+}
+
+#[test]
 fn text_naming_the_switch_is_input_for_the_model_and_leaves_the_sandbox_on() {
     let project = Project::new("");
     let backend = Backend::default();
@@ -1218,7 +1259,7 @@ fn text_naming_the_switch_is_input_for_the_model_and_leaves_the_sandbox_on() {
     assert!(
         !ran.events
             .iter()
-            .any(|event| event.kind == EventKind::SandboxOff)
+            .any(|event| event.kind == EventKind::AutoRuns(AutoRuns::Unsandboxed))
     );
     assert!(
         ran.bodies

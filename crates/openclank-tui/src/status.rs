@@ -112,7 +112,7 @@ impl Status {
             EventKind::Retrying(retry) => {
                 self.retry = Some((Instant::now() + retry.delay, retry.clone()));
             }
-            EventKind::SandboxOff => self.auto = AutoRuns::Unsandboxed,
+            EventKind::AutoRuns(runs) => self.auto = *runs,
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
