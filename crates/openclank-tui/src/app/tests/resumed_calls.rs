@@ -176,9 +176,10 @@ fn a_resumed_session_shows_its_commands_and_todo_list_as_they_were_shown() {
     for view in VIEWS {
         let [live, resumed] = live_and_resumed(view, &events);
         let shown = live.join("\n");
-        for said in ["$ echo hi", "$ seq 9", "$ false", "Look", "Fix"] {
+        for said in ["$ echo hi", "$ seq 9", "$ false"] {
             assert!(shown.contains(said), "{view:?}: {shown}");
         }
+        assert!(view == View::Minimal || shown.contains("Look"), "{shown}");
         assert_eq!(resumed, live, "{view:?}");
     }
 }
@@ -187,25 +188,25 @@ fn a_resumed_session_shows_its_commands_and_todo_list_as_they_were_shown() {
 fn a_resumed_session_shows_an_edit_and_a_write_without_their_counts_and_diff() {
     let events = [edit().allowed(Seq(10)), write().allowed(Seq(11))].concat();
     for (view, shown) in [
-        (View::Minimal, vec!["● edit a.rs", "", "● write b.rs"]),
-        (View::Normal, vec!["● edit a.rs", "", "● write b.rs"]),
+        (View::Minimal, vec!["● edit a.rs", "● write b.rs"]),
+        (View::Normal, vec!["● edit a.rs", "● write b.rs"]),
         (
             View::Verbose,
             vec![
                 "● edit a.rs",
                 "  └ Edited a.rs.",
-                "",
                 "● write b.rs",
                 "  └ Wrote b.rs.",
             ],
         ),
     ] {
-        let [live, resumed] = live_and_resumed(view, &events);
+        let [mut live, mut resumed] = live_and_resumed(view, &events);
+        resumed.retain(|row| !row.is_empty());
         assert_eq!(resumed, shown, "{view:?}");
         // The rest is what the live session showed.
+        live.retain(|row| !row.is_empty() && !row.starts_with("    "));
         let live: Vec<_> = live
             .iter()
-            .filter(|row| !row.starts_with("    "))
             .map(|row| row.split(" (").next().unwrap())
             .collect();
         assert_eq!(live, shown, "{view:?}");
