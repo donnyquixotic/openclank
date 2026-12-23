@@ -269,6 +269,70 @@ fn a_row_too_narrow_for_what_an_agent_does_keeps_its_steps_time_and_cost() {
 }
 
 #[test]
+fn a_task_that_ended_says_how_at_any_width_and_a_running_one_never_does() {
+    crate::mark::use_no_color();
+    let start = Instant::now();
+    let mut app = a5(start);
+    for (op, how, exit) in [
+        (21, CommandEnding::Exited, Some(Exit::Code(101))),
+        (22, CommandEnding::Exited, Some(Exit::Signal(9))),
+        (23, CommandEnding::Stopped, None),
+    ] {
+        let events = background_command(PARENT, op, "npm run build -- --watch", ToolStatus::Ok);
+        timed(&mut app, start, 0, events);
+        timed(&mut app, start, 65, [command_ended(PARENT, op, how, exit)]);
+    }
+    app.open_tasks();
+    for width in [65, 60, 55, 40] {
+        let rows = app
+            .tasks_rows(width, start + Duration::from_secs(300))
+            .unwrap();
+        let row = |name: &str| {
+            let rows = rows
+                .iter()
+                .map(|row| texts(std::slice::from_ref(row), width));
+            let mut named = rows.filter(|lines| lines[0].contains(name));
+            named.next().unwrap()
+        };
+        for (name, how) in [
+            ("worker-1", "finished"),
+            ("explorer-2", "finished"),
+            ("command-21", "failed (exit 101)"),
+            ("command-22", "failed (signal 9)"),
+            ("command-23", "stopped"),
+        ] {
+            let lines = row(name);
+            assert_eq!(lines.len(), 1, "{width}: {lines:#?}");
+            assert!(lines[0].contains(how), "{width}: {lines:#?}");
+        }
+        for name in ["reviewer-1", "explorer-1", "command-3"] {
+            let said = row(name).concat();
+            for how in ["finished", "failed", "stopped"] {
+                assert!(!said.contains(how), "{width}: {said}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_narrow_row_drops_an_agents_steps_then_its_cost_and_its_time_last() {
+    let ended = |width| {
+        let rows = a5_tasks(width);
+        let row = rows.iter().find(|row| row.contains("explorer-2")).unwrap();
+        row[row.find("finished").unwrap()..].to_owned()
+    };
+    assert_eq!(
+        [65, 55, 45, 36].map(ended),
+        [
+            "finished · 9 steps · 48s · $0.02",
+            "finished · 48s · $0.02",
+            "finished · 48s",
+            "finished",
+        ]
+    );
+}
+
+#[test]
 fn tasks_in_its_plain_forms_is_ascii_as_d92_draws_it() {
     crate::mark::use_plain_forms();
     assert_eq!(
@@ -873,9 +937,10 @@ fn an_ended_commands_line_says_its_outcome_the_command_and_its_time() {
         [
             mark(CommandEnding::Exited, Some(Exit::Code(0))),
             mark(CommandEnding::Exited, Some(Exit::Code(1))),
+            mark(CommandEnding::Exited, Some(Exit::Signal(9))),
             mark(CommandEnding::Stopped, None),
         ],
-        [Mark::Finished, Mark::Failed, Mark::Stopped].map(Mark::style)
+        [Mark::Finished, Mark::Failed, Mark::Failed, Mark::Stopped].map(Mark::style)
     );
     let command = |how, exit, width| strings(&command(how, exit, width));
     let exited = |exit, width| command(CommandEnding::Exited, Some(exit), width);
