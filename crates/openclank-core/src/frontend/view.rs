@@ -227,6 +227,13 @@ impl Activity {
             (Tool::Command, View::Minimal, Some(_), Some(exit)) => {
                 Some(Shown::Result(exited(exit)))
             }
+            // Only a start in the background ends well with no exit, and what
+            // it returned tells the model how to follow it.
+            (Tool::Command, View::Minimal, Some(line), None) => Some(if call.asked {
+                Shown::Result("background".to_owned())
+            } else {
+                Shown::Line(format!("{line} (background)"))
+            }),
             (Tool::Lookup | Tool::Fetch, View::Verbose, Some(covered), _) => Some(Shown::Line(
                 format!("{covered} · {}", lines(&outcome.result)),
             )),
@@ -251,8 +258,8 @@ impl Activity {
         }
     }
 
-    /// What a call that didn't end well shows: why, and a line naming it
-    /// and saying whether it was refused or failed. A lookup or a fetch
+    /// What a call that didn't end well shows: why, and what the line
+    /// saying how it ended needs, its name and its status. A lookup or a fetch
     /// shows only when refused, or in the verbose view.
     fn failed(&self, call: Call, outcome: &ToolOutcome) -> Option<Shown> {
         let denied = outcome.status == ToolStatus::Denied;

@@ -211,6 +211,32 @@ fn an_answered_approval_is_the_calls_one_record() {
         ),
         Some(Shown::Result("exit 0".to_owned()))
     );
+    assert_eq!(
+        answered(View::Minimal, "shell", "$ make", None, STARTED),
+        Some(Shown::Result("background".to_owned()))
+    );
+}
+
+/// What starting a command in the background returns.
+const STARTED: &str =
+    "Started command-1 in the background. read_output with id 1 reads its output.";
+
+#[test]
+fn minimal_shows_a_command_started_in_the_background_on_one_line() {
+    for (view, shown) in [
+        (
+            View::Minimal,
+            Shown::Line("$ npm run dev (background)".to_owned()),
+        ),
+        (View::Normal, Shown::Result(STARTED.to_owned())),
+        (View::Verbose, Shown::Result(STARTED.to_owned())),
+    ] {
+        let mut activity = Activity::new(view);
+        activity.record(&call(1, "shell"));
+        activity.change(Seq(1), "$ npm run dev");
+        let started = activity.record(&outcome(1, ToolStatus::Ok, None, STARTED));
+        assert_eq!(started, Some(shown), "{view:?}");
+    }
 }
 
 #[test]
