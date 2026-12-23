@@ -228,3 +228,33 @@ fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
     );
     assert!(terminal.quit(), "the session ends cleanly");
 }
+
+#[test]
+fn a_burst_typed_over_the_plans_offer_is_sent_whole_and_accepts_nothing() {
+    let dir = scratch("plan-burst");
+    let (port, _server) = serve(vec![reply("1. Add x."), reply("Held.")]);
+    fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("· Small ·");
+    terminal.submit("/plan add x");
+    // Drawn cell by cell, so its spaces aren't all written.
+    until(
+        || {
+            terminal
+                .shown()
+                .replace(' ', "")
+                .contains("No,keepplanning")
+        },
+        "the plan to be offered",
+        || terminal.shown(),
+    );
+    terminal.send(b"hold on\r");
+    until(
+        || sent(&dir).last().is_some_and(|text| text == "hold on"),
+        "the whole burst to be sent",
+        || terminal.shown(),
+    );
+    assert_eq!(modes(&dir).last().unwrap(), "read", "still planning");
+    assert!(terminal.quit(), "the session ends cleanly");
+}

@@ -109,9 +109,16 @@ pub(crate) fn in_a_project(workspace: &Path) -> Result<(), String> {
 /// the error why auto is refused there, with the `network` or without and
 /// with `own` kept read-only.
 pub(crate) fn status(network: bool, workspace: &Path, own: &[PathBuf]) -> Result<String, String> {
-    let works = sandbox::status(network)?;
-    in_a_project(workspace).map_err(|why| sandbox::not_here(&works, &why))?;
-    sandbox::starts_here(works, workspace, own)
+    let Err(why) = in_a_project(workspace) else {
+        return sandbox::status_here(network, workspace, own);
+    };
+    Err(match sandbox::status(network) {
+        Ok(works) => sandbox::not_here(&works, &why),
+        // Every program is inside a root, so none there is taken for the
+        // sandbox's, installed or not.
+        Err(_) if workspace.parent().is_none() => why,
+        Err(unavailable) => unavailable,
+    })
 }
 
 impl Backend {

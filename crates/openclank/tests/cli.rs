@@ -60,6 +60,13 @@ fn help_is_pinned() {
 }
 
 #[test]
+fn exec_help_is_pinned() {
+    let output = openclank(&["exec", "--help"]);
+    assert!(output.status.success());
+    insta::assert_snapshot!(String::from_utf8(output.stdout).unwrap());
+}
+
+#[test]
 fn relay_help_shows_only_the_domain_form() {
     let output = openclank(&["relay", "--help"]);
     assert!(output.status.success());

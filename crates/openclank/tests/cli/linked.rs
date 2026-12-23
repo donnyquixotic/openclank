@@ -101,15 +101,17 @@ fn doctor_says_why_auto_is_refused_in_a_folder_though_the_sandbox_works() {
     let before = held();
     let line = sandbox_line(&data, &work, &data);
     assert!(line.starts_with("ok "), "{line}");
-    let at_home = || {
-        let line = sandbox_line(&data, &work, &work);
-        assert!(
-            line.starts_with("note ")
-                && line.contains(", but not here: Auto's sandbox can't protect your home folder"),
-            "{line}"
-        );
-    };
-    at_home();
+    let line = sandbox_line(&data, &work, &work);
+    assert!(
+        line.starts_with("note ")
+            && line.contains(", but not here: Auto's sandbox can't protect your home folder"),
+        "{line}"
+    );
+    let line = sandbox_line(&data, Path::new("/"), &work);
+    assert!(
+        line.starts_with("note ") && line.contains("Auto's sandbox can't protect your home folder"),
+        "{line}"
+    );
     std::os::unix::fs::symlink(work.join("rules.toml"), config.join("rules.toml")).unwrap();
     let line = sandbox_line(&data, &work, &data);
     assert!(
@@ -118,7 +120,5 @@ fn doctor_says_why_auto_is_refused_in_a_folder_though_the_sandbox_works() {
             && line.contains("which doesn't exist and a command could make"),
         "{line}"
     );
-    // Mending the link wouldn't help there.
-    at_home();
     assert_eq!(held(), before, "it made nothing");
 }

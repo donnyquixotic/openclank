@@ -96,11 +96,9 @@ impl Picker {
         }
     }
 
-    /// The list under `heading` in place of its own, with `rows` to read
-    /// above its items.
-    pub(crate) fn with_details(self, heading: Row, rows: Vec<Row>) -> Self {
+    /// The list, with `rows` to read above its items.
+    pub(crate) fn with_details(self, rows: Vec<Row>) -> Self {
         Self {
-            heading,
             details: rows,
             ..self
         }

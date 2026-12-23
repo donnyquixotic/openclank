@@ -251,9 +251,7 @@ fn tick(
     if refreshed(app, now) {
         *changed = true;
     }
-    if app.question() != *displayed {
-        app.block_answers(true);
-    }
+    app.block_unseen(displayed);
     // A running turn's mark moves each 100 ms where it fades, and its mark
     // and time once a second elsewhere; nothing running, nothing redraws.
     let running = app.running_time(now).map(crate::mark::working_step);

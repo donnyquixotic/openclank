@@ -125,6 +125,14 @@ pub(crate) enum NotRun {
     Request(String),
 }
 
+impl NotRun {
+    /// Why, without saying first that a command didn't run.
+    fn reason(&self) -> String {
+        let said = self.to_string();
+        said.strip_prefix("Not run: ").unwrap_or(&said).to_owned()
+    }
+}
+
 /// Why commands can't run in the sandbox here.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unavailable {
@@ -448,21 +456,23 @@ fn status_line(
     }
 }
 
-/// `works`, what [`status`] says, or what of `workspace` or `own`,
-/// OpenClank's own directories and files, keeps the sandbox from starting
-/// there. It writes nothing in the workspace.
-pub(super) fn starts_here(
-    works: String,
+/// [`status`], or what of `workspace` or `own`, OpenClank's own directories
+/// and files, keeps the sandbox from starting there. It writes nothing in
+/// the workspace.
+pub(crate) fn status_here(
+    network: bool,
     workspace: &Path,
     own: &[PathBuf],
 ) -> Result<String, String> {
+    let works = status(network)?;
     let path = std::env::var_os("PATH");
     // It runs nothing, so it needs no temp directory of its own.
-    let found = Sandbox::find(path.as_deref(), workspace, workspace, own, false)
-        .and_then(|sandbox| Ok(sandbox.found()?));
+    let found = Sandbox::find(path.as_deref(), workspace, workspace, own, network)
+        .and_then(|sandbox| sandbox.found().map_err(Into::into));
     match found {
+        // Where a missing `.git` couldn't be made, only making it would tell.
         Ok(_) => Ok(works),
-        Err(Unavailable::NotRun(why)) => Err(not_here(&works, &why.to_string())),
+        Err(Unavailable::NotRun(why)) => Err(not_here(&works, &why.reason())),
         Err(error) => Err(unavailable(&error)),
     }
 }
@@ -470,7 +480,6 @@ pub(super) fn starts_here(
 /// `doctor`'s line where the sandbox `works` but auto is refused, for the
 /// reason `why`.
 pub(super) fn not_here(works: &str, why: &str) -> String {
-    let why = why.strip_prefix("Not run: ").unwrap_or(why);
     format!("{works}, but not here: {why}")
 }
 
