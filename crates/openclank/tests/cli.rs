@@ -795,10 +795,12 @@ fn an_mcp_servers_token_quoted_back_is_redacted_in_doctor_and_an_echo_session() 
         String::from_utf8_lossy(&output.stdout).into_owned()
             + &String::from_utf8_lossy(&output.stderr)
     };
-    for said in [
-        run(&["doctor"]),
-        run(&["exec", "--model", "echo/echo", "hello"]),
-    ] {
+    let exec = run(&["exec", "--model", "echo/echo", "hello"]);
+    assert!(
+        exec.contains("openclank: MCP server `leaky` didn't start: "),
+        "{exec}"
+    );
+    for said in [run(&["doctor"]), exec] {
         assert!(said.contains("rejected Bearer [REDACTED"), "{said}");
         assert!(!said.contains(token), "{said}");
     }

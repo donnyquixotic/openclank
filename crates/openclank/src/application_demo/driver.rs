@@ -244,7 +244,7 @@ pub(super) fn resume_twice(root: &Path, start: impl Fn(usize) -> Terminal, uncha
             terminal.wait_for("Trust");
             terminal.keys("1");
         }
-        terminal.wait_for("nothing that was interrupted runs again");
+        terminal.wait_for("interrupted");
         if pass == 0 {
             terminal.wait_for("back in the input box, unsent");
             terminal.keys("\r");

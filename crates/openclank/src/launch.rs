@@ -38,7 +38,7 @@ mod interaction;
 mod prompts;
 pub(crate) mod trust;
 
-pub(crate) use interaction::say;
+pub(crate) use interaction::{left_out, say};
 use prompts::PromptFile;
 
 /// The most output a request asks for; a model that allows less, or whose
@@ -638,7 +638,7 @@ fn open_session(
     };
     let (opened, copied) = open_or_copy(sessions, id, if_held, redactor)?;
     let (history, problems) = with_agents(sessions, &opened.records);
-    interaction::left_out(&problems, redactor, kept).map_err(LaunchError::Output)?;
+    left_out(&problems, redactor, kept).map_err(LaunchError::Output)?;
     Ok((Session::resume(opened, setup, events)?, history, copied))
 }
 
@@ -857,7 +857,7 @@ fn mcp_servers(
         &connection.redactor,
         quit,
     );
-    interaction::left_out(&problems, &connection.redactor, kept).map_err(LaunchError::Output)?;
+    left_out(&problems, &connection.redactor, kept).map_err(LaunchError::Output)?;
     Ok(Some(servers))
 }
 

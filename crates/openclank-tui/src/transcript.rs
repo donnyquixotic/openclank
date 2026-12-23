@@ -415,7 +415,6 @@ impl Transcript {
             RecordBody::Model(set) => {
                 self.notice(&[format!("switched to {}, from the next turn", set.model)]);
             }
-            RecordBody::Resumed => self.note("resumed; nothing that was interrupted runs again"),
             // Taken back while a turn runs; otherwise given back on resume.
             RecordBody::InputReturned(_) => {
                 self.queued.retain(|held| matches!(held, Held::Note(_)));
@@ -474,6 +473,7 @@ impl Transcript {
             RecordBody::TurnFiles(files) => self.turn.files = files.files.len(),
             RecordBody::TurnFinished(finished) => self.turn_finished(finished, record.millis()),
             RecordBody::Header(_)
+            | RecordBody::Resumed
             | RecordBody::Shutdown(_)
             | RecordBody::Mode(_)
             | RecordBody::RequestStarted(_)

@@ -39,7 +39,7 @@ fn continue_shows_the_conversation_used_last_and_goes_on_with_it() {
     exec(&dir, "work", "the first question");
     let mut terminal = Terminal::arguments(&dir, &["--continue"]);
     terminal.trust();
-    terminal.wait_for("nothing that was interrupted runs again");
+    terminal.wait_for("○ ask · echo");
     // A resumed session isn't a first one, so it doesn't name `/init`.
     assert!(!terminal.shown().contains("/init"), "{}", terminal.shown());
     // The echo model answered with the question, so the earlier
@@ -355,7 +355,7 @@ fn continue_opens_the_session_used_last_and_passes_over_one_you_sent_nothing_in(
             == count
     };
     let mut resumed = Terminal::arguments(&dir, &["--resume", &older]);
-    resumed.wait_for("nothing that was interrupted runs again");
+    resumed.wait_for("○ ask · echo");
     resumed.submit("charlie");
     until(|| turns(3), "the resumed turn", || resumed.shown());
     assert!(resumed.quit(), "{}", resumed.shown());
@@ -429,8 +429,14 @@ fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() 
     turns(2);
     terminal.submit("/resume");
     terminal.wait_for("Last message:");
+    let start = terminal.written().len();
     terminal.send(b"\r");
-    terminal.wait_for("resumed;");
+    // Written as each session shows the fullscreen view.
+    until(
+        || terminal.written()[start..].contains("\x1b[?1000h"),
+        "the session to be resumed",
+        || terminal.shown(),
+    );
     terminal.submit("after-the-resume");
     turns(3);
     let modes: Vec<Value> = records(&dir)

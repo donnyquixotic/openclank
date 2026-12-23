@@ -72,9 +72,8 @@ struct Running {
 }
 
 /// Starts the servers that start in `workspace`, and returns them with a
-/// line for each one that couldn't start and each pair of tools left out
-/// for sharing a name. Servers start in parallel, and stop starting on
-/// `quit`.
+/// line for each name more than one tool has, whose tools are left out.
+/// Servers start in parallel, and stop starting on `quit`.
 pub(crate) fn start(
     servers: &BTreeMap<String, McpServer>,
     workspace: &Path,
@@ -101,7 +100,6 @@ pub(crate) fn start(
             .filter_map(|handle| handle.join().ok())
             .collect()
     });
-    let mut problems = Vec::new();
     let mut running = Vec::new();
     let mut found: BTreeMap<&str, McpStart> = servers
         .keys()
@@ -116,13 +114,12 @@ pub(crate) fn start(
             Err(error) => {
                 // A server's error can quote what it was sent.
                 let why = redactor.redact(&error.to_string()).into_owned();
-                problems.push(format!("MCP server `{name}` didn't start: {why}"));
                 found.insert(name, McpStart::Failed(why));
             }
         }
     }
     let (names, mut running): (Vec<&str>, Vec<Running>) = running.into_iter().unzip();
-    problems.extend(leave_out_shared_names(&mut running));
+    let problems = leave_out_shared_names(&mut running);
     for (name, server) in names.into_iter().zip(&running) {
         found.insert(name, McpStart::Started(server.tools.len()));
     }

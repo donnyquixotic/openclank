@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::launch::{self, LaunchError, Mode, Opening, Sandboxing};
 use crate::report;
-use openclank_tui::Price;
+use openclank_tui::{McpStart, Price};
 use text::{Terminals, Text};
 
 mod finish;
@@ -216,6 +216,7 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         &quit,
         &mut None,
     )?;
+    say_unstarted(&started.start.mcp, redactor).map_err(ExecError::Output)?;
     if let Some(note) = &started.start.model_note {
         writeln!(
             io::stderr().lock(),
@@ -230,6 +231,19 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let session = started.session.with_spend_limit(args.max_budget_usd);
     let completion = runtime.block_on(session.run(commands, Ending::Exec, quit));
     finish::run(completion, stopped.get().copied(), &output)
+}
+
+/// Says which MCP servers didn't start and why, so a script that needs one
+/// learns of it; a terminal session lists them in `/mcp` instead.
+fn say_unstarted(servers: &[(String, McpStart)], redactor: &Redactor) -> io::Result<()> {
+    let unstarted: Vec<String> = servers
+        .iter()
+        .filter_map(|(name, start)| match start {
+            McpStart::Failed(why) => Some(format!("MCP server `{name}` didn't start: {why}")),
+            McpStart::Started(_) | McpStart::NotHere => None,
+        })
+        .collect();
+    launch::left_out(&unstarted, redactor, &mut None)
 }
 
 /// The task's text and where it came from: the argument, with piped input
