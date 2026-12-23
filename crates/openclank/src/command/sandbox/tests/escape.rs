@@ -401,6 +401,72 @@ fn the_projects_configuration_linked_or_ignored_and_openclanks_own_files_stay_re
 }
 
 #[test]
+fn the_file_a_link_in_the_configuration_directory_names_stays_read_only_in_place() {
+    let mut fixture = Fixture::new();
+    let (config, dots) = (
+        fixture.home.join("config"),
+        fixture.workspace.join("dots/openclank"),
+    );
+    fs::create_dir(&config).unwrap();
+    fs::create_dir_all(&dots).unwrap();
+    fs::write(dots.join("config.toml"), "kept").unwrap();
+    fs::write(fixture.workspace.join("config.toml"), "other").unwrap();
+    symlink(dots.join("config.toml"), config.join("config.toml")).unwrap();
+    fixture.sandbox.own = paths::own(Some(&config), &fixture.home.join("data"));
+    fixture.refuses(&[
+        "echo x >> dots/openclank/config.toml",
+        "cp config.toml dots/openclank/config.toml",
+        "cp config.toml dots/openclank",
+        "mv config.toml dots/openclank/config.toml",
+        "mv dots/openclank/config.toml moved.toml",
+        "rm dots/openclank/config.toml",
+        "ln dots/openclank/config.toml hard && echo x >> hard",
+        "mv dots/openclank dots/moved",
+        "mv dots moved",
+    ]);
+    assert_eq!(
+        fs::read_to_string(config.join("config.toml")).unwrap(),
+        "kept"
+    );
+    let (exit, printed) =
+        fixture.run("cat dots/openclank/config.toml && echo x > dots/openclank/other.toml");
+    assert_eq!((exit, printed.as_str()), (Exit::Code(0), "kept"));
+}
+
+#[test]
+fn nothing_runs_where_a_command_could_make_the_file_a_link_of_openclanks_own_names() {
+    let mut fixture = Fixture::new();
+    let config = fixture.home.join("config");
+    fs::create_dir(&config).unwrap();
+    let (link, target) = (
+        config.join("rules.toml"),
+        fixture.workspace.join("dots/rules.toml"),
+    );
+    symlink(&target, &link).unwrap();
+    fixture.sandbox.own = paths::own(Some(&config), &fixture.home.join("data"));
+    let launch = |fixture: &Fixture| {
+        fixture
+            .sandbox
+            .launch(Path::new("/bin/sh"), "true", &fixture.environment())
+    };
+    let Err(NotRun::Missing {
+        path,
+        target: named,
+    }) = launch(&fixture)
+    else {
+        panic!("a command was launched that could make the file");
+    };
+    assert_eq!((path, &named), (link.clone(), &target));
+    fs::create_dir(fixture.workspace.join("dots")).unwrap();
+    fs::write(&target, "").unwrap();
+    fixture.refuses(&["echo x >> dots/rules.toml"]);
+    // One outside the writable places is no command's to make.
+    fs::remove_file(&link).unwrap();
+    symlink(fixture.home.join("elsewhere.toml"), &link).unwrap();
+    assert_eq!(fixture.run("true").0, Exit::Code(0));
+}
+
+#[test]
 fn nothing_on_the_hosts_network_is_reached_by_tcp_or_udp() {
     let fixture = Fixture::new();
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -183,6 +183,8 @@ pub(crate) enum Opening {
 pub(crate) struct Place {
     data: PathBuf,
     config: Option<PathBuf>,
+    /// OpenClank's own directories and files, as [`paths::own`] lists them.
+    own: Vec<PathBuf>,
     workspace: Workspace,
     /// The session to resume; `None` for a new one.
     resume: Option<SessionId>,
@@ -293,7 +295,7 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
     crate::filesystem::create_data_directory(&data).map_err(LaunchError::DataDirectory)?;
     let data = std::fs::canonicalize(data).map_err(LaunchError::DataDirectory)?;
     let config = paths::config_dir();
-    let own: Vec<_> = config.iter().cloned().chain([data.clone()]).collect();
+    let own = paths::own(config.as_deref(), &data);
     let workspace = names_as_here(Workspace::open(&cwd, &own).map_err(LaunchError::WorkingDir)?);
     let listed =
         || openclank_core::record::list(&data.join("sessions")).map_err(LaunchError::DataDirectory);
@@ -334,6 +336,7 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
     Ok(Place {
         data,
         config,
+        own,
         workspace,
         resume,
         just_trusted: false,
@@ -509,6 +512,7 @@ pub(crate) fn start(
     let Place {
         data,
         config,
+        own,
         mut workspace,
         resume,
         just_trusted,
@@ -537,7 +541,6 @@ pub(crate) fn start(
         interaction::unreadable_git(reason, &connection.redactor, kept)
             .map_err(LaunchError::Output)?;
     }
-    let own: Vec<PathBuf> = config.iter().cloned().chain([data.clone()]).collect();
     let shell = crate::command::open(
         &mut workspace,
         &connection.excluded_variables,

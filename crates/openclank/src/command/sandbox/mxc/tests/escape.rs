@@ -445,6 +445,33 @@ fn the_projects_configuration_and_openclanks_own_files_stay_read_only() {
 
 #[test]
 #[ignore = "needs MXC"]
+fn a_file_linked_into_the_configuration_directory_stays_read_only_in_place() {
+    let mut fixture = Fixture::new();
+    let (file, link) = (
+        fixture.workspace.join("config.toml"),
+        fixture.home.join("config.toml"),
+    );
+    fs::write(&file, "kept").unwrap();
+    fs::write(fixture.workspace.join("other.toml"), "other").unwrap();
+    // Making a symbolic link needs a privilege the runner may not grant.
+    let linked = std::os::windows::fs::symlink_file(&file, &link).is_ok();
+    fixture.sandbox.own = vec![if linked { link } else { file.clone() }];
+    fixture.refuses(&[
+        "Set-Content config.toml x".to_owned(),
+        "Clear-Content config.toml".to_owned(),
+        "Copy-Item -Force other.toml config.toml".to_owned(),
+        "Move-Item -Force other.toml config.toml".to_owned(),
+        "Rename-Item config.toml moved.toml".to_owned(),
+        "Remove-Item -Force config.toml".to_owned(),
+    ]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "kept");
+    let (exit, printed) = fixture.run("Get-Content config.toml; Set-Content new.toml ok");
+    assert_eq!(exit, Exit::Code(0), "{printed}");
+    assert!(printed.contains("kept"), "{printed}");
+}
+
+#[test]
+#[ignore = "needs MXC"]
 fn with_the_network_off_nothing_on_your_machine_or_beyond_is_reached() {
     let fixture = Fixture::new();
     let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

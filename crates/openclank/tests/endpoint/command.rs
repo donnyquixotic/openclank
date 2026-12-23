@@ -4,18 +4,22 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, test_kill_process_group};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// A stream whose one call runs `command` in the shell.
 pub(crate) fn shell_call(command: &str) -> String {
-    let arguments = json!({ "command": command }).to_string();
+    tool_call("shell", &json!({ "command": command }))
+}
+
+/// A stream whose one call is to the tool `name` with `arguments`.
+pub(crate) fn tool_call(name: &str, arguments: &Value) -> String {
     let call = json!({"choices": [{
         "index": 0,
         "delta": {"tool_calls": [{
             "index": 0,
             "id": "call-1",
             "type": "function",
-            "function": {"name": "shell", "arguments": arguments},
+            "function": {"name": name, "arguments": arguments.to_string()},
         }]},
         "finish_reason": "tool_calls",
     }]});

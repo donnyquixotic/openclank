@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The file the trusted folders are listed in.
-const FILE: &str = "trusted-folders.json";
+pub(crate) const FILE: &str = "trusted-folders.json";
 
 /// Whether `folder` is listed as trusted.
 ///

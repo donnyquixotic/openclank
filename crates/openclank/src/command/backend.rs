@@ -32,7 +32,8 @@ pub(super) struct Backend {
     /// Whether sandboxed commands share your network, which the sandbox
     /// reads too, so a change while it starts reaches it.
     pub(super) network: Arc<AtomicBool>,
-    /// OpenClank's configuration and data directories.
+    /// OpenClank's configuration and data directories and the files linked
+    /// into them.
     pub(super) own: Vec<PathBuf>,
     /// OpenClank's data directory, where the sandbox keeps its lock.
     pub(super) data: PathBuf,
@@ -133,7 +134,9 @@ impl Backend {
         })
         .map_err(|error| match error {
             sandbox::Unavailable::NotRun(
-                unprotected @ (sandbox::NotRun::Linked { .. } | sandbox::NotRun::NoGit { .. }),
+                unprotected @ (sandbox::NotRun::Linked { .. }
+                | sandbox::NotRun::Missing { .. }
+                | sandbox::NotRun::NoGit { .. }),
             ) => unprotected.to_string(),
             #[cfg(windows)]
             sandbox::Unavailable::NotRun(movable @ sandbox::NotRun::Movable { .. }) => {
@@ -162,6 +165,7 @@ impl Backend {
                     | sandbox::NotRun::Request(_)
                     | sandbox::NotRun::Movable { .. }) => CommandError::NotRun(unrun.to_string()),
                     unprotected @ (sandbox::NotRun::Linked { .. }
+                    | sandbox::NotRun::Missing { .. }
                     | sandbox::NotRun::NoGit { .. }) => {
                         CommandError::NotRun(unprotected.to_string())
                     }
