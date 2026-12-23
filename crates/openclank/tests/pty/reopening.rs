@@ -1,6 +1,7 @@
 //! The fullscreen view while one session ends and the next opens, and from
-//! the trust question to the session a yes starts: it stays up, and is left once when the process ends meanwhile, by Ctrl+C, a
-//! hang-up signal or a session that can't start.
+//! the trust question to the session a yes starts: it stays up, and is left
+//! once when the process ends meanwhile, by Ctrl+C, a hang-up signal or a
+//! session that can't start.
 
 use std::os::unix::fs::PermissionsExt;
 
@@ -35,6 +36,20 @@ fn broken_skill(dir: &Path) {
     let skill = dir.join("config/skills/broken");
     fs::create_dir_all(&skill).unwrap();
     fs::write(skill.join("SKILL.md"), "no front matter\n").unwrap();
+}
+
+/// What a session says of the skill [`broken_skill`] puts there, without its
+/// spaces.
+const LEFT_OUT: &str = "isleftout:SKILL.mdstartswithnofrontmatter";
+
+/// Waits until the terminal shows `words`, given without spaces, since drawn
+/// they come without some of those between them.
+fn wait_for_words(terminal: &Terminal, words: &str) {
+    until(
+        || terminal.shown().replace(' ', "").contains(words),
+        words,
+        || terminal.shown(),
+    );
 }
 
 /// How often `sequence` was written from `start` on.
@@ -98,20 +113,12 @@ fn what_a_start_leaves_out_shows_in_the_next_session_and_not_over_the_view() {
     let (mut terminal, start) = fullscreen(&dir);
     reopening(&terminal, "/clear");
     wait_for_count(&terminal, start, MOUSE_ON, 1);
-    // Drawn, the words come without some of the spaces between them.
-    let wait_for_words = |words: &str| {
-        until(
-            || terminal.shown().replace(' ', "").contains(words),
-            words,
-            || terminal.shown(),
-        );
-    };
-    wait_for_words("isleftout:SKILL.mdstartswithnofrontmatter");
+    wait_for_words(&terminal, LEFT_OUT);
     assert_eq!(count(&terminal, start, "openclank: "), 0);
     // The server that failed at both starts is only in `/mcp`.
     assert!(!terminal.written().contains("`slow`"));
     terminal.submit("/mcp");
-    wait_for_words("slowdidn'tstart:theserverexited");
+    wait_for_words(&terminal, "slowdidn'tstart:theserverexited");
 
     // With no next session, it is on the main screen above why.
     let sessions = dir.join("data/sessions");
@@ -215,6 +222,7 @@ fn asked(dir: &Path, config: &str) -> Terminal {
 #[test]
 fn the_trust_questions_view_stays_up_for_the_session_a_yes_starts() {
     let dir = scratch("trust-kept");
+    broken_skill(&dir);
     let config = "model = \"echo/echo\"\n[mcp_servers.slow]\ncommand = \"sleep\"\nargs = [\"1\"]\n";
     let mut terminal = asked(&dir, config);
     terminal.send(b"1");
@@ -228,6 +236,8 @@ fn the_trust_questions_view_stays_up_for_the_session_a_yes_starts() {
     assert_eq!(count(&terminal, 0, ENTERED), 1);
     assert_eq!(count(&terminal, 0, LEFT), 0);
     terminal.wait_for("? for help");
+    wait_for_words(&terminal, LEFT_OUT);
+    assert_eq!(count(&terminal, 0, "openclank: "), 0);
     assert!(terminal.quit() && ended(&mut terminal), "it ends cleanly");
     assert_eq!(count(&terminal, 0, LEFT), 1);
     assert!(terminal.cooked());

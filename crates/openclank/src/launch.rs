@@ -100,7 +100,10 @@ pub(crate) enum LaunchError {
     NoSessionHere(PathBuf),
     #[error("That session belongs to a delegated agent; resume {0} instead.")]
     Delegated(SessionId),
-    #[error("session {id} belongs to {}; run openclank from there to resume it", plain(Path::new(workspace)).display())]
+    #[error(
+        "session {id} belongs to {}; run openclank from there to resume it",
+        plain(Path::new(workspace)).display()
+    )]
     OtherWorkspace { id: SessionId, workspace: String },
     #[error(transparent)]
     Open(#[from] OpenError),

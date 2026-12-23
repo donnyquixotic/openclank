@@ -111,8 +111,8 @@ fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
         })
 }
 
-/// Whether `variable` names a Windows terminal known to draw `❯`, by the
-/// rule of <https://github.com/sindresorhus/is-unicode-supported>. The
+/// Whether `variable` names a Windows terminal known to draw `❯`: a subset of
+/// the variables command-line tools commonly read for Unicode support. The
 /// classic console names itself nowhere, and its font, Consolas, has no `❯`.
 fn has_heavy_angle(variable: impl Fn(&str) -> Option<OsString>) -> bool {
     let is = |name, known: &str| variable(name).is_some_and(|value| value == known);
