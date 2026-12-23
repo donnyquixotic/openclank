@@ -7,11 +7,11 @@ use std::sync::Arc;
 use super::{Session, SessionError};
 use crate::frontend::{EventKind, ListedRule, Permissions};
 use crate::permissions::{
-    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, Rule, RuleFiles,
+    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, ModeChoice, Rule, RuleFiles,
     always_denied, disallow_in,
 };
 use crate::record::{ModeSet, PermissionMode, RecordBody, Refusal};
-use crate::tools::command::Shell;
+use crate::tools::command::{AutoRuns, Shell};
 
 /// Why `/permissions add` refuses a wildcard or quotes.
 const NO_WILDCARD: &str = "Not a rule: a rule is a command prefix and needs no wildcard or quotes; `cargo` covers `cargo build`.";
@@ -23,44 +23,57 @@ const STILL_APPLY: &str = "The rules and exclusions read before it broke still a
 const DOCUMENTATION_HOSTS_PAGE: &str = "https://openclank.ai/docs/tools";
 
 impl Session {
-    /// Switches to `mode`, recording the change. Auto mode is refused, with
-    /// why, where it can't start.
-    pub(super) fn set_mode(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
-        if mode == PermissionMode::Auto
-            && let Some(why) = self.auto_refused()
+    /// Switches to `choice` as you asked, which leaves planning unless it's
+    /// refused.
+    pub(super) fn set_mode(&mut self, choice: ModeChoice) -> Result<(), SessionError> {
+        if self.change_mode(choice)? {
+            self.planning.leave();
+        }
+        Ok(())
+    }
+
+    /// The mode in force, with whether auto runs in the sandbox as the
+    /// command backend says.
+    pub(super) fn mode_choice(&self) -> ModeChoice {
+        let auto = || self.shell.as_ref().map(|shell| shell.auto());
+        if self.mode() == PermissionMode::Auto && auto() == Some(Ok(AutoRuns::Unsandboxed)) {
+            ModeChoice::AutoWithoutSandbox
+        } else {
+            self.mode().into()
+        }
+    }
+
+    /// Switches to `choice`, recording its mode, and returns whether it was
+    /// taken: refused, with why, where auto can't start. The commands'
+    /// sandbox goes with it, so every change of the mode comes through
+    /// here; an agent's own leaves the sandbox, which it shares, alone.
+    /// Nothing is recorded for the mode in force, but auto without the
+    /// sandbox always is, so the interface warns again.
+    pub(super) fn change_mode(&mut self, choice: ModeChoice) -> Result<bool, SessionError> {
+        if choice == self.mode_choice() && choice != ModeChoice::AutoWithoutSandbox {
+            return Ok(true);
+        }
+        if self.parent.is_none()
+            && let Some(switched) = self.shell.as_ref().map(|shell| shell.switch(choice))
         {
-            return self.refuse(Refusal::Mode, &why);
+            match switched {
+                Ok(runs) => self.emit(EventKind::AutoRuns(runs)),
+                Err(why) => {
+                    self.refuse(Refusal::Mode, &why)?;
+                    return Ok(false);
+                }
+            }
         }
-        self.change_mode(mode)
-    }
-
-    /// Switches to auto with the sandbox off for the rest of the session,
-    /// recording the switch even in auto already, so the interface shows
-    /// it; refused, with why, where auto can't start.
-    pub(super) fn set_auto_without_sandbox(&mut self) -> Result<(), SessionError> {
-        if let Some(Err(why)) = self.shell.as_ref().map(|shell| shell.drop_sandbox()) {
-            return self.refuse(Refusal::Mode, &why);
-        }
-        self.emit(EventKind::SandboxOff);
-        self.mode = PermissionMode::Auto;
+        self.mode = choice.mode();
         self.append(RecordBody::Mode(ModeSet { mode: self.mode }))?;
-        Ok(())
+        Ok(true)
     }
 
-    /// Why auto can't start, as the command backend says; nothing
-    /// stops it where no command runs.
-    fn auto_refused(&self) -> Option<String> {
-        self.shell.as_ref().and_then(|shell| shell.auto().err())
-    }
-
-    /// Records `mode` as the mode from now on, unless it already is.
-    pub(super) fn change_mode(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
-        if mode == self.mode() {
-            return Ok(());
+    /// Turns the network of sandboxed commands on or off.
+    pub(super) fn set_network(&self, network: bool) {
+        if let Some(shell) = &self.shell {
+            self.emit(EventKind::AutoRuns(shell.set_network(network)));
         }
-        self.mode = mode;
-        self.append(RecordBody::Mode(ModeSet { mode }))?;
-        Ok(())
     }
 
     /// Shows the mode and every rule with where it came from, the hosts

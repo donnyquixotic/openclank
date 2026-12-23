@@ -8,7 +8,7 @@
 use std::iter;
 
 use openclank_core::frontend::{Command, Permissions};
-use openclank_core::permissions::{Autonomy, Decision};
+use openclank_core::permissions::{Autonomy, Decision, ModeChoice};
 use openclank_core::record::PermissionMode;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
@@ -33,10 +33,10 @@ const TABS: [&str; 2] = ["Modes", "Rules"];
 /// What no mode changes.
 const EVERY_MODE: &str = "Every mode asks before a push, an unlisted site, an MCP tool without a rule and a file outside the workspace. Deny rules always refuse.";
 
-/// What auto does without the sandbox.
+/// What auto without the sandbox does.
 const AS_YOU: &str = "Edits the workspace and runs commands as you, unasked";
 
-/// What `mode` does; auto's line is for auto in the sandbox.
+/// What `mode` does, auto in the sandbox.
 const fn does(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Read => "Refuses edits; read-only commands run, others ask",
@@ -44,14 +44,6 @@ const fn does(mode: PermissionMode) -> &'static str {
         PermissionMode::Allow => "Edits the workspace without asking; most commands still ask",
         PermissionMode::Auto => "Edits and runs commands in the sandbox unasked; asks to leave it",
     }
-}
-
-/// What a row of the Modes tab switches to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ModeChoice {
-    Mode(PermissionMode),
-    /// Auto, with the sandbox off for the rest of the session.
-    WithoutSandbox,
 }
 
 /// What the keys and `/permissions` asked of the engine, until its answer
@@ -129,16 +121,12 @@ impl App {
 
     /// Opens the Modes tab, the cursor on the mode in force. Auto shows
     /// why it can't be had once a switch to it was refused, and the
-    /// selection passes over it; while the sandbox is on, a last row runs
-    /// auto without it.
+    /// selection passes over it; the last row is auto without the sandbox.
     pub(super) fn open_modes(&mut self) {
         let choices = self.mode_choices();
         let at = |wanted| choices.iter().position(|(choice, _)| *choice == wanted);
-        let current = self
-            .status
-            .mode()
-            .and_then(|mode| at(ModeChoice::Mode(mode)));
-        let auto = at(ModeChoice::Mode(PermissionMode::Auto));
+        let current = self.status.mode().and_then(at);
+        let auto = at(PermissionMode::Auto.into());
         let disabled = auto.filter(|_| self.auto_unavailable());
         let items = choices.into_iter().map(|(_, line)| line).collect();
         let details = vec![docs_row(), Row::plain(EVERY_MODE)];
@@ -156,38 +144,37 @@ impl App {
     }
 
     /// The Modes tab's rows, each with the line it shows.
-    fn mode_choices(&self) -> Vec<(ModeChoice, String)> {
+    fn mode_choices(&self) -> [(ModeChoice, String); 5] {
         use PermissionMode::{Allow, Ask, Auto, Read};
-        let off = self.sandbox_off();
-        let modes = [Read, Ask, Allow, Auto].map(|mode| {
+        let row = |mode| {
             let does = match (&self.sandbox, mode) {
-                (_, Auto) if off => AS_YOU,
                 (SandboxCheck::Unavailable(why), Auto) => first_sentence(why),
                 _ => does(mode),
             };
-            let line = format!("{:<7}{does}", mode_name(mode));
-            (ModeChoice::Mode(mode), line)
-        });
-        let without = (
-            ModeChoice::WithoutSandbox,
-            format!("auto (no sandbox)  {AS_YOU}"),
-        );
-        modes.into_iter().chain((!off).then_some(without)).collect()
+            (mode.into(), format!("{:<7}{does}", mode_name(mode)))
+        };
+        let without = format!("auto (no sandbox)  {AS_YOU}");
+        [
+            row(Read),
+            row(Ask),
+            row(Allow),
+            row(Auto),
+            (ModeChoice::AutoWithoutSandbox, without),
+        ]
     }
 
-    /// Whether a switch to auto was refused since the last one taken,
-    /// while the sandbox is on.
-    pub(super) fn auto_unavailable(&self) -> bool {
-        !self.sandbox_off() && matches!(self.sandbox, SandboxCheck::Unavailable(_))
+    /// Whether a switch to auto was refused since the last one taken.
+    pub(super) const fn auto_unavailable(&self) -> bool {
+        matches!(self.sandbox, SandboxCheck::Unavailable(_))
     }
 
     /// What picking the Modes tab's row at `index` asks; the mode in force
     /// asks nothing.
     pub(super) fn pick_mode(&self, index: usize) -> Option<Command> {
         match self.mode_choices().get(index)?.0 {
-            ModeChoice::Mode(mode) if Some(mode) == self.status.mode() => None,
+            choice if Some(choice) == self.status.mode() => None,
             ModeChoice::Mode(mode) => Some(Command::SetMode(mode)),
-            ModeChoice::WithoutSandbox => Some(Command::AutoWithoutSandbox),
+            ModeChoice::AutoWithoutSandbox => Some(Command::AutoWithoutSandbox),
         }
     }
 

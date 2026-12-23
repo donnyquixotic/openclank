@@ -54,8 +54,7 @@ fn child() {
     }
     let place = crate::launch::place(crate::launch::Opening::New).unwrap();
     let started = crate::launch::start(place, connection,
-        if matches!(case.as_str(), "fix-allow" | "script-allow") {PermissionMode::Allow} else {PermissionMode::Ask},
-        crate::launch::Sandboxing::On,
+        if matches!(case.as_str(), "fix-allow" | "script-allow") {PermissionMode::Allow} else {PermissionMode::Ask}.into(),
         Box::new(move |event| {
             if !identified {
                 fs::write(event_root.join("id.next"), event.session.to_string()).unwrap();

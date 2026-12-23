@@ -2056,7 +2056,7 @@ mod permissions {
         app.apply(&record(RecordBody::Error(
             openclank_core::record::EngineError {
                 class: "mode".to_owned(),
-                message: "Auto mode runs here only without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions".to_owned(),
+                message: "Auto mode runs here only without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions".to_owned(),
             },
         )));
         let shown = finished(&mut app).join("\n");
@@ -3252,6 +3252,10 @@ mod delegation {
 #[test]
 fn auto_with_the_sandbox_off_says_so_each_time_it_starts() {
     use openclank_core::record::{ModeSet, PermissionMode};
+    use openclank_core::tools::command::AutoRuns;
+
+    use crate::testing::event;
+
     let auto = || {
         record(RecordBody::Mode(ModeSet {
             mode: PermissionMode::Auto,
@@ -3264,14 +3268,17 @@ fn auto_with_the_sandbox_off_says_so_each_time_it_starts() {
             .iter()
             .any(|line| line.contains("sandbox"))
     );
-    let mut off = app().with_auto(openclank_core::tools::command::AutoRuns::Unsandboxed);
+    let mut off = app();
+    let runs = |runs| event(openclank_core::frontend::EventKind::AutoRuns(runs));
     for _ in 0..2 {
+        off.apply(&runs(AutoRuns::Unsandboxed));
         off.apply(&auto());
         let shown = finished(&mut off);
         assert_eq!(
             shown.last().map(String::as_str),
             Some("The sandbox is off: commands run as you, without asking.")
         );
+        off.apply(&runs(AutoRuns::Sandboxed));
         off.apply(&record(RecordBody::Mode(ModeSet {
             mode: PermissionMode::Ask,
         })));

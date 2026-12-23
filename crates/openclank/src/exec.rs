@@ -16,14 +16,15 @@ use std::thread;
 use std::time::Duration;
 
 use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission, View};
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::ModelRef;
-use openclank_core::record::{Goal, GoalStop, InputSource, Money, PermissionMode, RecordBody};
+use openclank_core::record::{Goal, GoalStop, InputSource, Money, RecordBody};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, SessionError};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::launch::{self, LaunchError, Mode, Opening, Sandboxing};
+use crate::launch::{self, LaunchError, Mode, Opening};
 use crate::report;
 use openclank_tui::{McpStart, Price};
 use text::{Terminals, Text};
@@ -167,15 +168,14 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     };
     let place = launch::place(opening)?;
     let connection = launch::connection_at(&place, args.model.as_deref(), redactor)?;
-    let mode = launch::mode(args.mode, connection.mode);
+    let choice = launch::mode(args.mode, connection.mode, args.no_sandbox);
     let output = Output::default();
     let lines = Arc::clone(&connection.redactor);
     let view = connection.view;
-    let sandboxing = Sandboxing::from_flag(args.no_sandbox);
     let unpriced = args
         .max_budget_usd
         .map(|usd| (usd, connection.models.prices()));
-    if mode == PermissionMode::Auto && sandboxing == Sandboxing::Off {
+    if choice == ModeChoice::AutoWithoutSandbox {
         writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
     }
     // The signal listener runs on the worker, so a session that never
@@ -208,8 +208,7 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let started = launch::start(
         place,
         connection,
-        mode,
-        sandboxing,
+        choice,
         printer(args, view, output.clone(), lines, unpriced),
         // A script never takes a session from the terminal it's open in.
         launch::IfHeld::Copy,

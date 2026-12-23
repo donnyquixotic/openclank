@@ -8,11 +8,11 @@ In full at https://openclank.ai/docs/permissions
 Every mode asks before a push, an unlisted site, an MCP tool without a rule and
 a file outside the workspace. Deny rules always refuse.
     read   Refuses edits; read-only commands run, others ask
-❯ ● ask    Asks before each edit and each command that isn't read-only
+    ask    Asks before each edit and each command that isn't read-only
     allow  Edits the workspace without asking; most commands still ask
-    auto   Edits the workspace and runs commands as you, unasked
+    auto   Edits and runs commands in the sandbox unasked; asks to leave it
+❯ ● auto (no sandbox)  Edits the workspace and runs commands as you, unasked
 ↑↓ to move, Enter to pick, Tab switches, Esc or type to close
-
 
 
 
@@ -25,4 +25,4 @@ a file outside the workspace. Deny rules always refuse.
 
 ────────────────────────────────────────────────────────────────────────────────
 ❯
-○ ask · $0 · ? for help
+○ auto (no sandbox) · $0 · ? for help

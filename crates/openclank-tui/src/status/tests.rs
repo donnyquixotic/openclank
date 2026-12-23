@@ -842,7 +842,7 @@ fn an_80_column_line_keeps_the_attempt_for_every_status_retried() {
                 usage: UsageSeen::default(),
             },
         );
-        status.mode = Some(PermissionMode::Allow);
+        status.mode = Some(PermissionMode::Allow.into());
         status.spent.usd = "0.0412".parse().unwrap();
         let line = status.line(80, false, Instant::now()).to_string();
         assert!(line.contains(&format!("({code})")), "{line}");

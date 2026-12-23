@@ -36,6 +36,11 @@ fn a_start_shows_the_version_alone_and_the_trust_screen_tells_of_no_sandbox() {
         assert!(!shown.contains(gone), "{gone}: {shown}");
     }
     assert!(terminal.quit(), "the session ends cleanly");
+    let mut terminal = started("start-ask-flag", &["--no-sandbox"]);
+    let shown = terminal.shown();
+    assert!(shown.contains("ask"), "{shown}");
+    assert!(!shown.contains("sandbox is off"), "{shown}");
+    assert!(terminal.quit(), "the session ends cleanly");
     let mut terminal = started("start-auto", &["--mode", "auto", "--no-sandbox"]);
     let shown = terminal.shown();
     assert!(shown.contains("--no-sandbox"), "{shown}");
@@ -44,9 +49,9 @@ fn a_start_shows_the_version_alone_and_the_trust_screen_tells_of_no_sandbox() {
 }
 
 /// The trust question for `dir`'s `work` folder, a repository, asked from
-/// its `sub` folder with `path` as the `PATH`.
+/// its `sub` folder with `path` as the `PATH`, of a start with `args`.
 #[cfg(target_os = "linux")]
-fn asked_from_a_subfolder(dir: &Path, path: &std::ffi::OsStr) -> Terminal {
+fn asked_from_a_subfolder(dir: &Path, path: &std::ffi::OsStr, args: &[&str]) -> Terminal {
     fs::create_dir_all(dir.join("work/.git")).unwrap();
     fs::write(dir.join("work/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
     fs::create_dir_all(dir.join("work/sub")).unwrap();
@@ -54,10 +59,11 @@ fn asked_from_a_subfolder(dir: &Path, path: &std::ffi::OsStr) -> Terminal {
     let mut command = CommandBuilder::new("sh");
     command.args([
         "-c",
-        "cd sub && PATH=\"$1\" exec \"$0\"",
+        "cd sub && path=$1 && shift && PATH=\"$path\" exec \"$0\" \"$@\"",
         env!("CARGO_BIN_EXE_openclank"),
     ]);
     command.arg(path);
+    command.args(args);
     let terminal = Terminal::spawned(dir, command);
     terminal.wait_for("Trust");
     terminal
@@ -81,7 +87,7 @@ fn the_trust_question_never_runs_a_bubblewrap_inside_the_folder_it_asks_about() 
     let path =
         std::env::join_paths(std::iter::once(planted).chain(std::env::split_paths(&inherited)))
             .unwrap();
-    let terminal = asked_from_a_subfolder(&dir, &path);
+    let terminal = asked_from_a_subfolder(&dir, &path, &[]);
     terminal.wait_for("Security");
     assert!(!ran.exists(), "the folder's bwrap ran");
     // The sandbox outside the folder works, so nothing is said of it.
@@ -96,13 +102,23 @@ fn the_trust_question_never_runs_a_bubblewrap_inside_the_folder_it_asks_about() 
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_trust_question_says_when_the_sandbox_is_unavailable() {
-    let dir = scratch("trust-unavailable");
-    let terminal = asked_from_a_subfolder(&dir, std::ffi::OsStr::new("/nonexistent"));
-    terminal.wait_for("unavailable:");
-    terminal.wait_for("--no-sandbox,");
-    terminal.send(b"\x1b");
-    terminal.wait_for("is not trusted; nothing was started");
+fn the_trust_question_says_when_the_sandbox_is_unavailable_but_not_of_a_start_without_it() {
+    let missing = std::ffi::OsStr::new("/nonexistent");
+    // The flag says nothing of a start in ask.
+    let unavailable: [&[&str]; 2] = [&[], &["--no-sandbox"]];
+    for args in unavailable {
+        let dir = scratch("trust-unavailable");
+        let terminal = asked_from_a_subfolder(&dir, missing, args);
+        terminal.wait_for("unavailable:");
+        terminal.wait_for("--no-sandbox,");
+        assert!(!terminal.shown().contains("Sandbox off"));
+        terminal.send(b"\x1b");
+        terminal.wait_for("is not trusted; nothing was started");
+    }
+    let dir = scratch("trust-off");
+    let off = asked_from_a_subfolder(&dir, missing, &["--mode", "auto", "--no-sandbox"]);
+    off.wait_for("Security");
+    assert!(!off.shown().contains("unavailable:"), "{}", off.shown());
 }
 
 /// Breaks the project configuration in `dir`'s `work` folder, and returns

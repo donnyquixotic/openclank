@@ -203,7 +203,7 @@ impl Session {
         for answer in lasting.iter().skip(self.lasting_taken) {
             match answer {
                 Lasting::Edits if self.mode() == PermissionMode::Ask => {
-                    self.change_mode(PermissionMode::Allow)?;
+                    self.change_mode(PermissionMode::Allow.into())?;
                 }
                 Lasting::Edits => {}
                 Lasting::Read(directory) => {

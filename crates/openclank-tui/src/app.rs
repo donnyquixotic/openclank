@@ -11,7 +11,7 @@ use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submissio
 use openclank_core::provider::{EndpointId, ModelRef};
 use std::collections::{HashMap, VecDeque};
 
-use openclank_core::permissions::Autonomy;
+use openclank_core::permissions::{Autonomy, ModeChoice};
 use openclank_core::record::{
     ApprovalRequested, Binding, Effort, ForSession, InputSource, Op, PermissionMode, Record,
     RecordBody, Refusal, SessionId, TurnEnd, since_fork,
@@ -227,6 +227,11 @@ const EXIT_AGAIN: &str = "Press Ctrl+C again to exit";
 
 /// What a fork says where its copy ends.
 const FORKED: &str = "Forked here: the conversation before this is a copy. No file was changed, and the original session keeps its cost, /undo, agents and background commands.";
+
+/// What leaving auto without the sandbox says while an agent or a
+/// background command runs.
+const STILL_OUTSIDE: &str =
+    "Commands already running finish outside the sandbox; agents use it from their next command.";
 
 /// A question the keys answer, which the terminal shows, and drains the
 /// input typed before it, before keys may answer it.
@@ -483,9 +488,8 @@ impl App {
         self
     }
 
-    /// The interface for a session whose auto runs commands as
-    /// `auto` says, which the status line shows; without the sandbox,
-    /// a notice says so too.
+    /// The interface for a session whose auto runs commands as `auto` says
+    /// at its start.
     #[must_use]
     pub const fn with_auto(mut self, auto: AutoRuns) -> Self {
         self.status.auto = auto;
@@ -594,7 +598,7 @@ impl App {
 
     /// The session's mode, once its records name it.
     #[must_use]
-    pub const fn mode(&self) -> Option<PermissionMode> {
+    pub const fn mode(&self) -> Option<ModeChoice> {
         self.status.mode()
     }
 
@@ -602,13 +606,6 @@ impl App {
     #[must_use]
     pub fn model(&self) -> Option<(String, Option<Effort>)> {
         Some((self.status.model()?.to_owned(), self.status.effort()))
-    }
-
-    /// Whether auto runs commands without the sandbox, as `--no-sandbox`
-    /// or a switch to auto without it asked.
-    #[must_use]
-    pub fn sandbox_off(&self) -> bool {
-        self.status.auto == AutoRuns::Unsandboxed
     }
 
     /// Shows the records a resumed session already held, as the transcript
@@ -764,7 +761,7 @@ impl App {
                             .map(|picker| Open::Picker(picker, Picking::Plan));
                     }
                 }
-                RecordBody::Mode(set) => self.mode_set(set.mode, previous_mode),
+                RecordBody::Mode(_) => self.mode_set(previous_mode),
                 // A refused switch to auto leaves auto out of the panel
                 // and Shift+Tab until a switch to it is taken.
                 RecordBody::Error(error) if error.is(Refusal::Mode) => {
@@ -779,33 +776,42 @@ impl App {
         }
     }
 
-    /// Takes in `mode`, recorded live after `before`: a change other than
-    /// Shift+Tab's leaves one line naming it, and a switch to a sandboxed
-    /// auto adds the sandbox's check, since the switch ran it.
-    /// Auto mode without the sandbox warns each time it's recorded.
-    fn mode_set(&mut self, mode: PermissionMode, before: Option<PermissionMode>) {
+    /// Takes in the mode just recorded live after `before`: a change other
+    /// than Shift+Tab's leaves one line naming it, and a switch to a
+    /// sandboxed auto adds the sandbox's check, since the switch ran it.
+    /// Auto mode without the sandbox warns each time it's recorded, and
+    /// leaving it says what still runs outside.
+    fn mode_set(&mut self, before: Option<ModeChoice>) {
+        let Some(choice) = self.status.mode() else {
+            return;
+        };
+        let mode = choice.mode();
         // Switching the mode leaves planning.
         if mode != PermissionMode::Read {
             self.planning = false;
         }
-        let unsandboxed = mode == PermissionMode::Auto && self.status.auto == AutoRuns::Unsandboxed;
         // The status line shows a mode Shift+Tab switched to.
         let cycled = self.asked.mode_cycled(mode);
-        let switched = before.is_some_and(|before| before != mode);
-        let checked = switched && mode == PermissionMode::Auto && !unsandboxed;
+        let switched = before.is_some_and(|before| before != choice);
+        let checked = switched && choice == ModeChoice::Mode(PermissionMode::Auto);
         if checked {
             self.sandbox = SandboxCheck::Ready;
         }
         let mut rows = Vec::new();
-        if !cycled && switched {
+        // From auto in the sandbox, the warning alone says what changed.
+        let named = checked || before.is_some_and(|before| before.mode() != mode);
+        if !cycled && named {
             rows.push(note_row(&format!("Mode: {}", status::mode_name(mode))));
             if checked {
                 rows.push(sandbox_ready_row());
             }
         }
-        if unsandboxed {
-            self.sandbox = SandboxCheck::Off;
+        if choice == ModeChoice::AutoWithoutSandbox {
             rows.push(note_row(SANDBOX_OFF));
+        } else if before == Some(ModeChoice::AutoWithoutSandbox)
+            && self.agents_running() + self.commands_running() > 0
+        {
+            rows.push(note_row(STILL_OUTSIDE));
         }
         if !rows.is_empty() {
             self.transcript.show(rows);
@@ -1113,8 +1119,7 @@ impl App {
                 None
             }
             KeyCode::BackTab => {
-                let auto = !self.sandbox_off() && !self.auto_unavailable();
-                let mode = cycled(self.status.mode()?, auto);
+                let mode = cycled(self.status.mode()?.mode(), !self.auto_unavailable());
                 self.asked.cycle(mode);
                 Some(Command::SetMode(mode))
             }
@@ -1852,8 +1857,8 @@ fn fit_units<'a>(units: impl IntoIterator<Item = &'a [Row]>, width: u16) -> Vec<
 }
 
 /// The mode Shift+Tab switches to from `mode`: ask, allow and read in
-/// turn, then auto when `auto` says it can be had in the sandbox, and ask
-/// after it, so no key turns the sandbox off.
+/// turn, then auto in the sandbox when `auto` says it can be had, and ask
+/// after either auto, so no key turns the sandbox off.
 const fn cycled(mode: PermissionMode, auto: bool) -> PermissionMode {
     match mode {
         PermissionMode::Ask => PermissionMode::Allow,

@@ -209,7 +209,7 @@ mod tests {
             own: Vec::new(),
             data: root.join("data"),
             temp: temp::TempDir::create().unwrap(),
-            auto: std::sync::OnceLock::new(),
+            sandbox: std::sync::OnceLock::new(),
         };
         // The workspace's script comes first, so `git --version` can't be
         // taken for the program outside.

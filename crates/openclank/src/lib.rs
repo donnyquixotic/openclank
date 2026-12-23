@@ -30,7 +30,7 @@ use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use openclank_core::record::SessionId;
 
-use crate::launch::{Mode, Opening, Sandboxing};
+use crate::launch::{Mode, Opening};
 
 /// OpenClank, a terminal coding harness.
 #[derive(Debug, Parser)]
@@ -123,7 +123,7 @@ pub fn run() -> ExitCode {
     let flags = interactive::Flags {
         mode: cli.mode,
         model: cli.model.clone(),
-        sandboxing: Sandboxing::from_flag(cli.no_sandbox),
+        no_sandbox: cli.no_sandbox,
         remote: cli.remote,
     };
     if opening != Opening::New {

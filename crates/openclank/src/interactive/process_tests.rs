@@ -251,7 +251,7 @@ fn child() {
             &super::Flags {
                 mode: None,
                 model: None,
-                sandboxing: crate::launch::Sandboxing::On,
+                no_sandbox: false,
                 remote: false,
             },
         )

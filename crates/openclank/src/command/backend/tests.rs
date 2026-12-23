@@ -31,7 +31,7 @@ fn sandboxed(shell: &Path, work: &Path, runs: AutoRuns) -> Backend {
         data: work.join("../data"),
         #[cfg(unix)]
         temp: TempDir::create().unwrap(),
-        auto: OnceLock::new(),
+        sandbox: OnceLock::new(),
     }
 }
 
@@ -182,7 +182,7 @@ fn what_a_sandboxed_command_writes_to_tmpdir_is_inside_the_workspace_the_file_to
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
     let mut workspace = Workspace::open(&work, &[]).unwrap();
-    let backend = open(&mut workspace, &[], AutoRuns::Sandboxed, &[], &root).unwrap();
+    let backend = open(&mut workspace, &[], false, &[], &root).unwrap();
     assert_eq!(backend.auto(), Ok(AutoRuns::Sandboxed));
     let call = ShellCall::new(
         "echo x > \"$TMPDIR/made\" && printf %s \"$TMPDIR\"".to_owned(),
@@ -253,7 +253,7 @@ fn the_network_turned_on_or_off_mid_session_reaches_the_next_sandboxed_command()
 #[test]
 fn the_network_setting_leaves_auto_without_the_sandbox_as_you() {
     let backend = sandboxed(Path::new("/bin/sh"), Path::new("."), AutoRuns::Unsandboxed);
-    backend.set_network(true);
+    assert_eq!(backend.set_network(true), AutoRuns::Unsandboxed);
     assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
 }
 
@@ -350,7 +350,7 @@ fn a_protected_folder_reached_through_a_link_inside_stops_auto_and_its_commands_
     let path = || Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
     let link = work.join(".openclank");
     let message = format!(
-        "Not run: the sandbox can't protect `{0}`, because `{0}` is a link a command could change. Replace the link with what it points to, or use another mode or `--no-sandbox`.",
+        "Not run: the sandbox can't protect `{0}`, because `{0}` is a link a command could change. Replace the link with what it points to, or use another mode or auto (no sandbox).",
         link.display()
     );
     let mut entered = backend(Path::new("/bin/sh"), &work);
@@ -377,45 +377,73 @@ fn auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
     let root = crate::fixture::Scratch::created("backend");
     let mut backend = backend(Path::new("/bin/sh"), &root);
     backend.environment = Environment::new([("PATH".into(), "/nonexistent".into())], &[]);
-    assert_eq!(
-        backend.auto(),
-        Err("sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions".to_owned())
-    );
+    let refused = "sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions".to_owned();
+    assert_eq!(backend.auto(), Err(refused.clone()));
     assert!(matches!(
         placed(&backend, "true", Sandbox::Sandboxed),
         Err(CommandError::Start(_))
     ));
     // Auto without the sandbox needs none.
-    assert_eq!(backend.drop_sandbox(), Ok(()));
+    assert_eq!(
+        backend.switch(ModeChoice::AutoWithoutSandbox),
+        Ok(AutoRuns::Unsandboxed)
+    );
     assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
+    // The way back is refused and leaves it off.
+    assert_eq!(backend.switch(PermissionMode::Auto.into()), Err(refused));
+    assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
+    // Any other mode starts nothing, so it's taken, and auto fails after it.
+    assert_eq!(
+        backend.switch(PermissionMode::Ask.into()),
+        Ok(AutoRuns::Sandboxed)
+    );
+    assert!(backend.auto().is_err());
 }
 
 #[test]
-fn auto_with_the_sandbox_off_runs_as_you() {
-    let root = crate::fixture::Scratch::created("backend");
-    let backend = sandboxed(Path::new("/bin/sh"), &root, AutoRuns::Unsandboxed);
-    assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
-    assert_eq!(
-        placed(&backend, "true", Sandbox::Outside).unwrap(),
-        Exit::Code(0)
-    );
-}
-
-#[test]
-fn turning_the_sandbox_off_mid_session_runs_auto_as_you_and_never_at_a_root() {
-    let root = crate::fixture::Scratch::created("backend");
-    let in_project = backend(Path::new("/bin/sh"), &root);
-    assert_eq!(in_project.drop_sandbox(), Ok(()));
-    assert_eq!(in_project.auto(), Ok(AutoRuns::Unsandboxed));
-    assert_eq!(
-        placed(&in_project, "true", Sandbox::Outside).unwrap(),
-        Exit::Code(0)
-    );
+fn neither_auto_is_taken_at_a_root() {
     let at_root = backend(Path::new("/bin/sh"), Path::new("/"));
-    assert!(at_root.drop_sandbox().is_err_and(|why| {
-        why.starts_with("Auto mode doesn't start in your home directory or at a root")
-    }));
-    assert_eq!(at_root.runs(), AutoRuns::Sandboxed);
+    for choice in [PermissionMode::Auto.into(), ModeChoice::AutoWithoutSandbox] {
+        assert!(at_root.switch(choice).is_err_and(|why| {
+            why.starts_with("Auto mode doesn't start in your home directory or at a root")
+        }));
+        assert_eq!(at_root.runs(), AutoRuns::Sandboxed);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sandbox_turned_back_on_keeps_commands_in_and_off_again_lets_them_out() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let outside = root.join("outside");
+    let command = format!("echo x > ran && echo x > {}", outside.display());
+    let gets_out = |backend: &Backend, sandbox| {
+        let ended = placed(backend, &command, sandbox).unwrap();
+        fs::remove_file(work.join("ran")).unwrap();
+        let made = fs::remove_file(&outside).is_ok();
+        assert_eq!(ended == Exit::Code(0), made);
+        made
+    };
+    // Auto starts the sandbox at the switch, and after ask the next command
+    // in auto, an agent's, starts it.
+    for back in [PermissionMode::Auto, PermissionMode::Ask] {
+        let mut backend = backend(Path::new("/bin/sh"), &work);
+        backend.environment =
+            Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
+        for round in 0..2 {
+            backend.switch(ModeChoice::AutoWithoutSandbox).unwrap();
+            assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
+            assert!(gets_out(&backend, Sandbox::Outside), "{back:?} {round}");
+            backend.switch(back.into()).unwrap();
+            assert_eq!(backend.auto(), Ok(AutoRuns::Sandboxed));
+            assert!(!gets_out(&backend, Sandbox::Sandboxed), "{back:?} {round}");
+        }
+        // A command decided in the sandbox stays in it once it's off.
+        backend.switch(ModeChoice::AutoWithoutSandbox).unwrap();
+        assert!(!gets_out(&backend, Sandbox::Sandboxed));
+    }
 }
 
 /// Copies the sample `name` to `to`, outside the sandbox.
@@ -481,7 +509,7 @@ fn commands_get_the_git_setting_only_where_the_workspace_has_no_repository_of_it
             fs::write(work.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         }
         let mut workspace = Workspace::open(&work, &[]).unwrap();
-        let backend = open(&mut workspace, &[], AutoRuns::Sandboxed, &[], &root).unwrap();
+        let backend = open(&mut workspace, &[], false, &[], &root).unwrap();
         let call = ShellCall::new("env".to_owned(), 20);
         let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
         let mut printed = Vec::new();

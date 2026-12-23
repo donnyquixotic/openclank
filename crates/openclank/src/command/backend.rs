@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use openclank_core::record::{Exit, Sandbox};
+use openclank_core::permissions::ModeChoice;
+use openclank_core::record::{Exit, PermissionMode, Sandbox};
 use openclank_core::tools::command::{AutoRuns, CommandBackend, CommandError, Shell};
 use openclank_core::tools::{ShellCall, Stop};
 use openclank_core::workspace::Workspace;
@@ -25,8 +26,8 @@ pub(super) struct Backend {
     pub(super) runs_in: Shell,
     pub(super) workspace: PathBuf,
     pub(super) environment: Environment,
-    /// Whether you turned the sandbox off, at the start or since, so auto
-    /// runs commands as you.
+    /// Whether the session is in auto without the sandbox, so auto runs
+    /// commands as you.
     pub(super) unsandboxed: AtomicBool,
     /// Whether sandboxed commands share your network.
     pub(super) network: AtomicBool,
@@ -36,21 +37,16 @@ pub(super) struct Backend {
     pub(super) data: PathBuf,
     /// The session's temp directory, where sandboxed commands write.
     pub(super) temp: TempDir,
-    /// How auto runs commands, settled the first time it starts.
-    pub(super) auto: OnceLock<Placing>,
-}
-
-/// Where auto runs the commands it doesn't ask about.
-pub(super) enum Placing {
-    Sandbox(sandbox::Sandbox),
-    Unsandboxed,
+    /// Started once, at the first command or switch that needs it, and kept
+    /// to the session's end, on or off.
+    pub(super) sandbox: OnceLock<sandbox::Sandbox>,
 }
 
 /// The backend for commands in `workspace`: the shell found on the `PATH`,
-/// your environment without the variables `excluded` names, and for
-/// auto as `runs` says, with a sandbox that keeps `own` read-only and its
-/// lock in `data`. The session's temp directory, where sandboxed commands
-/// write, becomes part of `workspace`.
+/// your environment without the variables `excluded` names, and for auto
+/// a sandbox, with your network when `network` says, that keeps `own`
+/// read-only and its lock in `data`. The session's temp directory, where
+/// sandboxed commands write, becomes part of `workspace`.
 ///
 /// # Errors
 ///
@@ -59,7 +55,7 @@ pub(super) enum Placing {
 pub(crate) fn open(
     workspace: &mut Workspace,
     excluded: &[String],
-    runs: AutoRuns,
+    network: bool,
     own: &[PathBuf],
     data: &Path,
 ) -> io::Result<Arc<dyn CommandBackend>> {
@@ -71,12 +67,12 @@ pub(crate) fn open(
         runs_in,
         workspace: workspace.root().to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded).in_workspace(workspace.root()),
-        unsandboxed: (runs == AutoRuns::Unsandboxed).into(),
-        network: (runs == AutoRuns::SandboxedWithNetwork).into(),
+        unsandboxed: false.into(),
+        network: network.into(),
         own: own.to_vec(),
         data: data.to_owned(),
         temp,
-        auto: OnceLock::new(),
+        sandbox: OnceLock::new(),
     }))
 }
 
@@ -92,15 +88,16 @@ impl Backend {
         }
     }
 
-    /// Starts auto: never in your home directory or at a root, and only
-    /// once one command ran in the sandbox, unless it is off.
-    fn start_auto(&self) -> Result<Placing, String> {
-        self.in_a_project()?;
-        match self.runs() {
-            AutoRuns::Unsandboxed => Ok(Placing::Unsandboxed),
-            AutoRuns::Sandboxed => self.sandbox(false),
-            AutoRuns::SandboxedWithNetwork => self.sandbox(true),
+    /// Starts the sandbox unless it has started: never in your home
+    /// directory or at a root, and only once one command ran in it.
+    fn start_sandbox(&self) -> Result<(), String> {
+        // A refusal isn't kept, so the next try sees what you fixed.
+        if self.sandbox.get().is_none() {
+            self.in_a_project()?;
+            let started = self.probed()?;
+            self.sandbox.get_or_init(|| started);
         }
+        Ok(())
     }
 
     /// Refuses your home directory and a root, such as `/`, where the
@@ -119,18 +116,18 @@ impl Backend {
         Ok(())
     }
 
-    /// The sandbox for auto, with the `network` or without.
-    fn sandbox(&self, network: bool) -> Result<Placing, String> {
+    /// The sandbox for auto, once one command ran in it.
+    fn probed(&self) -> Result<sandbox::Sandbox, String> {
         sandbox::Sandbox::find(
             self.environment.path(),
             &self.workspace,
             self.temp.path(),
             &self.own,
-            network,
+            self.network.load(Ordering::Relaxed),
         )
         .and_then(|mut found| {
             found.share_lock(&self.data);
-            found.probe().map(|_| Placing::Sandbox(found))
+            found.probe().map(|_| found)
         })
         .map_err(|error| match error {
             sandbox::Unavailable::NotRun(
@@ -146,17 +143,14 @@ impl Backend {
 
     /// How `call` starts where `sandbox` says.
     fn launch(&self, call: &ShellCall, sandbox: Sandbox) -> Result<Launch, CommandError> {
-        match (sandbox, self.auto.get()) {
+        match (sandbox, self.sandbox.get()) {
             (Sandbox::Outside, _) => Ok(Launch::plain(
                 &self.shell,
                 call.command(),
                 &self.workspace,
                 &self.environment,
             )),
-            (
-                Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork,
-                Some(Placing::Sandbox(sandbox)),
-            ) => sandbox
+            (Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork, Some(sandbox)) => sandbox
                 .launch(&self.shell, call.command(), &self.environment)
                 .map_err(|error| match error {
                     #[cfg(target_os = "linux")]
@@ -170,7 +164,7 @@ impl Backend {
                         CommandError::NotRun(unprotected.to_string())
                     }
                 }),
-            (Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork, _) => Err(CommandError::Start(
+            (Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork, None) => Err(CommandError::Start(
                 io::Error::other("auto has no sandbox running"),
             )),
         }
@@ -195,29 +189,36 @@ impl CommandBackend for Backend {
     }
 
     fn auto(&self) -> Result<AutoRuns, String> {
-        // A refusal isn't kept, so the next try sees what you fixed.
-        if self.auto.get().is_none() {
-            let started = self.start_auto()?;
-            self.auto.get_or_init(|| started);
+        let runs = self.runs();
+        if runs != AutoRuns::Unsandboxed {
+            self.start_sandbox()?;
         }
-        Ok(self.runs())
+        Ok(runs)
     }
 
-    fn drop_sandbox(&self) -> Result<(), String> {
-        self.in_a_project()?;
-        self.unsandboxed.store(true, Ordering::Relaxed);
-        Ok(())
+    fn switch(&self, choice: ModeChoice) -> Result<AutoRuns, String> {
+        match choice {
+            ModeChoice::AutoWithoutSandbox => self.in_a_project()?,
+            ModeChoice::Mode(PermissionMode::Auto) => self.start_sandbox()?,
+            ModeChoice::Mode(
+                PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow,
+            ) => {}
+        }
+        let unsandboxed = choice == ModeChoice::AutoWithoutSandbox;
+        self.unsandboxed.store(unsandboxed, Ordering::Relaxed);
+        Ok(self.runs())
     }
 
     fn shell(&self) -> Shell {
         self.runs_in
     }
 
-    fn set_network(&self, network: bool) {
+    fn set_network(&self, network: bool) -> AutoRuns {
         self.network.store(network, Ordering::Relaxed);
-        if let Some(Placing::Sandbox(sandbox)) = self.auto.get() {
+        if let Some(sandbox) = self.sandbox.get() {
             sandbox.share_network(network);
         }
+        self.runs()
     }
 }
 

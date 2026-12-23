@@ -12,6 +12,7 @@ use std::num::NonZeroUsize;
 use openclank_core::session::MOST_AGENTS;
 
 use openclank_core::frontend::{Command, ModelRole, View};
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, PermissionMode};
 use openclank_core::tools::command::AutoRuns;
@@ -119,11 +120,11 @@ impl App {
     /// start found of the sandbox, then the files and endpoints in use.
     pub(super) fn open_status(&mut self) {
         let model = self.status.model().unwrap_or("none");
-        let sandbox = match &self.sandbox {
-            SandboxCheck::NotChecked => "checked when you switch to auto",
-            SandboxCheck::Ready => "ready",
-            SandboxCheck::Off => "off: auto runs commands as you",
-            SandboxCheck::Unavailable(why) => why,
+        let sandbox = match (self.status.mode(), &self.sandbox) {
+            (Some(ModeChoice::AutoWithoutSandbox), _) => "off: auto runs commands as you",
+            (_, SandboxCheck::NotChecked) => "checked when you switch to auto",
+            (_, SandboxCheck::Ready) => "ready",
+            (_, SandboxCheck::Unavailable(why)) => why,
         };
         let network = if self.status.auto == AutoRuns::SandboxedWithNetwork {
             format!("{}network on", mark::separator())
@@ -340,16 +341,7 @@ impl App {
                 self.transcript.set_view(view);
                 None
             }
-            Change::Network(network) => {
-                if self.status.auto != AutoRuns::Unsandboxed {
-                    self.status.auto = if network {
-                        AutoRuns::SandboxedWithNetwork
-                    } else {
-                        AutoRuns::Sandboxed
-                    };
-                }
-                Some(Command::SetNetwork(network))
-            }
+            Change::Network(network) => Some(Command::SetNetwork(network)),
             Change::Screen(screen) => {
                 self.screen = screen;
                 None

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::frontend::{Command, ModelRole, Submission};
+use crate::permissions::ModeChoice;
 use crate::record::{Binding, Compacted, InputSource, ModeSet, PermissionMode, UserInput};
 use crate::session::inbox::Inbound;
 
@@ -458,24 +459,56 @@ fn a_clear_start_before_any_plan_is_refused_once_and_planning_goes_on() {
     assert_eq!(h.session.mode(), PermissionMode::Ask);
 }
 
+/// Accepts the plan, as `h` answers it.
+fn accept(h: &mut Harness) {
+    send(h, Command::AcceptPlan { clear: false });
+    h.session.accept_plan_if_asked().unwrap();
+}
+
 #[test]
-fn asking_for_auto_leaves_planning_even_when_auto_is_refused() {
-    for (command, mode) in [
-        (Command::SetMode(PermissionMode::Auto), PermissionMode::Read),
-        (Command::AutoWithoutSandbox, PermissionMode::Auto),
-    ] {
+fn a_refused_switch_to_auto_leaves_the_plan_waiting_and_a_taken_one_doesnt() {
+    let planned_without_sandbox = || {
         let mut h = planned();
         let mut backend = shell::Backend::default();
         backend.auto = Err("no sandbox".to_owned());
         h.session.shell = Some(Arc::new(backend));
-        send(&mut h, command);
-        send(&mut h, Command::AcceptPlan { clear: false });
-        h.session.accept_plan_if_asked().unwrap();
-        h.session.accept_plan_if_asked().unwrap();
-        assert_eq!(h.session.mode(), mode);
-        let mut refused = errors(&h);
-        refused.retain(|error| error != "no sandbox");
-        assert_eq!(refused, ["No plan is waiting: /plan starts one."]);
+        h
+    };
+    let mut refused = planned_without_sandbox();
+    send(&mut refused, Command::SetMode(PermissionMode::Auto));
+    assert_eq!(refused.session.mode(), PermissionMode::Read);
+    accept(&mut refused);
+    assert_eq!(errors(&refused), ["no sandbox"]);
+    assert_eq!(refused.session.mode(), PermissionMode::Ask);
+
+    let mut taken = planned_without_sandbox();
+    send(&mut taken, Command::AutoWithoutSandbox);
+    accept(&mut taken);
+    assert_eq!(errors(&taken), ["No plan is waiting: /plan starts one."]);
+    assert_eq!(taken.session.mode(), PermissionMode::Auto);
+}
+
+#[test]
+fn a_plan_made_from_either_auto_turns_the_sandbox_on_and_accepting_it_returns_to_that_auto() {
+    for (switch, choice) in [
+        (
+            Command::SetMode(PermissionMode::Auto),
+            PermissionMode::Auto.into(),
+        ),
+        (Command::AutoWithoutSandbox, ModeChoice::AutoWithoutSandbox),
+    ] {
+        let mut h = harness(vec![reply("1. Add x.")]);
+        let backend = shell::Backend::default();
+        let switched = Arc::clone(&backend.switched);
+        h.session.shell = Some(Arc::new(backend));
+        send(&mut h, switch);
+        send(&mut h, Command::Plan("Plan: add x".to_owned()));
+        let read = PermissionMode::Read.into();
+        assert_eq!(*switched.lock().unwrap(), Some(read));
+        run(&mut h);
+        accept(&mut h);
+        assert_eq!(*switched.lock().unwrap(), Some(choice));
+        assert_eq!(h.session.mode(), PermissionMode::Auto);
     }
 }
 

@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::inbox::{Inbound, Woke};
 use super::{Session, SessionError, error_message};
 use crate::frontend::Command;
+use crate::permissions::ModeChoice;
 use crate::record::{
     EngineError, InputState, RecordBody, Refusal, Shutdown, ShutdownReason, TurnEnd,
 };
@@ -248,18 +249,10 @@ impl Session {
             Command::SetRole { role, model } => {
                 self.open_role(role, model.as_ref(), "this session keeps what it had")
             }
-            Command::SetMode(mode) => {
-                self.planning.leave();
-                self.set_mode(mode)
-            }
-            Command::AutoWithoutSandbox => {
-                self.planning.leave();
-                self.set_auto_without_sandbox()
-            }
+            Command::SetMode(mode) => self.set_mode(mode.into()),
+            Command::AutoWithoutSandbox => self.set_mode(ModeChoice::AutoWithoutSandbox),
             Command::SetNetwork(network) => {
-                if let Some(shell) = &self.shell {
-                    shell.set_network(network);
-                }
+                self.set_network(network);
                 Ok(())
             }
             Command::ShowPermissions => {

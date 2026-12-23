@@ -734,3 +734,54 @@ fn a_cmd_exe_in_the_workspace_never_stands_in_for_the_probes() {
     .unwrap();
     assert_eq!(fixture.sandbox.probe().unwrap(), "MXC");
 }
+
+#[test]
+fn the_sandbox_turned_back_on_keeps_commands_in_and_off_again_lets_them_out() {
+    use std::sync::OnceLock;
+
+    use openclank_core::permissions::ModeChoice;
+    use openclank_core::record::{PermissionMode, Sandbox as Placed};
+    use openclank_core::tools::ShellCall;
+    use openclank_core::tools::command::{AutoRuns, CommandBackend as _, Shell};
+
+    use crate::command::backend::Backend;
+    use crate::command::environment::Environment;
+
+    let fixture = Fixture::new();
+    let outside = fixture.home.join("made.txt");
+    let backend = Backend {
+        shell: fixture.shell,
+        runs_in: Shell::PowerShell,
+        workspace: fixture.workspace.clone(),
+        environment: Environment::new(std::env::vars_os(), &[]),
+        unsandboxed: false.into(),
+        network: false.into(),
+        own: vec![fixture.own],
+        data: fixture.workspace.with_file_name("data"),
+        temp: fixture.temp,
+        // The fixture's names `openclank` as its launcher, not this test.
+        sandbox: OnceLock::from(fixture.sandbox),
+    };
+    let command = format!(
+        "Set-Content -Path ran.txt -Value x; Set-Content -Path '{}' -Value x",
+        outside.display()
+    );
+    let gets_out = |choice| {
+        let placed = match backend.switch(choice).unwrap() {
+            AutoRuns::Unsandboxed => Placed::Outside,
+            AutoRuns::Sandboxed | AutoRuns::SandboxedWithNetwork => Placed::Sandboxed,
+        };
+        let call = ShellCall::new(command.clone(), 60);
+        let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+        backend.run(&call, placed, &stop, &mut |_| {}).unwrap();
+        fs::remove_file(fixture.workspace.join("ran.txt")).unwrap();
+        fs::remove_file(&outside).is_ok()
+    };
+    for back in [PermissionMode::Auto, PermissionMode::Ask] {
+        assert!(
+            gets_out(ModeChoice::AutoWithoutSandbox),
+            "off before {back:?}"
+        );
+        assert!(!gets_out(back.into()), "on by {back:?}");
+    }
+}

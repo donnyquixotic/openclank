@@ -79,7 +79,7 @@ pub(crate) enum NotRun {
     /// A protected folder is reached through `link`, inside a writable
     /// place, so a command could point it elsewhere.
     #[error(
-        "Not run: the sandbox can't protect `{}`, because `{}` is a link a command could change. Replace the link with what it points to, or use another mode or `--no-sandbox`.",
+        "Not run: the sandbox can't protect `{}`, because `{}` is a link a command could change. Replace the link with what it points to, or use another mode or auto (no sandbox).",
         path.display(),
         link.display()
     )]
@@ -97,14 +97,14 @@ pub(crate) enum NotRun {
     /// which a command could rename, and MXC can't stop that alone.
     #[cfg(windows)]
     #[error(
-        "Not run: the sandbox can't keep `{}` in place, because a command could rename `{}` above it. Move what it names out of the workspace, or use another mode or `--no-sandbox`.",
+        "Not run: the sandbox can't keep `{}` in place, because a command could rename `{}` above it. Move what it names out of the workspace, or use another mode or auto (no sandbox).",
         path.display(),
         folder.display()
     )]
     Movable { path: PathBuf, folder: PathBuf },
     #[cfg(windows)]
     #[error(
-        "Not run: MXC takes only Unicode paths, and `{}` isn't one. Use another mode or `--no-sandbox`.",
+        "Not run: MXC takes only Unicode paths, and `{}` isn't one. Use another mode or auto (no sandbox).",
         .0.display()
     )]
     Unicode(PathBuf),
@@ -417,7 +417,7 @@ fn status_line(
 }
 
 /// What auto needs where nothing can be done for the sandbox.
-const ONLY_UNSANDBOXED: &str = "Auto mode runs here only without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions";
+const ONLY_UNSANDBOXED: &str = "Auto mode runs here only without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions";
 
 /// How `doctor` and auto say that the sandbox can't run, and what to
 /// do: fix it and switch to auto again, which looks for the sandbox
@@ -425,7 +425,7 @@ const ONLY_UNSANDBOXED: &str = "Auto mode runs here only without the sandbox, as
 pub(crate) fn unavailable(error: &Unavailable) -> String {
     match error.fix() {
         Some(fix) => format!(
-            "unavailable: {error}. {fix}, then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
+            "unavailable: {error}. {fix}, then switch to auto again; or run auto without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions"
         ),
         None => format!("unavailable: {error}. {ONLY_UNSANDBOXED}"),
     }

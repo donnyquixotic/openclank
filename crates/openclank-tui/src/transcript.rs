@@ -286,7 +286,7 @@ impl Transcript {
             | EventKind::Context(_)
             | EventKind::CommandOutput { .. }
             | EventKind::Retrying(_)
-            | EventKind::SandboxOff => {}
+            | EventKind::AutoRuns(_) => {}
         }
     }
 

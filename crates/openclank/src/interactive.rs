@@ -18,7 +18,8 @@ use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread::{self, JoinHandle};
 
 use openclank_core::frontend::{Command, Event};
-use openclank_core::record::{Effort, PermissionMode, SessionId, TurnEnd};
+use openclank_core::permissions::ModeChoice;
+use openclank_core::record::{Effort, SessionId, TurnEnd};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, Session, SessionError};
 use openclank_tui::settings::ServersChanged;
@@ -29,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::shown::project_guidance;
 use crate::connect::Connection;
-use crate::launch::{self, IfHeld, LaunchError, Mode, Opening, Place, Sandboxing};
+use crate::launch::{self, IfHeld, LaunchError, Mode, Opening, Place};
 use crate::{paths, report, setup};
 
 /// Why the interactive session could not run.
@@ -54,7 +55,7 @@ enum InteractiveError {
 /// The keys the panic hook redacts with, once a session holds them.
 type Known = RwLock<Option<Redactor>>;
 
-/// What the command line sets for every session it opens.
+/// What the command line sets for the sessions it opens.
 #[derive(Clone, Debug)]
 pub(crate) struct Flags {
     /// The mode to start in, over the configuration's.
@@ -62,14 +63,16 @@ pub(crate) struct Flags {
     /// The model, as `endpoint/model`, over the model variable and the
     /// configuration's, for the session the command line opens.
     pub(crate) model: Option<String>,
-    pub(crate) sandboxing: Sandboxing,
+    /// `--no-sandbox`: the session the command line opens, when it starts
+    /// in auto, starts without the sandbox.
+    pub(crate) no_sandbox: bool,
     /// `--remote`: remote is turned on as the session starts.
     pub(crate) remote: bool,
 }
 
 /// Runs the interactive session `opening` names, then each one `/resume`
-/// picks, each as `flags` set it but the model, which is the first's
-/// alone, and returns the exit code.
+/// picks, each as `flags` set it but the model and the sandbox, which are
+/// the first's alone, and returns the exit code.
 pub(crate) fn main(opening: Opening, flags: &Flags) -> ExitCode {
     // As in `exec`: every key read joins this redactor, and a failure is
     // redacted with what was known when it happened.
@@ -126,16 +129,14 @@ fn has_heavy_angle(variable: impl Fn(&str) -> Option<OsString>) -> bool {
 
 /// What a session hands the next one `/clear`, `/resume`, `/fork`,
 /// `/setup` or `/mcp` opens: the mode it ended in, not the one the program
-/// started in, whether the sandbox stays off, and the phone remote; for a fork the message picked, for its
+/// started in, and the phone remote; for a fork the message picked, for its
 /// input, and the reads outside the folder you allowed; the model in force,
 /// or setup's, and what setup says; after `/mcp`, what changed.
 #[derive(Default)]
 struct Carried {
     /// The fullscreen view, still up unless `/setup` asked in between.
     screen: Option<Restore>,
-    mode: Option<PermissionMode>,
-    /// The sandbox stays off, as it was in the same session opened again.
-    sandbox_off: bool,
+    mode: Option<ModeChoice>,
     /// The same remote, on or off, so a paired phone stays connected.
     remote: Option<Box<dyn Remote>>,
     draft: Option<String>,
@@ -155,9 +156,7 @@ struct Ended {
     screen: Option<Restore>,
     /// The session that ended, which `/setup` and `/mcp` open again.
     session: SessionId,
-    mode: Option<PermissionMode>,
-    /// Whether auto ran commands without the sandbox.
-    sandbox_off: bool,
+    mode: Option<ModeChoice>,
     remote: Option<Box<dyn Remote>>,
     /// The session model in force, as `endpoint/model`, and its effort.
     model: Option<(String, Option<Effort>)>,
@@ -187,13 +186,12 @@ fn sessions(
         };
         // The launch line's model is the first session's: one opened later
         // runs on the model kept, or else on the one it names last.
+        // A later session's sandbox is as the one before left it.
         flags.model = None;
-        let (mode, sandbox_off) =
-            carried_over(&ended.next, ended.mode, ended.sandbox_off, flags.sandboxing);
+        flags.no_sandbox = false;
         carried = Carried {
             screen: ended.screen,
-            mode,
-            sandbox_off,
+            mode: ended.mode,
             remote: ended.remote,
             model: model_kept(&ended.next, ended.model),
             ..Carried::default()
@@ -447,12 +445,7 @@ fn run(
     let connection = connection(&place, carried.model.as_ref(), flags, redactor)?;
     let mode = carried
         .mode
-        .unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
-    let sandboxing = if carried.sandbox_off {
-        Sandboxing::Off
-    } else {
-        flags.sandboxing
-    };
+        .unwrap_or_else(|| launch::mode(flags.mode, connection.mode, flags.no_sandbox));
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
     // No key is read after this until the next session, so the hook's copy
@@ -469,7 +462,7 @@ fn run(
             .remote(runtime.handle().clone())
             .map(|runner| Box::new(runner) as Box<dyn Remote>)
     });
-    let app = interface(&place, &connection, remote, sandboxing);
+    let app = interface(&place, &connection, remote);
     let mut details = place.details();
     let prompts = place.prompts();
     let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
@@ -478,7 +471,7 @@ fn run(
     let mut screen = asking(runtime, signals, || {
         #[cfg(all(test, unix))]
         process_tests::trusting(carried.screen.is_some());
-        launch::trust_folder(&mut place, &connection, sandboxing, carried.screen, quit)
+        launch::trust_folder(&mut place, &connection, mode, carried.screen, quit)
     })?;
     // Written over the view, these would be gone once the session draws.
     let mut kept = screen.is_some().then(Vec::new);
@@ -486,7 +479,6 @@ fn run(
         place,
         connection,
         mode,
-        sandboxing,
         emit,
         IfHeld::TakeOver,
         quit,
@@ -496,6 +488,7 @@ fn run(
     details.push(project_guidance(&started.project_guidance));
     let mut app = app
         .with_start(&started.start)
+        .with_auto(started.auto)
         .with_skills(started.menu)
         .with_path_entries(started.path_entries)
         .with_details(details)
@@ -538,7 +531,7 @@ fn run(
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     let screen = shown.map_err(InteractiveError::Terminal)?;
     ended.map_err(InteractiveError::Session)?;
-    let (mode, sandbox_off, model) = (app.mode(), app.sandbox_off(), app.model());
+    let (mode, model) = (app.mode(), app.model());
     // A session that ends with no other to open takes the remote with it.
     let remote = app.take_remote();
     Ok(app.into_next().map(|next| Ended {
@@ -546,7 +539,6 @@ fn run(
         screen,
         session: id,
         mode,
-        sandbox_off,
         remote,
         model,
     }))
@@ -633,12 +625,7 @@ fn event_channel() -> (EventSink, std_mpsc::Receiver<Event>) {
 }
 
 /// The interface for a session at `place` on `connection`, with `remote`.
-fn interface(
-    place: &Place,
-    connection: &Connection,
-    remote: Option<Box<dyn Remote>>,
-    sandboxing: Sandboxing,
-) -> App {
+fn interface(place: &Place, connection: &Connection, remote: Option<Box<dyn Remote>>) -> App {
     let mut app = App::new(Arc::clone(&connection.redactor));
     if let Some(personal) = place.personal() {
         app = app.with_personal(Box::new(personal));
@@ -646,8 +633,7 @@ fn interface(
     if let Some(remote) = remote {
         app = app.with_remote(remote);
     }
-    app.with_auto(sandboxing.auto(connection.network))
-        .with_models(connection.models.names())
+    app.with_models(connection.models.names())
         .with_reasoning(connection.models.reasoning())
         .with_model_names(connection.models.short_names())
         .with_model_prices(connection.models.prices())
@@ -657,25 +643,6 @@ fn interface(
         .with_screen(connection.tui)
         .with_usage(connection.usage)
         .with_git_root(place.git_root().map(Path::to_owned))
-}
-
-/// The mode and whether the sandbox stays off that a session ended in
-/// `mode`, with the sandbox off when `sandbox_off`, hands the one `next`
-/// opens: the same session, opened again by `/setup` or `/mcp`, keeps both,
-/// and another gets the mode [`handed_on`] says and the sandbox as the
-/// program started.
-fn carried_over(
-    next: &Next,
-    mode: Option<PermissionMode>,
-    sandbox_off: bool,
-    sandboxing: Sandboxing,
-) -> (Option<PermissionMode>, bool) {
-    match next {
-        Next::Setup | Next::Reopen(_) => (mode, sandbox_off),
-        Next::Resume(_) | Next::Fork { .. } | Next::New => {
-            (handed_on(mode, sandbox_off, sandboxing), false)
-        }
-    }
 }
 
 /// The session model and its effort that a session ended on, `model`,
@@ -691,64 +658,14 @@ fn model_kept(
     }
 }
 
-/// The mode a session hands the next one: not auto from one that turned
-/// the sandbox off without `--no-sandbox`, so the next starts as the
-/// program did.
-fn handed_on(
-    mode: Option<PermissionMode>,
-    sandbox_off: bool,
-    sandboxing: Sandboxing,
-) -> Option<PermissionMode> {
-    mode.filter(|&mode| {
-        mode != PermissionMode::Auto || !sandbox_off || sandboxing == Sandboxing::Off
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use openclank_core::record::{Effort, PermissionMode, SessionId};
+    use openclank_core::record::{Effort, SessionId};
     use openclank_core::redact::Redactor;
     use openclank_tui::Next;
     use openclank_tui::settings::ServersChanged;
 
-    use super::{carried_over, handed_on, model_kept, panic_line};
-    use crate::launch::Sandboxing;
-
-    #[test]
-    fn only_the_same_session_opened_again_keeps_the_sandbox_off() {
-        let auto = Some(PermissionMode::Auto);
-        let changed = ServersChanged::Removed {
-            name: "files".to_owned(),
-            rule: false,
-        };
-        // `/setup` opens the same session again whether it saved, failed or
-        // was cancelled.
-        for same in [Next::Setup, Next::Reopen(changed)] {
-            assert_eq!(
-                carried_over(&same, auto, true, Sandboxing::On),
-                (auto, true)
-            );
-            assert_eq!(
-                carried_over(&same, auto, false, Sandboxing::On),
-                (auto, false)
-            );
-        }
-        let fork = Next::Fork {
-            fork: SessionId::generate(),
-            draft: None,
-            reads: Vec::new(),
-        };
-        for other in [Next::New, Next::Resume(SessionId::generate()), fork] {
-            assert_eq!(
-                carried_over(&other, auto, true, Sandboxing::On),
-                (None, false)
-            );
-            assert_eq!(
-                carried_over(&other, auto, false, Sandboxing::On),
-                (auto, false)
-            );
-        }
-    }
+    use super::{model_kept, panic_line};
 
     #[test]
     fn clear_setup_and_mcp_keep_the_model_in_force_and_a_resumed_session_runs_on_its_own() {
@@ -768,16 +685,6 @@ mod tests {
         for own in [Next::Resume(SessionId::generate()), fork] {
             assert_eq!(model_kept(&own, model.clone()), None);
         }
-    }
-
-    #[test]
-    fn auto_without_the_sandbox_is_not_handed_on_without_the_flag() {
-        let auto = Some(PermissionMode::Auto);
-        assert_eq!(handed_on(auto, false, Sandboxing::On), auto);
-        assert_eq!(handed_on(auto, true, Sandboxing::On), None);
-        assert_eq!(handed_on(auto, true, Sandboxing::Off), auto);
-        let read = Some(PermissionMode::Read);
-        assert_eq!(handed_on(read, true, Sandboxing::On), read);
     }
 
     #[cfg(unix)]

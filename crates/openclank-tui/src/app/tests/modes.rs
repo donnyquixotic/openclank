@@ -2,15 +2,17 @@
 //! Shift+Tab's cycle.
 
 use openclank_core::frontend::EventKind;
-use openclank_core::record::{EngineError, ModeSet, PermissionMode};
+use openclank_core::permissions::ModeChoice;
+use openclank_core::record::{EngineError, ModeSet, PermissionMode, ToolStatus};
 use openclank_core::tools::command::AutoRuns;
 
+use super::delegation::{CHILD, PARENT, background_command, in_background};
 use super::*;
 use crate::mark::Mark;
 use crate::testing::event;
 
 /// What the engine records when bubblewrap is missing.
-const REFUSED: &str = "sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions";
+const REFUSED: &str = "sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions";
 
 fn shift_tab() -> KeyEvent {
     KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)
@@ -20,12 +22,10 @@ fn in_mode(app: &mut App, mode: PermissionMode) {
     app.apply(&record(RecordBody::Mode(ModeSet { mode })));
 }
 
-/// An interface whose sandbox is on, off or found unavailable, in `mode`.
+/// An interface in `mode` with the sandbox on, after a switch to auto was
+/// refused when `state` says so.
 fn sandbox(state: Sandbox, mode: PermissionMode) -> App {
-    let mut app = match state {
-        Sandbox::Off => app().with_auto(AutoRuns::Unsandboxed),
-        Sandbox::On | Sandbox::Unavailable => app(),
-    };
+    let mut app = app();
     in_mode(&mut app, mode);
     if state == Sandbox::Unavailable {
         refuse(&mut app);
@@ -34,11 +34,18 @@ fn sandbox(state: Sandbox, mode: PermissionMode) -> App {
     app
 }
 
+/// An interface in auto without the sandbox.
+fn without_sandbox() -> App {
+    let mut app = app().with_auto(AutoRuns::Unsandboxed);
+    in_mode(&mut app, PermissionMode::Auto);
+    finished(&mut app);
+    app
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sandbox {
     On,
     Unavailable,
-    Off,
 }
 
 /// The engine refuses a switch to auto.
@@ -51,8 +58,24 @@ fn refuse(app: &mut App) {
 
 /// The engine takes the switch to auto without the sandbox.
 fn sandbox_turned_off(app: &mut App) {
-    app.apply(&event(EventKind::SandboxOff));
+    app.apply(&event(EventKind::AutoRuns(AutoRuns::Unsandboxed)));
     in_mode(app, PermissionMode::Auto);
+}
+
+/// The engine takes a switch to `mode`, the sandbox on.
+fn switched(app: &mut App, mode: PermissionMode) {
+    app.apply(&event(EventKind::AutoRuns(AutoRuns::Sandboxed)));
+    in_mode(app, mode);
+}
+
+/// The lines finished since the last call, without the blank rows between
+/// them.
+fn said(app: &mut App) -> Vec<String> {
+    app.take_finished(200)
+        .iter()
+        .map(ToString::to_string)
+        .filter(|line| !line.is_empty())
+        .collect()
 }
 
 /// The screen at `width` by `height`, its rows trimmed.
@@ -136,21 +159,24 @@ fn only_the_submitted_command_and_the_panel_row_turn_the_sandbox_off() {
 
 #[test]
 fn shift_tab_never_turns_the_sandbox_off_from_any_mode() {
-    for state in [Sandbox::On, Sandbox::Unavailable, Sandbox::Off] {
-        for start in [
-            PermissionMode::Read,
-            PermissionMode::Ask,
-            PermissionMode::Allow,
-            PermissionMode::Auto,
-        ] {
-            let mut app = sandbox(state, start);
-            for _ in 0..12 {
-                let sent = app.key(shift_tab());
-                let Some(Command::SetMode(mode)) = sent else {
-                    panic!("{state:?} from {start:?}: {sent:?}");
-                };
-                in_mode(&mut app, mode);
-            }
+    let modes = [
+        PermissionMode::Read,
+        PermissionMode::Ask,
+        PermissionMode::Allow,
+        PermissionMode::Auto,
+    ];
+    let starts = [Sandbox::On, Sandbox::Unavailable]
+        .into_iter()
+        .flat_map(|state| modes.map(|mode| sandbox(state, mode)))
+        .chain([without_sandbox()]);
+    for mut app in starts {
+        for _ in 0..12 {
+            let sent = app.key(shift_tab());
+            let Some(Command::SetMode(mode)) = sent else {
+                panic!("{sent:?}");
+            };
+            switched(&mut app, mode);
+            assert_eq!(app.mode(), Some(mode.into()));
         }
     }
 }
@@ -159,16 +185,14 @@ fn shift_tab_never_turns_the_sandbox_off_from_any_mode() {
 fn shift_tab_reaches_auto_last_and_only_while_the_sandbox_can_be_had() {
     let next = |state, from| sandbox(state, from).key(shift_tab());
     let to = |mode| Some(Command::SetMode(mode));
-    for (from, on, unavailable, off) in [
+    for (from, on, unavailable) in [
         (
             PermissionMode::Ask,
-            PermissionMode::Allow,
             PermissionMode::Allow,
             PermissionMode::Allow,
         ),
         (
             PermissionMode::Allow,
-            PermissionMode::Read,
             PermissionMode::Read,
             PermissionMode::Read,
         ),
@@ -176,11 +200,9 @@ fn shift_tab_reaches_auto_last_and_only_while_the_sandbox_can_be_had() {
             PermissionMode::Read,
             PermissionMode::Auto,
             PermissionMode::Ask,
-            PermissionMode::Ask,
         ),
         (
             PermissionMode::Auto,
-            PermissionMode::Ask,
             PermissionMode::Ask,
             PermissionMode::Ask,
         ),
@@ -191,8 +213,8 @@ fn shift_tab_reaches_auto_last_and_only_while_the_sandbox_can_be_had() {
             to(unavailable),
             "{from:?}"
         );
-        assert_eq!(next(Sandbox::Off, from), to(off), "{from:?}");
     }
+    assert_eq!(without_sandbox().key(shift_tab()), to(PermissionMode::Ask));
     // A press that finds the sandbox unavailable says why once and stays;
     // the next passes over auto.
     let mut app = sandbox(Sandbox::On, PermissionMode::Read);
@@ -248,9 +270,8 @@ fn only_the_switch_shift_tab_asked_for_goes_without_a_line() {
 #[test]
 fn the_switch_shows_auto_without_the_sandbox_and_hands_on_that_it_is_off() {
     let mut app = sandbox(Sandbox::On, PermissionMode::Ask);
-    assert!(!app.sandbox_off());
     sandbox_turned_off(&mut app);
-    assert!(app.sandbox_off());
+    assert_eq!(app.mode(), Some(ModeChoice::AutoWithoutSandbox));
     assert_eq!(
         finished(&mut app)
             .into_iter()
@@ -345,22 +366,86 @@ fn auto_found_unavailable_is_passed_over_and_auto_without_the_sandbox_stays() {
 }
 
 #[test]
-fn without_the_sandbox_auto_is_one_row_that_says_it_runs_as_you() {
-    let mut app = sandbox(Sandbox::Off, PermissionMode::Ask);
+fn from_auto_without_the_sandbox_the_auto_row_and_the_typed_mode_turn_it_on() {
+    let mut app = without_sandbox();
     submit(&mut app, "/permissions");
     let shown = rows(&app, 80, 24);
-    assert!(
+    for row in [
+        "    auto   Edits and runs commands in the sandbox unasked; asks to leave it",
+        "❯ ● auto (no sandbox)  Edits the workspace and runs commands as you, unasked",
+    ] {
+        assert!(shown.iter().any(|shown| shown == row), "{shown:#?}");
+    }
+    app.key(key(KeyCode::Up));
+    let auto = Some(Command::SetMode(PermissionMode::Auto));
+    assert_eq!(app.key(key(KeyCode::Enter)), auto);
+    assert_eq!(submit(&mut app, "/permissions auto"), auto);
+    switched(&mut app, PermissionMode::Auto);
+    assert_eq!(said(&mut app), ["Mode: auto", "● sandbox ready"]);
+    assert_eq!(app.mode(), Some(PermissionMode::Auto.into()));
+}
+
+#[test]
+fn a_refused_switch_back_leaves_the_mode_shown_and_is_remembered_past_it() {
+    let mut app = without_sandbox();
+    submit(&mut app, "/permissions auto");
+    refuse(&mut app);
+    assert!(!said(&mut app).join("\n").contains("Mode:"));
+    assert_eq!(app.mode(), Some(ModeChoice::AutoWithoutSandbox));
+    let status = |app: &mut App| {
+        app.open_status();
+        let shown = rows(app, 80, 24).join("\n");
+        app.key(key(KeyCode::Esc));
         shown
-            .iter()
-            .any(|row| row == "    auto   Edits the workspace and runs commands as you, unasked"),
-        "{shown:#?}"
+    };
+    assert!(status(&mut app).contains("Sandbox  off: auto runs commands as you"));
+    // Entered again, the reason still dims the row, which the keys pass.
+    sandbox_turned_off(&mut app);
+    submit(&mut app, "/permissions");
+    let shown = rows(&app, 80, 24).join("\n");
+    assert!(
+        shown.contains("    auto   sandbox unavailable: bubblewrap isn't installed"),
+        "{shown}"
     );
-    assert!(!shown.iter().any(|row| row.contains("auto (no sandbox)  ")));
-    app.key(key(KeyCode::End));
+    app.key(key(KeyCode::Up));
     assert_eq!(
         app.key(key(KeyCode::Enter)),
-        Some(Command::SetMode(PermissionMode::Auto))
+        Some(Command::SetMode(PermissionMode::Allow))
     );
+    switched(&mut app, PermissionMode::Allow);
+    let shown = status(&mut app);
+    assert!(shown.contains("sandbox unavailable"), "{shown}");
+}
+
+#[test]
+fn leaving_auto_without_the_sandbox_says_what_still_runs_outside_it() {
+    const LINE: &str = "Commands already running finish outside the sandbox; agents use it from their next command.";
+    let agent = vec![in_background(CHILD, "worker-1")];
+    let mut app = sandbox(Sandbox::On, PermissionMode::Auto);
+    app.apply(&agent[0]);
+    said(&mut app);
+    switched(&mut app, PermissionMode::Ask);
+    assert_eq!(said(&mut app), ["Mode: ask"], "it ran in the sandbox");
+    let command = background_command(PARENT, 40, "npm run dev", ToolStatus::Ok);
+    for (work, says) in [(agent, true), (command, true), (Vec::new(), false)] {
+        for by_key in [false, true] {
+            let mut app = without_sandbox();
+            for event in &work {
+                app.apply(event);
+            }
+            said(&mut app);
+            if by_key {
+                app.key(shift_tab());
+            }
+            switched(&mut app, PermissionMode::Ask);
+            let named = (!by_key).then_some("Mode: ask");
+            let expected: Vec<&str> = named.into_iter().chain(says.then_some(LINE)).collect();
+            assert_eq!(said(&mut app), expected, "by key: {by_key}");
+            // Said once, and never on the way in.
+            sandbox_turned_off(&mut app);
+            assert!(!said(&mut app).contains(&LINE.to_owned()));
+        }
+    }
 }
 
 #[test]
@@ -393,12 +478,14 @@ fn tab_reads_the_rules_and_comes_back_to_the_modes() {
 
 #[test]
 fn the_modes_tab_as_drawn() {
-    for (name, state) in [
-        ("on", Sandbox::On),
-        ("unavailable", Sandbox::Unavailable),
-        ("off", Sandbox::Off),
+    for (name, mut app) in [
+        ("on", sandbox(Sandbox::On, PermissionMode::Ask)),
+        (
+            "unavailable",
+            sandbox(Sandbox::Unavailable, PermissionMode::Ask),
+        ),
+        ("off", without_sandbox()),
     ] {
-        let mut app = sandbox(state, PermissionMode::Ask);
         submit(&mut app, "/permissions");
         for (width, height) in [(80, 24), (40, 16)] {
             assert_snapshot!(
