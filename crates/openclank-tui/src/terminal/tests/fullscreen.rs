@@ -419,12 +419,14 @@ fn a_drag_on_the_status_line_copies_it_and_nothing_above() {
     press(&mut app, &mut screen, KeyCode::Left, KeyModifiers::NONE);
     drag(&mut app, &mut screen, (3, last), (0, 0));
     assert_eq!(clipboard(), status.chars().take(4).collect::<String>());
+    press(&mut app, &mut screen, KeyCode::End, KeyModifiers::NONE);
     press(
         &mut app,
         &mut screen,
         KeyCode::Char('u'),
         KeyModifiers::CONTROL,
     );
+    assert_eq!(shown(&screen)[usize::from(row)], "❯");
     let status = status_row(&screen);
     drag(&mut app, &mut screen, (0, last), (59, 0));
     assert_eq!(clipboard(), status, "nor the empty input");
