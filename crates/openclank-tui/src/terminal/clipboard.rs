@@ -8,8 +8,12 @@
 //! so, and what to install where none is. Pasting reads the same programs.
 
 use std::env;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use base64::Engine;
@@ -23,6 +27,10 @@ type Program = (&'static str, &'static [&'static str]);
 /// What the view says of a copy sent as OSC 52, which the terminal may
 /// ignore without a word.
 const SENT: &str = "Sent to the terminal (OSC 52), not confirmed";
+
+/// How long a paste waits for the clipboard. On Windows most of a slow
+/// answer is PowerShell starting.
+const PASTE_LIMIT: Duration = Duration::from_secs(if cfg!(windows) { 10 } else { 3 });
 
 /// Where this session reaches the clipboard.
 #[derive(Clone, Copy, Debug)]
@@ -134,17 +142,18 @@ fn copy_from(place: Place, text: &str, terminal: &mut impl Write) -> io::Result<
 ///
 /// # Errors
 ///
-/// Returns why no program gave it.
+/// Returns why no program gave it, a clipboard that didn't answer in time
+/// included.
 pub(super) fn paste() -> Result<String, NoProgram> {
-    paste_from(Place::here())
+    paste_from(Place::here(), PASTE_LIMIT)
 }
 
-fn paste_from(place: Place) -> Result<String, NoProgram> {
+fn paste_from(place: Place, limit: Duration) -> Result<String, NoProgram> {
     match place {
         Place::Remote => Err(NoProgram::Remote),
         Place::Local {
             readers, package, ..
-        } => first(readers, package, read_from),
+        } => first(readers, package, |program| read_from(program, limit)),
     }
 }
 
@@ -180,7 +189,8 @@ fn status_of(place: Place) -> Result<String, String> {
 
 /// The result of `run` with the first of `programs` that succeeds; else the
 /// failure of the last one installed, or that none is, which `package`
-/// gives.
+/// gives. One that ran out of time is the last tried: the next would wait
+/// on the same clipboard.
 fn first<T>(
     programs: &[Program],
     package: Option<&'static str>,
@@ -191,6 +201,9 @@ fn first<T>(
         match run(program) {
             Ok(done) => return Ok(done),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                return Err(NoProgram::Failed(error));
+            }
             Err(error) => failed = Some(error),
         }
     }
@@ -279,7 +292,12 @@ impl Place {
 /// Runs `program` with `text` as its input. `wl-copy`, `xclip` and `xsel`
 /// leave a copy of themselves holding the clipboard and return at once.
 fn write_to((program, args): Program, text: &str) -> io::Result<&'static str> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    // In a process group of its own, the copy left behind keeps answering
+    // while OpenClank is suspended.
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -295,19 +313,43 @@ fn write_to((program, args): Program, text: &str) -> io::Result<&'static str> {
     written.map(|()| program)
 }
 
-fn read_from((program, args): Program) -> io::Result<String> {
-    let mut child = Command::new(program)
+/// What `program` prints, or a `TimedOut` error once `limit` passes: the
+/// program waits for as long as the clipboard's owner is stopped or hung.
+fn read_from((program, args): Program, limit: Duration) -> io::Result<String> {
+    let mut command = Command::new(program);
+    // In a process group of its own, it can be ended with its children.
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let mut text = String::new();
-    if let Some(mut output) = child.stdout.take() {
-        output.read_to_string(&mut text)?;
-    }
-    succeeded(program, child.wait()?)?;
-    Ok(text)
+    let output = child.stdout.take();
+    let (sender, receiver) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(move || sender.send(output.map_or(Ok(String::new()), io::read_to_string)));
+        let Ok(text) = receiver.recv_timeout(limit) else {
+            // The thread ends once nothing holds the pipe, and `wl-paste`
+            // hands it to a child, so the whole group is killed.
+            // A signal that fails found the group already gone, as wanted.
+            #[cfg(unix)]
+            let _ = rustix::process::kill_process_group(
+                rustix::process::Pid::from_child(&child),
+                rustix::process::Signal::KILL,
+            );
+            #[cfg(not(unix))]
+            child.kill()?;
+            child.wait()?;
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the clipboard didn't answer; copy the text again",
+            ));
+        };
+        succeeded(program, child.wait()?)?;
+        text
+    })
 }
 
 fn succeeded(program: &str, status: std::process::ExitStatus) -> io::Result<()> {
@@ -320,10 +362,16 @@ fn succeeded(program: &str, status: std::process::ExitStatus) -> io::Result<()> 
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::time::Instant;
+
     use super::*;
 
     /// A program no machine has.
     const MISSING: Program = ("openclank-no-such-clipboard", &[]);
+
+    /// Longer than a program that answers takes.
+    const AMPLE: Duration = Duration::from_secs(10);
 
     fn local(programs: &'static [Program], package: Option<&'static str>) -> Place {
         Place::Local {
@@ -373,12 +421,12 @@ mod tests {
 
     #[test]
     fn with_no_program_a_paste_says_what_to_install_and_over_ssh_the_terminals_paste() {
-        let why = paste_from(local(&[MISSING], Some("wl-clipboard"))).unwrap_err();
+        let why = paste_from(local(&[MISSING], Some("wl-clipboard")), AMPLE).unwrap_err();
         assert_eq!(
             why.paste_notice(),
             "Couldn't paste: install wl-clipboard, or paste with Ctrl+Shift+V"
         );
-        let why = paste_from(Place::Remote).unwrap_err();
+        let why = paste_from(Place::Remote, AMPLE).unwrap_err();
         assert_eq!(
             why.paste_notice(),
             "Couldn't read the clipboard over SSH: use your terminal's own paste"
@@ -410,7 +458,7 @@ mod tests {
         assert_eq!(copied.unwrap().notice(), "Copied with cat");
         assert_eq!(terminal, Vec::<u8>::new());
         assert_eq!(
-            paste_from(local(&[("printf", &["pasted"])], None)).unwrap(),
+            paste_from(local(&[("printf", &["pasted"])], None), AMPLE).unwrap(),
             "pasted"
         );
         let failing = local(&[("false", &[]), MISSING], Some("wl-clipboard"));
@@ -423,7 +471,7 @@ mod tests {
         );
         assert!(!notice.contains("install"), "{notice}");
         assert_eq!(copied.lasts(), WARNING, "the program failed");
-        let pasted = paste_from(failing).unwrap_err().paste_notice();
+        let pasted = paste_from(failing, AMPLE).unwrap_err().paste_notice();
         assert!(
             pasted.starts_with("Couldn't paste: false ended with"),
             "{pasted}"
@@ -432,5 +480,54 @@ mod tests {
             status_of(local(&[("sh", &[])], None)).unwrap(),
             "copies with sh, pastes with sh"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_paste_ends_the_program_and_tries_no_other_when_the_clipboard_does_not_answer() {
+        const SECOND: Program = ("printf", &["pasted"]);
+        for readers in [
+            local(&[("sleep", &["15"]), SECOND], None),
+            // One whose own child holds the output, as `wl-paste` has.
+            local(&[("sh", &["-c", "sleep 15; true"]), SECOND], None),
+        ] {
+            let started = Instant::now();
+            let why = paste_from(readers, Duration::from_millis(100)).unwrap_err();
+            let took = started.elapsed();
+            assert!(took < AMPLE, "{readers:?} took {took:?}");
+            assert_eq!(
+                why.paste_notice(),
+                "Couldn't paste: the clipboard didn't answer; copy the text again"
+            );
+        }
+        // The `sleep` run directly was waited for: ended and not, it would
+        // still be listed.
+        let listed = Command::new("ps")
+            .args(["-A", "-o", "ppid=,comm="])
+            .output()
+            .unwrap();
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        let parent = std::process::id().to_string();
+        assert!(listed.contains(&parent), "ps lists this test's programs");
+        assert!(
+            !listed.lines().any(|line| {
+                line.split_whitespace().next() == Some(&parent) && line.contains("sleep")
+            }),
+            "{listed}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_program_leads_its_own_process_group() {
+        let leads = local(
+            &[(
+                "sh",
+                &["-c", "cat >/dev/null; test $(ps -o pgid= -p $$) -eq $$"],
+            )],
+            None,
+        );
+        let copied = copy_from(leads, "hi", &mut Vec::new()).unwrap();
+        assert_eq!(copied.notice(), "Copied with sh");
     }
 }
