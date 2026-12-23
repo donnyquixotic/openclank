@@ -80,6 +80,52 @@ fn exclusions_match_built_in_names_and_configured_patterns() {
 }
 
 #[test]
+fn a_file_of_openclanks_own_is_protected_and_the_folders_above_it_hold_it() {
+    let root = Scratch::new();
+    root.file("dots/openclank/config.toml", "");
+    let own = root.join("dots/openclank/config.toml");
+    let workspace = Workspace::open(&root, &[own]).unwrap();
+    for (path, protected, holds) in [
+        ("dots/openclank/config.toml", true, true),
+        ("dots/openclank/other.toml", false, false),
+        ("dots/openclank", false, true),
+        (".", false, true),
+        ("src", false, false),
+    ] {
+        let location = workspace.locate(path).unwrap();
+        assert_eq!(workspace.is_protected(&location), protected, "{path}");
+        assert_eq!(workspace.holds_own(&location), holds, "{path}");
+    }
+}
+
+#[test]
+fn a_file_of_openclanks_own_not_made_yet_is_protected_as_the_file_system_spells_names() {
+    let root = Scratch::new();
+    let own = root.join("dots/rules.toml");
+    let exact = Workspace::open(&root, &[own]).unwrap();
+    for (path, any_case, windows) in [
+        ("dots/rules.toml", true, true),
+        ("DOTS/Rules.toml", true, true),
+        ("dots/rules.toml.", false, true),
+        ("dots/other.toml", false, false),
+    ] {
+        for (names, protected) in [
+            (Names::Exact, path == "dots/rules.toml"),
+            (Names::AnyCase, any_case),
+            (Names::Windows, windows),
+        ] {
+            let workspace = exact.clone().with_names(names);
+            let location = workspace.locate(path).unwrap();
+            assert_eq!(
+                workspace.is_protected(&location),
+                protected,
+                "{names:?} {path}"
+            );
+        }
+    }
+}
+
+#[test]
 fn git_metadata_project_config_and_own_directories_are_protected() {
     let root = Scratch::new();
     let own = root.join("own-data");

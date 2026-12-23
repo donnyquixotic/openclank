@@ -159,6 +159,9 @@ mod endpoint;
 #[cfg(target_os = "linux")]
 #[path = "cli/hooks.rs"]
 mod hooks;
+#[cfg(unix)]
+#[path = "cli/linked.rs"]
+mod linked;
 #[path = "cli/rules.rs"]
 mod rules;
 #[cfg(unix)]

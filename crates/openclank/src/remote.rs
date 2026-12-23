@@ -6,7 +6,7 @@ mod connection;
 mod identity;
 mod owner;
 mod page;
-mod phones;
+pub(crate) mod phones;
 mod reach;
 mod settings;
 
