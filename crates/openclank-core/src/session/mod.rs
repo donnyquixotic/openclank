@@ -16,7 +16,7 @@ mod background;
 mod background_command;
 mod bound;
 mod calls;
-mod change_display;
+pub(crate) mod change_display;
 mod commands;
 mod compact;
 mod delegate;
