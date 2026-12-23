@@ -207,11 +207,13 @@ struct Drawn {
 }
 
 /// Takes in what the phone remote and `/doctor`'s report have for the
-/// screen since the last tick; whether either had anything.
+/// screen since the last tick, and opens an approval your typing held once
+/// you've stopped; whether any of them changed the screen.
 fn refreshed(app: &mut App, now: Instant) -> bool {
     let remote = app.refresh_remote();
     let doctor = app.refresh_doctor(now);
-    remote || doctor
+    let opened = app.open_held(now);
+    remote || doctor || opened
 }
 
 fn tick(
@@ -239,7 +241,6 @@ fn tick(
             Err(TryRecvError::Disconnected) => break true,
         }
     };
-    signal(app, title)?;
     let now = Instant::now();
     if !*taken_over && now.duration_since(*claim_checked) >= CLAIM_CHECK {
         *claim_checked = now;
@@ -251,6 +252,7 @@ fn tick(
     if refreshed(app, now) {
         *changed = true;
     }
+    signal(app, title)?;
     if app.question() != *displayed {
         app.block_answers(true);
     }
@@ -537,7 +539,7 @@ fn take(app: &mut App, event: TerminalEvent, blocked: bool) -> Option<Command> {
             if key.code == KeyCode::Enter {
                 crate::test_support::at(crate::test_support::Point::Enter);
             }
-            app.key_answering(key, blocked)
+            app.key_answering(key, blocked, Instant::now())
         }
         TerminalEvent::Paste(text) => {
             app.paste(&text);
