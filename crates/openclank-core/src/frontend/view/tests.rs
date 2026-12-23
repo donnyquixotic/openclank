@@ -70,7 +70,7 @@ fn minimal_shows_one_line_per_edit_and_command_and_normal_their_diff_and_output(
     let failed = Shown::Failed {
         text: "test failed".to_owned(),
         call: "$ cargo test".to_owned(),
-        refused: false,
+        status: ToolStatus::Error,
     };
     assert_eq!(
         edit_and_command(View::Normal),
@@ -120,7 +120,7 @@ fn a_command_that_succeeded_shows_its_output_without_how_it_ended() {
         Some(Shown::Failed {
             text: "Exit code 1.\nFAILED\n".to_owned(),
             call: "$ python3 -m unittest".to_owned(),
-            refused: false,
+            status: ToolStatus::Error,
         })
     );
 }
@@ -136,7 +136,7 @@ fn a_call_that_fails_before_its_display_is_named_by_its_tool() {
         Some(Shown::Failed {
             text: stale.to_owned(),
             call: "edit".to_owned(),
-            refused: false,
+            status: ToolStatus::Error,
         })
     );
     activity.record(&call(2, "shell"));
@@ -145,7 +145,7 @@ fn a_call_that_fails_before_its_display_is_named_by_its_tool() {
         Some(Shown::Failed {
             text: "A rule denies it.".to_owned(),
             call: "shell".to_owned(),
-            refused: true,
+            status: ToolStatus::Denied,
         })
     );
 }
@@ -198,7 +198,7 @@ fn an_answered_approval_is_the_calls_one_record() {
         Some(Shown::Failed {
             text: "exit 2".to_owned(),
             call: "$ make".to_owned(),
-            refused: false,
+            status: ToolStatus::Error,
         })
     );
     assert_eq!(
@@ -236,7 +236,7 @@ fn an_approval_shows_its_diff_in_every_view_and_a_failed_edit_its_error() {
         Some(Shown::Failed {
             text: "disk full".to_owned(),
             call: "edit src/lib.rs (+1 -1)".to_owned(),
-            refused: false,
+            status: ToolStatus::Error,
         })
     );
 }
@@ -277,7 +277,7 @@ fn only_verbose_shows_what_a_delegation_returned_and_every_view_its_failure() {
             Some(Shown::Failed {
                 text: "the answer".to_owned(),
                 call: "delegate".to_owned(),
-                refused: false,
+                status: ToolStatus::Error,
             })
         );
     }
@@ -343,7 +343,7 @@ fn verbose_names_what_each_lookup_covered_and_how_much_came_back() {
         Some(Shown::Failed {
             text: "read gone.rs: not found".to_owned(),
             call: "read gone.rs".to_owned(),
-            refused: false,
+            status: ToolStatus::Error,
         })
     );
 }
@@ -415,7 +415,7 @@ fn every_view_says_which_lookup_or_fetch_was_refused() {
                 Some(Shown::Failed {
                     text: format!("{display}: Approval required."),
                     call: (*display).to_owned(),
-                    refused: true,
+                    status: ToolStatus::Denied,
                 }),
                 "{tool} in {view:?}"
             );

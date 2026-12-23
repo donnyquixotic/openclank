@@ -43,12 +43,12 @@ pub enum Shown {
     Line(String),
     /// What a call returned.
     Result(String),
-    /// Why a call failed or was refused, and the call, by its own line or
-    /// else by its tool, for the line that says it ended so.
+    /// Why a call didn't end well, and the call, by its own line or else by
+    /// its tool, for the line that says how it ended.
     Failed {
         text: String,
         call: String,
-        refused: bool,
+        status: ToolStatus,
     },
 }
 
@@ -269,7 +269,7 @@ impl Activity {
         Some(Shown::Failed {
             text,
             call: call.line.unwrap_or(call.name),
-            refused: denied,
+            status: outcome.status,
         })
     }
 }
