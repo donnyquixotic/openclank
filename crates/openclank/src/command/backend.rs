@@ -134,7 +134,9 @@ impl Backend {
         })
         .map_err(|error| match error {
             sandbox::Unavailable::NotRun(
-                unprotected @ (sandbox::NotRun::Linked { .. } | sandbox::NotRun::NoGit { .. }),
+                unprotected @ (sandbox::NotRun::Linked { .. }
+                | sandbox::NotRun::Missing { .. }
+                | sandbox::NotRun::NoGit { .. }),
             ) => unprotected.to_string(),
             #[cfg(windows)]
             sandbox::Unavailable::NotRun(movable @ sandbox::NotRun::Movable { .. }) => {
@@ -163,6 +165,7 @@ impl Backend {
                     | sandbox::NotRun::Request(_)
                     | sandbox::NotRun::Movable { .. }) => CommandError::NotRun(unrun.to_string()),
                     unprotected @ (sandbox::NotRun::Linked { .. }
+                    | sandbox::NotRun::Missing { .. }
                     | sandbox::NotRun::NoGit { .. }) => {
                         CommandError::NotRun(unprotected.to_string())
                     }

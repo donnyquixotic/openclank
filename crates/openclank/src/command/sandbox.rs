@@ -20,8 +20,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use openclank_core::hash::ContentHash;
+use openclank_core::workspace::plain;
 
 use super::temp::TempDir;
+use crate::paths;
 
 #[cfg(target_os = "linux")]
 mod bubblewrap;
@@ -86,6 +88,14 @@ pub(crate) enum NotRun {
         link.display()
     )]
     Linked { path: PathBuf, link: PathBuf },
+    /// One of OpenClank's own files is a link to `target`, inside a writable
+    /// place, where nothing is yet to keep read-only.
+    #[error(
+        "Not run: the sandbox can't protect `{}`, because it links to `{}`, which doesn't exist and a command could make. Make that file or remove the link, or use another mode or auto (no sandbox).",
+        path.display(),
+        target.display()
+    )]
+    Missing { path: PathBuf, target: PathBuf },
     /// The empty `.git` couldn't be made, for a reason a command could undo.
     #[error(
         "The sandbox can't make an empty `{}`, which keeps commands from making a repository there ({error}). Make the folder writable for you, or use another mode.",
@@ -231,6 +241,11 @@ impl Sandbox {
     /// names, its `.openclank`, and OpenClank's own directories and files,
     /// each where [`Sandbox::follow`] leads. A missing `.git` is first made
     /// as an empty folder, so that no command can make a repository there.
+    ///
+    /// # Errors
+    ///
+    /// As [`Sandbox::follow`], [`NotRun::Missing`] for a link to a file a
+    /// command could make, and [`NotRun::NoGit`].
     fn protected(&self) -> Result<Vec<PathBuf>, NotRun> {
         let (git, project) = (
             self.workspace.join(".git"),
@@ -259,10 +274,18 @@ impl Sandbox {
             .chain([&project])
             .chain(&self.own)
         {
-            if let Some(real) = self.follow(path)?
-                && self.place(&real).is_some()
+            if let Some(real) = self.follow(path)? {
+                if self.place(&real).is_some() {
+                    protected.push(real);
+                }
+            } else if path.is_symlink()
+                && let Some(target) = paths::real(path)
+                && self.place(&target).is_some()
             {
-                protected.push(real);
+                return Err(NotRun::Missing {
+                    path: path.clone(),
+                    target: plain(&target),
+                });
             }
         }
         Ok(protected)

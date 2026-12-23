@@ -412,14 +412,7 @@ fn the_file_a_link_in_the_configuration_directory_names_stays_read_only_in_place
     fs::write(dots.join("config.toml"), "kept").unwrap();
     fs::write(fixture.workspace.join("config.toml"), "other").unwrap();
     symlink(dots.join("config.toml"), config.join("config.toml")).unwrap();
-    fixture.sandbox = Sandbox::find(
-        std::env::var_os("PATH").as_deref(),
-        &fixture.workspace,
-        fixture.temp.path(),
-        &crate::paths::own(Some(&config), &fixture.home.join("data")),
-        false,
-    )
-    .unwrap();
+    fixture.sandbox.own = paths::own(Some(&config), &fixture.home.join("data"));
     fixture.refuses(&[
         "echo x >> dots/openclank/config.toml",
         "cp config.toml dots/openclank/config.toml",
@@ -438,6 +431,39 @@ fn the_file_a_link_in_the_configuration_directory_names_stays_read_only_in_place
     let (exit, printed) =
         fixture.run("cat dots/openclank/config.toml && echo x > dots/openclank/other.toml");
     assert_eq!((exit, printed.as_str()), (Exit::Code(0), "kept"));
+}
+
+#[test]
+fn nothing_runs_where_a_command_could_make_the_file_a_link_of_openclanks_own_names() {
+    let mut fixture = Fixture::new();
+    let config = fixture.home.join("config");
+    fs::create_dir(&config).unwrap();
+    let (link, target) = (
+        config.join("rules.toml"),
+        fixture.workspace.join("dots/rules.toml"),
+    );
+    symlink(&target, &link).unwrap();
+    fixture.sandbox.own = paths::own(Some(&config), &fixture.home.join("data"));
+    let launch = |fixture: &Fixture| {
+        fixture
+            .sandbox
+            .launch(Path::new("/bin/sh"), "true", &fixture.environment())
+    };
+    let Err(NotRun::Missing {
+        path,
+        target: named,
+    }) = launch(&fixture)
+    else {
+        panic!("a command was launched that could make the file");
+    };
+    assert_eq!((path, &named), (link.clone(), &target));
+    fs::create_dir(fixture.workspace.join("dots")).unwrap();
+    fs::write(&target, "").unwrap();
+    fixture.refuses(&["echo x >> dots/rules.toml"]);
+    // One outside the writable places is no command's to make.
+    fs::remove_file(&link).unwrap();
+    symlink(fixture.home.join("elsewhere.toml"), &link).unwrap();
+    assert_eq!(fixture.run("true").0, Exit::Code(0));
 }
 
 #[test]

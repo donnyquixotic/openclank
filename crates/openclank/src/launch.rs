@@ -182,7 +182,7 @@ pub(crate) enum Opening {
 pub(crate) struct Place {
     data: PathBuf,
     config: Option<PathBuf>,
-    /// What of OpenClank's own the model never writes.
+    /// OpenClank's own directories and files, as [`paths::own`] lists them.
     own: Vec<PathBuf>,
     workspace: Workspace,
     /// The session to resume; `None` for a new one.

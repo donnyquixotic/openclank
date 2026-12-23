@@ -9,7 +9,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use openclank_core::workspace::resolve as resolve_links;
+
 use crate::keys::KEYS_DIR;
+use crate::launch::trust;
+use crate::remote::phones;
+use crate::{config, filesystem};
 
 /// Where the user's configuration lives: `OPENCLANK_CONFIG_DIR`, or the
 /// platform's configuration directory; `None` when neither can be found.
@@ -26,36 +31,44 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
 }
 
 /// What the model never writes: the `config` and `data` directories, and
-/// each file or folder OpenClank reads from them that really lives
-/// elsewhere, as one linked in from a dotfiles repository does. Each is as
-/// written, so the sandbox sees the links on its way.
+/// those of these files in them that a link leads elsewhere from:
+/// `config.toml`, `rules.toml`, `phones.toml`, the `keys` folder and each
+/// key in it, each project's `rules.toml` and the list of trusted folders.
+///
+/// Each is listed as written, so the sandbox sees the links on its way, and
+/// one that leads to a file not made yet is followed by that file's path.
 pub(crate) fn own(config: Option<&Path>, data: &Path) -> Vec<PathBuf> {
+    let mut named = vec![data.join(trust::FILE)];
+    named.extend(entries(&data.join("projects")).map(|dir| dir.join("rules.toml")));
+    if let Some(config) = config {
+        named.extend(
+            [config::FILE, "rules.toml", phones::FILE, KEYS_DIR].map(|name| config.join(name)),
+        );
+        named.extend(entries(&config.join(KEYS_DIR)));
+    }
     let mut own: Vec<PathBuf> = config
         .into_iter()
         .chain([data])
         .map(Path::to_owned)
         .collect();
-    let mut places: Vec<PathBuf> = own
-        .iter()
-        .filter_map(|dir| fs::canonicalize(dir).ok())
-        .collect();
-    let mut read: Vec<PathBuf> = entries(data).collect();
-    read.extend(entries(&data.join("projects")).map(|dir| dir.join("rules.toml")));
-    if let Some(config) = config {
-        read.extend(entries(config));
-        read.extend(entries(&config.join("skills")).map(|dir| dir.join("SKILL.md")));
-        read.extend(entries(&config.join("agents")));
-        read.extend(entries(&config.join(KEYS_DIR)));
-    }
-    for path in read {
-        if let Ok(found) = fs::canonicalize(&path)
-            && !places.iter().any(|place| found.starts_with(place))
+    let mut places: Vec<PathBuf> = own.iter().filter_map(|dir| real(dir)).collect();
+    for path in named {
+        if let Some(target) = real(&path)
+            && !places.iter().any(|place| target.starts_with(place))
         {
-            places.push(found);
+            let missing = !target.exists();
+            places.push(target.clone());
             own.push(path);
+            own.extend(missing.then_some(target));
         }
     }
     own
+}
+
+/// Where `path` leads with every link followed, made or not; `None` when
+/// its links lead nowhere.
+pub(crate) fn real(path: &Path) -> Option<PathBuf> {
+    resolve_links(&filesystem::resolved(path).ok()?).ok()
 }
 
 /// The paths of what `dir` holds; none when it can't be read.
@@ -161,74 +174,65 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn own_is_both_directories_and_what_a_link_in_them_leads_to_elsewhere() {
+    fn own_is_both_directories_and_the_files_with_authority_a_link_leads_to_elsewhere() {
         use std::os::unix::fs::symlink;
-        let root = Scratch::created("own");
+        let root = fs::canonicalize(env::temp_dir()).unwrap();
+        let root = Scratch::created_in(&root, "own");
         let (config, data, dots) = (root.join("config"), root.join("data"), root.join("dots"));
         for dir in [
-            config.join("skills/plain"),
-            config.join("agents"),
             config.join("keys"),
             data.join("projects/one"),
-            dots.join("skill"),
+            data.join("projects/two"),
+            dots.join("skills"),
         ] {
             fs::create_dir_all(dir).unwrap();
         }
-        for file in [
-            "config.toml",
-            "agent.md",
-            "key",
-            "rules.toml",
-            "skill/SKILL.md",
-        ] {
+        for file in ["config.toml", "key", "project.toml", "AGENTS.md"] {
             fs::write(dots.join(file), "").unwrap();
         }
-        for file in ["AGENTS.md", "skills/plain/SKILL.md", "skills/.DS_Store"] {
-            fs::write(config.join(file), "").unwrap();
-        }
+        fs::write(data.join("projects/two/rules.toml"), "").unwrap();
+        let link = |target: &str, link: PathBuf| {
+            symlink(dots.join(target), &link).unwrap();
+            link
+        };
         // Linked through another link.
-        symlink("config.toml", dots.join("current.toml")).unwrap();
-        let linked = [
-            (
-                dots.join("rules.toml"),
-                data.join("projects/one/rules.toml"),
-            ),
-            (dots.join("current.toml"), config.join("config.toml")),
-            (dots.join("agent.md"), config.join("agents/mine.md")),
-            (dots.join("key"), config.join("keys/openrouter")),
-        ];
-        for (target, link) in &linked {
-            symlink(target, link).unwrap();
-        }
-        symlink(dots.join("skill"), config.join("skills/mine")).unwrap();
-        // Neither leads elsewhere: one stays in the directory, one nowhere.
-        symlink("AGENTS.md", config.join("CLAUDE.md")).unwrap();
-        symlink("loop", config.join("loop")).unwrap();
+        link("config.toml", dots.join("current.toml"));
         let mut expected = vec![
             config.clone(),
             data.clone(),
-            config.join("skills/mine/SKILL.md"),
+            link("project.toml", data.join("projects/one/rules.toml")),
+            link("current.toml", config.join("config.toml")),
+            link("key", config.join("keys/openrouter")),
+            // Not made yet, so its place is named too.
+            link("missing/rules.toml", config.join("rules.toml")),
+            dots.join("missing/rules.toml"),
         ];
-        expected.extend(linked.map(|(_, link)| link));
-        expected.sort();
+        // What grants the model nothing stays yours to work on with it.
+        link("skills", config.join("skills"));
+        link("AGENTS.md", config.join("AGENTS.md"));
+        // One stays in the directory, and one leads nowhere.
+        symlink("phones-kept.toml", config.join("phones.toml")).unwrap();
+        symlink(trust::FILE, data.join(trust::FILE)).unwrap();
         let mut found = own(Some(&config), &data);
+        expected.sort();
         found.sort();
         assert_eq!(found, expected);
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_linked_folder_is_own_once_and_not_again_for_each_file_in_it() {
+    fn a_linked_keys_folder_is_own_once_and_not_again_for_each_key_in_it() {
         use std::os::unix::fs::symlink;
         let root = Scratch::created("own");
         let (config, data) = (root.join("config"), root.join("data"));
-        fs::create_dir_all(root.join("dots/agents")).unwrap();
-        fs::create_dir(&config).unwrap();
-        fs::write(root.join("dots/agents/mine.md"), "").unwrap();
-        symlink(root.join("dots/agents"), config.join("agents")).unwrap();
+        fs::create_dir_all(root.join("dots/keys")).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir(&data).unwrap();
+        fs::write(root.join("dots/keys/openrouter"), "").unwrap();
+        symlink(root.join("dots/keys"), config.join("keys")).unwrap();
         assert_eq!(
             own(Some(&config), &data),
-            [config.clone(), data.clone(), config.join("agents")]
+            [config.clone(), data.clone(), config.join("keys")]
         );
     }
 }

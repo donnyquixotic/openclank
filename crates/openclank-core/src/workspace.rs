@@ -5,6 +5,7 @@
 //! workspace, whether a secret exclusion names it, and whether it is
 //! protected from writes.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -42,6 +43,29 @@ pub enum Names {
     /// In any case, and without trailing dots and spaces or a `:stream`
     /// after a name, as Windows reads one.
     Windows,
+}
+
+impl Names {
+    /// Whether `name` opens the file `other` does in the same directory.
+    fn same(self, name: &OsStr, other: &OsStr) -> bool {
+        let (name, other) = (name.to_string_lossy(), other.to_string_lossy());
+        match self {
+            Self::Exact => name == other,
+            Self::AnyCase => name.eq_ignore_ascii_case(&other),
+            Self::Windows => windows_name(&name).eq_ignore_ascii_case(windows_name(&other)),
+        }
+    }
+
+    /// Whether `path` is `dir` or inside it. A path that doesn't exist yet
+    /// keeps the spelling it was given, so each name is compared.
+    fn within(self, path: &Path, dir: &Path) -> bool {
+        let mut names = path.components();
+        dir.components().all(|part| {
+            names
+                .next()
+                .is_some_and(|name| self.same(name.as_os_str(), part.as_os_str()))
+        })
+    }
 }
 
 /// A path a tool call names, resolved.
@@ -172,14 +196,19 @@ impl Workspace {
         [location.requested.as_path(), location.path.as_path()]
             .into_iter()
             .any(|path| protected_name(path, self.names))
-            || self.own.iter().any(|own| location.path.starts_with(own))
+            || self
+                .own
+                .iter()
+                .any(|own| self.names.within(&location.path, own))
     }
 
     /// Whether one of OpenClank's own directories or files is at `location`
     /// or below it, so that moving or copying onto it could replace that.
     #[must_use]
     pub fn holds_own(&self, location: &Location) -> bool {
-        self.own.iter().any(|own| own.starts_with(&location.path))
+        self.own
+            .iter()
+            .any(|own| self.names.within(own, &location.path))
     }
 }
 
@@ -286,7 +315,11 @@ fn small_file(path: &Path) -> Option<String> {
 
 /// `path` made absolute with links resolved, through its deepest existing
 /// ancestor when it does not exist.
-fn resolve(path: &Path) -> io::Result<PathBuf> {
+///
+/// # Errors
+///
+/// Returns the error of an ancestor that cannot be resolved.
+pub fn resolve(path: &Path) -> io::Result<PathBuf> {
     let mut missing = Vec::new();
     let mut existing = path;
     loop {
@@ -317,15 +350,7 @@ fn protected_name(path: &Path, names: Names) -> bool {
         let Component::Normal(name) = component else {
             return false;
         };
-        let name = name.to_string_lossy();
-        let name = match names {
-            Names::Windows => windows_name(&name),
-            Names::Exact | Names::AnyCase => &name,
-        };
-        let same = |reserved: &str| match names {
-            Names::Exact => name == reserved,
-            Names::AnyCase | Names::Windows => name.eq_ignore_ascii_case(reserved),
-        };
+        let same = |reserved: &str| names.same(name, OsStr::new(reserved));
         let protected = same(".git") || (after_openclank && same("config.toml"));
         after_openclank = same(".openclank");
         protected
