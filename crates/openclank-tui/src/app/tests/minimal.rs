@@ -15,7 +15,7 @@ use openclank_core::record::{
 use serde_json::json;
 
 use super::delegation::{
-    CHILD, PARENT, SECOND, args, finished_report, id, in_session, requested, tasked,
+    CHILD, PARENT, SECOND, args, asking, finished_report, id, in_session, requested, tasked,
 };
 use super::tasks::written;
 use super::*;
@@ -354,22 +354,13 @@ fn a_reply_that_may_fold_is_not_drawn_while_its_written() {
 }
 
 #[test]
-fn a_held_reply_shows_whole_once_nothing_is_at_work_or_the_turn_didnt_complete() {
+fn a_held_reply_shows_whole_when_its_turn_didnt_complete() {
     let text = "It's on its way.\n\nIt will take a minute.";
     let shown = ["", "It's on its way.", "", "It will take a minute.", ""];
-    let ends = [
-        (reported(CHILD, "worker-1"), TurnEnd::Completed),
-        (vec![], TurnEnd::Cancelled),
-        (vec![], TurnEnd::Error),
-    ];
-    for (while_written, reason) in ends {
+    for reason in [TurnEnd::Cancelled, TurnEnd::Error] {
         let timeline = delegating(
             PermissionMode::Allow,
-            vec![
-                (1, reply(8, text)),
-                (2, while_written),
-                (3, vec![ended(reason, "0.01")]),
-            ],
+            vec![(1, reply(8, text)), (3, vec![ended(reason, "0.01")])],
         );
         let app = live(View::Minimal, &timeline);
         let rows = conversation(&app);
@@ -379,6 +370,78 @@ fn a_held_reply_shows_whole_once_nothing_is_at_work_or_the_turn_didnt_complete()
         );
         assert!(!rows.concat().contains("ctrl+o"), "{rows:#?}");
         assert_eq!(rows, conversation(&resumed(View::Minimal, &timeline)));
+    }
+}
+
+/// The conversation at the end of a turn that started an agent, then did
+/// `then` and said `said`, live and resumed alike.
+fn after_delegating(then: Vec<Event>, said: &str) -> Vec<String> {
+    let timeline = delegating(
+        PermissionMode::Allow,
+        vec![
+            (1, then),
+            (2, reply(8, said)),
+            (3, vec![ended(TurnEnd::Completed, "0.01")]),
+        ],
+    );
+    let rows = conversation(&live(View::Minimal, &timeline));
+    assert_eq!(rows, conversation(&resumed(View::Minimal, &timeline)));
+    rows
+}
+
+#[test]
+fn a_reply_after_the_agents_report_shows() {
+    let rows = after_delegating(reported(CHILD, "worker-1"), "It's back.");
+    assert!(rows.contains(&"It's back.".to_owned()), "{rows:#?}");
+    assert!(!rows.concat().contains("ctrl+o"), "{rows:#?}");
+}
+
+#[test]
+fn a_reply_to_more_than_starting_agents_shows_while_they_work() {
+    let said = "Fixed the parser meanwhile.";
+    let mut shell = Vec::from(call(6, "shell", &json!({ "command": "make" })));
+    shell.push(outcome(6, Some(Exit::Code(0))));
+    let rows = after_delegating(shell, said);
+    assert!(rows.contains(&said.to_owned()), "{rows:#?}");
+    assert!(!rows.concat().contains("ctrl+o"), "{rows:#?}");
+    // Another agent started is no more than that.
+    let rows = after_delegating(delegated(6, SECOND, "worker-2", "Fix the docs."), said);
+    assert!(!rows.contains(&said.to_owned()), "{rows:#?}");
+    assert!(rows.concat().contains("+1 reply (ctrl+o"), "{rows:#?}");
+}
+
+#[test]
+fn an_agents_question_leaves_a_held_reply_unseen_and_whole() {
+    let said = "It's on its way.\n\nIt will take a minute.\n\nMore then.";
+    let whole = reply(8, said);
+    let end = vec![ended(TurnEnd::Completed, "0.01")];
+    let resumed = {
+        let timeline = delegating(
+            PermissionMode::Ask,
+            vec![(1, whole.clone()), (3, end.clone())],
+        );
+        conversation(&resumed(View::Minimal, &timeline))
+    };
+    // While it's written, and once it's written but the turn runs on.
+    for at in [2, whole.len()] {
+        let (before, after) = whole.split_at(at);
+        let timeline = delegating(
+            PermissionMode::Ask,
+            vec![
+                (1, before.to_vec()),
+                (1, asking(CHILD, "make test").to_vec()),
+                (2, after.to_vec()),
+                (3, end.clone()),
+            ],
+        );
+        let mut rows = conversation(&live(View::Minimal, &timeline));
+        let request = rows.iter().position(|row| row.contains("make test"));
+        // Only its own blank rows and the request tell it from the resumed.
+        rows.remove(request.unwrap());
+        rows.retain(|row| !row.is_empty());
+        let resumed: Vec<_> = resumed.iter().filter(|row| !row.is_empty()).collect();
+        assert_eq!(rows.iter().collect::<Vec<_>>(), resumed, "asked at {at}");
+        assert!(rows.concat().contains("+1 reply (ctrl+o"), "{rows:#?}");
     }
 }
 

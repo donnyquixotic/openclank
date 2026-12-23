@@ -712,6 +712,46 @@ fn a_held_reply_shows_as_its_turn_calls_a_tool_even_one_without_a_line() {
 }
 
 #[test]
+fn a_held_reply_shows_if_the_view_no_longer_folds_it() {
+    let mut transcript = holding();
+    transcript.set_view(openclank_core::frontend::View::Normal);
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(finished(&mut transcript), ["Checking the other one."]);
+}
+
+#[test]
+fn an_agents_question_shows_after_what_streamed_before_it() {
+    let mut transcript = transcript();
+    transcript.apply(&turn_started());
+    transcript.apply(&delta(1, "Checking."));
+    transcript.request("worker-1: $ make test");
+    assert_eq!(
+        finished(&mut transcript),
+        ["Checking.", "", "worker-1: $ make test"]
+    );
+}
+
+#[test]
+fn a_held_reply_with_nothing_to_show_isnt_counted() {
+    let mut transcript = holding();
+    transcript.apply(&delta(2, "\n"));
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(transcript.folded, 1);
+}
+
+#[test]
+fn each_held_reply_counts_though_nothing_came_between_them() {
+    let mut transcript = holding();
+    transcript.apply(&delta(2, "Still checking."));
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    transcript.set_agents_working(false);
+    transcript.apply(&turn_started());
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    let rows = finished(&mut transcript);
+    assert!(rows.concat().contains("+2 replies"), "{rows:?}");
+}
+
+#[test]
 fn a_held_reply_shows_before_the_failure_that_cut_it_off() {
     let mut transcript = holding();
     transcript.apply(&failed_attempt(1, ErrorClass::Final, "connection reset"));

@@ -70,8 +70,9 @@ pub(crate) struct Transcript {
     /// What it comes after, with units whole.
     above_whole: Above,
     reply: Option<Reply>,
-    /// The pieces of a reply held back, until the turn goes on or ends.
-    settling: Vec<Vec<Row>>,
+    /// The replies held back, each in pieces, until the turn goes on or
+    /// ends.
+    settling: Vec<Vec<Vec<Row>>>,
     /// How many replies were folded since a closing line last counted them.
     folded: usize,
     /// Input that arrived while a turn ran, and notes made then, shown live
@@ -114,7 +115,7 @@ enum Above {
     /// Nothing, or your painted message, whose own rows set it apart.
     #[default]
     Edge,
-    /// A line the minimal view sets close to another.
+    /// A line that touches another in the minimal view.
     Line,
     Entry,
 }
@@ -136,7 +137,8 @@ struct Turn {
     /// Whether it only took in agents' reports and called no tool, so it
     /// ends without its line while another agent is at work.
     reports_only: bool,
-    /// Whether it started an agent.
+    /// Whether its last call started an agent, so its reply says no more
+    /// than that.
     delegated: bool,
     /// Whether it runs in read mode, where its reply can be a plan you're
     /// asked to accept.
@@ -420,7 +422,7 @@ impl Transcript {
         };
         let mut row = Row::new(mark.lead(), vec![]);
         row.push(&said, Style::new());
-        self.show(vec![row.close()]);
+        self.show(vec![row.touching()]);
     }
 
     /// Shows the line a goal's record says, if any.
@@ -428,7 +430,7 @@ impl Transcript {
         if let Some((mark, said)) = goal_line(goal) {
             let mut row = Row::new(mark.lead(), vec![]);
             row.push(&said, Style::new());
-            self.show(vec![row.close()]);
+            self.show(vec![row.touching()]);
         }
     }
 
@@ -517,6 +519,7 @@ impl Transcript {
             RecordBody::Undone(undone) => self.notice(&undone_lines(undone)),
             RecordBody::ToolCall(call) => {
                 self.turn.reports_only = false;
+                self.turn.delegated = false;
                 self.settle(false);
                 self.show_activity(call.op, body);
             }
@@ -637,19 +640,22 @@ impl Transcript {
             self.finish(reply.tail());
             return;
         }
-        while let Some(rows) = reply.next_piece() {
-            self.settling.push(rows);
+        let mut pieces: Vec<_> = iter::from_fn(|| reply.next_piece()).collect();
+        pieces.push(reply.tail());
+        pieces.retain(|rows| !rows.is_empty());
+        if !pieces.is_empty() {
+            self.settling.push(pieces);
         }
-        self.settling.push(reply.tail());
-        self.settling.retain(|rows| !rows.is_empty());
     }
 
-    /// Finishes the reply held back, if any, folded if `folded` says, which
-    /// the next closing line counts.
+    /// Finishes the replies held back, folded if `folded` says, which the
+    /// next closing line counts.
     fn settle(&mut self, folded: bool) {
-        let reply = mem::take(&mut self.settling);
-        self.folded += usize::from(folded && !reply.is_empty());
-        for rows in reply {
+        let replies = mem::take(&mut self.settling);
+        if folded {
+            self.folded += replies.len();
+        }
+        for rows in replies.into_iter().flatten() {
             self.push_unit(rows, folded.then(Vec::new), false);
         }
     }
@@ -775,7 +781,7 @@ impl Transcript {
     /// Which kind of entry `rows` are.
     fn kind(&self, rows: &[Row]) -> Above {
         match rows {
-            [row] if row.is_close() && self.minimal() => Above::Line,
+            [row] if row.is_touching() && self.minimal() => Above::Line,
             _ => Above::Entry,
         }
     }
@@ -838,7 +844,7 @@ impl Transcript {
 
 /// An error that no call's line names: "error:", then `message`, red.
 pub(super) fn error_row(message: &str) -> Row {
-    styled_row(&format!("error: {message}"), theme::style(Role::Failed)).close()
+    styled_row(&format!("error: {message}"), theme::style(Role::Failed)).touching()
 }
 
 /// `text` in `style`.
@@ -1003,7 +1009,7 @@ pub(crate) fn ended_row(mark: Mark, how: &str, what: &str, numbers: &str) -> Row
         row.push_label(&format!(": {what}"), style);
     }
     row.push(numbers, OUTPUT_STYLE);
-    row.close()
+    row.touching()
 }
 
 /// A closing `row` that counts the `replies` folded since the last one.

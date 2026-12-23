@@ -2,7 +2,7 @@
 //! change or a command, then how it ended.
 
 use std::borrow::Cow;
-use std::iter;
+use std::{iter, mem};
 
 use openclank_core::frontend::{Shown, View, delegation, delegation_line};
 use openclank_core::record::{Delegated, Op, RecordBody, ToolIntent};
@@ -47,7 +47,7 @@ impl Delegation {
     }
 
     pub(super) fn rows(&self, view: View) -> Vec<Row> {
-        vec![call_row(&self.call(view)).close()]
+        vec![call_row(&self.call(view)).touching()]
     }
 }
 
@@ -78,11 +78,15 @@ impl Transcript {
     }
 
     /// Shows what a call another session asks for will do, as its question
-    /// opens: nothing it returns shows here.
+    /// opens: nothing it returns shows here, and a reply held back stays so.
     pub(crate) fn request(&mut self, display: &str) {
         let rows = change_rows(display);
-        self.end_reply();
+        if !self.reply.as_ref().is_some_and(|reply| reply.held) {
+            self.end_reply();
+        }
+        let settling = mem::take(&mut self.settling);
         self.finish(rows);
+        self.settling = settling;
     }
 
     /// Shows an error a delegated agent's session recorded, `message`
@@ -142,7 +146,7 @@ impl Transcript {
     /// any: a display, which what the call returns hangs under, a line, or
     /// what the call returned.
     fn shown(&mut self, op: Op, shown: Option<Shown>, call: Option<&str>) {
-        let call = call.map(|call| call_row(call).close());
+        let call = call.map(|call| call_row(call).touching());
         match shown {
             Some(Shown::Display(display)) => {
                 let rows = change_rows(&display);
@@ -160,7 +164,7 @@ impl Transcript {
                 self.end_reply();
                 let rows = call
                     .into_iter()
-                    .chain([heading_row(&line, note_style()).close()]);
+                    .chain([heading_row(&line, note_style()).touching()]);
                 self.finish(rows.collect());
             }
             Some(Shown::Result(text)) => self.result(op, call, &text, None),

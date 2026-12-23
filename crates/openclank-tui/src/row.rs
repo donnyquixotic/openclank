@@ -41,8 +41,8 @@ pub(crate) struct Row {
     /// The span of `body` cut so that the row takes one line, and the
     /// fewest cells it's cut to; `None` for a row that wraps whole.
     label: Option<(usize, u16)>,
-    /// Whether it's one line the minimal view sets close to another.
-    close: bool,
+    /// Whether it's one line that touches another in the minimal view.
+    touching: bool,
 }
 
 /// How a row sits under the call or heading above it: [`NEST`] cells in,
@@ -81,21 +81,21 @@ impl Row {
             nest: None,
             fill: None,
             label: None,
-            close: false,
+            touching: false,
         }
     }
 
-    /// The row, as one line the minimal view sets close to another.
-    pub(crate) fn close(self) -> Self {
+    /// The row, as one line that touches another in the minimal view.
+    pub(crate) fn touching(self) -> Self {
         Self {
-            close: true,
+            touching: true,
             ..self
         }
     }
 
-    /// Whether the minimal view sets the row close to another such line.
-    pub(crate) const fn is_close(&self) -> bool {
-        self.close
+    /// Whether the row touches another such line in the minimal view.
+    pub(crate) const fn is_touching(&self) -> bool {
+        self.touching
     }
 
     /// The row, painted in `fill` to the window's edge.
