@@ -13,7 +13,7 @@ const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
 struct Called {
     tool: &'static str,
     args: Value,
-    display: &'static str,
+    display: String,
     status: ToolStatus,
     exit: Option<i32>,
     result: &'static str,
@@ -55,7 +55,7 @@ impl Called {
 
     /// Its events when it's allowed without a prompt.
     fn allowed(&self, op: Op) -> Vec<Event> {
-        let display = self.display.to_owned();
+        let display = self.display.clone();
         self.events(op, vec![event(EventKind::Change { op, display })])
     }
 
@@ -63,7 +63,7 @@ impl Called {
     fn approved(&self, op: Op) -> Vec<Event> {
         let requested = ApprovalRequested {
             op,
-            display: self.display.to_owned(),
+            display: self.display.clone(),
             for_session: None,
             always: Vec::new(),
             outside_sandbox: false,
@@ -85,11 +85,11 @@ impl Called {
     }
 }
 
-fn command(command: &str, display: &'static str, exit: i32, result: &'static str) -> Called {
+fn command(command: &str, display: impl Into<String>, exit: i32, result: &'static str) -> Called {
     Called {
         tool: "shell",
         args: json!({ "command": command }),
-        display,
+        display: display.into(),
         status: if exit == 0 {
             ToolStatus::Ok
         } else {
@@ -100,11 +100,16 @@ fn command(command: &str, display: &'static str, exit: i32, result: &'static str
     }
 }
 
-fn change(tool: &'static str, args: Value, display: &'static str, result: &'static str) -> Called {
+fn change(
+    tool: &'static str,
+    args: Value,
+    display: impl Into<String>,
+    result: &'static str,
+) -> Called {
     Called {
         tool,
         args,
-        display,
+        display: display.into(),
         status: ToolStatus::Ok,
         exit: None,
         result,
@@ -164,6 +169,12 @@ fn a_resumed_session_shows_its_commands_and_todo_list_as_they_were_shown() {
             "Exit code 0.\n1\n2\n3\n4\n5\n6\n7\n8\n9\n",
         ),
         command("false", "$ false", 1, "Exit code 1."),
+        command(
+            "printf x &&\n  echo y",
+            "$ printf x &&\n  echo y",
+            0,
+            "Exit code 0.\nxy\n",
+        ),
         change(
             "todo",
             json!({ "items": [
@@ -185,9 +196,43 @@ fn a_resumed_session_shows_its_commands_and_todo_list_as_they_were_shown() {
         resumed.key(ctrl('o'));
         assert_eq!(shown(&resumed), shown(&live), "{view:?}");
         let whole = shown(&live).join("\n");
-        for said in ["$ echo hi", "$ seq 9", "$ false", "Look", "Fix"] {
+        for said in [
+            "$ echo hi",
+            "$ seq 9",
+            "$ false",
+            "$ printf x &&",
+            "Look",
+            "Fix",
+        ] {
             assert!(whole.contains(said), "{view:?}: {whole}");
         }
+    }
+}
+
+#[test]
+fn a_resumed_session_cuts_a_long_command_where_it_was_cut() {
+    let echo = "echo 0123456789 0123456789\n";
+    let calls = [
+        command(
+            &echo.repeat(900),
+            format!("$ {}[… 296 more lines not shown]", echo.repeat(604)),
+            0,
+            "Exit code 0.\nhi\n",
+        ),
+        command(
+            &"x".repeat(20_000),
+            "[… 1 more line not shown]",
+            0,
+            "Exit code 0.\nhi\n",
+        ),
+    ];
+    let events: Vec<Event> = (10..)
+        .zip(&calls)
+        .flat_map(|(op, call)| call.allowed(Seq(op)))
+        .collect();
+    for view in VIEWS {
+        let [live, resumed] = live_and_resumed(view, &events).map(|app| shown(&app));
+        assert_eq!(resumed, live, "{view:?}");
     }
 }
 
@@ -226,6 +271,27 @@ fn a_resumed_session_shows_approved_calls_once_with_all_you_were_shown() {
         command("echo hi", "$ echo hi", 0, "Exit code 0.\nhi\n"),
         edit(),
         write(),
+        change(
+            "edit",
+            json!({ "path": "c.rs", "old_string": "", "new_string": "" }),
+            format!("edit c.rs (+90 -0)\n@@ -1 +1,90 @@\n{}", "+z\n".repeat(90)),
+            "Edited c.rs.",
+        ),
+        change(
+            "web_fetch",
+            json!({ "url": "https://example.com/a" }),
+            "Fetch https://example.com/a",
+            "A page.",
+        ),
+        Called {
+            status: ToolStatus::Error,
+            ..change(
+                "web_fetch",
+                json!({ "url": "https://example.com/b" }),
+                "Fetch https://example.com/b",
+                "The host can't be reached.",
+            )
+        },
     ];
     let events: Vec<Event> = (10..)
         .zip(&calls)
@@ -235,6 +301,10 @@ fn a_resumed_session_shows_approved_calls_once_with_all_you_were_shown() {
         let [live, resumed] = live_and_resumed(view, &events).map(|app| shown(&app));
         assert!(
             live.contains(&"● edit a.rs (+1 -1)".to_owned()),
+            "{live:#?}"
+        );
+        assert!(
+            live.contains(&"● Fetch https://example.com/a".to_owned()),
             "{live:#?}"
         );
         assert_eq!(resumed, live, "{view:?}");

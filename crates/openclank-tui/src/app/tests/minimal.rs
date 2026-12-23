@@ -401,12 +401,11 @@ fn a_reply_after_the_agents_report_shows() {
 fn a_reply_to_more_than_starting_agents_shows_while_they_work() {
     let said = "Fixed the parser meanwhile.";
     let mut shell = Vec::from(call(6, "shell", &json!({ "command": "make" })));
-    let display = "$ make".to_owned();
     shell.insert(
         1,
         event(EventKind::Change {
             op: Seq(6),
-            display,
+            display: "$ make".to_owned(),
         }),
     );
     shell.push(outcome(6, Some(Exit::Code(0))));
