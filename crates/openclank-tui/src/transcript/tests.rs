@@ -727,7 +727,7 @@ fn an_agents_question_shows_after_what_streamed_before_it() {
     transcript.request("worker-1: $ make test");
     assert_eq!(
         finished(&mut transcript),
-        ["Checking.", "", "worker-1: $ make test"]
+        ["Checking.", "", "● worker-1: $ make test"]
     );
 }
 
