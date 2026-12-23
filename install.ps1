@@ -34,10 +34,14 @@
         }
     }
 
-    $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
-    $target = switch ($architecture.ToString()) {
-        'X64' { 'x86_64-pc-windows-msvc' }
-        'Arm64' { 'aarch64-pc-windows-msvc' }
+    # What Windows itself runs on, also from an emulated or 32-bit PowerShell,
+    # whose own PROCESSOR_ARCHITECTURE differs. RuntimeInformation.OSArchitecture
+    # won't do: in a Windows PowerShell 5.1 console, PSReadLine's own type of that
+    # name, which has no such property, takes its place.
+    $architecture = Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' PROCESSOR_ARCHITECTURE
+    $target = switch ($architecture) {
+        'AMD64' { 'x86_64-pc-windows-msvc' }
+        'ARM64' { 'aarch64-pc-windows-msvc' }
         default { throw "openclank install: there is no release for Windows on $architecture; build it from source with: cargo install --locked --git $repository openclank --config `"env.MXC_TELEMETRY_COMPONENT_PATH=''`"" }
     }
     $from = if ($env:OPENCLANK_DOWNLOAD_URL) {
