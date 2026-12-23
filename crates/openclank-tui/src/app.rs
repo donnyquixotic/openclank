@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
-use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
+use openclank_core::frontend::{Command, Event, EventKind, Submission, WideFolder, sandbox_off};
 use openclank_core::provider::{EndpointId, ModelRef};
 use std::collections::{HashMap, VecDeque};
 
@@ -96,6 +96,8 @@ pub struct App {
     /// What the start, or a switch to auto since, found of the
     /// sandbox, which the Status tab shows.
     sandbox: SandboxCheck,
+    /// Which folder wider than a project the session works in, if one.
+    wide_folder: Option<WideFolder>,
     /// The MCP servers in your configuration, as the start found them,
     /// which `/mcp` lists.
     mcp: Vec<(String, McpStart)>,
@@ -779,12 +781,9 @@ impl App {
                 }
                 RecordBody::Mode(_) => self.mode_set(previous_mode),
                 // A refused switch to auto leaves auto out of the panel
-                // and Shift+Tab until a switch to it is taken. A folder
-                // where auto without the sandbox is refused takes neither.
+                // and Shift+Tab until a switch to it is taken.
                 RecordBody::Error(error) if error.is(Refusal::Mode) => {
-                    if self.asked.mode_refused() == Some(ModeChoice::AutoWithoutSandbox) {
-                        self.status.unsandboxed_key = false;
-                    }
+                    self.asked.mode_refused();
                     self.sandbox = SandboxCheck::Unavailable(error.message.clone());
                 }
                 RecordBody::Error(error) if error.is(Refusal::Rules) => {
@@ -826,7 +825,7 @@ impl App {
             }
         }
         if choice == ModeChoice::AutoWithoutSandbox {
-            rows.push(note_row(SANDBOX_OFF));
+            rows.push(note_row(sandbox_off(self.wide_folder)));
         } else if before == Some(ModeChoice::AutoWithoutSandbox)
             && (self.agents_running() + self.commands_running() > 0
                 || self.transcript.command_outside())

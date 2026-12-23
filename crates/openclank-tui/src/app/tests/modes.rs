@@ -1,7 +1,7 @@
 //! `/permissions`' Modes tab, the switch to auto without the sandbox, and
 //! Shift+Tab's cycle.
 
-use openclank_core::frontend::{Event, EventKind};
+use openclank_core::frontend::{Event, EventKind, WideFolder};
 use openclank_core::permissions::ModeChoice;
 use openclank_core::record::{
     EngineError, ModeSet, PermissionMode, Sandbox as Runs, ToolCall, ToolIntent, ToolOutcome,
@@ -273,13 +273,26 @@ fn a_press_to_auto_refused_says_why_once_and_later_laps_pass_over_auto() {
 }
 
 #[test]
-fn a_folder_that_takes_neither_auto_leaves_shift_tab_the_other_modes() {
-    let mut app = sandbox(Sandbox::On, PermissionMode::Read).with_unsandboxed_key(true);
-    assert_eq!(app.key(shift_tab()), Some(Command::AutoWithoutSandbox));
-    refuse(&mut app);
-    assert_eq!(app.mode(), Some(PermissionMode::Read.into()));
-    assert_eq!(press(&mut app), PermissionMode::Ask.into());
-    assert!(!key_turns_the_sandbox_off(&mut app));
+fn a_wide_folder_adds_its_sentence_to_the_warning_once_for_each_entry() {
+    for (wide, warning) in [
+        (
+            WideFolder::Home,
+            "The sandbox is off: commands run as you, without asking. This is your home folder, so file edits reach all of it too.",
+        ),
+        (
+            WideFolder::Root,
+            "The sandbox is off: commands run as you, without asking. This is a root folder, so file edits reach every file you can write too.",
+        ),
+    ] {
+        let mut app = sandbox(Sandbox::On, PermissionMode::Read).with_unsandboxed_key(true);
+        app.wide_folder = Some(wide);
+        assert_eq!(press(&mut app), ModeChoice::AutoWithoutSandbox);
+        assert_eq!(said(&mut app), [warning]);
+        switched(&mut app, PermissionMode::Ask);
+        assert_eq!(said(&mut app), ["Mode: ask"]);
+        sandbox_turned_off(&mut app);
+        assert_eq!(said(&mut app), ["Mode: auto", warning]);
+    }
 }
 
 #[test]

@@ -452,14 +452,22 @@ fn auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
 }
 
 #[test]
-fn neither_auto_is_taken_at_a_root() {
+fn a_root_takes_auto_only_without_the_sandbox_and_no_command_in_auto_once_its_back_on() {
     let at_root = backend(Path::new("/bin/sh"), Path::new("/"));
-    for choice in [PermissionMode::Auto.into(), ModeChoice::AutoWithoutSandbox] {
-        assert!(at_root.switch(choice).is_err_and(|why| {
-            why.starts_with("Auto mode doesn't start in your home directory or at a root")
-        }));
-        assert_eq!(at_root.runs(), AutoRuns::Sandboxed);
-    }
+    let refused = |answer: Result<AutoRuns, String>| {
+        answer.is_err_and(|why| why.starts_with("Auto's sandbox can't protect your home folder"))
+    };
+    assert!(refused(at_root.switch(PermissionMode::Auto.into())));
+    assert_eq!(
+        at_root.switch(ModeChoice::AutoWithoutSandbox),
+        Ok(AutoRuns::Unsandboxed)
+    );
+    assert_eq!(at_root.auto(), Ok(AutoRuns::Unsandboxed));
+    assert!(refused(at_root.switch(PermissionMode::Auto.into())));
+    assert_eq!(at_root.auto(), Ok(AutoRuns::Unsandboxed));
+    // An agent stays in auto when you leave it.
+    at_root.switch(PermissionMode::Ask.into()).unwrap();
+    assert!(refused(at_root.auto()));
 }
 
 #[cfg(unix)]

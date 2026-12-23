@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission, View};
+use openclank_core::frontend::{Command, Event, EventKind, Submission, View, sandbox_off};
 use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Goal, GoalStop, InputSource, Money, PermissionMode, RecordBody};
@@ -225,7 +225,8 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         }
     }
     if choice == ModeChoice::AutoWithoutSandbox {
-        writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
+        let off = sandbox_off(started.start.wide_folder);
+        writeln!(io::stderr().lock(), "{off}").map_err(ExecError::Output)?;
     }
     say_unstarted(&started.start.mcp, redactor).map_err(ExecError::Output)?;
     if let Some(note) = &started.start.model_note {

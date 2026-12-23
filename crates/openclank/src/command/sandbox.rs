@@ -448,18 +448,17 @@ fn status_line(
     }
 }
 
-/// [`status`], or what of `workspace` or `own`, OpenClank's own directories
-/// and files, keeps the sandbox from starting there. It writes nothing in
-/// the workspace.
-pub(crate) fn status_here(
-    network: bool,
+/// `works`, what [`status`] says, or what of `workspace` or `own`,
+/// OpenClank's own directories and files, keeps the sandbox from starting
+/// there. It writes nothing in the workspace.
+pub(super) fn starts_here(
+    works: String,
     workspace: &Path,
     own: &[PathBuf],
 ) -> Result<String, String> {
-    let works = status(network)?;
     let path = std::env::var_os("PATH");
     // It runs nothing, so it needs no temp directory of its own.
-    let found = Sandbox::find(path.as_deref(), workspace, workspace, own, network)
+    let found = Sandbox::find(path.as_deref(), workspace, workspace, own, false)
         .and_then(|sandbox| Ok(sandbox.found()?));
     match found {
         Ok(_) => Ok(works),

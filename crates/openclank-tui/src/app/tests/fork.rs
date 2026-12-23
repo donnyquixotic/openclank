@@ -349,6 +349,7 @@ fn a_copy_of_a_session_another_process_holds_says_so_in_place_of_forked_here() {
         offer_init: false,
         mcp: Vec::new(),
         sandbox: crate::SandboxCheck::NotChecked,
+        wide_folder: None,
         copied: Some("That session is open in another OpenClank process".to_owned()),
     });
     app.history(&records);

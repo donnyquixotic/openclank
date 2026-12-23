@@ -50,8 +50,8 @@ pub trait CommandBackend: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns why auto can't start here, in words for the user; nothing
-    /// changes then.
+    /// Returns why auto's sandbox can't start here, in words for the user;
+    /// nothing changes then. No other choice is refused.
     fn switch(&self, choice: ModeChoice) -> Result<AutoRuns, String>;
 
     /// Whether sandboxed commands share your network, from the next one on;
