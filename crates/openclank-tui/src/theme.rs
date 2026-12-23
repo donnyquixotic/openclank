@@ -198,7 +198,7 @@ const fn preset_colour(preset: Preset, role: Role) -> Rgb {
         (Preset::Dark, Role::Dim) => Rgb(0x8a, 0x8a, 0x8a),
         (Preset::Dark, Role::Accent) => Rgb(0x61, 0xaf, 0xef),
         (Preset::Light, Role::Working) => Rgb(0x1e, 0x1e, 0x1e),
-        (Preset::Light, Role::Finished | Role::Added) => Rgb(0x18, 0x80, 0x38),
+        (Preset::Light, Role::Finished | Role::Added) => Rgb(0x15, 0x75, 0x32),
         (Preset::Light, Role::NeedsYou) => Rgb(0xa6, 0x68, 0x00),
         (Preset::Light, Role::Failed | Role::Removed) => Rgb(0xbe, 0x28, 0x28),
         (Preset::Light, Role::Dim) => Rgb(0x6e, 0x6e, 0x6e),

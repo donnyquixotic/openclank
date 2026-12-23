@@ -87,6 +87,16 @@ fn a_role_draws_in_its_preset_its_override_or_the_terminals_own_colour() {
 }
 
 #[test]
+fn the_light_themes_green_is_the_same_for_whats_finished_and_added_at_either_depth() {
+    for role in [Role::Finished, Role::Added] {
+        let green = preset_colour(Preset::Light, role);
+        assert_eq!(depth(green, true), Color::Rgb(0x15, 0x75, 0x32));
+        // The cube's (0, 135, 95).
+        assert_eq!(depth(green, false), Color::Indexed(29));
+    }
+}
+
+#[test]
 fn the_working_mark_fades_from_its_colour_to_the_faint_one_and_back_in_two_seconds() {
     let grey = |level| Some(Color::Rgb(level, level, level));
     let dark = |tenth| {
