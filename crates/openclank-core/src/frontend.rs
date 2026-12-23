@@ -21,7 +21,9 @@ use crate::record::{
 mod view;
 
 pub(crate) use view::SUCCEEDED;
-pub use view::{Activity, Shown, View, command_output, delegation, delegation_line, hook_line};
+pub use view::{
+    Activity, Shown, View, command_output, delegation, delegation_line, hook_line, recorded_display,
+};
 
 /// What a front-end asks the engine to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
