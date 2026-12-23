@@ -19,6 +19,7 @@ use openclank_core::record::{
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::AutoRuns;
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
@@ -316,6 +317,15 @@ impl Open {
     }
 }
 
+/// What drawing the viewport tells the fullscreen view.
+pub(crate) struct Drawn {
+    /// Whether the question open, if any, was drawn whole.
+    pub(crate) question_shown: bool,
+    /// The draft's rows, without their prompt and hang.
+    pub(crate) draft: Vec<Fitted>,
+    pub(crate) draft_area: Rect,
+}
+
 /// The viewport's contents at one width, before they are fitted to its
 /// height.
 struct View {
@@ -325,7 +335,7 @@ struct View {
     question: Option<usize>,
     /// Where among `live` the selection of the list open begins.
     selected: Option<usize>,
-    input: Vec<Line<'static>>,
+    input: Vec<Fitted>,
     /// Where the cursor sits among the input's lines, if anywhere.
     cursor: Option<Position>,
     status: Line<'static>,
@@ -1772,16 +1782,15 @@ impl App {
     /// Draws the viewport into `area` of `frame` on `screen`: the rule and
     /// the status line always, then as much of the input as fits around
     /// the cursor, and the newest live rows in what is left, down to no
-    /// further than a list's selection; returns
-    /// whether the question open, if any, was drawn whole.
-    pub fn draw(&self, frame: &mut Frame<'_>, area: Rect, screen: Screen) -> bool {
+    /// further than a list's selection.
+    pub(crate) fn draw(&self, frame: &mut Frame<'_>, area: Rect, screen: Screen) -> Drawn {
         let view = self.view(area.width, Instant::now(), screen);
         let height = usize::from(area.height);
         let input_room = height.saturating_sub(FIXED_ROWS).max(1);
         let cursor_row = view.cursor.map_or(0, |cursor| usize::from(cursor.y));
         let skip = cursor_row.saturating_sub(input_room - 1);
-        let input: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
-        let live_room = height.saturating_sub(FIXED_ROWS + input.len());
+        let mut draft: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
+        let live_room = height.saturating_sub(FIXED_ROWS + draft.len());
         // Rows above the room go, but never the list's selection.
         let older = view
             .live
@@ -1792,14 +1801,16 @@ impl App {
         let live: Vec<_> = view.live.into_iter().skip(older).collect();
         let rows = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));
         let [live_area, rule_area, input_area, status_area] =
-            Layout::vertical([rows(live_room), rows(1), rows(input.len()), rows(1)]).areas(area);
+            Layout::vertical([rows(live_room), rows(1), rows(draft.len()), rows(1)]).areas(area);
         let rule = crate::mark::rule().repeat(usize::from(area.width));
         frame.render_widget(Paragraph::new(live), live_area);
         frame.render_widget(
             Paragraph::new(rule).style(theme::style(Role::Dim)),
             rule_area,
         );
-        frame.render_widget(Paragraph::new(input), input_area);
+        for ((line, _), row) in draft.iter().zip(input_area.rows()) {
+            frame.render_widget(line, row);
+        }
         frame.render_widget(Paragraph::new(view.status), status_area);
         // A cursor with no cell of the input to sit in, or while something
         // else takes what you type, stays hidden.
@@ -1811,7 +1822,24 @@ impl App {
         {
             frame.set_cursor_position(Position::new(input_area.x + cursor.x, input_area.y + row));
         }
-        question_shown
+        let mut draft_area = input_area;
+        if self.input.searching() {
+            draft.clear();
+            draft_area.height = 0;
+        } else if let Some((first, _)) = draft.first() {
+            // The prompt and the hang are as wide as each other.
+            let lead = first.spans[0].content.cell_width();
+            draft_area.x += lead;
+            draft_area.width -= lead;
+            for (line, _) in &mut draft {
+                line.spans.remove(0);
+            }
+        }
+        Drawn {
+            question_shown,
+            draft,
+            draft_area,
+        }
     }
 }
 
