@@ -193,23 +193,21 @@ impl App {
     }
 
     /// Shift+Tab: switches to ask, allow, read, auto and auto without the
-    /// sandbox in turn, past either auto once it was refused. Only the last
-    /// has the sandbox off: every other step turns it back on.
+    /// sandbox in turn, past either auto once it was refused. Every step
+    /// but the last has the engine turn the sandbox back on.
     pub(super) fn cycle_mode(&mut self) -> Option<Command> {
         use PermissionMode::{Allow, Ask, Auto, Read};
-        let off = self.sandbox_off();
         let next = match self.status.mode()? {
             Ask => ModeChoice::Mode(Allow),
             Allow => ModeChoice::Mode(Read),
             Read if !matches!(self.sandbox, SandboxCheck::Unavailable(_)) => ModeChoice::Mode(Auto),
-            Auto if off => ModeChoice::Mode(Ask),
+            Auto if self.sandbox_off() => ModeChoice::Mode(Ask),
             Read | Auto if self.asked.no_auto => ModeChoice::Mode(Ask),
             Read | Auto => ModeChoice::WithoutSandbox,
         };
         self.asked.cycled_to = Some(next);
         Some(match next {
-            ModeChoice::Mode(mode) if off => Command::SetModeInSandbox(mode),
-            ModeChoice::Mode(mode) => Command::SetMode(mode),
+            ModeChoice::Mode(mode) => Command::SetModeInSandbox(mode),
             ModeChoice::WithoutSandbox => Command::AutoWithoutSandbox,
         })
     }

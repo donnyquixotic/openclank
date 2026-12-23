@@ -2056,7 +2056,7 @@ mod permissions {
         app.apply(&record(RecordBody::Error(
             openclank_core::record::EngineError {
                 class: "mode".to_owned(),
-                message: "Auto mode runs here only without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions".to_owned(),
+                message: "Auto mode runs here only without the sandbox, as you: /permissions auto --no-sandbox in a session, or --no-sandbox at the start".to_owned(),
             },
         )));
         let shown = finished(&mut app).join("\n");
@@ -2098,7 +2098,7 @@ mod permissions {
         in_mode(&mut app, PermissionMode::Ask);
         assert_eq!(
             app.key(shift_tab()),
-            Some(Command::SetMode(PermissionMode::Allow))
+            Some(Command::SetModeInSandbox(PermissionMode::Allow))
         );
         in_mode(&mut app, PermissionMode::Allow);
         assert_eq!(lines(&mut app), Vec::<String>::new());

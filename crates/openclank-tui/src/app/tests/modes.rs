@@ -10,7 +10,7 @@ use crate::mark::Mark;
 use crate::testing::event;
 
 /// What the engine records when bubblewrap is missing.
-const REFUSED: &str = "sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions";
+const REFUSED: &str = "sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: /permissions auto --no-sandbox in a session, or --no-sandbox at the start";
 
 fn shift_tab() -> KeyEvent {
     KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)
@@ -139,7 +139,6 @@ fn of_what_is_typed_or_picked_only_the_command_and_the_last_row_turn_the_sandbox
 fn press(app: &mut App) -> Command {
     let sent = app.key(shift_tab()).unwrap();
     match &sent {
-        Command::SetMode(mode) => in_mode(app, *mode),
         Command::SetModeInSandbox(mode) => {
             app.apply(&event(EventKind::AutoRuns(AutoRuns::Sandboxed)));
             in_mode(app, *mode);
@@ -151,10 +150,6 @@ fn press(app: &mut App) -> Command {
 }
 
 fn to(mode: PermissionMode) -> Command {
-    Command::SetMode(mode)
-}
-
-fn back_to(mode: PermissionMode) -> Command {
     Command::SetModeInSandbox(mode)
 }
 
@@ -166,7 +161,7 @@ fn shift_tab_goes_through_all_five_and_only_the_last_has_the_sandbox_off() {
         to(Read),
         to(Auto),
         Command::AutoWithoutSandbox,
-        back_to(Ask),
+        to(Ask),
     ];
     let mut app = sandbox(Sandbox::On, Ask);
     for _ in 0..2 {
@@ -179,7 +174,7 @@ fn shift_tab_goes_through_all_five_and_only_the_last_has_the_sandbox_off() {
     // first press turns it back on, wherever it starts.
     for (from, first) in [(Ask, Allow), (Allow, Read), (Read, Auto), (Auto, Ask)] {
         let mut app = sandbox(Sandbox::Off, from);
-        assert_eq!(press(&mut app), back_to(first), "{from:?}");
+        assert_eq!(press(&mut app), to(first), "{from:?}");
         assert!(!app.sandbox_off());
     }
 }
@@ -194,12 +189,7 @@ fn shift_tab_passes_over_auto_while_the_sandbox_is_unavailable() {
     let shown = finished(&mut app).join("\n");
     assert!(shown.contains("bubblewrap isn't installed"), "{shown}");
     for _ in 0..2 {
-        for step in [
-            Command::AutoWithoutSandbox,
-            back_to(Ask),
-            to(Allow),
-            to(Read),
-        ] {
+        for step in [Command::AutoWithoutSandbox, to(Ask), to(Allow), to(Read)] {
             assert_eq!(press(&mut app), step);
         }
     }
@@ -209,6 +199,30 @@ fn shift_tab_passes_over_auto_while_the_sandbox_is_unavailable() {
     submit(&mut app, "/permissions auto");
     in_mode(&mut app, Auto);
     assert!(finished(&mut app).contains(&"Mode: auto".to_owned()));
+}
+
+#[test]
+fn the_sandbox_shows_as_off_in_every_mode_while_it_cannot_be_turned_back_on() {
+    let mut app = sandbox(Sandbox::Off, PermissionMode::Auto);
+    // The engine switches the mode, and says nothing of the sandbox.
+    for mode in [
+        PermissionMode::Ask,
+        PermissionMode::Allow,
+        PermissionMode::Read,
+    ] {
+        assert_eq!(app.key(shift_tab()), Some(to(mode)));
+        in_mode(&mut app, mode);
+        app.open_status();
+        assert!(
+            rows(&app, 80, 24).contains(&"  Sandbox  off: auto runs commands as you".to_owned()),
+            "{:#?}",
+            rows(&app, 80, 24)
+        );
+        app.key(key(KeyCode::Esc));
+    }
+    assert_eq!(app.key(shift_tab()), Some(to(PermissionMode::Auto)));
+    refuse(&mut app);
+    assert_eq!(app.key(shift_tab()), Some(Command::AutoWithoutSandbox));
 }
 
 #[test]
@@ -251,10 +265,7 @@ fn shift_tab_says_the_sandbox_is_off_once_each_time_it_turns_it_off() {
 #[test]
 fn shift_tab_into_auto_says_nothing_and_leaves_the_sandbox_checked() {
     let mut app = sandbox(Sandbox::On, PermissionMode::Read);
-    assert_eq!(
-        app.key(shift_tab()),
-        Some(Command::SetMode(PermissionMode::Auto))
-    );
+    assert_eq!(app.key(shift_tab()), Some(to(PermissionMode::Auto)));
     in_mode(&mut app, PermissionMode::Auto);
     assert_eq!(finished(&mut app), Vec::<String>::new());
     app.open_status();
@@ -378,10 +389,7 @@ fn auto_found_unavailable_is_passed_over_and_auto_without_the_sandbox_stays() {
     let mut app = sandbox(Sandbox::Unavailable, PermissionMode::Allow);
     in_mode(&mut app, PermissionMode::Auto);
     in_mode(&mut app, PermissionMode::Read);
-    assert_eq!(
-        app.key(shift_tab()),
-        Some(Command::SetMode(PermissionMode::Auto))
-    );
+    assert_eq!(app.key(shift_tab()), Some(to(PermissionMode::Auto)));
 }
 
 #[test]

@@ -379,7 +379,7 @@ fn auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
     backend.environment = Environment::new([("PATH".into(), "/nonexistent".into())], &[]);
     assert_eq!(
         backend.auto(),
-        Err("sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions".to_owned())
+        Err("sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: /permissions auto --no-sandbox in a session, or --no-sandbox at the start".to_owned())
     );
     assert!(matches!(
         placed(&backend, "true", Sandbox::Sandboxed),
@@ -387,6 +387,9 @@ fn auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
     ));
     // Auto without the sandbox needs none.
     assert_eq!(backend.drop_sandbox(), Ok(()));
+    assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
+    // It can't be turned back on, and stays off rather than half on.
+    assert!(backend.restore_sandbox().is_err());
     assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
 }
 
@@ -428,7 +431,10 @@ fn turning_the_sandbox_back_on_runs_auto_in_it_with_the_network_as_last_set() {
     let backend = sandboxed(Path::new("/bin/sh"), &work, AutoRuns::Unsandboxed);
     assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
     backend.set_network(true);
-    assert_eq!(backend.restore_sandbox(), AutoRuns::SandboxedWithNetwork);
+    assert_eq!(
+        backend.restore_sandbox(),
+        Ok(AutoRuns::SandboxedWithNetwork)
+    );
     assert_eq!(backend.auto(), Ok(AutoRuns::SandboxedWithNetwork));
     assert_eq!(
         placed(&backend, "true", Sandbox::SandboxedWithNetwork).unwrap(),

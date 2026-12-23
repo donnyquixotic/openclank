@@ -100,7 +100,7 @@ fn the_trust_question_says_when_the_sandbox_is_unavailable() {
     let dir = scratch("trust-unavailable");
     let terminal = asked_from_a_subfolder(&dir, std::ffi::OsStr::new("/nonexistent"));
     terminal.wait_for("unavailable:");
-    terminal.wait_for("--no-sandbox,");
+    terminal.wait_for("/permissions auto --no-sandbox");
     terminal.send(b"\x1b");
     terminal.wait_for("is not trusted; nothing was started");
 }

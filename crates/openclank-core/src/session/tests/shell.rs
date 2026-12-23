@@ -108,9 +108,12 @@ impl CommandBackend for Backend {
         Ok(())
     }
 
-    fn restore_sandbox(&self) -> AutoRuns {
-        *self.dropped.lock().unwrap() = false;
-        self.auto().unwrap_or_default()
+    fn restore_sandbox(&self) -> Result<AutoRuns, String> {
+        if *self.dropped.lock().unwrap() {
+            self.auto.clone()?;
+            *self.dropped.lock().unwrap() = false;
+        }
+        Ok(self.auto().unwrap_or_default())
     }
 
     fn set_network(&self, network: bool) {
@@ -1234,6 +1237,84 @@ fn a_switch_in_the_sandbox_turns_it_back_on_before_the_mode_is_recorded() {
         switches,
         ["Read", "Unsandboxed", "Auto", "Sandboxed", "Ask", "Auto"]
     );
+}
+
+#[test]
+fn a_sandbox_that_cannot_start_stays_off_and_said_so_whatever_the_switch() {
+    let project = Project::new("");
+    for (mode, recorded) in [
+        (PermissionMode::Auto, &["Read", "Auto"][..]),
+        (PermissionMode::Ask, &["Read", "Auto", "Ask"]),
+    ] {
+        let backend = Backend {
+            auto: Err("sandbox unavailable".to_owned()),
+            ..Backend::default()
+        };
+        let dropped = Arc::clone(&backend.dropped);
+        let ran = turn_with(
+            &project,
+            PermissionMode::Read,
+            Ending::Interactive,
+            &[],
+            Vec::new(),
+            &[Command::AutoWithoutSandbox, Command::SetModeInSandbox(mode)],
+            &|| {},
+            backend,
+        );
+        assert!(*dropped.lock().unwrap(), "{mode:?}");
+        let said: Vec<_> = ran
+            .events
+            .iter()
+            .filter_map(|event| match event.kind {
+                EventKind::AutoRuns(runs) => Some(runs),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, [AutoRuns::Unsandboxed], "{mode:?}");
+        let modes: Vec<String> = ran
+            .bodies
+            .iter()
+            .filter_map(|body| match body {
+                RecordBody::Mode(set) => Some(format!("{:?}", set.mode)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(modes, recorded);
+        let refused = ran.bodies.iter().any(|body| {
+            matches!(body, RecordBody::Error(error) if error.class == "mode" && error.message == "sandbox unavailable")
+        });
+        assert_eq!(refused, mode == PermissionMode::Auto);
+    }
+}
+
+#[test]
+fn auto_that_cannot_say_how_it_runs_denies_the_command_and_says_why() {
+    let project = Project::new("allow = [\"make\"]\n");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Auto,
+        Ending::Interactive,
+        &["cargo test", "make"],
+        Vec::new(),
+        &[],
+        &|| {},
+        Backend {
+            auto: Err("sandbox unavailable".to_owned()),
+            ..Backend::default()
+        },
+    );
+    assert_eq!(ran.commands, Vec::<String>::new());
+    assert_eq!(ran.prompts().len(), 0);
+    let denied: Vec<_> = ran
+        .outcomes()
+        .iter()
+        .map(|outcome| (outcome.status, outcome.result.clone()))
+        .collect();
+    assert_eq!(denied.len(), 2);
+    for (status, said) in denied {
+        assert_eq!(status, ToolStatus::Denied);
+        assert!(said.contains("sandbox unavailable"), "{said}");
+    }
 }
 
 #[test]

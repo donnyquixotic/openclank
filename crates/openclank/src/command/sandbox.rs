@@ -417,7 +417,7 @@ fn status_line(
 }
 
 /// What auto needs where nothing can be done for the sandbox.
-const ONLY_UNSANDBOXED: &str = "Auto mode runs here only without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions";
+const ONLY_UNSANDBOXED: &str = "Auto mode runs here only without the sandbox, as you: /permissions auto --no-sandbox in a session, or --no-sandbox at the start";
 
 /// How `doctor` and auto say that the sandbox can't run, and what to
 /// do: fix it and switch to auto again, which looks for the sandbox
@@ -425,7 +425,7 @@ const ONLY_UNSANDBOXED: &str = "Auto mode runs here only without the sandbox, as
 pub(crate) fn unavailable(error: &Unavailable) -> String {
     match error.fix() {
         Some(fix) => format!(
-            "unavailable: {error}. {fix}, then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
+            "unavailable: {error}. {fix}, then switch to auto again; or run auto without the sandbox, as you: /permissions auto --no-sandbox in a session, or --no-sandbox at the start"
         ),
         None => format!("unavailable: {error}. {ONLY_UNSANDBOXED}"),
     }

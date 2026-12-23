@@ -72,8 +72,9 @@ pub enum Command {
     /// Switches to auto with the sandbox off until
     /// [`Command::SetModeInSandbox`]: commands run as you, without asking.
     AutoWithoutSandbox,
-    /// Turns the sandbox back on, then changes the mode as
-    /// [`Command::SetMode`] does.
+    /// Turns the sandbox back on if it's off and can start, then changes
+    /// the mode as [`Command::SetMode`] does; auto is refused where it
+    /// can't.
     SetModeInSandbox(PermissionMode),
     /// Whether sandboxed commands share your network, from the next one on.
     SetNetwork(bool),

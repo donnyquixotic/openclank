@@ -54,9 +54,14 @@ pub trait CommandBackend: Send + Sync {
     /// sandbox stays as it was.
     fn drop_sandbox(&self) -> Result<(), String>;
 
-    /// Turns the sandbox back on from the next command on, and says how
-    /// auto runs commands then.
-    fn restore_sandbox(&self) -> AutoRuns;
+    /// Turns the sandbox back on if it's off, from the next command on, and
+    /// says how auto runs commands then.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the sandbox can't start, in words for the user; it stays
+    /// off.
+    fn restore_sandbox(&self) -> Result<AutoRuns, String>;
 
     /// Whether sandboxed commands share your network, from the next one on;
     /// nothing changes when auto runs commands without the sandbox.

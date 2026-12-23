@@ -6,7 +6,7 @@
 //! again once continued.
 
 use super::*;
-use crate::endpoint::{fixture_config, serve};
+use crate::endpoint::{fixture_config, serve, shell_call};
 
 /// Each message the session in `dir` has recorded, in order.
 fn sent(dir: &Path) -> Vec<Value> {
@@ -123,6 +123,132 @@ fn shift_tab_passes_over_auto_where_there_is_no_sandbox() {
         terminal.shown()
     );
     assert!(terminal.quit(), "the session ends cleanly");
+}
+
+/// A `PATH` for `dir` with what its commands need and no bubblewrap.
+#[cfg(target_os = "linux")]
+fn without_bubblewrap(dir: &Path) -> std::ffi::OsString {
+    let bin = dir.join("bin");
+    fs::create_dir(&bin).unwrap();
+    for program in ["sh", "sleep"] {
+        std::os::unix::fs::symlink(Path::new("/bin").join(program), bin.join(program)).unwrap();
+    }
+    bin.into_os_string()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_writes_outside_the_folder_only_where_the_status_line_says_no_sandbox() {
+    for (name, sandbox) in [("cycle-write", true), ("cycle-write-bare", false)] {
+        let dir = scratch(name);
+        let outside = dir.join("outside");
+        let write = shell_call(&format!("echo x > '{}'", outside.display()));
+        let (port, _server) = serve(vec![write.clone(), reply("One."), write, reply("Two.")]);
+        fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
+        let path = if sandbox {
+            std::env::var_os("PATH").unwrap()
+        } else {
+            without_bubblewrap(&dir)
+        };
+        let mut terminal = Terminal::with_path(&dir, &path);
+        terminal.trust();
+        terminal.wait_for("· Small ·");
+        shift_tab(&terminal, &["llow", "read"]);
+        if sandbox {
+            shift_tab(&terminal, &["auto"]);
+            terminal.submit("first");
+            terminal.wait_for("One.");
+            assert!(!outside.exists(), "{}", terminal.shown());
+        } else {
+            shift_tab(&terminal, &["bubblewrap isn't installed"]);
+        }
+        shift_tab(&terminal, &["(no sandbox)"]);
+        terminal.submit("second");
+        terminal.wait_for(if sandbox { "Two." } else { "One." });
+        assert!(outside.exists(), "{}", terminal.shown());
+        assert!(terminal.quit(), "the session ends cleanly");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_in_auto_is_back_in_the_sandbox_after_a_press_or_the_status_says_it_is_off() {
+    for (name, sandbox) in [("cycle-agent", true), ("cycle-agent-bare", false)] {
+        let dir = scratch(name);
+        let outside = dir.join("outside");
+        let arguments = json!({ "agent": "explorer", "task": "Look." }).to_string();
+        let delegate = json!({"choices": [{
+            "index": 0,
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "delegate", "arguments": arguments},
+            }]},
+            "finish_reason": "tool_calls",
+        }]});
+        let (port, _server) = serve(vec![
+            format!("data: {delegate}\n\ndata: [DONE]\n\n"),
+            reply("Waiting."),
+            reply("Heard."),
+        ]);
+        // The agent's first command waits for the press.
+        let (agents, _agents) = serve(vec![
+            shell_call("until [ -e pressed ]; do sleep 0.05; done"),
+            shell_call(&format!("echo x > '{}'", outside.display())),
+            reply("Looked."),
+        ]);
+        let config = fixture_config(port);
+        let (_, tables) = config.split_once("[endpoints").unwrap();
+        let agents = fixture_config(agents).replace("fixture\"", "agents\"");
+        let (_, agents) = agents.split_once("[endpoints.fixture]").unwrap();
+        fs::write(
+            dir.join("config/config.toml"),
+            format!(
+                "model = \"fixture/small\"\n[roles]\nagents = \"agents/small\"\n[endpoints{tables}\n[endpoints.agents]{agents}"
+            ),
+        )
+        .unwrap();
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_openclank"));
+        command.args(["--mode", "auto", "--no-sandbox"]);
+        if !sandbox {
+            command.env("PATH", without_bubblewrap(&dir));
+        }
+        let mut terminal = Terminal::spawned(&dir, command);
+        terminal.trust();
+        terminal.wait_for("· Small ·");
+        terminal.submit("go");
+        terminal.wait_for("Waiting.");
+        until(
+            || {
+                records(&dir)
+                    .iter()
+                    .any(|record| record["type"] == "tool_intent" && record["tool"] == "shell")
+            },
+            "the agent's command to start",
+            || terminal.shown(),
+        );
+        shift_tab(&terminal, &["sk"]);
+        terminal.submit("/config");
+        terminal.wait_for("fullscreen");
+        terminal.send(b"\t");
+        let status = if sandbox {
+            "checkedwhenyouswitchtoauto"
+        } else {
+            "off:autorunscommandsasyou"
+        };
+        // Only cells that change are drawn, so spaces may not be.
+        until(
+            || terminal.shown().replace(' ', "").contains(status),
+            "the Status tab's line on the sandbox",
+            || terminal.shown(),
+        );
+        terminal.send(b"\x1b");
+        fs::write(dir.join("work/pressed"), "").unwrap();
+        terminal.wait_for("Heard.");
+        assert_eq!(outside.exists(), !sandbox, "{}", terminal.shown());
+        assert!(terminal.quit(), "the session ends cleanly");
+    }
 }
 
 #[test]

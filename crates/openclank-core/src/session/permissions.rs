@@ -48,11 +48,19 @@ impl Session {
         Ok(())
     }
 
-    /// Turns the sandbox back on, then switches to `mode` as
-    /// [`Session::set_mode`] does.
+    /// Turns the sandbox back on if it's off, then switches to `mode` as
+    /// [`Session::set_mode`] does. Where the sandbox can't start it stays
+    /// off, so auto is refused, with why.
     pub(super) fn set_mode_in_sandbox(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
-        let restored = self.shell.as_ref().map(|shell| shell.restore_sandbox());
-        self.emit(EventKind::AutoRuns(restored.unwrap_or_default()));
+        let shell = self.shell.as_ref();
+        match shell.map_or_else(|| Ok(AutoRuns::default()), |shell| shell.restore_sandbox()) {
+            Ok(runs) => self.emit(EventKind::AutoRuns(runs)),
+            Err(why) if mode == PermissionMode::Auto => {
+                self.planning.leave();
+                return self.refuse(Refusal::Mode, &why);
+            }
+            Err(_) => {}
+        }
         self.set_mode(mode)
     }
 

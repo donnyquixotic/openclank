@@ -102,15 +102,26 @@ impl Backend {
         Ok(())
     }
 
-    /// The sandbox for auto, with the `network` or without, once one
-    /// command ran in it.
-    fn start_sandbox(&self, network: bool) -> Result<sandbox::Sandbox, String> {
+    /// Starts the sandbox unless it has: never in your home directory or at
+    /// a root, and only once one command ran in it. A refusal isn't kept, so
+    /// the next try sees what you fixed.
+    fn start_sandbox(&self) -> Result<(), String> {
+        if self.sandbox.get().is_none() {
+            self.in_a_project()?;
+            let started = self.found_sandbox()?;
+            self.sandbox.get_or_init(|| started);
+        }
+        Ok(())
+    }
+
+    /// The sandbox for auto, once one command ran in it.
+    fn found_sandbox(&self) -> Result<sandbox::Sandbox, String> {
         sandbox::Sandbox::find(
             self.environment.path(),
             &self.workspace,
             self.temp.path(),
             &self.own,
-            network,
+            self.network.load(Ordering::Relaxed),
         )
         .and_then(|mut found| {
             found.share_lock(&self.data);
@@ -176,16 +187,12 @@ impl CommandBackend for Backend {
     }
 
     fn auto(&self) -> Result<AutoRuns, String> {
-        let runs = self.runs();
-        if runs == AutoRuns::Unsandboxed {
+        if self.unsandboxed.load(Ordering::Relaxed) {
             self.in_a_project()?;
-        } else if self.sandbox.get().is_none() {
-            // A refusal isn't kept, so the next try sees what you fixed.
-            self.in_a_project()?;
-            let started = self.start_sandbox(runs == AutoRuns::SandboxedWithNetwork)?;
-            self.sandbox.get_or_init(|| started);
+        } else {
+            self.start_sandbox()?;
         }
-        Ok(runs)
+        Ok(self.runs())
     }
 
     fn drop_sandbox(&self) -> Result<(), String> {
@@ -194,9 +201,12 @@ impl CommandBackend for Backend {
         Ok(())
     }
 
-    fn restore_sandbox(&self) -> AutoRuns {
-        self.unsandboxed.store(false, Ordering::Relaxed);
-        self.runs()
+    fn restore_sandbox(&self) -> Result<AutoRuns, String> {
+        if self.unsandboxed.load(Ordering::Relaxed) {
+            self.start_sandbox()?;
+            self.unsandboxed.store(false, Ordering::Relaxed);
+        }
+        Ok(self.runs())
     }
 
     fn shell(&self) -> Shell {

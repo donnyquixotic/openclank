@@ -134,8 +134,9 @@ struct Carried {
     /// The fullscreen view, still up unless `/setup` asked in between.
     screen: Option<Restore>,
     mode: Option<PermissionMode>,
-    /// The sandbox stays off, as it was in the same session opened again.
-    sandbox_off: bool,
+    /// The sandbox on or off, as the session that ended had it if it's
+    /// opened again.
+    sandboxing: Option<Sandboxing>,
     /// The same remote, on or off, so a paired phone stays connected.
     remote: Option<Box<dyn Remote>>,
     draft: Option<String>,
@@ -188,12 +189,12 @@ fn sessions(
         // The launch line's model is the first session's: one opened later
         // runs on the model kept, or else on the one it names last.
         flags.model = None;
-        let (mode, sandbox_off) =
+        let (mode, sandboxing) =
             carried_over(&ended.next, ended.mode, ended.sandbox_off, flags.sandboxing);
         carried = Carried {
             screen: ended.screen,
             mode,
-            sandbox_off,
+            sandboxing: Some(sandboxing),
             remote: ended.remote,
             model: model_kept(&ended.next, ended.model),
             ..Carried::default()
@@ -448,11 +449,7 @@ fn run(
     let mode = carried
         .mode
         .unwrap_or_else(|| launch::mode(flags.mode, connection.mode));
-    let sandboxing = if carried.sandbox_off {
-        Sandboxing::Off
-    } else {
-        flags.sandboxing
-    };
+    let sandboxing = carried.sandboxing.unwrap_or(flags.sandboxing);
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
     // No key is read after this until the next session, so the hook's copy
@@ -659,7 +656,7 @@ fn interface(
         .with_git_root(place.git_root().map(Path::to_owned))
 }
 
-/// The mode and whether the sandbox stays off that a session ended in
+/// The mode and whether the sandbox is on that a session ended in
 /// `mode`, with the sandbox off when `sandbox_off`, hands the one `next`
 /// opens: the same session, opened again by `/setup` or `/mcp`, keeps both,
 /// and another gets the mode [`handed_on`] says and the sandbox as the
@@ -669,11 +666,11 @@ fn carried_over(
     mode: Option<PermissionMode>,
     sandbox_off: bool,
     sandboxing: Sandboxing,
-) -> (Option<PermissionMode>, bool) {
+) -> (Option<PermissionMode>, Sandboxing) {
     match next {
-        Next::Setup | Next::Reopen(_) => (mode, sandbox_off),
+        Next::Setup | Next::Reopen(_) => (mode, Sandboxing::from_flag(sandbox_off)),
         Next::Resume(_) | Next::Fork { .. } | Next::New => {
-            (handed_on(mode, sandbox_off, sandboxing), false)
+            (handed_on(mode, sandbox_off, sandboxing), sandboxing)
         }
     }
 }
@@ -715,7 +712,7 @@ mod tests {
     use crate::launch::Sandboxing;
 
     #[test]
-    fn only_the_same_session_opened_again_keeps_the_sandbox_off() {
+    fn the_same_session_opened_again_keeps_the_sandbox_as_it_was_and_another_as_launched() {
         let auto = Some(PermissionMode::Auto);
         let changed = ServersChanged::Removed {
             name: "files".to_owned(),
@@ -724,14 +721,16 @@ mod tests {
         // `/setup` opens the same session again whether it saved, failed or
         // was cancelled.
         for same in [Next::Setup, Next::Reopen(changed)] {
-            assert_eq!(
-                carried_over(&same, auto, true, Sandboxing::On),
-                (auto, true)
-            );
-            assert_eq!(
-                carried_over(&same, auto, false, Sandboxing::On),
-                (auto, false)
-            );
+            for launched in [Sandboxing::On, Sandboxing::Off] {
+                assert_eq!(
+                    carried_over(&same, auto, true, launched),
+                    (auto, Sandboxing::Off)
+                );
+                assert_eq!(
+                    carried_over(&same, auto, false, launched),
+                    (auto, Sandboxing::On)
+                );
+            }
         }
         let fork = Next::Fork {
             fork: SessionId::generate(),
@@ -741,11 +740,15 @@ mod tests {
         for other in [Next::New, Next::Resume(SessionId::generate()), fork] {
             assert_eq!(
                 carried_over(&other, auto, true, Sandboxing::On),
-                (None, false)
+                (None, Sandboxing::On)
             );
             assert_eq!(
                 carried_over(&other, auto, false, Sandboxing::On),
-                (auto, false)
+                (auto, Sandboxing::On)
+            );
+            assert_eq!(
+                carried_over(&other, auto, false, Sandboxing::Off),
+                (auto, Sandboxing::Off)
             );
         }
     }

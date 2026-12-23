@@ -41,7 +41,12 @@ impl Session {
         let inside = match auto {
             Some(Ok(AutoRuns::Sandboxed)) => Some(Sandbox::Sandboxed),
             Some(Ok(AutoRuns::SandboxedWithNetwork)) => Some(Sandbox::SandboxedWithNetwork),
-            Some(Ok(AutoRuns::Unsandboxed) | Err(_)) | None => None,
+            Some(Ok(AutoRuns::Unsandboxed)) | None => None,
+            Some(Err(why)) => {
+                let reason = Some(DenyReason::Rule);
+                self.finish_call(op, ToolStatus::Denied, reason, None, 0, &why)?;
+                return Ok(Ran::Finished);
+            }
         };
         let sandboxed = inside.is_some();
         let context = self.context(files.workspace(), &locate, backend.shell());
