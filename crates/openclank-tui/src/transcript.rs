@@ -12,9 +12,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use std::{iter, mem};
 
-use openclank_core::frontend::{
-    Activity, Event, EventKind, Shown, View, command_output, hook_line,
-};
+use openclank_core::frontend::{Activity, Event, EventKind, View, command_output, hook_line};
 use openclank_core::provider::ContentBlock;
 use openclank_core::record::{
     CommandRan, ErrorClass, Exit, Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op,
@@ -363,9 +361,9 @@ impl Transcript {
         }
     }
 
-    /// Shows how an attempt ended, `body` being its record: a failure once
-    /// however many attempts fail alike, and the tokens it took.
-    fn request_outcome(&mut self, outcome: &RequestOutcome, body: &RecordBody) {
+    /// Shows how an attempt ended: a failure once however many attempts fail
+    /// alike, and in the verbose view the tokens it took.
+    fn request_outcome(&mut self, outcome: &RequestOutcome) {
         self.end_reply_of(outcome.op, outcome.attempt);
         if let Some(error) = &outcome.error {
             let failed = Some((outcome.op, error.message.clone()));
@@ -378,9 +376,9 @@ impl Transcript {
                 .then_some(Pending::Hint);
         }
         // A request's tokens are a note, not a step.
-        if let Some(Shown::Line(line)) = self.activity.record(body) {
+        if self.activity.view() == View::Verbose {
             self.end_reply();
-            self.finish(vec![note_row(&line)]);
+            self.finish(vec![note_row(&status::request(outcome))]);
         }
     }
 
@@ -397,7 +395,7 @@ impl Transcript {
             RecordBody::ModelOutput(output) => {
                 self.end_reply_of(output.op, output.attempt);
             }
-            RecordBody::RequestOutcome(outcome) => self.request_outcome(outcome, body),
+            RecordBody::RequestOutcome(outcome) => self.request_outcome(outcome),
             // Under the failure, at once, as the turn goes on.
             RecordBody::Error(error) if fallback => {
                 self.push_unit(vec![note_row(&error.message)], None, true);

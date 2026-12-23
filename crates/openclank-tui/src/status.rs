@@ -796,12 +796,38 @@ pub(crate) const fn all_tokens(usage: Usage) -> u64 {
 /// `count` tokens, as the line shows them: `512 tokens`, `48.2k tokens`,
 /// `1.3M tokens`.
 pub(crate) fn tokens(count: u64) -> String {
+    format!("{} tokens", rounded(count))
+}
+
+/// What one request took, as the verbose view shows it: its tokens and its
+/// cost.
+pub(crate) fn request(outcome: &RequestOutcome) -> String {
+    let usage = &outcome.usage;
+    let cost = outcome
+        .cost_usd
+        .map_or_else(|| "price unknown".to_owned(), Money::shown);
+    [
+        "request".to_owned(),
+        format!("{} input", rounded(usage.input)),
+        format!("{} output", rounded(usage.output)),
+        format!(
+            "cache {} read, {} written",
+            rounded(usage.cache_read),
+            rounded(usage.cache_write)
+        ),
+        cost,
+    ]
+    .join(mark::separator())
+}
+
+/// `count` as it's read at a glance: `512`, `48.2k`, `1.3M`.
+fn rounded(count: u64) -> String {
     #[expect(clippy::cast_precision_loss, reason = "shown to one decimal place")]
     let shown = count as f64;
     match count {
-        0..1_000 => format!("{count} tokens"),
-        1_000..1_000_000 => format!("{:.1}k tokens", shown / 1_000.0),
-        _ => format!("{:.1}M tokens", shown / 1_000_000.0),
+        0..1_000 => count.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", shown / 1_000.0),
+        _ => format!("{:.1}M", shown / 1_000_000.0),
     }
 }
 

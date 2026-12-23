@@ -1449,13 +1449,20 @@ fn verboses_request_line_is_a_note_without_a_mark() {
         op: OP,
         attempt: 1,
         status: RequestStatus::Completed,
-        usage: Usage::default(),
-        cost_usd: None,
+        usage: Usage {
+            input: 1_200,
+            output: 300,
+            cache_read: 48_210,
+            cache_write: 0,
+        },
+        cost_usd: Some("0.01".parse().unwrap()),
         error: None,
         stop_reason: None,
     })));
-    let shown = finished(&mut transcript);
-    assert!(shown[0].starts_with("request: 0 input"), "{shown:?}");
+    assert_eq!(
+        finished(&mut transcript),
+        ["request · 1.2k input · 300 output · cache 48.2k read, 0 written · $0.01"]
+    );
 }
 
 #[test]
