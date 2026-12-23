@@ -282,6 +282,24 @@ pub fn command_output(result: &str) -> &str {
     rest.strip_prefix(['\n', ' ']).unwrap_or(rest)
 }
 
+/// What a call allowed without a prompt showed before it ran, from its
+/// recorded `intent`: an edit or a write only as its tool and path, since
+/// neither its counts nor its diff are recorded. `None` for a call that
+/// showed nothing.
+#[must_use]
+pub fn recorded_display(intent: &ToolIntent) -> Option<String> {
+    match intent.tool.as_str() {
+        ShellCall::NAME => Some(format!("$ {}", argument(intent, "command"))),
+        tool @ (EditArgs::NAME | WriteArgs::NAME) => {
+            Some(format!("{tool} {}", argument(intent, "path")))
+        }
+        TodoArgs::NAME => TodoArgs::validate(&intent.args)
+            .ok()
+            .map(|todo| todo.render()),
+        _ => None,
+    }
+}
+
 /// A `delegate` call's agent and the first line of its task; `None` for
 /// another tool's intent.
 #[must_use]
