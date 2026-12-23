@@ -58,7 +58,7 @@ fn a_saved_auto_without_the_sandbox_shows_at_each_start_and_puts_it_on_the_key()
     .unwrap();
     let mut terminal = Terminal::bare(&dir);
     // The trust screen is drawn cell by cell, so its spaces aren't written.
-    terminal.wait_for("config.toml");
+    terminal.wait_for("Security");
     let asked = terminal.shown().replace(' ', "");
     assert!(
         asked.contains("Sandboxoff,asmodeinconfig.tomlasks"),
@@ -71,9 +71,10 @@ fn a_saved_auto_without_the_sandbox_shows_at_each_start_and_puts_it_on_the_key()
     let mut terminal = Terminal::arguments(&dir, &["--mode", "ask"]);
     terminal.wait_for("○ ask · echo");
     assert!(!terminal.shown().contains("sandbox is off"));
-    let (modes, off) = resume::pressed(&dir, &terminal, 3);
+    let drawn = ["llow", "read", "auto (no sandbox)"];
+    let (modes, _) = resume::pressed(&dir, &terminal, &drawn);
     assert_eq!(modes, ["allow", "read", "auto"]);
-    assert!(off, "{}", terminal.shown());
+    terminal.wait_for("The sandbox is off: commands run as you, without asking.");
     assert!(terminal.quit(), "the session ends cleanly");
 }
 

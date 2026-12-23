@@ -496,8 +496,7 @@ impl App {
         self
     }
 
-    /// The interface with auto without the sandbox among the modes Shift+Tab
-    /// reaches when `on`, as once it was chosen.
+    /// Sets whether Shift+Tab reaches auto without the sandbox.
     #[must_use]
     pub const fn with_unsandboxed_key(mut self, on: bool) -> Self {
         self.status.unsandboxed_key = on;
