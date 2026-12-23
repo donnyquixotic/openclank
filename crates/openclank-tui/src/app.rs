@@ -1820,7 +1820,7 @@ impl App {
             frame.set_cursor_position(Position::new(input_area.x + cursor.x, input_area.y + row));
         }
         let mut draft_area = input_area;
-        if self.input.is_empty() || self.input.searching() {
+        if self.input.searching() {
             input.clear();
             draft_area.height = 0;
         }
