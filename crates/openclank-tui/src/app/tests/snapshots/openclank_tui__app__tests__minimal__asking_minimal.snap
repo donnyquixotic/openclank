@@ -1,0 +1,14 @@
+---
+source: crates/openclank-tui/src/app/tests/minimal.rs
+expression: "conversation(&app).join(\"\\n\")"
+---
+❯ Is it clean?
+
+I'll look at what changed first.
+
+$ git status
+  └ exit 0
+
+It's clean.
+
+● done · 3s · $0.01

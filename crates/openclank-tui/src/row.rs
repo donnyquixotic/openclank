@@ -38,9 +38,11 @@ pub(crate) struct Row {
     /// What the row is painted in, to the window's edge, under its own
     /// styles; `None` for none.
     fill: Option<Style>,
-    /// The span of `body` cut so that the row takes one line; `None` for a
-    /// row that wraps whole.
-    label: Option<usize>,
+    /// The span of `body` cut so that the row takes one line, and the
+    /// fewest cells it's cut to; `None` for a row that wraps whole.
+    label: Option<(usize, u16)>,
+    /// Whether it's one line that touches another in the minimal view.
+    touching: bool,
 }
 
 /// How a row sits under the call or heading above it: [`NEST`] cells in,
@@ -79,7 +81,21 @@ impl Row {
             nest: None,
             fill: None,
             label: None,
+            touching: false,
         }
+    }
+
+    /// The row, as one line that touches another in the minimal view.
+    pub(crate) fn touching(self) -> Self {
+        Self {
+            touching: true,
+            ..self
+        }
+    }
+
+    /// Whether the row touches another such line in the minimal view.
+    pub(crate) const fn is_touching(&self) -> bool {
+        self.touching
     }
 
     /// The row, painted in `fill` to the window's edge.
@@ -125,15 +141,27 @@ impl Row {
     /// Appends `text` as [`Row::push`] does, as the row's label: the one
     /// part cut, or left out, for the row to take one line.
     pub(crate) fn push_label(&mut self, text: &str, style: Style) {
+        self.push_cut(text, style, LABEL_CELLS);
+    }
+
+    /// Appends `text` as [`Row::push`] does, left out where the row
+    /// wouldn't take one line with it.
+    pub(crate) fn push_if_it_fits(&mut self, text: &str, style: Style) {
+        self.push_cut(text, style, screen::width(text));
+    }
+
+    /// Appends `text` as the row's label, cut to no fewer cells than
+    /// `least`.
+    fn push_cut(&mut self, text: &str, style: Style, least: u16) {
         if !text.is_empty() {
-            self.label = Some(self.body.len());
+            self.label = Some((self.body.len(), least));
             self.push(text, style);
         }
     }
 
     /// The row with its label, the span `at`, cut to the room the rest
-    /// leaves it in `width` columns.
-    fn labelled(&self, at: usize, width: u16) -> Self {
+    /// leaves it in `width` columns, or left out with less than `least`.
+    fn labelled(&self, at: usize, least: u16, width: u16) -> Self {
         let mut row = Self {
             label: None,
             ..self.clone()
@@ -141,7 +169,7 @@ impl Row {
         let label = mem::take(&mut row.body[at].content);
         let rest = spans_width(&self.prefixes(width).0) + spans_width(&row.body);
         let room = width.saturating_sub(u16::try_from(rest).unwrap_or(u16::MAX));
-        if room >= LABEL_CELLS || label.cell_width() <= room {
+        if room >= least || label.cell_width() <= room {
             row.body[at].content = screen::cut(&label, room).into();
         }
         row
@@ -166,8 +194,8 @@ impl Row {
         if width == 0 || self.needs.is_some_and(|needs| width < needs) {
             return Vec::new();
         }
-        if let Some(at) = self.label {
-            return self.labelled(at, width).wrap_joined(width);
+        if let Some((at, least)) = self.label {
+            return self.labelled(at, least, width).wrap_joined(width);
         }
         let (lead, hang) = self.prefixes(width);
         // A prefix leaves at least one cell, so every row advances.

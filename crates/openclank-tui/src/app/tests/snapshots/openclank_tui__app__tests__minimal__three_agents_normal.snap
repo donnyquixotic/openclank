@@ -1,0 +1,35 @@
+---
+source: crates/openclank-tui/src/app/tests/minimal.rs
+expression: "conversation(&normal).join(\"\\n\")"
+---
+❯ Start three agents: sleep 60 s and print "awake"; add a line to the README;
+  count the lines in src/.
+
+● delegate worker-1: Sleep 60 seconds, then print "awake".
+
+● delegate worker-2: Add a line to the README.
+
+● delegate explorer-1: Count the lines in src/.
+
+I started all three agents:
+
+• worker-1 sleeps 60 seconds, then prints "awake"
+• worker-2 adds a line to the README
+• explorer-1 counts the lines in src/
+
+● done · 5s · $0.0078
+
+● explorer-1 finished: Count the lines in src/. · 1 step · 6s · $0.01
+
+explorer-1 is back: src/ has 1,204 lines. The other two are still running.
+
+● worker-2 finished: Add a line to the README. · 1 step · 11s · $0.01
+
+worker-2 added one line to README.md. Still waiting on worker-1.
+
+● worker-1 finished: Sleep 60 seconds, then print "aw… · 1 step · 1m 04s · $0.01
+
+All three are done: worker-1 printed "awake", worker-2 added a line to
+README.md, src/ has 1,204 lines.
+
+● done · 4s · $0.0102
