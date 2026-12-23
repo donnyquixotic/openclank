@@ -9,6 +9,8 @@
 
 use std::env;
 use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -294,7 +296,7 @@ fn write_to((program, args): Program, text: &str) -> io::Result<&'static str> {
     // In a process group of its own, the copy left behind keeps answering
     // while OpenClank is suspended.
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command.process_group(0);
     let mut child = command
         .args(args)
         .stdin(Stdio::piped())
@@ -314,7 +316,11 @@ fn write_to((program, args): Program, text: &str) -> io::Result<&'static str> {
 /// What `program` prints, or a `TimedOut` error once `limit` passes: the
 /// program waits for as long as the clipboard's owner is stopped or hung.
 fn read_from((program, args): Program, limit: Duration) -> io::Result<String> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    // In a process group of its own, it can be ended with its children.
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -325,7 +331,14 @@ fn read_from((program, args): Program, limit: Duration) -> io::Result<String> {
     thread::scope(|scope| {
         scope.spawn(move || sender.send(output.map_or(Ok(String::new()), io::read_to_string)));
         let Ok(text) = receiver.recv_timeout(limit) else {
-            // Its end closes the pipe, which ends the thread.
+            // The thread ends once nothing holds the pipe, and `wl-paste`
+            // hands it to a child, so the whole group is killed.
+            #[cfg(unix)]
+            rustix::process::kill_process_group(
+                rustix::process::Pid::from_child(&child),
+                rustix::process::Signal::KILL,
+            )?;
+            #[cfg(not(unix))]
             child.kill()?;
             child.wait()?;
             return Err(io::Error::new(
@@ -471,14 +484,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_paste_ends_the_program_and_tries_no_other_when_the_clipboard_does_not_answer() {
-        let readers = local(&[("sleep", &["30"]), ("printf", &["pasted"])], None);
-        let started = Instant::now();
-        let why = paste_from(readers, Duration::from_millis(100)).unwrap_err();
-        assert!(started.elapsed() < AMPLE, "{:?}", started.elapsed());
-        assert_eq!(
-            why.paste_notice(),
-            "Couldn't paste: the clipboard didn't answer; copy the text again"
-        );
+        const SECOND: Program = ("printf", &["pasted"]);
+        for readers in [
+            local(&[("sleep", &["30"]), SECOND], None),
+            // One whose own child holds the output, as `wl-paste` has.
+            local(&[("sh", &["-c", "sleep 30; true"]), SECOND], None),
+        ] {
+            let started = Instant::now();
+            let why = paste_from(readers, Duration::from_millis(100)).unwrap_err();
+            let took = started.elapsed();
+            assert!(took < AMPLE, "{readers:?} took {took:?}");
+            assert_eq!(
+                why.paste_notice(),
+                "Couldn't paste: the clipboard didn't answer; copy the text again"
+            );
+        }
         // An ended program nobody waited for would still be listed.
         let listed = Command::new("ps")
             .args(["-A", "-o", "ppid=,comm="])
