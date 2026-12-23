@@ -16,6 +16,9 @@ use ratatui::text::Span;
 /// Whether the plain forms are drawn.
 static PLAIN: AtomicBool = AtomicBool::new(false);
 
+/// Whether the selector alone is drawn in its plain form.
+static PLAIN_SELECTOR: AtomicBool = AtomicBool::new(false);
+
 /// Whether color is drawn.
 static COLOR: AtomicBool = AtomicBool::new(true);
 
@@ -23,6 +26,12 @@ static COLOR: AtomicBool = AtomicBool::new(true);
 /// for a terminal whose locale isn't UTF-8.
 pub fn use_plain_forms() {
     PLAIN.store(true, Ordering::Relaxed);
+}
+
+/// Draws the selector as `>` from now on, for a terminal whose font has every
+/// other mark but not `❯`.
+pub fn use_plain_selector() {
+    PLAIN_SELECTOR.store(true, Ordering::Relaxed);
 }
 
 /// Draws no color from now on, as `NO_COLOR` asks.
@@ -134,7 +143,11 @@ pub(crate) fn corner() -> &'static str {
 
 /// What marks the row Enter acts on, and starts the user's input.
 pub(crate) fn selector() -> &'static str {
-    if plain() { "> " } else { "❯ " }
+    if plain() || PLAIN_SELECTOR.load(Ordering::Relaxed) {
+        "> "
+    } else {
+        "❯ "
+    }
 }
 
 /// OpenClank's name as its wordmark sets it in a terminal, in lowercase like
@@ -219,6 +232,15 @@ mod tests {
         // Even in a fading theme, the plain forms pulse.
         theme::use_theme(theme::Theme::Dark, theme::Overrides::new());
         assert_pulses();
+    }
+
+    #[test]
+    fn the_plain_selector_changes_no_other_mark() {
+        use_plain_selector();
+        assert_eq!(
+            [selector(), Mark::Waiting.glyph(), separator(), ellipsis()],
+            ["> ", "○", " · ", "…"]
+        );
     }
 
     /// Asserts that the working mark is bold in one second and dim in the

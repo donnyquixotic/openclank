@@ -10,6 +10,7 @@ use crate::frontend::Permissions;
 use crate::permissions::{Decision, Rule};
 use crate::record::ToolStatus;
 use crate::session::background::Lasting;
+use crate::workspace::plain;
 
 /// The repository's configuration, which hides `secrets`.
 const CONFIG: &str = "repo/.openclank/config.toml";
@@ -48,7 +49,7 @@ fn session(config: &str, mode: PermissionMode, responses: Vec<Vec<Scripted>>) ->
 fn note(d: &Delegation, problem: &str) -> String {
     format!(
         "{}{problem}. The rules and exclusions read before it broke still apply; your next message after a fix reads it again.",
-        d.root.join(CONFIG).display()
+        plain(&d.root.join(CONFIG)).display()
     )
 }
 
@@ -201,7 +202,10 @@ fn a_rule_added_to_a_broken_file_is_saved_and_shown_with_what_is_wrong_there() {
     let [problem] = &shown.problems[..] else {
         panic!("{:?}", shown.problems);
     };
-    let named = format!("{}, line 1: unknown field `extra`", project.display());
+    let named = format!(
+        "{}, line 1: unknown field `extra`",
+        plain(&project).display()
+    );
     assert!(problem.starts_with(&named), "{problem}");
     assert!(!shown.rules.iter().any(|rule| rule.rule == "cargo test"));
 }

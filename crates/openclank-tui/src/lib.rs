@@ -33,7 +33,7 @@ mod transcript;
 
 pub use app::{App, McpStart, ModelDetails, Next, PathEntries, SandboxCheck, SkillMenu, Start};
 pub use command::{COMMANDS, MCP_USAGE};
-pub use mark::{use_no_color, use_plain_forms};
+pub use mark::{use_no_color, use_plain_forms, use_plain_selector};
 pub use remote::{Asking, Offered, PhoneScreen, Remote, RemoteState};
 pub use resume::{Resumable, Sessions};
 pub use row::{inert, is_hidden};
