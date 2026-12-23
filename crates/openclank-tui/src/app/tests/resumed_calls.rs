@@ -5,7 +5,7 @@ use openclank_core::record::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::testing::event;
+use crate::testing::{event, texts};
 
 const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
 
@@ -129,9 +129,9 @@ fn write() -> Called {
     )
 }
 
-/// What the session of `events` shows at `view` as it runs, and resumed
-/// from its records alone.
-fn live_and_resumed(view: View, events: &[Event]) -> [Vec<String>; 2] {
+/// The session of `events` at `view` as it ran, and resumed from its
+/// records alone.
+fn live_and_resumed(view: View, events: &[Event]) -> [App; 2] {
     let mut live = app().with_view(view);
     for event in events {
         live.apply(event);
@@ -145,7 +145,12 @@ fn live_and_resumed(view: View, events: &[Event]) -> [Vec<String>; 2] {
         .collect();
     let mut resumed = app().with_view(view);
     resumed.history(&records);
-    [finished(&mut live), finished(&mut resumed)]
+    [live, resumed]
+}
+
+/// The conversation's rows.
+fn shown(app: &App) -> Vec<String> {
+    texts(&app.transcript.units().concat(), 80)
 }
 
 #[test]
@@ -174,20 +179,22 @@ fn a_resumed_session_shows_its_commands_and_todo_list_as_they_were_shown() {
         .flat_map(|(op, call)| call.allowed(Seq(op)))
         .collect();
     for view in VIEWS {
-        let [live, resumed] = live_and_resumed(view, &events);
-        let shown = live.join("\n");
-        for said in ["$ echo hi", "$ seq 9", "$ false"] {
-            assert!(shown.contains(said), "{view:?}: {shown}");
+        let [mut live, mut resumed] = live_and_resumed(view, &events);
+        assert_eq!(shown(&resumed), shown(&live), "{view:?}");
+        live.key(ctrl('o'));
+        resumed.key(ctrl('o'));
+        assert_eq!(shown(&resumed), shown(&live), "{view:?}");
+        let whole = shown(&live).join("\n");
+        for said in ["$ echo hi", "$ seq 9", "$ false", "Look", "Fix"] {
+            assert!(whole.contains(said), "{view:?}: {whole}");
         }
-        assert!(view == View::Minimal || shown.contains("Look"), "{shown}");
-        assert_eq!(resumed, live, "{view:?}");
     }
 }
 
 #[test]
 fn a_resumed_session_shows_an_edit_and_a_write_without_their_counts_and_diff() {
     let events = [edit().allowed(Seq(10)), write().allowed(Seq(11))].concat();
-    for (view, shown) in [
+    for (view, expected) in [
         (View::Minimal, vec!["● edit a.rs", "● write b.rs"]),
         (View::Normal, vec!["● edit a.rs", "● write b.rs"]),
         (
@@ -200,16 +207,16 @@ fn a_resumed_session_shows_an_edit_and_a_write_without_their_counts_and_diff() {
             ],
         ),
     ] {
-        let [mut live, mut resumed] = live_and_resumed(view, &events);
+        let [mut live, mut resumed] = live_and_resumed(view, &events).map(|app| shown(&app));
         resumed.retain(|row| !row.is_empty());
-        assert_eq!(resumed, shown, "{view:?}");
+        assert_eq!(resumed, expected, "{view:?}");
         // The rest is what the live session showed.
         live.retain(|row| !row.is_empty() && !row.starts_with("    "));
         let live: Vec<_> = live
             .iter()
             .map(|row| row.split(" (").next().unwrap())
             .collect();
-        assert_eq!(live, shown, "{view:?}");
+        assert_eq!(live, expected, "{view:?}");
     }
 }
 
@@ -225,7 +232,7 @@ fn a_resumed_session_shows_approved_calls_once_with_all_you_were_shown() {
         .flat_map(|(op, call)| call.approved(Seq(op)))
         .collect();
     for view in VIEWS {
-        let [live, resumed] = live_and_resumed(view, &events);
+        let [live, resumed] = live_and_resumed(view, &events).map(|app| shown(&app));
         assert!(
             live.contains(&"● edit a.rs (+1 -1)".to_owned()),
             "{live:#?}"
