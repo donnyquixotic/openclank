@@ -95,7 +95,7 @@ fn auto_without_the_sandbox_saved_in_a_session_stays_off_the_key_until_the_next_
         "the mode to be saved",
         saved,
     );
-    terminal.send(b"\x1b");
+    // Typing closes the panel.
     let starts = || terminal.shown().matches("openclank v").count();
     let before = starts();
     terminal.submit("/clear");
