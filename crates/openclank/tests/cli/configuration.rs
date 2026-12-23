@@ -2,6 +2,8 @@
 use std::ffi::OsStr;
 
 use super::*;
+#[cfg(unix)]
+use crate::endpoint::shell_call;
 use crate::endpoint::{KEY, fixture_config, serve};
 
 #[test]
@@ -625,6 +627,51 @@ fn no_sandbox_says_nothing_in_another_mode() {
     let ran = exec_configured("exec-ask-no-sandbox", text, &["--no-sandbox"], None);
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(String::from_utf8(ran.stderr).unwrap(), "");
+}
+
+/// Runs `exec` with `extra` arguments and auto without the sandbox as the
+/// configured mode, on a model that writes a file outside the folder;
+/// returns the output and whether the file was written.
+#[cfg(unix)]
+fn saved_without_a_sandbox(name: &str, extra: &[&str]) -> (Output, bool) {
+    let data = data_dir(name);
+    let (config, work) = (data.join("config"), data.join("work"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let written = data.join("written");
+    let (port, _server) = serve(vec![
+        shell_call(&format!("echo > '{}'", written.display())),
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned(),
+    ]);
+    let text = format!("mode = \"auto-no-sandbox\"\n{}", fixture_config(port));
+    std::fs::write(config.join("config.toml"), text).unwrap();
+    let output = binary()
+        .current_dir(&work)
+        .arg("exec")
+        .args(extra)
+        .arg("Write it.")
+        .env("OPENCLANK_DATA_DIR", &data)
+        .env("OPENCLANK_CONFIG_DIR", &config)
+        .env("OPENCLANK_NO_KEYCHAIN", "1")
+        .env("OPENCLANK_TEST_KEY", KEY)
+        .env_remove("OPENCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (output, written.exists())
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_in_a_saved_auto_without_the_sandbox_says_so_unless_the_flag_names_a_mode() {
+    let off = "The sandbox is off: commands run as you, without asking.\n";
+    let (ran, written) = saved_without_a_sandbox("exec-saved-no-sandbox", &[]);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(String::from_utf8(ran.stderr).unwrap().starts_with(off));
+    assert!(written);
+    let (ran, written) = saved_without_a_sandbox("exec-saved-ask", &["--mode", "ask"]);
+    assert!(!String::from_utf8(ran.stderr).unwrap().contains(off));
+    assert!(!written);
 }
 
 #[cfg(unix)]

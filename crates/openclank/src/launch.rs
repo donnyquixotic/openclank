@@ -142,16 +142,17 @@ impl From<Mode> for PermissionMode {
 /// `no_sandbox`, which says nothing of another mode.
 pub(crate) fn mode(
     flag: Option<Mode>,
-    configured: Option<PermissionMode>,
+    configured: Option<ModeChoice>,
     no_sandbox: bool,
 ) -> ModeChoice {
-    let mode = flag
-        .map_or(configured, |flag| Some(flag.into()))
-        .unwrap_or(PermissionMode::Ask);
-    if no_sandbox && mode == PermissionMode::Auto {
+    let choice = flag
+        .map(|flag| PermissionMode::from(flag).into())
+        .or(configured)
+        .unwrap_or(ModeChoice::Mode(PermissionMode::Ask));
+    if no_sandbox && choice.mode() == PermissionMode::Auto {
         ModeChoice::AutoWithoutSandbox
     } else {
-        mode.into()
+        choice
     }
 }
 
@@ -765,6 +766,9 @@ pub(crate) fn trust_folder(
         return Ok(screen);
     }
     let sandbox = match choice {
+        ModeChoice::AutoWithoutSandbox if connection.mode == Some(choice) => {
+            Some("Sandbox off, as mode in config.toml asks".to_owned())
+        }
         ModeChoice::AutoWithoutSandbox => Some("Sandbox off, as --no-sandbox asked".to_owned()),
         ModeChoice::Mode(_) => crate::command::sandbox::status_outside(connection.network, folder)
             .err()
@@ -1132,23 +1136,29 @@ mod tests {
     fn the_flag_wins_over_the_configured_mode() {
         let starts = |flag, configured| mode(flag, configured, false);
         assert_eq!(starts(None, None), PermissionMode::Ask.into());
-        let configured = Some(PermissionMode::Read);
-        assert_eq!(starts(None, configured), PermissionMode::Read.into());
         let allow = Some(Mode::Allow);
-        assert_eq!(starts(allow, configured), PermissionMode::Allow.into());
-        assert_eq!(starts(Some(Mode::Auto), None), PermissionMode::Auto.into());
+        for configured in [PermissionMode::Read.into(), ModeChoice::AutoWithoutSandbox] {
+            assert_eq!(starts(None, Some(configured)), configured);
+            assert_eq!(
+                starts(allow, Some(configured)),
+                PermissionMode::Allow.into()
+            );
+            // `auto` on the command line is auto in the sandbox.
+            let auto = starts(Some(Mode::Auto), Some(configured));
+            assert_eq!(auto, PermissionMode::Auto.into());
+        }
     }
 
     #[test]
     fn no_sandbox_means_auto_without_it_and_nothing_in_another_mode() {
         for auto in [
             mode(Some(Mode::Auto), None, true),
-            mode(None, Some(PermissionMode::Auto), true),
+            mode(None, Some(PermissionMode::Auto.into()), true),
         ] {
             assert_eq!(auto, ModeChoice::AutoWithoutSandbox);
         }
         for flag in [None, Some(Mode::Read), Some(Mode::Ask), Some(Mode::Allow)] {
-            let configured = flag.map(|_| PermissionMode::Auto);
+            let configured = flag.map(|_| PermissionMode::Auto.into());
             assert_eq!(mode(flag, configured, true), mode(flag, configured, false));
         }
     }

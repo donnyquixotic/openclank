@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 
 use openclank_core::provider::{EndpointId, ModelId, Protocol};
+use openclank_core::record::PermissionMode;
 
 use super::*;
 use crate::config;
@@ -232,7 +233,7 @@ fn the_echo_takes_the_rest_of_your_configuration() {
     let connection = echo(&model("echo", "echo"), &Redactor::new())
         .unwrap()
         .configured(config);
-    assert_eq!(connection.mode, Some(PermissionMode::Read));
+    assert_eq!(connection.mode, Some(PermissionMode::Read.into()));
     assert_eq!(connection.view, View::Verbose);
     assert_eq!(connection.tui, Screen::Fullscreen);
     assert!(connection.network);

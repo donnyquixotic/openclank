@@ -288,9 +288,17 @@ fn a_chosen_model_passes_over_a_stale_configured_one() {
 }
 
 #[test]
-fn the_mode_is_read_as_the_command_line_spells_it() {
-    let config = load_text("mode = \"allow\"\n", None).unwrap().unwrap();
-    assert_eq!(config.mode, Some(PermissionMode::Allow));
+fn the_mode_is_one_of_the_four_or_auto_without_the_sandbox() {
+    for (name, mode) in [
+        ("read", PermissionMode::Read.into()),
+        ("ask", PermissionMode::Ask.into()),
+        ("allow", PermissionMode::Allow.into()),
+        ("auto", PermissionMode::Auto.into()),
+        ("auto-no-sandbox", ModeChoice::AutoWithoutSandbox),
+    ] {
+        let config = load_text(&format!("mode = \"{name}\"\n"), None);
+        assert_eq!(config.unwrap().unwrap().mode, Some(mode), "{name}");
+    }
     assert_eq!(load_text("", None).unwrap().unwrap().mode, None);
     assert!(matches!(
         load_text("mode = \"yolo\"\n", None),

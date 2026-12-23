@@ -22,16 +22,18 @@ use super::{App, McpStart, Next, Open, Picking, SandboxCheck};
 use crate::mark;
 use crate::picker::Picker;
 use crate::settings::{
-    Change, Screen, ServersChanged, Setting, UsageShown, effort_name, mode_name, screen_name,
-    theme_name, usage_name, view_name,
+    Change, Screen, ServersChanged, Setting, UsageShown, effort_name, screen_name, theme_name,
+    usage_name, view_name,
 };
+use crate::status::{NO_SANDBOX, mode_name};
 use crate::theme::{self, Theme};
 
-const MODES: [PermissionMode; 4] = [
-    PermissionMode::Read,
-    PermissionMode::Ask,
-    PermissionMode::Allow,
-    PermissionMode::Auto,
+const MODES: [ModeChoice; 5] = [
+    ModeChoice::Mode(PermissionMode::Read),
+    ModeChoice::Mode(PermissionMode::Ask),
+    ModeChoice::Mode(PermissionMode::Allow),
+    ModeChoice::Mode(PermissionMode::Auto),
+    ModeChoice::AutoWithoutSandbox,
 ];
 
 /// The effort levels, lowest first.
@@ -393,7 +395,9 @@ impl App {
         let values = &self.values;
         Some(match setting {
             Setting::Model => Change::Model(values.model.clone()?),
-            Setting::Mode => Change::Mode(values.mode.unwrap_or(PermissionMode::Ask)),
+            Setting::Mode => {
+                Change::Mode(values.mode.unwrap_or(ModeChoice::Mode(PermissionMode::Ask)))
+            }
             Setting::Effort => Change::Effort(values.effort),
             Setting::Output => Change::Output(values.output),
             Setting::Planner => Change::Planner(values.planner.clone()),
@@ -426,7 +430,8 @@ impl App {
                 "use fallback: session model".to_owned()
             }
             Change::Fallback(None) => "none".to_owned(),
-            Change::Mode(mode) => mode_name(*mode).to_owned(),
+            Change::Mode(ModeChoice::AutoWithoutSandbox) => NO_SANDBOX.to_owned(),
+            Change::Mode(ModeChoice::Mode(mode)) => mode_name(*mode).to_owned(),
             Change::Effort(None) => "model default".to_owned(),
             Change::Effort(Some(effort)) => effort_name(*effort).to_owned(),
             Change::Output(view) => view_name(*view).to_owned(),

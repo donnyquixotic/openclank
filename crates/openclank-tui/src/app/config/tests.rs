@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use openclank_core::frontend::{Command, EventKind, ModelRole, View};
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, ModeSet, PermissionMode, RecordBody};
 use openclank_core::tools::command::AutoRuns;
@@ -203,20 +204,21 @@ fn a_picked_value_is_saved_and_shown_and_esc_closes_the_choices_then_the_panel()
             "❯ ask",
             "  allow",
             "  auto",
+            "  auto (no sandbox)",
             "↑↓ to move, Enter to pick, Esc or type to close",
         ]
     );
     assert_eq!(
-        pick(&mut app, 2),
+        pick(&mut app, 3),
         None,
         "the mode applies at the next session"
     );
-    assert_eq!(file.saved(), [Change::Mode(PermissionMode::Auto)]);
-    assert_eq!(list(&app)[2], "❯ Default mode     auto");
+    assert_eq!(file.saved(), [Change::Mode(ModeChoice::AutoWithoutSandbox)]);
+    assert_eq!(list(&app)[2], "❯ Default mode     auto (no sandbox)");
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(list(&app)[0], "Default mode");
     assert_eq!(press(&mut app, KeyCode::Esc), None);
-    assert_eq!(list(&app)[2], "❯ Default mode     auto");
+    assert_eq!(list(&app)[2], "❯ Default mode     auto (no sandbox)");
     assert_eq!(press(&mut app, KeyCode::Esc), None);
     assert!(app.picker.is_none());
     assert_eq!(file.saved().len(), 1);

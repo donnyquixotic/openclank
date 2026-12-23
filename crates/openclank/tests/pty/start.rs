@@ -48,6 +48,35 @@ fn a_start_shows_the_version_alone_and_the_trust_screen_tells_of_no_sandbox() {
     assert!(terminal.quit(), "the session ends cleanly");
 }
 
+#[test]
+fn a_saved_auto_without_the_sandbox_shows_at_each_start_and_puts_it_on_the_key() {
+    let dir = scratch("start-saved");
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("model = \"echo/echo\"\nmode = \"auto-no-sandbox\"\n{SCROLLBACK}"),
+    )
+    .unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    // The trust screen is drawn cell by cell, so its spaces aren't written.
+    terminal.wait_for("config.toml");
+    let asked = terminal.shown().replace(' ', "");
+    assert!(
+        asked.contains("Sandboxoff,asmodeinconfig.tomlasks"),
+        "{asked}"
+    );
+    terminal.trust();
+    terminal.wait_for("○ auto (no sandbox) · echo");
+    terminal.wait_for("The sandbox is off: commands run as you, without asking.");
+    assert!(terminal.quit(), "the session ends cleanly");
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "ask"]);
+    terminal.wait_for("○ ask · echo");
+    assert!(!terminal.shown().contains("sandbox is off"));
+    let (modes, off) = resume::pressed(&dir, &terminal, 3);
+    assert_eq!(modes, ["allow", "read", "auto"]);
+    assert!(off, "{}", terminal.shown());
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
 /// The trust question for `dir`'s `work` folder, a repository, asked from
 /// its `sub` folder with `path` as the `PATH`, of a start with `args`.
 #[cfg(target_os = "linux")]
