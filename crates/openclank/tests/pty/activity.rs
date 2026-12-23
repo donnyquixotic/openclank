@@ -30,10 +30,10 @@ fn last_running(text: &str) -> Option<u64> {
     after.split_once('s')?.0.parse().ok()
 }
 
-/// Whether `bytes` draw the working mark `•` in bold and dim both.
+/// Whether `bytes` draw the working mark `●` in bold and dim both.
 fn moved(bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes);
-    ["\x1b[1m•", "\x1b[2m•"]
+    ["\x1b[1m●", "\x1b[2m●"]
         .iter()
         .all(|drawn| text.contains(drawn))
 }
@@ -67,7 +67,7 @@ fn nothing_running_draws_nothing_and_a_background_command_moves_an_open_tasks() 
     assert!(first < 8, "/tasks opened {first}s into the command");
     // Each second redraws the cells that changed: the mark, with the space
     // after it, and the time's digit.
-    let ticks = [first + 1, first + 2].map(|second| format!("• {second}"));
+    let ticks = [first + 1, first + 2].map(|second| format!("● {second}"));
     until(
         || {
             let since = &terminal.shown()[opened..];
@@ -106,7 +106,7 @@ fn while_a_background_command_runs_in_the_dark_theme_the_fade_writes_little() {
     let seconds = 3;
     thread::sleep(Duration::from_secs(seconds));
     let drawn = terminal.output.lock().unwrap()[before..].to_vec();
-    let fades = String::from_utf8_lossy(&drawn).matches('•').count();
+    let fades = String::from_utf8_lossy(&drawn).matches('●').count();
     assert!(fades >= 10, "the mark faded {fades} times in {seconds}s");
     let rate = drawn.len() / usize::try_from(seconds).unwrap();
     assert!(

@@ -54,7 +54,7 @@ fn plain() -> bool {
 pub(crate) enum Mark {
     /// Not begun, or queued: ○, dim.
     Waiting,
-    /// •, which fades in the dark and light themes and pulses elsewhere.
+    /// ●, which fades in the dark and light themes and pulses elsewhere.
     Working,
     /// ●, green.
     Finished,
@@ -74,8 +74,7 @@ impl Mark {
     pub(crate) fn glyph(self) -> &'static str {
         match (self, plain()) {
             (Self::Waiting, false) => "○",
-            (Self::Waiting | Self::Working, true) => "o",
-            (Self::Working, false) => "•",
+            (Self::Waiting, true) => "o",
             (_, false) => "●",
             (_, true) => "*",
         }
@@ -211,7 +210,7 @@ mod tests {
             arrows(),
             down(),
         ];
-        assert_eq!(unicode, ["○", "•", "❯ ", " · ", "…", "─", "↑↓", "↓"]);
+        assert_eq!(unicode, ["○", "●", "❯ ", " · ", "…", "─", "↑↓", "↓"]);
         assert_eq!(Mark::Finished.glyph(), "●");
         use_plain_forms();
         let plain = [
@@ -227,7 +226,7 @@ mod tests {
         ];
         assert_eq!(
             plain,
-            ["o", "o", "*", "> ", " | ", "...", "-", "Up/Down", "v"]
+            ["o", "*", "*", "> ", " | ", "...", "-", "Up/Down", "v"]
         );
         // Even in a fading theme, the plain forms pulse.
         theme::use_theme(theme::Theme::Dark, theme::Overrides::new());
@@ -274,6 +273,17 @@ mod tests {
         assert_ne!(at(0).fg, at(1_000).fg);
         assert_eq!(at(0), at(2_000));
         assert_eq!(working_step(Duration::from_millis(1_250)), 12);
+    }
+
+    #[test]
+    fn a_working_mark_has_a_finished_ones_shape_and_only_its_fade_differs() {
+        theme::use_theme(theme::Theme::Dark, theme::Overrides::new());
+        assert_eq!(Mark::Working.glyph(), Mark::Finished.glyph());
+        for tenth in 0..=20_u32 {
+            let style = working_at(Duration::from_millis(100) * tenth);
+            assert_eq!(Some(style), theme::working_fade(tenth.into()));
+            assert_ne!(style, Mark::Finished.style());
+        }
     }
 
     #[test]
