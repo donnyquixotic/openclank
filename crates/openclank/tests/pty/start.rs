@@ -107,7 +107,7 @@ fn the_trust_question_says_when_the_sandbox_is_unavailable() {
 
 /// Breaks the project configuration in `dir`'s `work` folder, and returns
 /// what is said of it then.
-fn broken_rules(dir: &Path) -> String {
+pub(super) fn broken_rules(dir: &Path) -> String {
     let config = dir.join("work/.openclank/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&config, "exclude = []\n<<<<<<< HEAD\n").unwrap();

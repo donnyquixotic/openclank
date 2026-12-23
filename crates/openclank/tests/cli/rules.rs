@@ -2,6 +2,8 @@
 
 use std::fs;
 
+use openclank_core::workspace::plain;
+
 use super::*;
 
 /// Runs `openclank` with `args` in `folder` under `root`, on the
@@ -37,7 +39,7 @@ fn configure(root: &Path, folder: &str, text: &str) -> PathBuf {
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join("config.toml");
     fs::write(&file, text).unwrap();
-    fs::canonicalize(file).unwrap()
+    plain(&fs::canonicalize(file).unwrap())
 }
 
 /// How many sessions `root` holds.

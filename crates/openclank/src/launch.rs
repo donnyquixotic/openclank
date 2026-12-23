@@ -24,8 +24,9 @@ use openclank_core::skills::{Folders, Skills};
 use openclank_core::tools::FileTools;
 use openclank_core::tools::command::AutoRuns;
 use openclank_core::tools::mcp::McpServers;
-use openclank_core::workspace::{Names, Workspace};
-use openclank_tui::{PathEntries, Resumable, SandboxCheck, SkillMenu};
+use openclank_core::workspace::{Names, Workspace, plain};
+use openclank_tui::settings::Screen;
+use openclank_tui::{PathEntries, Restore, Resumable, SandboxCheck, SkillMenu};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::panel::PersonalFile;
@@ -89,17 +90,17 @@ pub(crate) enum LaunchError {
     Auto(String),
     #[error("the working directory's path holds a configured key; nothing was started")]
     KeyInPath,
-    #[error("{} is not trusted; nothing was started", .0.display())]
+    #[error("{} is not trusted; nothing was started", plain(.0).display())]
     Untrusted(PathBuf),
     #[error("the trusted folders: {0}")]
     Trust(io::Error),
     #[error("the data directory: {0}")]
     DataDirectory(io::Error),
-    #[error("no earlier session in {}", .0.display())]
+    #[error("no earlier session in {}", plain(.0).display())]
     NoSessionHere(PathBuf),
     #[error("That session belongs to a delegated agent; resume {0} instead.")]
     Delegated(SessionId),
-    #[error("session {id} belongs to {workspace}; run openclank from there to resume it")]
+    #[error("session {id} belongs to {}; run openclank from there to resume it", plain(Path::new(workspace)).display())]
     OtherWorkspace { id: SessionId, workspace: String },
     #[error(transparent)]
     Open(#[from] OpenError),
@@ -726,7 +727,7 @@ const fn sandbox_check(mode: PermissionMode, sandboxing: Sandboxing) -> SandboxC
 
 /// `folder` as you'd type it, under your home as `~`.
 fn shown_folder(folder: &Path) -> String {
-    let folder = openclank_core::workspace::plain(folder);
+    let folder = plain(folder);
     let under_home = env::home_dir().and_then(|home| folder.strip_prefix(home).ok());
     match under_home {
         Some(under) if under.as_os_str().is_empty() => "~".to_owned(),
@@ -765,19 +766,22 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
 /// it is listed already, with what the sandbox's check found when it isn't
 /// usable, and lists it on a yes; `quit` cancelled answers no. A folder
 /// whose path holds a key the connection's redactor knows is refused first,
-/// so the question never shows it. A headless start doesn't ask.
+/// so the question never shows it. A headless start doesn't ask. Returns
+/// the fullscreen view for the session: `screen`, which the one before left
+/// up, or the question's, unless the session draws in the scrollback.
 pub(crate) fn trust_folder(
     place: &mut Place,
     connection: &Connection,
     sandboxing: Sandboxing,
+    screen: Option<Restore>,
     quit: &CancellationToken,
-) -> Result<(), LaunchError> {
+) -> Result<Option<Restore>, LaunchError> {
     if connection.redactor.finds_key(&recorded(&place.workspace)) {
         return Err(LaunchError::KeyInPath);
     }
     let folder = place.workspace.project_root();
     if trust::trusted(&place.data, folder).map_err(LaunchError::Trust)? {
-        return Ok(());
+        return Ok(screen);
     }
     let sandbox = match sandboxing {
         Sandboxing::Off => Some("Sandbox off, as --no-sandbox asked".to_owned()),
@@ -785,12 +789,12 @@ pub(crate) fn trust_folder(
             .err()
             .map(|unavailable| format!("Sandbox {unavailable}")),
     };
-    if !interaction::trust(folder, sandbox.as_deref(), quit).map_err(LaunchError::Output)? {
-        return Err(LaunchError::Untrusted(folder.to_owned()));
-    }
+    let screen = interaction::trust(folder, sandbox.as_deref(), screen, quit)
+        .map_err(LaunchError::Output)?
+        .ok_or_else(|| LaunchError::Untrusted(folder.to_owned()))?;
     trust::trust(&place.data, folder).map_err(LaunchError::Trust)?;
     place.just_trusted = true;
-    Ok(())
+    Ok((connection.tui == Screen::Fullscreen).then_some(screen))
 }
 
 /// What runs your hooks, in the shell commands in `workspace` use, when
@@ -886,6 +890,29 @@ mod tests {
     use openclank_tui::Sessions;
 
     use super::*;
+
+    #[test]
+    fn a_folder_a_start_is_refused_in_is_named_without_its_resolved_prefix() {
+        let folder = || PathBuf::from(r"\\?\C:\repo");
+        let id = SessionId::generate();
+        let other = LaunchError::OtherWorkspace {
+            id,
+            workspace: folder().display().to_string(),
+        };
+        assert_eq!(
+            [
+                LaunchError::Untrusted(folder()),
+                LaunchError::NoSessionHere(folder()),
+                other
+            ]
+            .map(|e| e.to_string()),
+            [
+                r"C:\repo is not trusted; nothing was started".to_owned(),
+                r"no earlier session in C:\repo".to_owned(),
+                format!(r"session {id} belongs to C:\repo; run openclank from there to resume it"),
+            ]
+        );
+    }
 
     #[test]
     fn tab_and_the_menu_leave_out_what_a_since_broken_file_excludes() {

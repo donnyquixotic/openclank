@@ -1,11 +1,13 @@
-//! The fullscreen view while one session ends and the next opens: it stays
-//! up, and is left once when the process ends meanwhile, by Ctrl+C, a
+//! The fullscreen view while one session ends and the next opens, and from
+//! the trust question to the session a yes starts: it stays up, and is left once when the process ends meanwhile, by Ctrl+C, a
 //! hang-up signal or a session that can't start.
 
 use std::os::unix::fs::PermissionsExt;
 
+use super::start::broken_rules;
 use super::*;
 
+const ENTERED: &str = "\x1b[?1049h";
 const LEFT: &str = "\x1b[?1049l";
 
 /// Written as each session shows the fullscreen view, and by the trust
@@ -26,6 +28,13 @@ fn fullscreen(dir: &Path) -> (Terminal, usize) {
     terminal.wait_for("? for help");
     let start = terminal.written().len();
     (terminal, start)
+}
+
+/// Puts a skill in `dir`'s configuration that a start leaves out.
+fn broken_skill(dir: &Path) {
+    let skill = dir.join("config/skills/broken");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "no front matter\n").unwrap();
 }
 
 /// How often `sequence` was written from `start` on.
@@ -74,7 +83,7 @@ fn the_view_stays_up_until_the_next_session_shows_and_is_left_once_at_the_end() 
     reopening(&terminal, "/mcp add other -- sleep 1");
     wait_for_count(&terminal, start, MOUSE_ON, 2);
     assert_eq!(count(&terminal, start, LEFT), 0, "left between sessions");
-    assert_eq!(count(&terminal, start, "\x1b[?1049h"), 0, "entered twice");
+    assert_eq!(count(&terminal, start, ENTERED), 0, "entered twice");
     // `Starting…`, whose `a` is already in place from `○ ask`.
     assert_eq!(terminal.shown().matches("ing…").count(), 2);
     assert!(terminal.quit() && ended(&mut terminal), "it ends cleanly");
@@ -85,9 +94,7 @@ fn the_view_stays_up_until_the_next_session_shows_and_is_left_once_at_the_end() 
 #[test]
 fn what_a_start_leaves_out_shows_in_the_next_session_and_not_over_the_view() {
     let dir = scratch("view-left-out");
-    let skill = dir.join("config/skills/broken");
-    fs::create_dir_all(&skill).unwrap();
-    fs::write(skill.join("SKILL.md"), "no front matter\n").unwrap();
+    broken_skill(&dir);
     let (mut terminal, start) = fullscreen(&dir);
     reopening(&terminal, "/clear");
     wait_for_count(&terminal, start, MOUSE_ON, 1);
@@ -169,7 +176,7 @@ fn a_next_session_that_cannot_start_says_why_on_the_main_screen() {
 }
 
 #[test]
-fn setup_the_trust_question_and_scrollback_leave_the_view_once() {
+fn setup_and_scrollback_leave_the_view_once_and_the_trust_question_keeps_it() {
     let dir = scratch("view-left");
     let (mut terminal, start) = fullscreen(&dir);
     terminal.submit("/setup");
@@ -185,8 +192,8 @@ fn setup_the_trust_question_and_scrollback_leave_the_view_once() {
     wait_for_count(&terminal, start, MOUSE_ON, 1);
     terminal.send(b"1");
     wait_for_count(&terminal, start, MOUSE_ON, 2);
-    assert_eq!(count(&terminal, start, LEFT), 1, "the question left it");
-    assert_eq!(count(&terminal, start, "\x1b[?1049h"), 1);
+    assert_eq!(count(&terminal, start, LEFT), 0, "the question left it");
+    assert_eq!(count(&terminal, start, ENTERED), 0);
 
     let start = terminal.written().len();
     let config = format!("model = \"echo/echo\"\n{SCROLLBACK}");
@@ -195,4 +202,72 @@ fn setup_the_trust_question_and_scrollback_leave_the_view_once() {
     wait_for_count(&terminal, start, LEFT, 1);
     assert!(terminal.quit() && ended(&mut terminal), "it ends cleanly");
     assert_eq!(count(&terminal, start, LEFT), 1);
+}
+
+/// The trust question on the first start in `dir`, on `config`.
+fn asked(dir: &Path, config: &str) -> Terminal {
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let terminal = Terminal::bare(dir);
+    terminal.wait_for("Security");
+    terminal
+}
+
+#[test]
+fn the_trust_questions_view_stays_up_for_the_session_a_yes_starts() {
+    let dir = scratch("trust-kept");
+    let config = "model = \"echo/echo\"\n[mcp_servers.slow]\ncommand = \"sleep\"\nargs = [\"1\"]\n";
+    let mut terminal = asked(&dir, config);
+    terminal.send(b"1");
+    wait_for_count(&terminal, 0, "Starting…", 1);
+    until(
+        || terminal.cooked(),
+        "Ctrl+C to be a signal while the session starts",
+        || terminal.shown(),
+    );
+    wait_for_count(&terminal, 0, MOUSE_ON, 2);
+    assert_eq!(count(&terminal, 0, ENTERED), 1);
+    assert_eq!(count(&terminal, 0, LEFT), 0);
+    terminal.wait_for("? for help");
+    assert!(terminal.quit() && ended(&mut terminal), "it ends cleanly");
+    assert_eq!(count(&terminal, 0, LEFT), 1);
+    assert!(terminal.cooked());
+}
+
+#[test]
+fn a_no_and_a_session_that_cannot_start_leave_the_trust_questions_view() {
+    let dir = scratch("trust-left");
+    let left_for = |mut terminal: Terminal, why: &str| {
+        assert!(!ended(&mut terminal));
+        assert!(terminal.cooked());
+        assert_eq!(count(&terminal, 0, LEFT), 1);
+        let written = terminal.written();
+        let (_, after) = written.rsplit_once(LEFT).unwrap();
+        assert!(after.contains(why), "{after}");
+    };
+    let terminal = asked(&dir, "model = \"echo/echo\"\n");
+    terminal.send(b"2");
+    left_for(terminal, "is not trusted; nothing was started");
+
+    broken_rules(&dir);
+    let terminal = asked(&dir, "model = \"echo/echo\"\n");
+    terminal.send(b"1");
+    left_for(terminal, "Fix the file and run again.");
+}
+
+#[test]
+fn a_session_in_the_scrollback_leaves_the_trust_questions_view_before_it_starts() {
+    let dir = scratch("trust-scrollback");
+    broken_skill(&dir);
+    let config = format!("model = \"echo/echo\"\n{SCROLLBACK}");
+    let mut terminal = asked(&dir, &config);
+    terminal.send(b"1");
+    terminal.wait_for("○ ask · echo");
+    let written = terminal.written();
+    let (_, after) = written.split_once(LEFT).unwrap();
+    assert!(
+        after.contains("SKILL.md starts with no frontmatter\r\n"),
+        "{after}"
+    );
+    assert_eq!(count(&terminal, 0, ENTERED), 1);
+    assert!(terminal.quit(), "the session ends cleanly");
 }
