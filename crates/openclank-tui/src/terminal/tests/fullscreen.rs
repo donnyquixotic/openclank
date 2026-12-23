@@ -455,7 +455,7 @@ fn a_drag_on_a_question_copies_it_and_leaves_it_open() {
     })));
     app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
         op: Seq(5),
-        display: "$ cat \u{754C}.txt".to_owned(),
+        display: "$ cargo test".to_owned(),
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
@@ -464,15 +464,13 @@ fn a_drag_on_a_question_copies_it_and_leaves_it_open() {
     })));
     screen.draw(&mut app, *START).unwrap();
     let rows = shown(&screen);
-    let at = rows.iter().position(|row| row.contains("$ cat")).unwrap();
-    let column = u16::try_from(rows[at].find("$ cat").unwrap()).unwrap();
+    let at = rows
+        .iter()
+        .position(|row| row.contains("Make this change?"));
+    let at = at.unwrap();
     let row = u16::try_from(at).unwrap();
-    drag(&mut app, &mut screen, (column, row), (59, row));
-    assert_eq!(
-        clipboard(),
-        "$ cat \u{754C}.txt",
-        "one wide character, no gap"
-    );
+    drag(&mut app, &mut screen, (0, row), (59, row + 2));
+    assert_eq!(clipboard(), "Make this change?\n❯ Yes (y)\n  No (n)");
     assert!(app.question().is_some());
 }
 
@@ -539,7 +537,7 @@ fn a_drag_over_blank_cells_leaves_the_clipboard_alone_and_says_nothing() {
 }
 
 #[test]
-fn a_drag_on_the_search_line_copies_what_it_shows() {
+fn a_drag_on_the_search_line_copies_it_with_a_wide_character_whole() {
     let (mut screen, mut app) = fullscreen(60, 12, &paragraphs(20));
     press(
         &mut app,
@@ -547,17 +545,17 @@ fn a_drag_on_the_search_line_copies_what_it_shows() {
         KeyCode::Char('f'),
         KeyModifiers::CONTROL,
     );
-    press(
-        &mut app,
-        &mut screen,
-        KeyCode::Char('g'),
-        KeyModifiers::NONE,
-    );
+    for typed in ['\u{754C}', 'g'] {
+        press(
+            &mut app,
+            &mut screen,
+            KeyCode::Char(typed),
+            KeyModifiers::NONE,
+        );
+    }
     let foot = input_row(&screen) - 3;
-    let line = shown(&screen)[usize::from(foot)].clone();
-    assert!(line.contains('g'), "{:#?}", shown(&screen));
-    drag(&mut app, &mut screen, (0, foot), (59, foot));
-    assert_eq!(clipboard(), line);
+    drag(&mut app, &mut screen, (0, foot), (8, foot));
+    assert_eq!(clipboard(), "Find: \u{754C}g");
 }
 
 /// The status row, the screen's last.
