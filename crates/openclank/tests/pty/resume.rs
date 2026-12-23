@@ -489,6 +489,36 @@ fn every_next_session_starts_in(terminal: &Terminal, mode: &str) {
     opened(&|| terminal.submit("/mcp remove files"));
 }
 
+/// The modes `presses` of Shift+Tab record in `terminal`, whose sessions
+/// are in `dir`, and whether they say the sandbox is off.
+fn pressed(dir: &Path, terminal: &Terminal, presses: usize) -> (Vec<Value>, bool) {
+    // The sessions' files come in no order, so by when each was recorded.
+    let modes = || {
+        let mut switched: Vec<Value> = records(dir)
+            .into_iter()
+            .filter(|record| record["type"] == "mode")
+            .collect();
+        switched.sort_by_key(|record| record["at"].to_string());
+        switched
+    };
+    let started = modes().len();
+    let shown = terminal.shown().len();
+    for press in 1..=presses {
+        terminal.send(b"\x1b[Z");
+        until(
+            || modes().len() == started + press,
+            "the press to be recorded",
+            || terminal.shown(),
+        );
+        // The next press goes on from the mode drawn.
+        thread::sleep(Duration::from_millis(100));
+    }
+    let off = terminal.shown()[shown..].contains("The sandbox is off");
+    let recorded = modes().split_off(started);
+    let modes = recorded.iter().map(|record| record["mode"].clone());
+    (modes.collect(), off)
+}
+
 #[test]
 fn each_next_session_starts_as_the_last_one_stood_and_a_new_process_as_its_launch_says() {
     let dir = scratch("carried-mode");
@@ -511,12 +541,19 @@ fn each_next_session_starts_as_the_last_one_stood_and_a_new_process_as_its_launc
     terminal.submit("/permissions auto");
     terminal.wait_for("● sandbox ready");
     every_next_session_starts_in(&terminal, "auto");
+    // Each handed on that Shift+Tab reaches auto without the sandbox.
+    let (modes, off) = pressed(&dir, &terminal, 6);
+    assert_eq!(modes, ["ask", "allow", "read", "auto", "auto", "ask"]);
+    assert!(off, "{}", terminal.shown());
     terminal.submit("/permissions auto --no-sandbox");
     terminal.wait_for("auto (no sandbox) · echo");
     every_next_session_starts_in(&terminal, "auto (no sandbox)");
     assert!(terminal.quit(), "{}", terminal.shown());
     let mut terminal = Terminal::bare(&dir);
     terminal.wait_for("○ ask · echo");
+    let (modes, off) = pressed(&dir, &terminal, 4);
+    assert_eq!(modes, ["allow", "read", "auto", "ask"]);
+    assert!(!off, "{}", terminal.shown());
     assert!(terminal.quit(), "{}", terminal.shown());
 }
 

@@ -68,6 +68,9 @@ pub(crate) struct Status {
     mode: Option<ModeChoice>,
     /// How auto runs commands, as the engine last said.
     pub(crate) auto: AutoRuns,
+    /// Whether Shift+Tab reaches auto without the sandbox: from a launch
+    /// with `--no-sandbox`, or once the engine said auto runs without it.
+    pub(crate) unsandboxed_key: bool,
     /// The session's own, from the meter.
     spent: Spending,
     /// What the agents it delegated to spent, from their records.
@@ -113,7 +116,10 @@ impl Status {
             EventKind::Retrying(retry) => {
                 self.retry = Some((Instant::now() + retry.delay, retry.clone()));
             }
-            EventKind::AutoRuns(runs) => self.auto = *runs,
+            EventKind::AutoRuns(runs) => {
+                self.auto = *runs;
+                self.unsandboxed_key |= *runs == AutoRuns::Unsandboxed;
+            }
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
