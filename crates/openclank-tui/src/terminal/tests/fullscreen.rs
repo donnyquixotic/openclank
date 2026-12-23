@@ -501,6 +501,65 @@ fn text_that_changes_during_a_drag_is_copied_as_it_was_at_the_press() {
 }
 
 #[test]
+fn a_finished_selection_on_the_status_line_goes_when_the_line_changes() {
+    let (mut screen, mut app, row) = drafted(60, "hello");
+    drag(&mut app, &mut screen, (0, row + 1), (9, row + 1));
+    screen.draw(&mut app, after(3000)).unwrap();
+    assert!(reversed(&screen).contains(&(0, row + 1)), "past the notice");
+    app.apply(&turn_started());
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some("kept".to_owned())));
+    screen.draw(&mut app, after(3000)).unwrap();
+    assert_eq!(reversed(&screen), []);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    );
+    assert_eq!(clipboard(), "kept", "nothing is selected to copy again");
+}
+
+#[test]
+fn a_resize_ends_a_drag_on_the_status_line() {
+    let (mut screen, mut app, row) = drafted(60, "hello");
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some("kept".to_owned())));
+    let left = MouseButton::Left;
+    let last = row + 1;
+    mouse(&mut app, &mut screen, MouseEventKind::Down(left), (0, last));
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Drag(left),
+        (50, last),
+    );
+    screen.terminal.backend_mut().inner_mut().resize(30, 6);
+    screen.draw(&mut app, *START).unwrap();
+    assert_eq!(reversed(&screen), []);
+    mouse(&mut app, &mut screen, MouseEventKind::Up(left), (20, 5));
+    assert_eq!(clipboard(), "kept");
+}
+
+#[test]
+fn a_drag_ends_above_the_jump_row_and_the_rule() {
+    let (mut screen, mut app) = fullscreen(60, 12, &paragraphs(20));
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    let rows = shown(&screen);
+    let at = rows.iter().position(|row| row.contains(JUMP)).unwrap();
+    let foot = u16::try_from(at).unwrap();
+    drag(&mut app, &mut screen, (0, 0), (59, foot));
+    assert_eq!(clipboard().trim_end(), rows[..at].join("\n").trim_end());
+    app.paste("/theme");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let rows = shown(&screen);
+    let at = rows.iter().position(|row| row.contains("Theme")).unwrap();
+    let top = u16::try_from(at).unwrap();
+    let rule = input_row(&screen) - 1;
+    drag(&mut app, &mut screen, (0, top), (59, rule));
+    let list = rows[at..usize::from(rule)].join("\n");
+    assert_eq!(clipboard().trim_end(), list.trim_end());
+}
+
+#[test]
 fn the_conversation_and_the_draft_keep_the_presses_on_them() {
     let sentence = "one two three four five six seven eight nine ten";
     let (mut screen, mut app) = fullscreen(24, 14, &format!("{sentence}\n\nlast"));

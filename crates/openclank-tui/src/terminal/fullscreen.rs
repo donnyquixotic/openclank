@@ -60,7 +60,8 @@ pub(super) struct Conversation {
     unseen: usize,
     /// Where the last frame drew the conversation.
     area: Rect,
-    /// The screen row past the last not covered by search or a list there.
+    /// The screen row past the last not covered there by the jump row,
+    /// search or a list.
     end: u16,
     selection: Option<Selection>,
     /// A line over the status row, such as how a copy went, until a key.
@@ -247,11 +248,11 @@ impl Conversation {
             MouseEventKind::Down(MouseButton::Right) => return Used::Paste,
             MouseEventKind::Down(MouseButton::Left) => {
                 self.selection = None;
-                if at.y >= self.end || !self.area.contains(at) {
-                    return Used::Not;
-                }
-                if self.top.is_some() && at.y == self.foot() {
+                let jump = self.top.is_some() && self.search.is_none() && self.end == self.foot();
+                if jump && at.y == self.end {
                     self.follow();
+                } else if at.y >= self.end || !self.area.contains(at) {
+                    return Used::Not;
                 } else {
                     let point = self.point(at, reply.len());
                     self.selection = Some(Selection {
@@ -331,13 +332,19 @@ impl Conversation {
         }
         frame.render_widget(Paragraph::new(shown), area);
         self.mark_matches(frame.buffer_mut(), marked, top);
-        self.end = area.bottom() - u16::from(self.search.is_some() && room > 0);
+        self.end = marked.bottom();
         self.mark(frame.buffer_mut(), top);
+    }
+
+    /// Shows this over all of `area`.
+    const fn place(&mut self, area: Rect) {
+        self.area = area;
+        self.end = area.bottom();
     }
 
     /// Reverses the selection where it was drawn, from row `top` on.
     fn mark(&self, buffer: &mut Buffer, top: usize) {
-        let area = self.area;
+        let area = self.area.intersection(buffer.area);
         if let Some(selection) = self.selection {
             for y in area.top()..area.bottom() {
                 let row = top + usize::from(y - area.y);
@@ -618,11 +625,17 @@ impl<B: Surface> Screen<B> {
                 conversation
             };
             view.end = view.end.min(draw_over(frame, above, listed));
-            let (whole, rows, area) = app.draw(frame, below, settings::Screen::Fullscreen);
-            question_shown = whole;
-            self.draft.replace(vec![rows]);
-            self.draft.draw(frame, area, &[]);
-            self.rest.mark(frame.buffer_mut(), 0);
+            let drawn = app.draw(frame, below, settings::Screen::Fullscreen);
+            question_shown = drawn.question_shown;
+            let buffer = frame.buffer_mut();
+            self.draft.replace(vec![drawn.draft]);
+            self.draft.place(drawn.draft_area);
+            self.draft.mark(buffer, 0);
+            // Rows kept during a drag; after it, they are those shown.
+            if self.rest.selection.is_some_and(|held| !held.dragging) {
+                self.rest.replace(vec![rows_in(buffer, self.rest.area)]);
+            }
+            self.rest.mark(buffer, 0);
             if let Some(notice) = view.notice(now)
                 && let Some(status) = below.rows().next_back()
             {
@@ -638,7 +651,7 @@ impl<B: Surface> Screen<B> {
     }
 
     /// Keeps the rows around screen row `row`, up to the conversation and
-    /// the draft, as they are now, for a drag there to select.
+    /// the rule over the draft, as they are now, for a drag there to select.
     pub(super) fn keep_around(&mut self, row: u16) {
         let (screen, draft) = (self.shown.area, self.draft.area);
         let Some((top, end)) = self.shown_view().map(|view| (view.area.y, view.end)) else {
@@ -647,27 +660,32 @@ impl<B: Surface> Screen<B> {
         let (from, to) = if row < top {
             (screen.y, top)
         } else if row < draft.bottom() {
-            (end, draft.y)
+            (end, draft.y.saturating_sub(1))
         } else {
             (draft.bottom(), screen.bottom())
         };
-        let line = |y| {
-            let mut spans = Vec::new();
-            let mut x = screen.x;
-            while x < screen.right() {
-                let symbol = self.shown[(x, y)].symbol();
-                spans.push(Span::raw(symbol.to_owned()));
-                // The cells after a wide character are blank.
-                x += symbol.cell_width().max(1);
-            }
-            (Line::from(spans), Join::New)
-        };
-        let rows = (from..to).map(line).collect();
-        self.rest.rewrap(vec![rows], screen.width);
+        let area = Rect::new(screen.x, from, screen.width, to.saturating_sub(from));
+        self.rest
+            .rewrap(vec![rows_in(&self.shown, area)], screen.width);
+        self.rest.place(area);
         self.draft.selection = None;
-        self.rest.end = to;
-        self.rest.area = Rect::new(screen.x, from, screen.width, to.saturating_sub(from));
     }
+}
+
+/// The rows of `area` as `buffer` shows them, a span to each character.
+fn rows_in(buffer: &Buffer, area: Rect) -> Vec<Fitted> {
+    let line = |y| {
+        let mut spans = Vec::new();
+        let mut x = area.x;
+        while x < area.right() {
+            let symbol = buffer[(x, y)].symbol();
+            spans.push(Span::raw(symbol.to_owned()));
+            // The cells after a wide character are blank.
+            x += symbol.cell_width().max(1);
+        }
+        (Line::from(spans), Join::New)
+    };
+    (area.top()..area.bottom()).map(line).collect()
 }
 
 /// The `count` lines of `units` from the line `from` on.
