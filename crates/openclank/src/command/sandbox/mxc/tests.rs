@@ -49,7 +49,7 @@ fn sandbox(workspace: &Path, own: Vec<PathBuf>) -> Sandbox {
         workspace: workspace.to_owned(),
         temp: workspace.join("temp"),
         own,
-        network: false.into(),
+        network: Arc::new(false.into()),
         drives: vec![r"C:\".to_owned()],
         dev_drives: Vec::new(),
         lock: None,

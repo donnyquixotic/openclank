@@ -738,7 +738,7 @@ fn a_cmd_exe_in_the_workspace_never_stands_in_for_the_probes() {
 #[test]
 #[ignore = "needs MXC"]
 fn the_sandbox_turned_back_on_keeps_commands_in_and_off_again_lets_them_out() {
-    use std::sync::OnceLock;
+    use std::sync::{Arc, OnceLock};
 
     use openclank_core::permissions::ModeChoice;
     use openclank_core::record::{PermissionMode, Sandbox as Placed};
@@ -756,7 +756,7 @@ fn the_sandbox_turned_back_on_keeps_commands_in_and_off_again_lets_them_out() {
         workspace: fixture.workspace.clone(),
         environment: Environment::new(std::env::vars_os(), &[]),
         unsandboxed: false.into(),
-        network: false.into(),
+        network: Arc::new(false.into()),
         own: vec![fixture.own],
         data: fixture.workspace.with_file_name("data"),
         temp: fixture.temp,

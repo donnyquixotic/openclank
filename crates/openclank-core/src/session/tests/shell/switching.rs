@@ -395,3 +395,20 @@ fn an_agents_own_mode_change_moves_neither_the_sandbox_nor_what_the_interface_sh
         [(main, AutoRuns::Unsandboxed)]
     );
 }
+
+#[test]
+fn only_the_session_you_talk_to_tells_the_interface_of_the_network() {
+    for agent in [false, true] {
+        let backend = Arc::new(Backend::default());
+        let mut h = harness(Vec::new());
+        h.session.shell = Some(Arc::clone(&backend) as _);
+        h.session.parent = agent.then(|| ChildOf {
+            parent: SessionId::generate(),
+            op: Seq(1),
+        });
+        h.session.set_network(true);
+        assert_eq!(backend.auto(), Ok(AutoRuns::SandboxedWithNetwork));
+        let told = auto_runs(&h.events.lock().unwrap()).len();
+        assert_eq!(told, usize::from(!agent), "agent: {agent}");
+    }
+}

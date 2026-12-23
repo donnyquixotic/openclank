@@ -16,6 +16,7 @@ use std::fs::{self, File};
 use std::io;
 use std::iter;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use openclank_core::hash::ContentHash;
@@ -58,7 +59,7 @@ pub(crate) struct Sandbox {
     own: Vec<PathBuf>,
     /// Whether commands share your network, as your configuration or the
     /// `/config` panel says.
-    network: AtomicBool,
+    network: Arc<AtomicBool>,
     #[cfg(target_os = "linux")]
     filter: Vec<u8>,
     /// The drives commands read, as their roots: those ready when the
@@ -180,9 +181,10 @@ impl Unavailable {
 }
 
 impl Sandbox {
-    /// Whether the next commands share your network.
-    pub(in crate::command) fn share_network(&self, network: bool) {
-        self.network.store(network, Ordering::Relaxed);
+    /// Has commands share your network while `network`, which its owner
+    /// goes on setting, says.
+    pub(in crate::command) fn share_network(&mut self, network: Arc<AtomicBool>) {
+        self.network = network;
     }
 
     /// Shares the workspace's lock in `folder`, OpenClank's data directory,

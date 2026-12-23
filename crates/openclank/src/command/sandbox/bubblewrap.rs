@@ -12,6 +12,7 @@ use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use rustix::process::Pid;
 
@@ -43,7 +44,7 @@ impl Sandbox {
             workspace,
             temp,
             own: own.to_vec(),
-            network: network.into(),
+            network: Arc::new(network.into()),
             lock: None,
             filter,
         })

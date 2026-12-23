@@ -63,21 +63,26 @@ impl Session {
         let Some(mode) = self.planning.from else {
             return self.refuse(Refusal::Plan, "No plan is waiting: /plan starts one.");
         };
-        if clear {
-            let Some((op, plan)) = self.last_reply() else {
+        let plan = if clear {
+            let Some(plan) = self.last_reply() else {
                 return self.refuse(Refusal::Plan, "There is no plan to start from yet.");
             };
-            let kept_from = self.fold()?.turn + 1;
-            self.append(RecordBody::Compacted(Compacted {
-                op,
-                kept_from,
-                summary: plan,
-            }))?;
-        }
+            Some(plan)
+        } else {
+            None
+        };
         if !self.change_mode(mode)? {
             return Ok(());
         }
         self.planning.leave();
+        if let Some((op, summary)) = plan {
+            let kept_from = self.fold()?.turn + 1;
+            self.append(RecordBody::Compacted(Compacted {
+                op,
+                kept_from,
+                summary,
+            }))?;
+        }
         self.record_input(
             IMPLEMENT.to_owned(),
             InputSource::Tui,

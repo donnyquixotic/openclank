@@ -29,8 +29,9 @@ pub(super) struct Backend {
     /// Whether the session is in auto without the sandbox, so auto runs
     /// commands as you.
     pub(super) unsandboxed: AtomicBool,
-    /// Whether sandboxed commands share your network.
-    pub(super) network: AtomicBool,
+    /// Whether sandboxed commands share your network, which the sandbox
+    /// reads too, so a change while it starts reaches it.
+    pub(super) network: Arc<AtomicBool>,
     /// OpenClank's configuration and data directories.
     pub(super) own: Vec<PathBuf>,
     /// OpenClank's data directory, where the sandbox keeps its lock.
@@ -68,7 +69,7 @@ pub(crate) fn open(
         workspace: workspace.root().to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded).in_workspace(workspace.root()),
         unsandboxed: false.into(),
-        network: network.into(),
+        network: Arc::new(network.into()),
         own: own.to_vec(),
         data: data.to_owned(),
         temp,
@@ -123,9 +124,10 @@ impl Backend {
             &self.workspace,
             self.temp.path(),
             &self.own,
-            self.network.load(Ordering::Relaxed),
+            false,
         )
         .and_then(|mut found| {
+            found.share_network(Arc::clone(&self.network));
             found.share_lock(&self.data);
             found.probe().map(|_| found)
         })
@@ -215,9 +217,6 @@ impl CommandBackend for Backend {
 
     fn set_network(&self, network: bool) -> AutoRuns {
         self.network.store(network, Ordering::Relaxed);
-        if let Some(sandbox) = self.sandbox.get() {
-            sandbox.share_network(network);
-        }
         self.runs()
     }
 }

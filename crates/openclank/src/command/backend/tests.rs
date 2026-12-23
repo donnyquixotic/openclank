@@ -25,7 +25,7 @@ fn sandboxed(shell: &Path, work: &Path, runs: AutoRuns) -> Backend {
             &["OPENROUTER_API_KEY".to_owned()],
         ),
         unsandboxed: (runs == AutoRuns::Unsandboxed).into(),
-        network: (runs == AutoRuns::SandboxedWithNetwork).into(),
+        network: Arc::new((runs == AutoRuns::SandboxedWithNetwork).into()),
         #[cfg(unix)]
         own: Vec::new(),
         data: work.join("../data"),
@@ -248,6 +248,57 @@ fn the_network_turned_on_or_off_mid_session_reaches_the_next_sandboxed_command()
     backend.set_network(false);
     assert_eq!(backend.auto(), Ok(AutoRuns::Sandboxed));
     assert!(!reaches(Sandbox::Sandboxed));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_network_turned_on_or_off_while_the_sandbox_first_starts_reaches_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (before, runs) in [
+        (AutoRuns::Sandboxed, AutoRuns::SandboxedWithNetwork),
+        (AutoRuns::SandboxedWithNetwork, AutoRuns::Sandboxed),
+    ] {
+        let root = crate::fixture::Scratch::created("backend");
+        let (work, bin) = (root.join("work"), root.join("bin"));
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(&bin).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        // Holds the first start until the network has been switched.
+        let (asked, go) = (root.join("asked"), root.join("go"));
+        let held = format!(
+            "#!/bin/sh\nPATH='{path}'\n: > '{}'\nuntil [ -e '{}' ]; do sleep 0.01; done\nexec bwrap \"$@\"\n",
+            asked.display(),
+            go.display()
+        );
+        fs::write(bin.join("bwrap"), held).unwrap();
+        fs::set_permissions(bin.join("bwrap"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut backend = sandboxed(Path::new("/bin/bash"), &work, before);
+        let path = format!("{}:{path}", bin.display()).into();
+        backend.environment = Environment::new([("PATH".into(), path)], &[]);
+        std::thread::scope(|scope| {
+            let starting = scope.spawn(|| backend.auto());
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !asked.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                backend.set_network(runs == AutoRuns::SandboxedWithNetwork),
+                runs
+            );
+            fs::write(&go, "").unwrap();
+            starting.join().unwrap().unwrap();
+        });
+        assert!(asked.exists());
+        assert_eq!(backend.auto(), Ok(runs));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let connect = format!(
+            "exec 3<>/dev/tcp/127.0.0.1/{}",
+            listener.local_addr().unwrap().port()
+        );
+        let reached = placed(&backend, &connect, Sandbox::Sandboxed).unwrap() == Exit::Code(0);
+        assert_eq!(reached, runs == AutoRuns::SandboxedWithNetwork, "{runs:?}");
+    }
 }
 
 #[test]

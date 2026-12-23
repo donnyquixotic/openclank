@@ -156,10 +156,10 @@ fn a_running_session_accepts_the_plan_once_the_planning_turn_ends() {
         matches!(
             after_plan[..],
             [
-                RecordBody::Compacted(_),
                 RecordBody::Mode(ModeSet {
                     mode: PermissionMode::Ask
                 }),
+                RecordBody::Compacted(_),
                 RecordBody::UserInput(UserInput { text, .. }),
             ] if text == "The plan is accepted, and the session is back in the mode it was in before planning. Implement it now."
         ),
@@ -486,6 +486,26 @@ fn a_refused_switch_to_auto_leaves_the_plan_waiting_and_a_taken_one_doesnt() {
     accept(&mut taken);
     assert_eq!(errors(&taken), ["No plan is waiting: /plan starts one."]);
     assert_eq!(taken.session.mode(), PermissionMode::Auto);
+}
+
+#[test]
+fn accepting_a_plan_whose_auto_cant_come_back_records_only_why() {
+    for clear in [false, true] {
+        let mut h = harness(vec![reply("1. Add x.")]);
+        h.session.shell = Some(Arc::new(shell::Backend::default()));
+        send(&mut h, Command::SetMode(PermissionMode::Auto));
+        send(&mut h, Command::Plan("Plan: add x".to_owned()));
+        run(&mut h);
+        let mut broken = shell::Backend::default();
+        broken.auto = Err("no sandbox".to_owned());
+        h.session.shell = Some(Arc::new(broken));
+        let before = h.bodies().len();
+        send(&mut h, Command::AcceptPlan { clear });
+        h.session.accept_plan_if_asked().unwrap();
+        assert!(matches!(&h.bodies()[before..], [RecordBody::Error(_)]));
+        assert_eq!(errors(&h), ["no sandbox"]);
+        assert_eq!(h.session.mode(), PermissionMode::Read);
+    }
 }
 
 #[test]

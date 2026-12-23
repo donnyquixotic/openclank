@@ -72,7 +72,10 @@ impl Session {
     /// Turns the network of sandboxed commands on or off.
     pub(super) fn set_network(&self, network: bool) {
         if let Some(shell) = &self.shell {
-            self.emit(EventKind::AutoRuns(shell.set_network(network)));
+            let runs = shell.set_network(network);
+            if self.parent.is_none() {
+                self.emit(EventKind::AutoRuns(runs));
+            }
         }
     }
 
