@@ -24,6 +24,7 @@ use ratatui::widgets::{Clear, Paragraph};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::clipboard::Copied;
 use super::guarded::Guarded;
 use super::{Screen, Surface, fitted};
 use crate::app::App;
@@ -78,6 +79,8 @@ struct Notice {
     lasts: Duration,
     /// `lasts` after the first frame that shows it.
     until: Option<Instant>,
+    /// Whether it says how the copy a drag made went.
+    dragged: bool,
 }
 
 /// Text marked by a drag, from where it began to where it is now.
@@ -175,6 +178,18 @@ impl Conversation {
             text,
             lasts,
             until: None,
+            dragged: false,
+        });
+    }
+
+    /// Says how a copy went, as [`Self::notify`] does, `dragged` saying
+    /// whether a drag made it.
+    pub(super) fn notify_copy(&mut self, copied: &Copied, dragged: bool) {
+        self.notice = Some(Notice {
+            text: copied.notice(),
+            lasts: copied.lasts(),
+            until: None,
+            dragged,
         });
     }
 
@@ -215,11 +230,9 @@ impl Conversation {
         if let Some(text) = self.unselect(key, reply) {
             return Used::Copy(text);
         }
-        // Of what shows here, only word of a copy is this brief.
-        let copied = gone.is_some_and(|notice| notice.lasts == NOTICE);
         match key.code {
-            // It meant the text just copied, whose selection may be gone.
-            KeyCode::Char('c') if control && copied => {}
+            // It meant the text the drag copied, whose selection is gone.
+            KeyCode::Char('c') if control && gone.is_some_and(|notice| notice.dragged) => {}
             KeyCode::PageUp => self.scroll(-half, reply.len()),
             KeyCode::PageDown => self.scroll(half, reply.len()),
             KeyCode::Home if control => {

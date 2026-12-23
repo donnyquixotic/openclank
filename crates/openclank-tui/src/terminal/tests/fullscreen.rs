@@ -264,8 +264,6 @@ fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
         "it copied instead of quitting"
     );
     assert_eq!(clipboard(), "graph 2\n\nparagraph");
-    screen.draw(&mut app, *START).unwrap();
-    screen.draw(&mut app, after(2100)).unwrap();
     assert_eq!(input(&mut app, &mut screen, ctrl_c.clone(), false), None);
     assert_eq!(
         input(&mut app, &mut screen, ctrl_c, false),
@@ -308,6 +306,38 @@ fn ctrl_c_while_a_copy_says_so_is_the_copy_you_meant_and_after_it_cancels() {
         input(&mut app, &mut screen, ctrl_c, false),
         Some(Command::Cancel),
         "no copy, so nothing else it could mean"
+    );
+}
+
+#[test]
+fn ctrl_c_after_the_one_that_copied_a_selection_again_cancels() {
+    let (mut screen, mut app) = fullscreen(40, 9, &paragraphs(3));
+    app.apply(&turn_started());
+    drag(&mut app, &mut screen, (0, 1), (5, 2));
+    let ctrl_c = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+    assert_eq!(input(&mut app, &mut screen, ctrl_c.clone(), false), None);
+    assert_ne!(clipboard(), "", "it copied the selection again");
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c, false),
+        Some(Command::Cancel)
+    );
+}
+
+#[test]
+fn ctrl_c_under_a_drags_copy_the_terminal_was_sent_is_taken_once() {
+    let (mut screen, mut app) = fullscreen(80, 9, &paragraphs(3));
+    app.apply(&turn_started());
+    let sent = Copied::Terminal(NoProgram::Missing(Some("xclip")));
+    let view = screen.conversation.as_mut().unwrap();
+    view.notify_copy(&sent, true);
+    screen.draw(&mut app, *START).unwrap();
+    screen.draw(&mut app, after(5900)).unwrap();
+    let ctrl_c = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(input(&mut app, &mut screen, ctrl_c.clone(), false), None);
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c, false),
+        Some(Command::Cancel)
     );
 }
 

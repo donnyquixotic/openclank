@@ -496,7 +496,10 @@ fn input<B: Surface>(
             Used::View => return None,
             Used::Copy(text) => {
                 match surface.copy(&text) {
-                    Ok(copied) => view.notify(copied.notice(), copied.lasts()),
+                    Ok(copied) => {
+                        let dragged = matches!(event, TerminalEvent::Mouse(_));
+                        view.notify_copy(&copied, dragged);
+                    }
                     Err(error) => view.notify(format!("Couldn't copy: {error}"), WARNING),
                 }
                 return None;
