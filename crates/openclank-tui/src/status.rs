@@ -319,29 +319,32 @@ impl Status {
             .map(dim)
     }
 
-    /// What the line leads with, `running` for so long if something runs.
+    /// What the line leads with; `running` is how long the work under way
+    /// has run.
     fn state(&self, needs_you: bool, running: Option<Duration>) -> State {
-        let mut state = match (needs_you, running) {
+        let state = match (needs_you, running) {
             (true, _) => State::needs_you(),
             (false, Some(time)) => State::working(time),
             (false, None) => State::idle(),
         };
         // A retry's parts say what is happening, and need the room.
         if self.retry.is_some() {
-            state.shorten();
+            state.shortened()
+        } else {
+            state
         }
-        state
     }
 
     /// The line at `width` at `now`: the state first, ● needs you while
     /// `needs_you`. The state's mark, the mode and what the session has
     /// used are always there. While a request waits to retry, the time
-    /// shows without "working". Too narrow for them, an auto warning
-    /// shortens, then "working" goes, then the time. Each other part is
+    /// shows without "working". Too narrow for them, "working" goes, then
+    /// an auto warning shortens, then the time goes. Each other part is
     /// kept by importance, only if it fits beside those kept: why a retry
     /// waits, how long, its count and a hint for a connection that failed,
-    /// then "esc to stop", the context, the model, the branch, the hint.
-    /// Under the fewest columns the line is cut at the edge.
+    /// then "esc to stop", which "working" makes room for, the context,
+    /// the model, the branch, the hint. Under the fewest columns the line
+    /// is cut at the edge.
     #[must_use]
     pub(crate) fn line(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
         let running = self.running_for(now);
@@ -367,12 +370,12 @@ impl Status {
         });
         let fits = |state: &State, parts: &[Part]| state.width(parts) <= width;
         if !fits(&state, &parts) {
+            state = state.shortened();
+        }
+        if !fits(&state, &parts) {
             for part in &mut parts {
                 part.shorten();
             }
-        }
-        if !fits(&state, &parts) {
-            state.shorten();
         }
         // "needs you" outranks every part that may be left out: without room
         // for it, none of them shows.
@@ -437,6 +440,10 @@ impl Status {
                     span,
                     short: None,
                 });
+                let short = state.shortened();
+                if place == Place::Esc && !fits(&state, &tried) && fits(&short, &tried) {
+                    state = short;
+                }
                 if fits(&state, &tried) {
                     parts = tried;
                 }
@@ -650,10 +657,12 @@ impl State {
         }
     }
 
-    /// Takes the shorter label, if there is one.
-    fn shorten(&mut self) {
-        if let Some(short) = self.short.take() {
-            self.label = Some(short);
+    /// The state with the shorter label, if there is one.
+    fn shortened(&self) -> Self {
+        Self {
+            mark: self.mark.clone(),
+            label: self.short.as_ref().or(self.label.as_ref()).cloned(),
+            short: None,
         }
     }
 

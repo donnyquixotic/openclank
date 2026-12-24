@@ -533,8 +533,8 @@ fn narrowing(status: &mut Status, widths: &[u16]) -> Vec<String> {
 }
 
 #[test]
-fn the_line_narrows_by_importance_and_working_leaves_before_the_time() {
-    let widths = [120, 80, 50, 30, 24];
+fn the_line_narrows_by_importance_and_working_leaves_before_esc_to_stop_a_warning_or_the_time() {
+    let widths = [120, 80, 50, 42, 30, 24];
     let mut ask = a7(PermissionMode::Ask, AutoRuns::Sandboxed);
     assert_eq!(
         narrowing(&mut ask, &widths),
@@ -542,44 +542,49 @@ fn the_line_narrows_by_importance_and_working_leaves_before_the_time() {
             "○ ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents · ? for help",
             "○ ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
             "○ ask · Haiku 5.5 · $0.0412 · 12% of context",
+            "○ ask · $0.0412 · 12% of context",
             "○ ask · Haiku 5.5 · $0.0412",
             "○ ask · $0.0412",
             "● working 2m 14s · esc to stop · ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
             "● working 2m 14s · esc to stop · ask · Haiku 5.5 · $0.0412 · 12% of context",
             "● working 2m 14s · esc to stop · ask · $0.0412",
+            "● 2m 14s · esc to stop · ask · $0.0412",
             "● 2m 14s · ask · $0.0412",
             "● 2m 14s · ask · $0.0412",
         ]
     );
     let mut allow = a7(PermissionMode::Allow, AutoRuns::Sandboxed);
     assert_eq!(
-        narrowing(&mut allow, &widths)[5..],
+        narrowing(&mut allow, &widths)[6..],
         [
             "● working 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
             "● working 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context",
             "● working 2m 14s · esc to stop · allow · $0.0412",
+            "● 2m 14s · esc to stop · allow · $0.0412",
             "● 2m 14s · allow · $0.0412",
             "● allow · $0.0412",
         ]
     );
     let mut unsandboxed = a7(PermissionMode::Auto, AutoRuns::Unsandboxed);
     assert_eq!(
-        narrowing(&mut unsandboxed, &widths)[5..],
+        narrowing(&mut unsandboxed, &widths)[6..],
         [
             "● working 2m 14s · esc to stop · auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
             "● working 2m 14s · esc to stop · auto (no sandbox) · $0.0412 · 12% of context",
             "● working 2m 14s · auto (no sandbox) · $0.0412",
+            "● 2m 14s · auto (no sandbox) · $0.0412",
             "● no sandbox · $0.0412",
             "● no sandbox · $0.0412",
         ]
     );
     let mut network = a7(PermissionMode::Auto, AutoRuns::SandboxedWithNetwork);
     assert_eq!(
-        narrowing(&mut network, &widths)[5..],
+        narrowing(&mut network, &widths)[6..],
         [
             "● working 2m 14s · esc to stop · auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
             "● working 2m 14s · esc to stop · auto (network) · $0.0412 · 12% of context",
-            "● working 2m 14s · auto (network) · $0.0412",
+            "● 2m 14s · esc to stop · auto (network) · $0.0412",
+            "● 2m 14s · auto (network) · $0.0412",
             "● 2m 14s · network · $0.0412",
             "● network · $0.0412",
         ]
