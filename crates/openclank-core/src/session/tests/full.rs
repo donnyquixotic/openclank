@@ -40,7 +40,7 @@ fn with_file_tools(mut h: Harness) -> (Harness, Scratch) {
 }
 
 /// The file tools over `scratch`.
-fn file_tools_over(scratch: &Scratch) -> Arc<FileTools> {
+pub(super) fn file_tools_over(scratch: &Scratch) -> Arc<FileTools> {
     Arc::new(FileTools::new(
         Workspace::open(scratch, &[]).unwrap(),
         None,

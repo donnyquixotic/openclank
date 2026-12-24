@@ -264,6 +264,19 @@ pub(super) fn cancelled_after(text: &str) -> Vec<Scripted> {
     ]
 }
 
+/// A response whose `todo` call `whole` arrives in full and `cut` only in
+/// part before `end`.
+pub(super) fn calls_cut_by(end: Scripted) -> Vec<Scripted> {
+    let mut script = calls(&[
+        ("whole", "todo", r#"{"todos":[]}"#),
+        ("cut", "todo", r#"{"todos":[{"cont"#),
+    ]);
+    // Everything from the end of the second call on.
+    script.truncate(script.len() - 4);
+    script.push(end);
+    script
+}
+
 /// A request that fails with `error` before anything arrives.
 pub(super) fn failing(error: ProviderError) -> Vec<Scripted> {
     vec![Scripted::Yield(Err(error))]

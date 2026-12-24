@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use tokio_util::sync::CancellationToken;
 
-use super::admit::{Ran, STOPPING};
+use super::admit::Ran;
 use super::approval::Offer;
 use super::change_display::change_display;
 use super::{Session, SessionError, error_message};
@@ -115,7 +115,7 @@ impl Session {
             Err(failure) => return self.failed(op, &call, failure, began).map(Into::into),
         };
         if cancel.is_cancelled() {
-            self.not_executed(op, None, STOPPING)?;
+            self.write_outcome(stopped(op))?;
             return Ok(Ran::Stopped);
         }
         // Decided once preparation is over, since a switch to read can
@@ -322,7 +322,7 @@ const fn outcome(op: Op, result: String) -> ToolOutcome {
     }
 }
 
-/// The outcome of a call cancelled after its intent, nothing saved.
+/// The outcome of a call cancelled with nothing saved.
 fn stopped(op: Op) -> ToolOutcome {
     ToolOutcome {
         status: ToolStatus::Cancelled,
