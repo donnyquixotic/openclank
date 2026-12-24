@@ -217,10 +217,11 @@ fn refreshed(app: &mut App, now: Instant) -> bool {
 }
 
 /// Blocks answers while the question open isn't the one `displayed`. An
-/// offer closed for what you typed was, so the rest of the burst is typed too.
+/// offer to accept a plan that [`App::take_offer_closed`] gives was, so the
+/// rest of the burst that closed it is typed too.
 pub(crate) fn block_unseen(app: &mut App, displayed: &mut Option<Question>) {
     if app
-        .take_typed_over()
+        .take_offer_closed()
         .is_some_and(|closed| *displayed == Some(closed))
     {
         *displayed = None;

@@ -184,8 +184,8 @@ pub struct App {
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
     /// The offer to accept a plan that [`Self::close_offer`] closed since
-    /// the terminal last looked, which it takes on its next tick.
-    typed_over: Option<Question>,
+    /// the terminal last looked, by its number among the confirmations.
+    offer_closed: Option<u32>,
     /// Where what the interface takes in now was typed.
     keyboard: Keyboard,
 }
@@ -1208,16 +1208,16 @@ impl App {
                 if self.input.text().0 == "/" {
                     self.find_skills();
                 }
-                self.edited();
+                self.refresh_menu();
             }
             Edit::Ignored => {}
         }
         None
     }
 
-    /// Opens the `/` menu, in place of the offer to accept a plan, when the
-    /// input just changed to a name it lists.
-    fn edited(&mut self) {
+    /// Brings the `/` menu up to date with the input just changed; opening,
+    /// it takes the place of the offer to accept a plan.
+    fn refresh_menu(&mut self) {
         self.menu.edited(self.input.text().0);
         if self.menu_typed().is_some() {
             self.close_offer();
@@ -1260,9 +1260,9 @@ impl App {
             Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
                 confirmed: Some(turn),
             }),
-            // The last choice keeps planning: what is typed next goes to
+            // Keeping on planning sends nothing: what is typed next goes to
             // the model, still in read mode.
-            Picking::Plan if index < 2 => {
+            Picking::Plan if index != command::KEEP_PLANNING => {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
@@ -1444,7 +1444,13 @@ impl App {
     /// What typing does to the list open, as its keys' line says.
     fn typing(&self) -> Typing {
         if self.draft_answers_offer() {
-            Typing::Answers
+            let (typed, _) = self.input.text();
+            // A search or the menu has Enter, and a blank draft isn't sent.
+            if self.input.searching() || self.menu_typed().is_some() || typed.trim().is_empty() {
+                Typing::Holds(command::KEEP_PLANNING)
+            } else {
+                Typing::Answers(command::KEEP_PLANNING)
+            }
         } else if self.typing_reaches_input() && !self.offer_open() {
             Typing::Closes
         } else {
@@ -1452,17 +1458,18 @@ impl App {
         }
     }
 
-    /// Closes the offer to accept a plan, even one a question covers.
+    /// Closes the offer to accept a plan, even one a question covers, for
+    /// something other than its own keys.
     fn close_offer(&mut self) {
         if matches!(&self.picker, Some(Open::Picker(_, Picking::Plan))) {
-            self.typed_over = Some(Question::Confirmation(self.confirmations));
+            self.offer_closed = Some(self.confirmations);
             self.picker = None;
         }
     }
 
-    /// Takes the offer closed for what you typed, if one was.
-    pub(crate) const fn take_typed_over(&mut self) -> Option<Question> {
-        self.typed_over.take()
+    /// Takes the question [`Self::close_offer`] closed, if it closed one.
+    pub(crate) fn take_offer_closed(&mut self) -> Option<Question> {
+        self.offer_closed.take().map(Question::Confirmation)
     }
 
     /// What `code`, typed at `now`, does to the list open.
@@ -1669,7 +1676,7 @@ impl App {
             self.picker = None;
         }
         self.input.paste(text);
-        self.edited();
+        self.refresh_menu();
     }
 
     /// The transcript lines finished since the last call, wrapped to

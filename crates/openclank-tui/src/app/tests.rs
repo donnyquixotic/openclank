@@ -2220,6 +2220,8 @@ mod plan {
     use openclank_core::record::{ModeSet, PermissionMode, RecordBody, TurnEnd};
 
     use super::*;
+    use crate::command::KEEP_PLANNING;
+    use crate::settings::Screen;
 
     fn planning() -> App {
         let mut app = app();
@@ -2285,6 +2287,7 @@ mod plan {
 
     const PICKS: &str = "↑↓ to move, Enter to pick, Esc to close";
     const SENDS: &str = "Enter sends what you typed, Esc closes";
+    const HOLDS: &str = "Clear the text to pick, Esc closes";
 
     /// The offer's items as shown, the highlighted one after ❯, and its
     /// keys' line.
@@ -2319,11 +2322,11 @@ mod plan {
             } else {
                 for c in "hold on".chars() {
                     typed(&mut app, &c.to_string());
-                    assert_eq!(offer(&app), shows(2, SENDS), "after {c}");
+                    assert_eq!(offer(&app), shows(KEEP_PLANNING, SENDS), "after {c}");
                 }
             }
             assert_eq!(app.input.text().0, "hold on");
-            assert_eq!(offer(&app), shows(2, SENDS));
+            assert_eq!(offer(&app), shows(KEEP_PLANNING, SENDS));
             let sent = app.key(key(KeyCode::Enter));
             assert!(held_on(sent.as_ref()), "{sent:?}");
             assert!(!screen(&app).contains("Accept the plan?"), "it closed");
@@ -2357,7 +2360,7 @@ mod plan {
             assert_eq!(offer(&app), shows(downs, PICKS));
             typed(&mut app, "no");
             app.key(key(KeyCode::Backspace));
-            assert_eq!(offer(&app), shows(2, SENDS));
+            assert_eq!(offer(&app), shows(KEEP_PLANNING, SENDS));
             app.key(key(KeyCode::Backspace));
             assert_eq!(offer(&app), shows(downs, PICKS));
             assert_eq!(
@@ -2378,9 +2381,14 @@ mod plan {
                     app.key(key(KeyCode::Down));
                 }
                 app.paste(draft);
+                let keys = if draft.trim().is_empty() {
+                    HOLDS
+                } else {
+                    SENDS
+                };
                 for code in [KeyCode::Up, KeyCode::Down, KeyCode::Home, KeyCode::End] {
                     assert_eq!(app.key(key(code)), None);
-                    assert_eq!(offer(&app), shows(2, SENDS));
+                    assert_eq!(offer(&app), shows(KEEP_PLANNING, keys));
                 }
                 let sent = app.key(enter);
                 let sends = enter != alt_enter && !draft.trim().is_empty();
@@ -2396,14 +2404,33 @@ mod plan {
     }
 
     #[test]
-    fn enter_in_a_search_of_the_history_takes_the_match_rather_than_accept() {
-        let mut app = offered("");
-        app.input.remember("hold on".to_owned());
-        app.key(ctrl('r'));
-        typed(&mut app, "hold");
-        assert_eq!(app.key(key(KeyCode::Enter)), None);
-        assert_eq!(app.input.text().0, "hold on");
-        assert_eq!(offer(&app), shows(2, SENDS));
+    fn a_search_of_the_history_over_the_offer_keeps_its_enter_and_esc() {
+        for (ends, draft) in [(KeyCode::Enter, "hold on"), (KeyCode::Esc, "")] {
+            let mut app = offered("");
+            app.input.remember("hold on".to_owned());
+            app.key(ctrl('r'));
+            typed(&mut app, "hold");
+            assert_eq!(offer(&app), shows(KEEP_PLANNING, HOLDS));
+            assert_eq!(app.key(key(ends)), None);
+            assert!(!app.input.searching());
+            assert_eq!(app.input.text().0, draft);
+            let (highlighted, keys) = if draft.is_empty() {
+                (0, PICKS)
+            } else {
+                (KEEP_PLANNING, SENDS)
+            };
+            assert_eq!(offer(&app), shows(highlighted, keys), "{ends:?}");
+        }
+    }
+
+    #[test]
+    fn alt_enter_and_shift_enter_pick_as_enter_does_while_the_input_is_empty() {
+        for modifier in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
+            assert_eq!(
+                offered("").key(KeyEvent::new(KeyCode::Enter, modifier)),
+                Some(Command::AcceptPlan { clear: false })
+            );
+        }
     }
 
     #[test]
@@ -2447,6 +2474,7 @@ mod plan {
 
         // A name begun before the offer hid its menu: a key shows it again.
         let mut app = offered("/co");
+        assert_eq!(offer(&app), shows(KEEP_PLANNING, HOLDS));
         assert_eq!(app.key(key(KeyCode::Down)), None);
         assert!(!screen(&app).contains("Accept the plan?"));
         assert!(app.menu_typed().is_some());
@@ -2493,11 +2521,23 @@ mod plan {
     }
 
     #[test]
-    fn typing_leaves_the_offers_height_as_it_is_at_a_phones_width() {
-        let mut app = offered("");
-        let height = app.height(40, app.screen());
-        typed(&mut app, "hold on");
-        assert_eq!(app.height(40, app.screen()), height);
+    fn typing_leaves_the_offers_height_as_it_is_at_every_width() {
+        for plain in [false, true] {
+            if plain {
+                crate::mark::use_plain_forms();
+            }
+            let empty = offered("");
+            for draft in ["x", " "] {
+                let drafting = offered(draft);
+                for width in 20..=120 {
+                    assert_eq!(
+                        drafting.height(width, Screen::Scrollback),
+                        empty.height(width, Screen::Scrollback),
+                        "{draft:?} at {width}, plain: {plain}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -84,6 +84,9 @@ pub(crate) const PLAN_CHOICES: [&str; 3] = [
     "No, keep planning",
 ];
 
+/// Where among [`PLAN_CHOICES`] the one that keeps planning is.
+pub(crate) const KEEP_PLANNING: usize = 2;
+
 /// How `/plan` is used, for the note that teaches it.
 pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 

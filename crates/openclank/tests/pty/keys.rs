@@ -265,7 +265,7 @@ fn a_burst_typed_over_the_plans_offer_is_sent_whole_and_accepts_nothing() {
             .count()
     };
     until(
-        || offers() == 2,
+        || offers() >= 2,
         "the plan to be offered again",
         || terminal.shown(),
     );

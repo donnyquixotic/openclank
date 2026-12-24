@@ -53,9 +53,11 @@ pub(crate) enum Typing {
     Ignored,
     /// It closes the list and goes into the input.
     Closes,
-    /// Nothing, and Enter sends what's typed, which answers as the last
-    /// item does.
-    Answers,
+    /// Nothing, and Enter sends what's typed, which answers as the item at
+    /// this index does.
+    Answers(usize),
+    /// As [`Typing::Answers`], but what's typed isn't a message Enter sends.
+    Holds(usize),
 }
 
 /// What a key did to the list.
@@ -282,7 +284,7 @@ impl Picker {
             Some("") => "type to filter, Esc to close",
             Some(_) => "type to filter, Esc to clear",
             None => match typing {
-                Typing::Ignored | Typing::Answers => "Esc to close",
+                Typing::Ignored | Typing::Answers(_) | Typing::Holds(_) => "Esc to close",
                 Typing::Closes => "Esc or type to close",
             },
         };
@@ -300,7 +302,7 @@ impl Picker {
         }
         let selected = match typing {
             Typing::Ignored | Typing::Closes => self.selected,
-            Typing::Answers => self.items.len() - 1,
+            Typing::Answers(index) | Typing::Holds(index) => index,
         };
         let labels: Vec<String> = (0..self.items.len())
             .map(|index| self.label(index, selected))
@@ -344,14 +346,24 @@ impl Picker {
         } else {
             String::new()
         };
-        let keys = match typing {
+        let keys = format!("{} to move, Enter to pick, {tab}{close}", mark::arrows());
+        let keys = Row::plain(&format!("{keys}{more}"));
+        let drafting = match typing {
             Typing::Ignored | Typing::Closes => {
-                format!("{} to move, Enter to pick, {tab}{close}", mark::arrows())
+                rows.push(keys);
+                return rows;
             }
-            // No wider than the other, so the list keeps its height.
-            Typing::Answers => "Enter sends what you typed, Esc closes".to_owned(),
+            Typing::Answers(_) => Row::plain("Enter sends what you typed, Esc closes"),
+            Typing::Holds(_) => Row::plain("Clear the text to pick, Esc closes"),
         };
-        rows.push(Row::plain(&format!("{keys}{more}")));
+        // Blank rows where the list's own keys would wrap to more, so its
+        // height stays as you type.
+        let spare = keys
+            .wrap(width)
+            .len()
+            .saturating_sub(drafting.wrap(width).len());
+        rows.push(drafting);
+        rows.extend(vec![Row::default(); spare]);
         rows
     }
 
