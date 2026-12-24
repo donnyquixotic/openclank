@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use openclank_core::frontend::{EventKind, Permissions};
 use openclank_core::permissions::Autonomy;
 use openclank_core::record::{ApprovalRequested, PermissionMode, ToolCall};
@@ -6,7 +8,7 @@ use super::*;
 use crate::app::{Open, Picking};
 use crate::testing::event;
 
-/// A command's approval, open.
+/// A command's approval, open, whatever was typed before it.
 fn asked(app: &mut App) {
     app.apply(&turn_started());
     app.apply(&record(RecordBody::ToolCall(ToolCall {
@@ -24,6 +26,8 @@ fn asked(app: &mut App) {
         reason: String::new(),
         call: 0,
     })));
+    app.open_held(Instant::now() + Duration::from_secs(1));
+    assert!(app.prompt.is_some(), "open");
 }
 
 fn typed(app: &mut App, text: &str) {

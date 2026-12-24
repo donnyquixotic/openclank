@@ -133,8 +133,11 @@ pub struct App {
     next: Option<Next>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
-    /// The approvals asked while one was open, oldest first.
+    /// The approvals asked and not yet opened, oldest first.
     waiting: VecDeque<Prompt>,
+    /// When the input box or a list's filter last took what you typed or
+    /// pasted.
+    typed: Option<Instant>,
     /// Answers to waiting requests that "don't ask again" settled, sent
     /// after its own.
     settled: Vec<Command>,
@@ -298,6 +301,15 @@ enum Picking {
 }
 
 impl Open {
+    /// Whether typing narrows the list.
+    fn filters(&self) -> bool {
+        match self {
+            Self::Picker(picker, _) => picker.filter().is_some(),
+            Self::Resume(_) => true,
+            Self::Changes(_) => false,
+        }
+    }
+
     /// Whether typing closes the list and goes into the input, as for a
     /// list that takes only the arrows, Enter and Esc; one that filters by
     /// typing, an open file, and the questions `/undo` and `/resume` ask
@@ -695,6 +707,7 @@ impl App {
     pub(crate) fn apply_at(&mut self, event: &Event, now: Instant) {
         let before = self.watched();
         self.take_in(event, now);
+        self.open_waiting(now);
         self.ring_since(before);
     }
 
@@ -760,7 +773,7 @@ impl App {
                         self.transcript.fetch_prompt(op),
                         self.transcript.mcp_prompt(op),
                     );
-                    self.ask(
+                    self.waiting.push_back(
                         Prompt::new(op, kind)
                             .for_call(requested.call)
                             .showing(&requested.display)
@@ -966,13 +979,18 @@ impl App {
     /// quits on a second press; Ctrl+D quits when the input is empty. A submitted line is
     /// input for the model, except `/model`, `/permissions` and `/resume`.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
-        self.key_answering(key, self.answers_blocked)
+        self.key_answering(key, self.answers_blocked, Instant::now())
     }
 
-    /// As [`App::key`], from a surface whose keys are kept from answering
-    /// the question open now when `blocked`, as they are until the question
-    /// was on its screen.
-    pub(crate) fn key_answering(&mut self, key: KeyEvent, blocked: bool) -> Option<Command> {
+    /// As [`App::key`], of a key typed at `now` on a surface whose keys are
+    /// kept from answering the question open now when `blocked`, as they
+    /// are until the question was on its screen.
+    pub(crate) fn key_answering(
+        &mut self,
+        key: KeyEvent,
+        blocked: bool,
+        now: Instant,
+    ) -> Option<Command> {
         let again = self.again.take();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
@@ -1014,7 +1032,8 @@ impl App {
                 self.settle_waiting();
             }
             if answer.is_some() {
-                self.open_next();
+                self.prompt = None;
+                self.open_waiting(now);
             }
             return answer;
         }
@@ -1050,16 +1069,18 @@ impl App {
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
             )
         {
-            return self.tab_key(*tab, key.code);
+            return self.tab_key(*tab, key.code, now);
         }
         if self.picker.is_some() && !ctrl {
-            return self.picker_key(key.code);
+            return self.picker_key(key.code, now);
         }
         if Menu::takes(key.code) && key.modifiers.is_empty() && self.menu_typed().is_some() {
+            self.typed = Some(now);
             let chose = self.menu.key(key.code, self.input.text().0);
             return self.menu_chose(chose);
         }
         if key.code == KeyCode::Tab {
+            self.typed = Some(now);
             self.complete();
             return None;
         }
@@ -1067,13 +1088,13 @@ impl App {
         if key.code == KeyCode::Esc && self.checking.take().is_some() {
             return None;
         }
-        self.prompt_key(key, ctrl, again)
+        self.prompt_key(key, ctrl, again, now)
     }
 
     /// What Tab, Shift+Tab, Left or Right, as `code`, does to `list`: goes to
     /// its other tab, saves `/model`'s choice as the default, or does what
     /// any key does to a list without tabs.
-    fn tab_key(&mut self, list: Picking, code: KeyCode) -> Option<Command> {
+    fn tab_key(&mut self, list: Picking, code: KeyCode, now: Instant) -> Option<Command> {
         match list {
             Picking::Settings => self.open_status(),
             Picking::Status => self.open_panel(Setting::Model),
@@ -1090,14 +1111,22 @@ impl App {
             | Picking::Remote
             | Picking::TakeOver(_)
             | Picking::Setting(_)
-            | Picking::Fork => return self.picker_key(code),
+            | Picking::Fork => return self.picker_key(code, now),
         }
         None
     }
 
-    /// What `key` does at the prompt, with no picker or panel open.
-    fn prompt_key(&mut self, key: KeyEvent, ctrl: bool, again: Option<Again>) -> Option<Command> {
+    /// What `key`, typed at `now`, does at the prompt, with no picker or
+    /// panel open.
+    fn prompt_key(
+        &mut self,
+        key: KeyEvent,
+        ctrl: bool,
+        again: Option<Again>,
+        now: Instant,
+    ) -> Option<Command> {
         if self.input.searching() {
+            self.typed = Some(now);
             self.input.key(key);
             return None;
         }
@@ -1118,6 +1147,7 @@ impl App {
                     && self.input.on_first_line()
                     && self.transcript.holds_input() =>
             {
+                self.typed = Some(now);
                 Some(Command::TakeBack)
             }
             KeyCode::Char('c') if ctrl => {
@@ -1159,24 +1189,30 @@ impl App {
                 self.transcript.notice(&command::help());
                 None
             }
-            _ => match self.input.key(key) {
-                Edit::Submitted(text) => self.submitted(text),
-                // A line Up or Down recalls doesn't open the menu, so they
-                // keep walking the history; the next edit to it does.
-                Edit::Edited if matches!(key.code, KeyCode::Up | KeyCode::Down) => {
-                    self.menu.close();
-                    None
-                }
-                Edit::Edited => {
-                    if self.input.text().0 == "/" {
-                        self.find_skills();
-                    }
-                    self.menu.edited(self.input.text().0);
-                    None
-                }
-                Edit::Ignored => None,
-            },
+            _ => self.input_key(key, now),
         }
+    }
+
+    /// What `key`, typed at `now`, does in the input box.
+    fn input_key(&mut self, key: KeyEvent, now: Instant) -> Option<Command> {
+        let edit = self.input.key(key);
+        if edit != Edit::Ignored {
+            self.typed = Some(now);
+        }
+        match edit {
+            Edit::Submitted(text) => return self.submitted(text),
+            // A line Up or Down recalls doesn't open the menu, so they
+            // keep walking the history; the next edit to it does.
+            Edit::Edited if matches!(key.code, KeyCode::Up | KeyCode::Down) => self.menu.close(),
+            Edit::Edited => {
+                if self.input.text().0 == "/" {
+                    self.find_skills();
+                }
+                self.menu.edited(self.input.text().0);
+            }
+            Edit::Ignored => {}
+        }
+        None
     }
 
     /// What's typed, when the `/` menu shows over it.
@@ -1394,7 +1430,7 @@ impl App {
 
     /// Closes the list open for what is typed to go into the input.
     fn type_over(&mut self) {
-        self.typed_over = self.question();
+        self.typed_over = self.question().or(self.typed_over);
         self.picker = None;
     }
 
@@ -1411,15 +1447,19 @@ impl App {
         }
     }
 
-    /// What `code` does to the list open.
-    fn picker_key(&mut self, code: KeyCode) -> Option<Command> {
-        if let Some(Open::Picker(_, Picking::Plan { moved })) = &mut self.picker {
+    /// What `code`, typed at `now`, does to the list open.
+    fn picker_key(&mut self, code: KeyCode, now: Instant) -> Option<Command> {
+        let list = self.picker.as_mut()?;
+        if list.filters() && matches!(code, KeyCode::Char(_) | KeyCode::Backspace) {
+            self.typed = Some(now);
+        }
+        if let Open::Picker(_, Picking::Plan { moved }) = list {
             *moved |= matches!(
                 code,
                 KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
             );
         }
-        let picked = match self.picker.as_mut()? {
+        let picked = match list {
             Open::Picker(picker, picking) => (picker.key(code), Some(*picking)),
             Open::Resume(list) => (list.key(code), None),
             Open::Changes(_) => return self.changes_key(code),
@@ -1598,6 +1638,12 @@ impl App {
     /// typing, or into the filter of a list that filters while no
     /// question covers it.
     pub fn paste(&mut self, text: &str) {
+        self.paste_at(text, Instant::now());
+    }
+
+    /// As [`App::paste`], of text pasted at `now`.
+    fn paste_at(&mut self, text: &str, now: Instant) {
+        self.typed = Some(now);
         let in_view = self.question().is_none();
         match &mut self.picker {
             Some(Open::Resume(list)) if in_view => return list.filter_more(text),

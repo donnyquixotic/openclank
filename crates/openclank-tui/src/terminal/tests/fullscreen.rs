@@ -3,7 +3,6 @@
 //! redrawn at a new size, switched to and from scrollback, and entered and
 //! left with the main screen as it was.
 
-use ratatui::crossterm::event::{Event as TerminalEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Modifier;
 
 use openclank_core::record::{ModeSet, PermissionMode};
@@ -12,7 +11,7 @@ use super::*;
 
 use crate::settings::Screen as Setting;
 use crate::terminal::fullscreen::JUMP;
-use crate::terminal::{CONTINUE, input, undo};
+use crate::terminal::{CONTINUE, undo};
 
 /// Paragraphs `1..=count` as one finished reply, then a reply still
 /// streaming.
@@ -1703,6 +1702,8 @@ fn an_approval_shows_its_request_in_front_of_an_open_file() {
         reason: String::new(),
         call: 0,
     })));
+    // A second after the last key.
+    app.open_held(Instant::now() + Duration::from_secs(1));
     screen.draw(&mut app, *START).unwrap();
     let rows = shown(&screen);
     assert!(
