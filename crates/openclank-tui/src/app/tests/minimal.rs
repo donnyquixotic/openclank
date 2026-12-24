@@ -350,7 +350,12 @@ fn a_reply_that_may_fold_is_not_drawn_while_its_written() {
         app.apply(&event);
         assert_eq!(conversation(&app), before);
         let line = app.activity_line(80, Instant::now()).unwrap();
-        assert_eq!(texts(&[line], 80)[0].split(" · ").next(), Some("● working"));
+        assert!(texts(&[line], 80)[0].starts_with("● 1 agent "));
+        let status = app
+            .view(80, Instant::now(), app.screen())
+            .status
+            .to_string();
+        assert!(status.starts_with("● working 0s · "), "{status}");
     }
 }
 

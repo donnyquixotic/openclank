@@ -1,9 +1,10 @@
-//! The status line under the input: what the session is doing first, and
-//! how long a turn has run, then "esc to stop", the permission mode, the
-//! model by its short name, what the session has spent, how full the
-//! context is, the Git branch and a hint, each taken from the records and
-//! the meter as they arrive. Too narrow, it keeps whole parts by
-//! importance.
+//! The status line under the input: what the session is doing first, with
+//! "working" and how long while a turn runs, or how long and why while a
+//! failed request waits to be sent again, then "esc to stop", the
+//! permission mode, the model by its short name, what the session has
+//! spent, how full the context is, the Git branch and a hint, each taken
+//! from the records and the meter as they arrive. Too narrow, it keeps
+//! whole parts by importance.
 
 use crate::remote::RemoteState;
 use std::path::PathBuf;
@@ -318,22 +319,36 @@ impl Status {
             .map(dim)
     }
 
-    /// The line at `width` at `now`: the state first, ● needs you while
-    /// `needs_you`. The state's mark, the mode and what the session has
-    /// used are always there. Too narrow for them, an auto warning shortens, then the
-    /// time goes. Each other part is kept by importance, only if it fits
-    /// beside those kept: why a retry waits, how long, its count and a hint
-    /// for a connection that failed, then "esc to stop", the context, the
-    /// model, the branch, the hint. Under the fewest columns the line is cut
-    /// at the edge.
-    #[must_use]
-    pub(crate) fn line(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
-        let running = self.running_for(now);
-        let mut state = match (needs_you, running) {
+    /// What the line leads with; `running` is how long the work under way
+    /// has run.
+    fn state(&self, needs_you: bool, running: Option<Duration>) -> State {
+        let state = match (needs_you, running) {
             (true, _) => State::needs_you(),
             (false, Some(time)) => State::working(time),
             (false, None) => State::idle(),
         };
+        // A retry's parts say what is happening, and need the room.
+        if self.retry.is_some() {
+            state.shortened()
+        } else {
+            state
+        }
+    }
+
+    /// The line at `width` at `now`: the state first, ● needs you while
+    /// `needs_you`. The state's mark, the mode and what the session has
+    /// used are always there. While a request waits to retry, the time
+    /// shows without "working". Too narrow for them, "working" goes, then
+    /// an auto warning shortens, then the time goes. Each other part is
+    /// kept by importance, only if it fits beside those kept: why a retry
+    /// waits, how long, its count and a hint for a connection that failed,
+    /// then "esc to stop", which "working" makes room for, the context,
+    /// the model, the branch, the hint. Under the fewest columns the line
+    /// is cut at the edge.
+    #[must_use]
+    pub(crate) fn line(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
+        let running = self.running_for(now);
+        let mut state = self.state(needs_you, running);
         let mode = self.mode.map(|choice| match (choice.mode(), self.auto) {
             (PermissionMode::Auto, AutoRuns::Unsandboxed) => Mode::Warning(NO_SANDBOX),
             (PermissionMode::Auto, AutoRuns::SandboxedWithNetwork) => Mode::Warning(NETWORK),
@@ -354,6 +369,9 @@ impl Status {
             short: None,
         });
         let fits = |state: &State, parts: &[Part]| state.width(parts) <= width;
+        if !fits(&state, &parts) {
+            state = state.shortened();
+        }
         if !fits(&state, &parts) {
             for part in &mut parts {
                 part.shorten();
@@ -422,6 +440,10 @@ impl Status {
                     span,
                     short: None,
                 });
+                let short = state.shortened();
+                if place == Place::Esc && !fits(&state, &tried) && fits(&short, &tried) {
+                    state = short;
+                }
                 if fits(&state, &tried) {
                     parts = tried;
                 }
@@ -596,11 +618,14 @@ impl Mode {
     }
 }
 
-/// What the line leads with: the state's mark, and the time or "needs
-/// you" beside it.
+/// What the line leads with: the state's mark, and "working" with the time
+/// or "needs you" beside it.
 struct State {
     mark: Span<'static>,
     label: Option<Span<'static>>,
+    /// The time without "working", for a line too narrow for both or
+    /// while a request waits to retry.
+    short: Option<Span<'static>>,
 }
 
 impl State {
@@ -608,14 +633,18 @@ impl State {
         Self {
             mark: Span::styled(Mark::Waiting.glyph(), Mark::Waiting.style()),
             label: None,
+            short: None,
         }
     }
 
-    /// While something runs: the working mark, moving, and the time.
+    /// While something runs: the working mark, moving, the word and the
+    /// time.
     fn working(time: Duration) -> Self {
+        let time_shown = elapsed(time);
         Self {
             mark: Span::styled(Mark::Working.glyph(), mark::working_at(time)),
-            label: Some(dim(&elapsed(time))),
+            label: Some(dim(&format!("working {time_shown}"))),
+            short: Some(dim(&time_shown)),
         }
     }
 
@@ -624,6 +653,16 @@ impl State {
         Self {
             mark: Span::styled(Mark::NeedsYou.glyph(), style),
             label: Some(Span::styled("needs you", style)),
+            short: None,
+        }
+    }
+
+    /// The state with the shorter label, if there is one.
+    fn shortened(&self) -> Self {
+        Self {
+            mark: self.mark.clone(),
+            label: self.short.as_ref().or(self.label.as_ref()).cloned(),
+            short: None,
         }
     }
 

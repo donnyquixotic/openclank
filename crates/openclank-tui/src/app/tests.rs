@@ -264,10 +264,10 @@ fn a_running_turn_shows_its_reply_and_queued_input_above_the_prompt() {
     for c in "typing".chars() {
         app.key(key(KeyCode::Char(c)));
     }
-    assert_eq!(app.height(30, app.screen()), 8);
-    let (backend, cursor) = drawn(&app, 30, 8);
+    assert_eq!(app.height(30, app.screen()), 7);
+    let (backend, cursor) = drawn(&app, 30, 7);
     assert_snapshot!(backend);
-    assert_eq!(cursor, Position::new(8, 6));
+    assert_eq!(cursor, Position::new(8, 5));
 }
 
 #[test]
