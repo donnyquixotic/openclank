@@ -29,7 +29,7 @@ fn turn(
     calls: &[(&str, &str, &str)],
     answers: Vec<PromptAnswer>,
 ) -> (Vec<RecordBody>, Arc<FakeProvider>) {
-    turn_switching(root, mode, calls, in_order(answers), None, None)
+    turn_sending(root, mode, calls, in_order(answers), None, None)
 }
 
 /// Answers each prompt with the next of `answers`.
@@ -38,15 +38,15 @@ fn in_order(answers: Vec<PromptAnswer>) -> impl FnMut() -> PromptAnswer + Send +
     move || answers.next().expect("an unexpected prompt")
 }
 
-/// As [`turn`], each prompt answered by `answer`, switching to `switch`
-/// once the model's calls are recorded, and offering the shell when `shell`
+/// As [`turn`], each prompt answered by `answer`, sending `sent` once the
+/// model's calls are recorded, and offering the shell when `shell`
 /// runs its commands.
-fn turn_switching(
+fn turn_sending(
     root: &Path,
     mode: PermissionMode,
     calls: &[(&str, &str, &str)],
     answer: impl FnMut() -> PromptAnswer + Send + 'static,
-    switch: Option<PermissionMode>,
+    sent: Option<Command>,
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
 ) -> (Vec<RecordBody>, Arc<FakeProvider>) {
     let store = Store::new();
@@ -74,8 +74,8 @@ fn turn_switching(
                 answer: answer.lock().unwrap()(),
             },
             RecordBody::TurnFinished(_) => Command::Quit,
-            RecordBody::ModelOutput(_) => match switch {
-                Some(mode) => Command::SetMode(mode),
+            RecordBody::ModelOutput(_) => match &sent {
+                Some(command) => command.clone(),
                 None => return,
             },
             _ => return,
@@ -250,7 +250,7 @@ fn changed_while_asked(
         fs::write(&path, meanwhile).unwrap();
         PromptAnswer::Yes
     };
-    turn_switching(root, PermissionMode::Ask, calls, answer, None, None).0
+    turn_sending(root, PermissionMode::Ask, calls, answer, None, None).0
 }
 
 #[test]
@@ -360,7 +360,7 @@ fn an_edit_after_a_switch_to_read_is_refused_without_a_prompt() {
     let root = Scratch::new();
     // The switch arrives once the calls are recorded and is taken while the
     // first edit is prepared.
-    let (bodies, _) = turn_switching(
+    let (bodies, _) = turn_sending(
         &root,
         PermissionMode::Ask,
         &[
@@ -368,7 +368,7 @@ fn an_edit_after_a_switch_to_read_is_refused_without_a_prompt() {
             ("b", "write", r#"{"path":"b.txt","content":"x"}"#),
         ],
         in_order(Vec::new()),
-        Some(PermissionMode::Read),
+        Some(Command::SetMode(PermissionMode::Read)),
         None,
     );
     assert_eq!(prompts(&bodies), []);
@@ -382,12 +382,31 @@ fn an_edit_after_a_switch_to_read_is_refused_without_a_prompt() {
 }
 
 #[test]
+fn an_edit_cancelled_while_it_is_prepared_is_cancelled_and_saves_nothing() {
+    let root = Scratch::new();
+    let (bodies, _) = turn_sending(
+        &root,
+        PermissionMode::Allow,
+        &[("a", "write", r#"{"path":"a.txt","content":"x"}"#)],
+        in_order(Vec::new()),
+        Some(Command::Cancel),
+        None,
+    );
+    let [outcome] = outcomes(&bodies)[..] else {
+        panic!("one call, one outcome");
+    };
+    assert_eq!(outcome.status, ToolStatus::Cancelled);
+    assert_eq!(text(outcome), "Edit cancelled.");
+    assert!(!root.join("a.txt").exists());
+}
+
+#[test]
 fn allow_removes_a_file_the_session_created_and_asks_for_another() {
     let root = Scratch::new();
     root.file("kept.txt", "x");
     let backend = shell::Backend::default();
     let ran = Arc::clone(&backend.ran);
-    let (bodies, _) = turn_switching(
+    let (bodies, _) = turn_sending(
         &root,
         PermissionMode::Allow,
         &[
@@ -421,7 +440,7 @@ fn a_created_file_a_command_replaced_stays_unremovable_after_an_edit() {
             fs::rename(&kept, &scratch).unwrap();
         }
     });
-    let (bodies, _) = turn_switching(
+    let (bodies, _) = turn_sending(
         &root,
         PermissionMode::Allow,
         &[
