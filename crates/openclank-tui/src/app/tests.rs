@@ -3314,6 +3314,7 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
 
 mod doctor;
 mod fork;
+mod held;
 mod minimal;
 mod modes;
 mod remote;

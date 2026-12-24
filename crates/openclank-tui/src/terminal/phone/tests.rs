@@ -232,13 +232,18 @@ fn ask(app: &mut App) {
 
 /// A command's approval opening in `app`, saying `reason`.
 fn ask_because(app: &mut App, reason: &str) {
+    ask_at(app, reason, Instant::now());
+}
+
+/// As [`ask_because`], asked at `now`.
+fn ask_at(app: &mut App, reason: &str, now: Instant) {
     app.apply(&record(RecordBody::ToolCall(ToolCall {
         op: Seq(5),
         call_id: "c".to_owned(),
         tool: "command".to_owned(),
         args_display: String::new(),
     })));
-    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+    let requested = RecordBody::ApprovalRequested(ApprovalRequested {
         op: Seq(5),
         display: "$ cargo test".to_owned(),
         for_session: None,
@@ -246,7 +251,8 @@ fn ask_because(app: &mut App, reason: &str) {
         outside_sandbox: false,
         reason: reason.to_owned(),
         call: 0,
-    })));
+    });
+    app.apply_at(&record(requested), now);
 }
 
 #[test]
@@ -537,6 +543,29 @@ fn a_phone_key_answers_a_question_only_once_the_page_drew_an_update_showing_it()
         ),
         "{late:?}"
     );
+}
+
+#[test]
+fn a_key_typed_on_the_phone_holds_an_approval_from_both_screens() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    let mut phone = None;
+    attach(&seen, 1, 40, 16);
+    app.apply(&turn_started());
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let before = Instant::now();
+    let typed = send(&mut app, &mut phone, &seen, 1, key('o', u64::MAX));
+    ask_at(&mut app, "", before);
+    draw(&mut app, &mut phone, true).unwrap();
+    let held = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+    app.open_held(Instant::now() + Duration::from_secs(1));
+    draw(&mut app, &mut phone, true).unwrap();
+    let open = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
+
+    assert_eq!(typed, Vec::new());
+    assert!(!held.contains("cargo test"), "{held}");
+    assert!(open.contains("needs you"), "{open}");
 }
 
 #[test]

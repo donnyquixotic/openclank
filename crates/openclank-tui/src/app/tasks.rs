@@ -140,9 +140,14 @@ impl App {
         self.tasks = Some(Tasks { selected });
     }
 
-    /// How many things need you: the approvals open and waiting.
+    /// How many things need you: the approval open and those waiting behind
+    /// it. One your typing holds back, with none open, doesn't yet.
     pub(super) fn needs_you(&self) -> usize {
-        usize::from(self.prompt.is_some()) + self.waiting.len()
+        if self.prompt.is_some() {
+            1 + self.waiting.len()
+        } else {
+            0
+        }
     }
 
     /// Each background agent and command with its row at `now`: what needs
