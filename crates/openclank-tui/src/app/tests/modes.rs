@@ -1,6 +1,8 @@
 //! `/permissions`' Modes tab, the switch to auto without the sandbox, and
 //! Shift+Tab's cycle.
 
+use std::iter;
+
 use openclank_core::frontend::{Event, EventKind, WideFolder};
 use openclank_core::permissions::ModeChoice;
 use openclank_core::record::{
@@ -226,13 +228,14 @@ fn an_agents_event_and_a_replayed_session_leave_shift_tab_as_it_was() {
 fn once_chosen_shift_tab_reaches_auto_without_the_sandbox_before_auto() {
     use PermissionMode::{Allow, Ask, Auto, Read};
     const OFF: &str = "The sandbox is off: commands run as you, without asking.";
+    const ON: &str = "● sandbox ready";
     let mut app = sandbox(Sandbox::On, Ask).with_unsandboxed_key(true);
     for _ in 0..2 {
         for (mode, says) in [
             (Allow.into(), None),
             (Read.into(), None),
             (ModeChoice::AutoWithoutSandbox, Some(OFF)),
-            (Auto.into(), None),
+            (Auto.into(), Some(ON)),
             (Ask.into(), None),
         ] {
             assert_eq!(press(&mut app), mode);
@@ -344,7 +347,7 @@ fn shift_tab_reaches_auto_last_and_only_while_the_sandbox_can_be_had() {
 }
 
 #[test]
-fn shift_tab_into_auto_says_nothing_and_leaves_the_sandbox_checked() {
+fn shift_tab_from_read_to_auto_says_nothing_and_leaves_the_sandbox_checked() {
     let mut app = sandbox(Sandbox::On, PermissionMode::Read);
     assert_eq!(
         app.key(shift_tab()),
@@ -590,13 +593,14 @@ fn leaving_auto_without_the_sandbox_says_what_still_runs_outside_it() {
                 app.apply(event);
             }
             said(&mut app);
-            if by_key {
+            let first = if by_key {
                 assert_eq!(press(&mut app), PermissionMode::Auto.into());
+                "● sandbox ready"
             } else {
                 switched(&mut app, PermissionMode::Ask);
-            }
-            let named = (!by_key).then_some("Mode: ask");
-            let expected: Vec<&str> = named.into_iter().chain(says.then_some(line)).collect();
+                "Mode: ask"
+            };
+            let expected: Vec<&str> = iter::once(first).chain(says.then_some(line)).collect();
             assert_eq!(said(&mut app), expected, "by key: {by_key}");
             // Said once, and never on the way in.
             sandbox_turned_off(&mut app);

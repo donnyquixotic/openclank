@@ -807,8 +807,9 @@ impl App {
     /// Takes in the mode just recorded live after `before`: a change other
     /// than Shift+Tab's leaves one line naming it, and a switch to a
     /// sandboxed auto adds the sandbox's check, since the switch ran it.
-    /// Auto mode without the sandbox warns each time it's recorded, and
-    /// leaving it says what still runs outside.
+    /// Auto mode without the sandbox warns each time it's recorded. Leaving
+    /// it for sandboxed auto shows the check for Shift+Tab too, and leaving
+    /// it for any mode then says what still runs outside.
     fn mode_set(&mut self, before: Option<ModeChoice>) {
         let Some(choice) = self.status.mode() else {
             return;
@@ -831,13 +832,14 @@ impl App {
         let named = checked || before.is_some_and(|before| before.mode() != mode);
         if !cycled && named {
             rows.push(note_row(&format!("Mode: {}", status::mode_name(mode))));
-            if checked {
-                rows.push(sandbox_ready_row());
-            }
+        }
+        let was_unsandboxed = before == Some(ModeChoice::AutoWithoutSandbox);
+        if checked && (!cycled || was_unsandboxed) {
+            rows.push(sandbox_ready_row());
         }
         if choice == ModeChoice::AutoWithoutSandbox {
             rows.push(note_row(sandbox_off(self.wide_folder)));
-        } else if before == Some(ModeChoice::AutoWithoutSandbox)
+        } else if was_unsandboxed
             && (self.agents_running() + self.commands_running() > 0
                 || self.transcript.command_outside())
         {
