@@ -284,12 +284,12 @@ impl App {
     }
 
     /// The line above the input at `width` and `now` while something needs
-    /// you that isn't on screen, a turn runs with no question open, a todo
-    /// step is left or a background agent or command runs: how many need
-    /// you, which is never left out, that it's working, the todo list's
-    /// steps done, the agents and commands running, each kept if it fits,
-    /// and, when `/tasks` has something to list, the key that opens it at
-    /// the right edge.
+    /// you that isn't on screen, a todo step is left or a background agent
+    /// or command runs: how many need you, which is never left out, the
+    /// todo list's steps done, the agents and commands running, each kept
+    /// if it fits, and, when `/tasks` has something to list, the key that
+    /// opens it at the right edge. Its mark is still while the status
+    /// line's moves, so only one of them moves.
     pub(super) fn activity_line(&self, width: u16, now: Instant) -> Option<Row> {
         // The open approval is on screen already.
         let needs_you = self
@@ -303,11 +303,12 @@ impl App {
         let agents = self.agents_running();
         let commands = self.commands_running();
         let running = agents + commands > 0;
-        let working = self.working() && self.prompt.is_none();
-        if needs_you == 0 && todo.is_none() && !running && !working {
+        if needs_you == 0 && todo.is_none() && !running {
             return None;
         }
+        let status_moves = self.working() && self.prompt.is_none();
         let lead = match needs_you {
+            0 if status_moves => Span::styled(Mark::Step.glyph(), Mark::Step.style()),
             0 if running || self.working() => Span::styled(
                 Mark::Working.glyph(),
                 mark::working_at(self.running_time(now).unwrap_or_default()),
@@ -320,7 +321,6 @@ impl App {
         let lead_width = screen::width(&lead.content) + 1;
         let mut text = needs.clone().unwrap_or_default();
         let rest = [
-            working.then(|| "working".to_owned()),
             todo.map(|todo| format!("todo {}", done_of(todo))),
             counted(agents, "agent"),
             counted(commands, "command"),

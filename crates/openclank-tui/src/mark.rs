@@ -64,8 +64,9 @@ pub(crate) enum Mark {
     Failed,
     /// ●, dim.
     Stopped,
-    /// A step as it starts: ●, in the working colour, still, since
-    /// scrollback can't be redrawn once it ends.
+    /// ●, in the working colour, still: a step as it starts, since
+    /// scrollback can't be redrawn once it ends, and what runs above the
+    /// input while the status line's mark moves.
     Step,
 }
 

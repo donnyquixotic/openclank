@@ -2174,11 +2174,16 @@ fn one_blank_row_sets_the_conversation_off_from_the_rule_or_the_activity_line() 
     let rows = shown(&screen);
     let rule = rows.iter().position(|row| row.starts_with('─')).unwrap();
     assert_eq!(rows[rule - 2..rule], ["still stre", ""], "{rows:#?}");
+    let conversation = rows[..=rule].to_vec();
     app.apply(&turn_started());
     screen.draw(&mut app, *START).unwrap();
     let rows = shown(&screen);
+    assert_eq!(rows[..=rule], conversation, "a plain turn adds no row");
+    app.apply(&crate::testing::todo(4, &[("one", "pending")]));
+    screen.draw(&mut app, *START).unwrap();
+    let rows = shown(&screen);
     let rule = rows.iter().position(|row| row.starts_with('─')).unwrap();
-    assert!(rows[rule - 1].contains("working"), "{rows:#?}");
+    assert!(rows[rule - 1].starts_with("● todo 0/1"), "{rows:#?}");
     assert_eq!(rows[rule - 3..rule - 1], ["still stre", ""], "{rows:#?}");
 }
 

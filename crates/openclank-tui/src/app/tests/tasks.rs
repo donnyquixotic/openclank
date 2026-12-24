@@ -6,7 +6,7 @@ use openclank_core::record::{
     Answer, ApprovalAnswered, CommandEnding, Exit, ModeSet, Money, PermissionMode, RequestOutcome,
     RequestStarted, RequestStatus, Spending, ToolIntent, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
-use ratatui::style::{Color, Modifier};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use serde_json::json;
 
@@ -16,6 +16,7 @@ use super::delegation::{
 };
 use super::*;
 use crate::mark::Mark;
+use crate::settings::Screen;
 use crate::testing::{event, header, texts, todo, turn_body};
 
 const REVIEWER: &str = "019a6d0e-7c00-7000-8000-0000000000c3";
@@ -432,21 +433,21 @@ fn activity(app: &App, width: u16) -> Option<String> {
 }
 
 #[test]
-fn the_activity_line_leads_with_working_and_counts_what_runs_and_the_todo_list() {
+fn the_activity_line_counts_what_runs_and_the_todo_list() {
     let app = a2();
     assert_eq!(
         activity(&app, 80).unwrap(),
-        "● working · todo 2/5 · 2 agents · 1 command                         ctrl+t tasks"
+        "● todo 2/5 · 2 agents · 1 command                                   ctrl+t tasks"
     );
     assert_eq!(
         activity(&app, 120).unwrap(),
         format!(
-            "● working · todo 2/5 · 2 agents · 1 command{}ctrl+t tasks",
-            " ".repeat(65)
+            "● todo 2/5 · 2 agents · 1 command{}ctrl+t tasks",
+            " ".repeat(75)
         )
     );
     let screen = screen(&app);
-    let line = screen.find("● working · todo 2/5").unwrap();
+    let line = screen.find("● todo 2/5").unwrap();
     assert!(line < screen.find('─').unwrap(), "{screen}");
 }
 
@@ -498,15 +499,11 @@ fn the_activity_line_leads_with_what_needs_you_and_never_leaves_it_out_as_a3_dra
 fn the_activity_line_shows_only_while_something_needs_you_runs_or_is_left_to_do() {
     let mut app = app();
     app.apply(&turn_started());
-    assert_eq!(
-        activity(&app, 80).as_deref().map(str::trim_end),
-        Some("● working"),
-        "with nothing to list, no key for the list"
-    );
+    assert_eq!(activity(&app, 80), None);
     app.apply(&todo(40, &[("one", "done"), ("two", "pending")]));
     assert_eq!(
         activity(&app, 80).unwrap().split("  ").next(),
-        Some("● working · todo 1/2")
+        Some("● todo 1/2")
     );
     app.apply(&turn_finished(TurnEnd::Completed));
     // Waiting, with nothing running.
@@ -761,7 +758,7 @@ fn enter_in_tasks_opens_an_agents_thread_with_its_text_and_esc_returns() {
     app.key(key(KeyCode::Esc));
     let main = screen(&app);
     assert!(!main.contains("Looking under src/net."), "{main}");
-    assert!(main.contains("● working · 1 agent"), "{main}");
+    assert!(main.contains("● 1 agent"), "{main}");
 }
 
 #[test]
@@ -1107,26 +1104,92 @@ fn a_commands_end_shows_a_line_and_a_resume_shows_one_without_an_end_interrupted
     assert!(buffer[(2, 2)].modifier.contains(Modifier::DIM));
 }
 
+/// The style of the mark above the input, then of the status line's, at
+/// each tenth of the working mark's two seconds.
+fn moving(app: &App) -> [Vec<Style>; 2] {
+    let start = Instant::now();
+    let times = || (0..20).map(|tenth| start + Duration::from_millis(100) * tenth);
+    [
+        times()
+            .map(|at| {
+                crate::testing::draw(&[app.activity_line(80, at).unwrap()], 80)[(0, 0)].style()
+            })
+            .collect(),
+        times()
+            .map(|at| app.view(80, at, app.screen()).status.spans[0].style)
+            .collect(),
+    ]
+}
+
+fn still(styles: &[Style]) -> bool {
+    styles.iter().all(|style| *style == styles[0])
+}
+
 #[test]
-fn in_a_fading_theme_the_status_line_and_the_activity_line_fade_in_step() {
+fn only_one_of_the_status_line_and_the_activity_line_has_a_moving_mark() {
     crate::theme::use_theme(crate::theme::Theme::Dark, crate::theme::Overrides::new());
-    let mut app = app();
-    app.apply(&turn_started());
-    app.apply(&todo(40, &[("one", "done"), ("two", "pending")]));
-    let marks = |after| {
-        let at = Instant::now() + Duration::from_millis(after);
-        let status = app.status.line(80, false, at).spans[0].style.fg;
-        let activity =
-            Some(crate::testing::draw(&[app.activity_line(80, at).unwrap()], 80)[(0, 0)].fg);
-        (status, activity)
-    };
-    let (start, middle) = (marks(0), marks(1_000));
-    assert_eq!(start.0, start.1);
-    assert_eq!(middle.0, middle.1);
-    assert_ne!(
-        start.0, middle.0,
-        "the mark fades toward the middle of its two seconds"
+    let mut app = a2();
+    let [above, status] = moving(&app);
+    assert!(still(&above), "a turn runs: {above:?}");
+    assert!(!still(&status), "a turn runs: {status:?}");
+    // The question's own mark in the status line is still.
+    for event in asking(PARENT, "cargo publish") {
+        app.apply(&event);
+    }
+    let [above, status] = moving(&app);
+    assert!(!still(&above), "a question is open: {above:?}");
+    assert!(still(&status), "a question is open: {status:?}");
+    app.key(key(KeyCode::Char('n')));
+    app.apply(&turn_finished(TurnEnd::Completed));
+    let [above, status] = moving(&app);
+    assert!(!still(&above), "agents run after the turn: {above:?}");
+    assert!(still(&status), "agents run after the turn: {status:?}");
+}
+
+#[test]
+fn without_utf_8_the_activity_lines_mark_is_a_still_asterisk_while_a_turn_runs() {
+    crate::mark::use_plain_forms();
+    let app = a2();
+    assert!(
+        activity(&app, 80)
+            .unwrap()
+            .starts_with("* todo 2/5 | 2 agents | 1 command "),
     );
+    let [above, status] = moving(&app);
+    assert!(still(&above), "{above:?}");
+    assert!(!still(&status), "{status:?}");
+}
+
+#[test]
+fn a_plain_turn_and_a_command_of_yours_add_no_row_above_the_input() {
+    let command = [
+        record(RecordBody::CommandStarted(CommandStarted { input: Seq(1) })),
+        record(RecordBody::CommandRan(CommandRan {
+            input: Seq(1),
+            exit: Some(Exit::Code(0)),
+            text: String::new(),
+        })),
+    ];
+    for [start, end] in [[turn_started(), turn_finished(TurnEnd::Completed)], command] {
+        let mut app = app();
+        let rows =
+            |app: &App| [Screen::Scrollback, Screen::Fullscreen].map(|on| app.height(80, on));
+        let idle = rows(&app);
+        app.apply(&start);
+        assert_eq!(activity(&app, 80), None);
+        assert_eq!(rows(&app), idle, "at its start");
+        let status = app
+            .view(80, Instant::now(), app.screen())
+            .status
+            .to_string();
+        assert!(
+            status.starts_with("● working 0s · esc to stop · "),
+            "{status}"
+        );
+        app.apply(&end);
+        assert_eq!(activity(&app, 80), None);
+        assert_eq!(rows(&app), idle, "at its end");
+    }
 }
 
 #[test]

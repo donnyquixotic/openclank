@@ -49,7 +49,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     })));
     assert_eq!(
         shown(&status),
-        "● 0s · esc to stop · vendor/model · $0.01 + price unknown"
+        "● working 0s · esc to stop · vendor/model · $0.01 + price unknown"
     );
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(!status.working());
@@ -253,7 +253,10 @@ fn a_summary_outside_a_turn_shows_as_work_until_its_own_end() {
         window: 200_000,
     })));
     status.record(&started);
-    assert_eq!(shown(&status), "● 0s · esc to stop · $0 · 90% of context");
+    assert_eq!(
+        shown(&status),
+        "● working 0s · esc to stop · $0 · 90% of context"
+    );
     status.record(&error("model"));
     assert!(status.working(), "an unrelated refusal leaves it running");
     status.record(&RecordBody::Compacted(Compacted {
@@ -530,36 +533,42 @@ fn narrowing(status: &mut Status, widths: &[u16]) -> Vec<String> {
 }
 
 #[test]
-fn the_line_narrows_as_d92_draws_it() {
-    let widths = [120, 80, 50, 30];
+fn the_line_narrows_by_importance_and_working_leaves_before_the_time() {
+    let widths = [120, 80, 50, 30, 24];
     let mut ask = a7(PermissionMode::Ask, AutoRuns::Sandboxed);
     assert_eq!(
-        narrowing(&mut ask, &widths)[..4],
+        narrowing(&mut ask, &widths),
         [
             "○ ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents · ? for help",
             "○ ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
             "○ ask · Haiku 5.5 · $0.0412 · 12% of context",
             "○ ask · Haiku 5.5 · $0.0412",
+            "○ ask · $0.0412",
+            "● working 2m 14s · esc to stop · ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● working 2m 14s · esc to stop · ask · Haiku 5.5 · $0.0412 · 12% of context",
+            "● working 2m 14s · esc to stop · ask · $0.0412",
+            "● 2m 14s · ask · $0.0412",
+            "● 2m 14s · ask · $0.0412",
         ]
     );
     let mut allow = a7(PermissionMode::Allow, AutoRuns::Sandboxed);
     assert_eq!(
-        narrowing(&mut allow, &widths)[4..],
+        narrowing(&mut allow, &widths)[5..],
         [
-            "● 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "● 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context",
-            "● 2m 14s · esc to stop · allow · $0.0412",
+            "● working 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● working 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context",
+            "● working 2m 14s · esc to stop · allow · $0.0412",
             "● 2m 14s · allow · $0.0412",
+            "● allow · $0.0412",
         ]
     );
-    let widths = [120, 80, 50, 30, 24];
     let mut unsandboxed = a7(PermissionMode::Auto, AutoRuns::Unsandboxed);
     assert_eq!(
         narrowing(&mut unsandboxed, &widths)[5..],
         [
-            "● 2m 14s · esc to stop · auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "● 2m 14s · esc to stop · auto (no sandbox) · $0.0412 · 12% of context",
-            "● 2m 14s · auto (no sandbox) · Haiku 5.5 · $0.0412",
+            "● working 2m 14s · esc to stop · auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● working 2m 14s · esc to stop · auto (no sandbox) · $0.0412 · 12% of context",
+            "● working 2m 14s · auto (no sandbox) · $0.0412",
             "● no sandbox · $0.0412",
             "● no sandbox · $0.0412",
         ]
@@ -568,9 +577,9 @@ fn the_line_narrows_as_d92_draws_it() {
     assert_eq!(
         narrowing(&mut network, &widths)[5..],
         [
-            "● 2m 14s · esc to stop · auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "● 2m 14s · esc to stop · auto (network) · Haiku 5.5 · $0.0412 · 12% of context",
-            "● 2m 14s · esc to stop · auto (network) · $0.0412",
+            "● working 2m 14s · esc to stop · auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● working 2m 14s · esc to stop · auto (network) · $0.0412 · 12% of context",
+            "● working 2m 14s · auto (network) · $0.0412",
             "● 2m 14s · network · $0.0412",
             "● network · $0.0412",
         ]
@@ -644,12 +653,12 @@ fn screens(width: u16) -> Vec<String> {
 }
 
 #[test]
-fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
+fn every_screens_status_line_at_80_and_120_columns() {
     assert_eq!(
         screens(80),
         [
             "○ ask · Haiku 5.5 · $0 · main · ? for help",
-            "● 2m 14s · esc to stop · allow · Haiku 5.5 · $0.19 · 27% of context",
+            "● working 2m 14s · esc to stop · allow · Haiku 5.5 · $0.19 · 27% of context",
             "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
             "○ allow · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
             "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
@@ -659,7 +668,7 @@ fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
         screens(120),
         [
             "○ ask · Haiku 5.5 · $0 · main · ? for help",
-            "● 2m 14s · esc to stop · allow · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
+            "● working 2m 14s · esc to stop · allow · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
             "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
             "○ allow · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
             "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
@@ -668,13 +677,13 @@ fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
 }
 
 #[test]
-fn every_screens_status_line_is_as_d92_draws_it_without_utf_8() {
+fn every_screens_status_line_without_utf_8() {
     crate::mark::use_plain_forms();
     assert_eq!(
         screens(80),
         [
             "o ask | Haiku 5.5 | $0 | main | ? for help",
-            "* 2m 14s | esc to stop | allow | Haiku 5.5 | $0.19 | 27% of context",
+            "* working 2m 14s | esc to stop | allow | Haiku 5.5 | $0.19 | 27% of context",
             "* needs you | ask | Haiku 5.5 | $0.27 | 41% of context | feat/json-status",
             "o allow | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
             "o ask | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
@@ -682,7 +691,7 @@ fn every_screens_status_line_is_as_d92_draws_it_without_utf_8() {
     );
     assert_eq!(
         screens(120)[1],
-        "* 2m 14s | esc to stop | allow | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
+        "* working 2m 14s | esc to stop | allow | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
     );
 }
 
@@ -723,7 +732,7 @@ fn the_line_narrows_the_same_in_its_plain_forms() {
     assert_eq!(
         narrowing(&mut unsandboxed, &widths)[2..],
         [
-            "* 2m 14s | esc to stop | auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
+            "* working 2m 14s | esc to stop | auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
             "* no sandbox | $0.0412",
         ]
     );
@@ -765,7 +774,7 @@ fn the_wait_before_a_retry_shows_its_cause_time_left_and_attempt_until_the_next_
     let line = status.line(120, false, Instant::now()).to_string();
     assert!(
         line.starts_with(
-            "● 0s · busy (429) · trying again in 2m 13s · attempt 2 of 3 · esc to stop · "
+            "● working 0s · busy (429) · trying again in 2m 13s · attempt 2 of 3 · esc to stop · "
         ),
         "{line}"
     );
@@ -790,7 +799,7 @@ fn only_a_connection_that_never_opened_says_to_check_the_network() {
     let line = status.line(120, false, Instant::now()).to_string();
     assert!(
         line.starts_with(
-            "● 0s · couldn't connect · check your network · trying again in 2s · attempt 2 of 3 · "
+            "● working 0s · couldn't connect · check your network · trying again in 2s · attempt 2 of 3 · "
         ),
         "{line}"
     );
@@ -809,7 +818,7 @@ fn only_a_connection_that_never_opened_says_to_check_the_network() {
 #[test]
 fn a_narrow_line_keeps_the_cause_of_a_wait_then_its_time_then_the_attempt() {
     let status = waiting(Duration::from_secs(2), busy());
-    let lines = [80, 50, 30, 8].map(|width| {
+    let lines = [90, 80, 60, 30, 8].map(|width| {
         let line = status.line(width, false, Instant::now());
         assert!(line.width() <= usize::from(width), "{line}");
         line.to_string()
@@ -817,21 +826,22 @@ fn a_narrow_line_keeps_the_cause_of_a_wait_then_its_time_then_the_attempt() {
     assert_eq!(
         lines,
         [
-            "● 0s · busy (429) · trying again in 2s · attempt 2 of 3 · esc to stop · $0",
-            "● 0s · busy (429) · trying again in 2s · $0",
-            "● 0s · busy (429) · $0",
+            "● working 0s · busy (429) · trying again in 2s · attempt 2 of 3 · esc to stop · $0",
+            "● working 0s · busy (429) · trying again in 2s · attempt 2 of 3 · $0",
+            "● working 0s · busy (429) · trying again in 2s · $0",
+            "● working 0s · busy (429) · $0",
             "● $0",
         ]
     );
     let status = waiting(Duration::from_secs(2), unreachable());
     assert_eq!(
-        status.line(80, false, Instant::now()).to_string(),
-        "● 0s · couldn't connect · trying again in 2s · attempt 2 of 3 · esc to stop · $0"
+        status.line(90, false, Instant::now()).to_string(),
+        "● working 0s · couldn't connect · trying again in 2s · attempt 2 of 3 · esc to stop · $0"
     );
 }
 
 #[test]
-fn an_80_column_line_keeps_the_attempt_for_every_status_retried() {
+fn an_80_column_line_keeps_the_cause_and_time_left_for_every_status_retried() {
     for code in [408, 429, 500, 502, 503, 504, 529] {
         let mut status = waiting(
             Duration::from_secs(20),
@@ -846,10 +856,7 @@ fn an_80_column_line_keeps_the_attempt_for_every_status_retried() {
         status.spent.usd = "0.0412".parse().unwrap();
         let line = status.line(80, false, Instant::now()).to_string();
         assert!(line.contains(&format!("({code})")), "{line}");
-        assert!(
-            line.contains(" · trying again in 20s · attempt 2 of 3 · "),
-            "{line}"
-        );
+        assert!(line.contains(" · trying again in 20s · "), "{line}");
     }
 }
 
