@@ -3,7 +3,8 @@
 # each platform's archive is found and installed, a shell under Rosetta gets
 # the Apple silicon one, a newer one replaces an install, a mismatched sum
 # installs nothing and leaves an install as it was, an unsupported system is
-# named, and the PATH line is printed only when needed.
+# named, and the PATH line is printed only when needed and names a file the
+# shell reads.
 # Runs from the repository's root, as CI runs it.
 
 set -eu
@@ -90,6 +91,8 @@ out=$(install "$work/one" "$bin" "$system_path")
 check "a first install says what it installed" "$(echo "$out" | head -n 1)" "Installed openclank 1.0.0 in $bin"
 check "a folder off PATH gets the line to add it" "$(echo "$out" | sed -n 3p)" \
 	"  echo 'export PATH=\"$bin:\$PATH\"' >> ~/.bashrc"
+check "the line is said to need a new window" "$(echo "$out" | sed -n 4p)" \
+	"It takes effect in a new terminal window."
 out=$(install "$work/two" "$bin" "$bin:$system_path")
 check "a newer release replaces the install" "$("$bin/openclank")" "openclank 2.0.0"
 check "a folder on PATH gets no line" "$(echo "$out" | wc -l | tr -d ' ')" "1"
@@ -105,6 +108,25 @@ check "a mismatched sum keeps the install as it was" "$("$bin/openclank")" "open
 status=0
 install "$work/bad" "$work/fresh" "$system_path" >/dev/null || status=$?
 check "a mismatched sum installs nothing" "$status $(ls -A "$work/fresh" 2>/dev/null | wc -l | tr -d ' ')" "1 0"
+
+# With no startup file, then with each one a login bash reads before the last.
+release 1.0.0 x86_64-apple-darwin "$work/mac"
+pretend Darwin x86_64
+for file in .profile .bash_login .bash_profile; do
+	[ "$file" = .profile ] || touch "$work/home/$file"
+	out=$(install "$work/mac" "$work/bin-mac" "$system_path")
+	check "bash on macOS gets the line for ~/$file" "$(echo "$out" | sed -n 3p)" \
+		"  echo 'export PATH=\"$work/bin-mac:\$PATH\"' >> ~/$file"
+done
+
+# A ~/.profile that adds ~/.local/bin, as Debian's does.
+echo 'PATH="$HOME/.local/bin:$PATH"' >"$work/home/.profile"
+out=$(install "$work/mac" "$work/home/.local/bin" "$system_path")
+check "macOS isn't told to log in again" "$(echo "$out" | sed -n 5p)" ""
+pretend Linux x86_64
+out=$(install "$work/one" "$work/home/.local/bin" "$system_path")
+check "Linux is told logging in again also works" "$(echo "$out" | sed -n 5p)" \
+	"Logging in again also works, since ~/.profile adds it once it exists."
 
 pretend Plan9 mips
 status=0

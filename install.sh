@@ -51,10 +51,25 @@ sha256() {
 	fi
 }
 
+# The file in your home folder that bash reads in a new terminal window. Terminal
+# on macOS starts a login shell, which reads only the first of these it finds, so
+# a .bash_profile made here would hide your .profile.
+bash_file() {
+	if [ "$(uname -s)" != Darwin ]; then
+		echo .bashrc
+	elif [ -f "$HOME/.bash_profile" ]; then
+		echo .bash_profile
+	elif [ -f "$HOME/.bash_login" ]; then
+		echo .bash_login
+	else
+		echo .profile
+	fi
+}
+
 # The startup file for your shell, and the line that adds $1 to PATH there.
 path_line() {
 	case "${SHELL:-}" in
-	*/bash) printf "echo 'export PATH=\"%s:\$PATH\"' >> ~/.bashrc" "$1" ;;
+	*/bash) printf "echo 'export PATH=\"%s:\$PATH\"' >> ~/%s" "$1" "$(bash_file)" ;;
 	*/zsh) printf "echo 'export PATH=\"%s:\$PATH\"' >> ~/.zshrc" "$1" ;;
 	*/fish) printf "fish_add_path '%s'" "$1" ;;
 	*) printf "echo 'export PATH=\"%s:\$PATH\"' >> ~/.profile" "$1" ;;
@@ -98,7 +113,8 @@ main() {
 	*":$dir:"*) ;;
 	*)
 		printf '%s is not on your PATH. To add it, run:\n  %s\n' "$dir" "$(path_line "$dir")"
-		if [ "$dir" = "$HOME/.local/bin" ] && grep -qs '\.local/bin' "$HOME/.profile"; then
+		printf 'It takes effect in a new terminal window.\n'
+		if [ "$(uname -s)" != Darwin ] && [ "$dir" = "$HOME/.local/bin" ] && grep -qs '\.local/bin' "$HOME/.profile"; then
 			printf 'Logging in again also works, since ~/.profile adds it once it exists.\n'
 		fi
 		;;
