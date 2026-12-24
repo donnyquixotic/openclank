@@ -137,7 +137,7 @@ impl App {
                 Some(current) => picker.with_current(current),
                 None => picker,
             };
-            let picker = picker.with_details(Row::default(), details);
+            let picker = picker.with_details(details);
             Open::Picker(
                 picker.with_disabled(disabled).tabbed(&TABS, 0),
                 Picking::Modes,
@@ -206,7 +206,7 @@ impl App {
                     .collect();
                 Picker::new("", choices, 0).map(|picker| {
                     Open::Picker(
-                        picker.with_details(Row::default(), panel).tabbed(&TABS, 1),
+                        picker.with_details(panel).tabbed(&TABS, 1),
                         Picking::Autonomy(switches),
                     )
                 })

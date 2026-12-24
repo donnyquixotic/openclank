@@ -135,6 +135,7 @@ mod tests {
     use ratatui::style::Modifier;
 
     use super::*;
+    use crate::picker::Typing;
     use crate::testing::{draw, texts};
 
     /// A1's start: an ordinary one, in ask.
@@ -235,7 +236,7 @@ mod tests {
             panic!("no list open")
         };
         let rows: Vec<String> = picker
-            .rows(80, true, &app.redactor)
+            .rows(80, Typing::Closes, &app.redactor)
             .iter()
             .map(Row::text)
             .collect();
@@ -262,7 +263,7 @@ mod tests {
             panic!("no list open")
         };
         let rows: Vec<String> = picker
-            .rows(80, true, &app.redactor)
+            .rows(80, Typing::Closes, &app.redactor)
             .iter()
             .map(Row::text)
             .collect();
@@ -280,7 +281,7 @@ mod tests {
             panic!("no list open")
         };
         let rows: Vec<String> = picker
-            .rows(100, true, &app.redactor)
+            .rows(100, Typing::Closes, &app.redactor)
             .iter()
             .map(Row::text)
             .collect();

@@ -1,10 +1,11 @@
 //! `/config`'s panel, in two tabs that Tab or the side arrows switch. The
 //! Config tab lists the settings with their values in your configuration
 //! file. Enter on one lists its choices, and picking one saves it at once
-//! and applies it to this session, except for the defaults a session starts
-//! with, its model, its mode and its agents at once, which apply at the
-//! next. The Status tab shows the version, the model, the sandbox, and the
-//! files and endpoints in use. Esc closes the choices, then the panel.
+//! and applies it to this session, except for the default model and mode,
+//! which apply from the next start, and the agents at once, which apply at
+//! the next session. The Status tab shows the version, the model, the
+//! sandbox, and the files and endpoints in use. Esc closes the choices,
+//! then the panel.
 
 use std::iter;
 use std::num::NonZeroUsize;
@@ -21,6 +22,7 @@ use openclank_core::tools::mcp::CONTEXT7_OFFER;
 use super::{App, McpStart, Next, Open, Picking, SandboxCheck};
 use crate::mark;
 use crate::picker::Picker;
+use crate::row::Row;
 use crate::settings::{
     Change, Screen, ServersChanged, Setting, UsageShown, effort_name, screen_name, theme_name,
     usage_name, view_name,
@@ -47,6 +49,10 @@ const SCREENS: [Screen; 2] = [Screen::Fullscreen, Screen::Scrollback];
 const USAGES: [UsageShown; 3] = [UsageShown::Cost, UsageShown::Tokens, UsageShown::Both];
 
 const THEMES: [Theme; 4] = [Theme::Auto, Theme::Dark, Theme::Light, Theme::Terminal];
+
+/// When the default mode chosen applies.
+const MODE_APPLIES: &str =
+    "Applies from the next start. The mode in force stays, also after /clear.";
 
 /// How wide a setting's name is on its line.
 const LABEL_WIDTH: usize = 17;
@@ -269,8 +275,13 @@ impl App {
                 | Setting::Agents
                 | Setting::Fallback
         );
+        let details = (setting == Setting::Mode).then(|| Row::plain(MODE_APPLIES));
         self.picker = Picker::new(setting.label(), items, index.unwrap_or(0))
-            .map(|picker| picker.filtered(models.then_some("model")))
+            .map(|picker| {
+                picker
+                    .with_details(details.into_iter().collect())
+                    .filtered(models.then_some("model"))
+            })
             .map(|picker| Open::Picker(picker, Picking::Setting(setting)));
         if self.picker.is_none() {
             self.open_panel(setting);

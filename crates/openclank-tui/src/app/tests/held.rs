@@ -10,6 +10,7 @@ use super::delegation::{CHILD, PARENT, SECOND, asking, id, in_background, in_ses
 use super::*;
 use crate::app::{Open, Question};
 use crate::resume::{Resumable, ResumeList};
+use crate::terminal::block_unseen;
 use crate::testing::event;
 
 /// A session with a turn and two background agents running, at the moment
@@ -347,4 +348,52 @@ fn a_confirmation_opens_as_you_type() {
         desk.app.question(),
         Some(Question::Confirmation(_))
     ));
+}
+
+#[test]
+fn a_plans_offer_closed_by_typing_leaves_the_held_approval_a_second_and_its_own_display() {
+    let sends = |desk: &mut Desk, ms| {
+        let sent = desk.press(ms, key(KeyCode::Enter));
+        assert!(matches!(&sent, Some(Command::Submit(sent)) if sent.text == "ok"));
+    };
+    let types = |desk: &mut Desk, ms| desk.types(ms, "ay");
+    let pastes = |desk: &mut Desk, ms| {
+        let pasted = desk.at(ms);
+        desk.app.paste_at("ay", pasted);
+    };
+    for over in [&sends as &dyn Fn(&mut Desk, u64), &types, &pastes] {
+        // Whether the terminal's loop looks again before the second is up.
+        for looks in [true, false] {
+            let mut desk = Desk::new(View::Normal);
+            let plan = Command::Plan(crate::command::plan_prompt("fix it"));
+            assert_eq!(submit(&mut desk.app, "/plan fix it"), Some(plan));
+            desk.types(1_000, "ok");
+            desk.asks(1_100, CHILD, "make deploy");
+            desk.apply(1_200, &turn_finished(TurnEnd::Completed));
+            let mut displayed = desk.app.question();
+            assert!(matches!(displayed, Some(Question::Confirmation(_))));
+
+            over(&mut desk, 1_500);
+            assert_eq!(desk.app.question(), None, "the offer closed");
+            if looks {
+                assert!(!desk.opens(2_499));
+                block_unseen(&mut desk.app, &mut displayed);
+                assert!(!desk.app.answers_blocked(), "typing goes on");
+            }
+            assert!(desk.opens(2_500));
+            block_unseen(&mut desk.app, &mut displayed);
+            let blocked = desk.app.answers_blocked();
+            assert!(blocked, "not yet displayed");
+            let early = desk.at(2_500);
+            let yes = key(KeyCode::Char('y'));
+            assert_eq!(desk.app.key_answering(yes, blocked, early), None);
+            assert_eq!(desk.app.question(), Some(question(CHILD)));
+
+            desk.app.block_answers(false);
+            assert_eq!(
+                desk.press(2_600, yes),
+                Some(answer(CHILD, PromptAnswer::Yes))
+            );
+        }
+    }
 }

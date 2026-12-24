@@ -216,6 +216,20 @@ fn refreshed(app: &mut App, now: Instant) -> bool {
     remote || doctor || opened
 }
 
+/// Blocks answers while the question open isn't the one `displayed`. One
+/// that typing closed was, so what follows it in the same burst is typed too.
+pub(crate) fn block_unseen(app: &mut App, displayed: &mut Option<Question>) {
+    if app
+        .take_typed_over()
+        .is_some_and(|closed| *displayed == Some(closed))
+    {
+        *displayed = None;
+    }
+    if app.question() != *displayed {
+        app.block_answers(true);
+    }
+}
+
 fn tick(
     app: &mut App,
     screen: &mut Screen<CrosstermBackend<Stdout>>,
@@ -253,9 +267,7 @@ fn tick(
         *changed = true;
     }
     signal(app, title)?;
-    if app.question() != *displayed {
-        app.block_answers(true);
-    }
+    block_unseen(app, displayed);
     // A running turn's mark moves each 100 ms where it fades, and its mark
     // and time once a second elsewhere; nothing running, nothing redraws.
     let running = app.running_time(now).map(crate::mark::working_step);

@@ -69,3 +69,58 @@ fn the_real_file_behind_a_linked_configuration_is_never_changed_unasked() {
         );
     }
 }
+
+/// `doctor`'s line on the sandbox, run in `work` with `home` as the home
+/// directory.
+fn sandbox_line(data: &Path, work: &Path, home: &Path) -> String {
+    let output = binary()
+        .current_dir(work)
+        .arg("doctor")
+        .env("HOME", home)
+        .env("OPENCLANK_DATA_DIR", data)
+        .env("OPENCLANK_CONFIG_DIR", data.join("config"))
+        .env("OPENCLANK_NO_KEYCHAIN", "1")
+        .env_remove("OPENCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .find(|line| line.contains(" sandbox "))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn doctor_says_why_auto_is_refused_in_a_folder_though_the_sandbox_works() {
+    let data = data_dir("linked-doctor");
+    let (config, work) = (data.join("config"), worktree());
+    std::fs::create_dir_all(&config).unwrap();
+    let held = || std::fs::read_dir(&work).unwrap().count();
+    let before = held();
+    let line = sandbox_line(&data, &work, &data);
+    assert!(line.starts_with("ok "), "{line}");
+    let line = sandbox_line(&data, &work, &work);
+    assert!(
+        line.starts_with("note ")
+            && line.contains(", but not here: Auto mode doesn't start in your home directory"),
+        "{line}"
+    );
+    std::os::unix::fs::symlink(work.join("rules.toml"), config.join("rules.toml")).unwrap();
+    let line = sandbox_line(&data, &work, &data);
+    assert!(
+        line.starts_with("note ")
+            && line.contains(", but not here: the sandbox can't protect `")
+            && line.contains("which doesn't exist and a command could make"),
+        "{line}"
+    );
+    assert_eq!(held(), before, "it made nothing");
+    let line = sandbox_line(&data, Path::new("/"), &data);
+    assert!(
+        line.starts_with("note ")
+            && line.contains("Auto mode doesn't start in your home directory or at a root")
+            && !line.contains("isn't installed"),
+        "{line}"
+    );
+}

@@ -3,7 +3,10 @@
 
 use openclank_core::frontend::{Event, EventKind};
 use openclank_core::permissions::ModeChoice;
-use openclank_core::record::{EngineError, ModeSet, PermissionMode, ToolStatus};
+use openclank_core::record::{
+    EngineError, ModeSet, PermissionMode, Sandbox as Runs, ToolCall, ToolIntent, ToolOutcome,
+    ToolStatus,
+};
 use openclank_core::tools::command::AutoRuns;
 
 use super::delegation::{CHILD, PARENT, background_command, id, in_background};
@@ -514,6 +517,24 @@ fn a_refused_switch_back_leaves_the_mode_shown_and_is_remembered_past_it() {
     assert!(shown.contains("sandbox unavailable"), "{shown}");
 }
 
+/// A command the turn waits for, running where `sandbox` says.
+fn foreground_command(sandbox: Runs) -> Vec<Event> {
+    vec![
+        record(RecordBody::ToolCall(ToolCall {
+            op: Seq(50),
+            call_id: "c".to_owned(),
+            tool: "shell".to_owned(),
+            args_display: String::new(),
+        })),
+        record(RecordBody::ToolIntent(ToolIntent {
+            op: Seq(50),
+            tool: "shell".to_owned(),
+            args: serde_json::Map::new(),
+            sandbox: Some(sandbox),
+        })),
+    ]
+}
+
 #[test]
 fn leaving_auto_without_the_sandbox_says_what_still_runs_outside_it() {
     const LINE: &str = "Commands already running finish outside the sandbox; agents use it from their next command.";
@@ -524,7 +545,25 @@ fn leaving_auto_without_the_sandbox_says_what_still_runs_outside_it() {
     switched(&mut app, PermissionMode::Ask);
     assert_eq!(said(&mut app), ["Mode: ask"], "it ran in the sandbox");
     let command = background_command(PARENT, 40, "npm run dev", ToolStatus::Ok);
-    for (work, says) in [(agent, true), (command, true), (Vec::new(), false)] {
+    let mut ended = foreground_command(Runs::Outside);
+    ended.push(record(RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(50),
+        status: ToolStatus::Ok,
+        reason: None,
+        error: None,
+        exit: None,
+        duration_ms: 1,
+        result: String::new(),
+        edit: None,
+    })));
+    for (work, says) in [
+        (agent, true),
+        (command, true),
+        (foreground_command(Runs::Outside), true),
+        (foreground_command(Runs::Sandboxed), false),
+        (ended, false),
+        (Vec::new(), false),
+    ] {
         for by_key in [false, true] {
             let mut app = without_sandbox();
             for event in &work {

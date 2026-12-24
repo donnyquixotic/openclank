@@ -131,7 +131,7 @@ fn pick(app: &mut App, down: usize) -> Option<Command> {
 fn list(app: &App) -> Vec<String> {
     match &app.picker {
         Some(super::Open::Picker(picker, _)) => picker
-            .rows(80, app.typing_reaches_input(), &app.redactor)
+            .rows(80, app.typing(), &app.redactor)
             .iter()
             .map(Row::text)
             .collect(),
@@ -200,6 +200,7 @@ fn a_picked_value_is_saved_and_shown_and_esc_closes_the_choices_then_the_panel()
         list(&app),
         [
             "Default mode",
+            "Applies from the next start. The mode in force stays, also after /clear.",
             "  read",
             "❯ ask",
             "  allow",
@@ -208,11 +209,7 @@ fn a_picked_value_is_saved_and_shown_and_esc_closes_the_choices_then_the_panel()
             "↑↓ to move, Enter to pick, Esc or type to close",
         ]
     );
-    assert_eq!(
-        pick(&mut app, 3),
-        None,
-        "the mode applies at the next session"
-    );
+    assert_eq!(pick(&mut app, 3), None, "the session keeps its mode");
     assert_eq!(file.saved(), [Change::Mode(ModeChoice::AutoWithoutSandbox)]);
     assert_eq!(list(&app)[2], "❯ Default mode     auto (no sandbox)");
     assert_eq!(pick(&mut app, 0), None);

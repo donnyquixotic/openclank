@@ -31,6 +31,8 @@ pub(crate) struct Picker {
     items: Vec<String>,
     /// An item the filter matches, unless none does.
     selected: usize,
+    /// Whether a key that moves the selection was pressed.
+    moved: bool,
     /// What a filter is typed among, as "No model matches" names them;
     /// `None` for a list that typing doesn't narrow.
     entries: Option<&'static str>,
@@ -45,6 +47,16 @@ pub(crate) struct Picker {
     /// What the columns hold, after the heading while the first shows
     /// and isn't blank.
     columns_note: String,
+}
+
+/// What typing does while a list that has no filter is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Typing {
+    Ignored,
+    /// It closes the list and goes into the input.
+    Closes,
+    /// As [`Typing::Closes`], and Enter sends the draft already there.
+    Sends,
 }
 
 /// What a key did to the list.
@@ -68,6 +80,7 @@ impl Picker {
             tab: "",
             details: Vec::new(),
             selected: selected.min(items.len() - 1),
+            moved: false,
             entries: None,
             filter: Filter::new(items.len()),
             items,
@@ -87,6 +100,7 @@ impl Picker {
             details: rows,
             items: Vec::new(),
             selected: 0,
+            moved: false,
             entries: None,
             filter: Filter::new(0),
             current: None,
@@ -96,11 +110,9 @@ impl Picker {
         }
     }
 
-    /// The list under `heading` in place of its own, with `rows` to read
-    /// above its items.
-    pub(crate) fn with_details(self, heading: Row, rows: Vec<Row>) -> Self {
+    /// The list, with `rows` to read above its items.
+    pub(crate) fn with_details(self, rows: Vec<Row>) -> Self {
         Self {
-            heading,
             details: rows,
             ..self
         }
@@ -217,18 +229,23 @@ impl Picker {
         }
         let shown = self.filter.matching().iter().copied();
         let selected = self.selected;
-        match code {
-            KeyCode::Up => {
-                self.selected = self.first_pickable(shown.rev().filter(|&at| at < selected));
-            }
-            KeyCode::Down => self.selected = self.first_pickable(shown.filter(|&at| at > selected)),
-            KeyCode::Home => self.selected = self.first_pickable(shown),
-            KeyCode::End => self.selected = self.first_pickable(shown.rev()),
+        self.selected = match code {
+            KeyCode::Up => self.first_pickable(shown.rev().filter(|&at| at < selected)),
+            KeyCode::Down => self.first_pickable(shown.filter(|&at| at > selected)),
+            KeyCode::Home => self.first_pickable(shown),
+            KeyCode::End => self.first_pickable(shown.rev()),
             KeyCode::Enter => return self.selection().map_or(Picked::Open, Picked::Chosen),
             KeyCode::Esc => return Picked::Closed,
-            _ => {}
-        }
+            _ => return Picked::Open,
+        };
+        self.moved = true;
         Picked::Open
+    }
+
+    /// Whether a key that moves the selection was pressed, even one that
+    /// left it where it was.
+    pub(crate) const fn moved(&self) -> bool {
+        self.moved
     }
 
     /// The item selected, unless the filter matches none.
@@ -269,14 +286,19 @@ impl Picker {
 
     /// The heading, the filter with `redactor`'s keys hidden, the items
     /// around the selection with it marked and as many of their columns as
-    /// fit `width`, and how the keys work, among them that typing closes
-    /// the list when the list `yields` to it.
-    pub(crate) fn rows(&self, width: u16, yields: bool, redactor: &Redactor) -> Vec<Row> {
+    /// fit `width`, and how the keys work, among them what `typing` does.
+    pub(crate) fn rows(&self, width: u16, typing: Typing, redactor: &Redactor) -> Vec<Row> {
         let close = match self.filter() {
             Some("") => "type to filter, Esc to close",
             Some(_) => "type to filter, Esc to clear",
-            None if yields => "Esc or type to close",
-            None => "Esc to close",
+            None => match typing {
+                Typing::Ignored => "Esc to close",
+                Typing::Closes | Typing::Sends => "Esc or type to close",
+            },
+        };
+        let enter = match typing {
+            Typing::Ignored | Typing::Closes => "pick",
+            Typing::Sends => "send what you typed",
         };
         let tab = self.tab;
         let mut rows = vec![self.heading.clone()];
@@ -332,7 +354,7 @@ impl Picker {
         } else {
             String::new()
         };
-        let keys = format!("{} to move, Enter to pick, {tab}{close}", mark::arrows());
+        let keys = format!("{} to move, Enter to {enter}, {tab}{close}", mark::arrows());
         rows.push(Row::plain(&format!("{keys}{more}")));
         rows
     }
@@ -403,7 +425,7 @@ mod tests {
 
     fn labels_at(picker: &Picker, width: u16) -> Vec<String> {
         picker
-            .rows(width, false, &Redactor::default())
+            .rows(width, Typing::Ignored, &Redactor::default())
             .iter()
             .map(Row::text)
             .collect()
@@ -476,7 +498,7 @@ mod tests {
         );
         assert_eq!(at(18), ["Pick  per unit", "❯ alpha  $1/$2", "  b"]);
         assert_eq!(at(13), ["Pick", "❯ alpha", "  b"]);
-        let rows = picker.rows(25, false, &Redactor::default());
+        let rows = picker.rows(25, Typing::Ignored, &Redactor::default());
         let styles: Vec<Style> = rows[1].wrap(25)[0]
             .spans
             .iter()
@@ -503,7 +525,7 @@ mod tests {
             .unwrap()
             .filtered(Some("item"));
         picker.filter_more(&"a".repeat(100));
-        let rows = picker.rows(44, false, &Redactor::default());
+        let rows = picker.rows(44, Typing::Ignored, &Redactor::default());
         assert_eq!(rows[1].wrap(44).len(), 1, "{}", rows[1].text());
         assert_eq!(rows[2].text(), "No item matches");
     }

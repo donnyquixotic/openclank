@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::record::{
-    Exit, HookRan, HookResult, Money, Op, RecordBody, RequestOutcome, ToolIntent, ToolOutcome,
-    ToolStatus,
+    Exit, HookRan, HookResult, Money, Op, RecordBody, RequestOutcome, Sandbox, ToolIntent,
+    ToolOutcome, ToolStatus,
 };
 use crate::session::change_display::bounded;
 use crate::tools::{
@@ -73,6 +73,8 @@ struct Call {
     line: Option<String>,
     /// Whether its display was an approval's request, which stays shown.
     asked: bool,
+    /// Whether it runs a command as you, once it started.
+    outside: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +139,12 @@ impl Activity {
         self.tool(op) == Some(Tool::Command)
     }
 
+    /// Whether a call under way runs a command outside the sandbox.
+    #[must_use]
+    pub fn command_outside(&self) -> bool {
+        self.calls.values().any(|call| call.outside)
+    }
+
     /// Whether the call `op` is a fetch.
     #[must_use]
     pub fn is_fetch(&self, op: Op) -> bool {
@@ -169,6 +177,7 @@ impl Activity {
                         name: call.tool.clone(),
                         line: None,
                         asked: false,
+                        outside: false,
                     };
                     self.calls.insert(call.op, shown);
                 }
@@ -178,10 +187,11 @@ impl Activity {
                 self.display(requested.op, &requested.display, true)
             }
             RecordBody::ToolIntent(intent) => {
-                if let Some(call) = self.calls.get_mut(&intent.op)
-                    && matches!(call.tool, Tool::Lookup | Tool::Fetch)
-                {
-                    call.line = Some(covered(intent));
+                if let Some(call) = self.calls.get_mut(&intent.op) {
+                    call.outside = intent.sandbox == Some(Sandbox::Outside);
+                    if matches!(call.tool, Tool::Lookup | Tool::Fetch) {
+                        call.line = Some(covered(intent));
+                    }
                 }
                 None
             }

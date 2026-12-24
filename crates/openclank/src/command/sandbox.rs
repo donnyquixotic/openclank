@@ -125,6 +125,14 @@ pub(crate) enum NotRun {
     Request(String),
 }
 
+impl NotRun {
+    /// Why, without saying first that a command didn't run.
+    fn reason(&self) -> String {
+        let said = self.to_string();
+        said.strip_prefix("Not run: ").unwrap_or(&said).to_owned()
+    }
+}
+
 /// Why commands can't run in the sandbox here.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unavailable {
@@ -247,12 +255,18 @@ impl Sandbox {
     /// As [`Sandbox::follow`], [`NotRun::Missing`] for a link to a file a
     /// command could make, and [`NotRun::NoGit`].
     fn protected(&self) -> Result<Vec<PathBuf>, NotRun> {
+        let git = self.workspace.join(".git");
+        // Git takes an empty `.git` for no repository.
+        stood_in(fs::create_dir(&git), &git)?;
+        self.found()
+    }
+
+    /// What of [`Sandbox::protected`] is there now, making nothing.
+    fn found(&self) -> Result<Vec<PathBuf>, NotRun> {
         let (git, project) = (
             self.workspace.join(".git"),
             self.workspace.join(".openclank"),
         );
-        // Git takes an empty `.git` for no repository.
-        stood_in(fs::create_dir(&git), &git)?;
         // Read only as a plain file no larger than Git reads, so that a pipe
         // or a huge file a command made in its place can't stall the launch.
         let file = fs::symlink_metadata(&git)
@@ -440,6 +454,33 @@ fn status_line(
         Ok(works) => Ok(format!("works: {works}")),
         Err(error) => Err(unavailable(&error)),
     }
+}
+
+/// [`status`], or what of `workspace` or `own`, OpenClank's own directories
+/// and files, keeps the sandbox from starting there. It writes nothing in
+/// the workspace.
+pub(crate) fn status_here(
+    network: bool,
+    workspace: &Path,
+    own: &[PathBuf],
+) -> Result<String, String> {
+    let works = status(network)?;
+    let path = std::env::var_os("PATH");
+    // It runs nothing, so it needs no temp directory of its own.
+    let found = Sandbox::find(path.as_deref(), workspace, workspace, own, network)
+        .and_then(|sandbox| sandbox.found().map_err(Into::into));
+    match found {
+        // Where a missing `.git` couldn't be made, only making it would tell.
+        Ok(_) => Ok(works),
+        Err(Unavailable::NotRun(why)) => Err(not_here(&works, &why.reason())),
+        Err(error) => Err(unavailable(&error)),
+    }
+}
+
+/// `doctor`'s line where the sandbox `works` but auto is refused, for the
+/// reason `why`.
+pub(super) fn not_here(works: &str, why: &str) -> String {
+    format!("{works}, but not here: {why}")
 }
 
 /// What auto needs where nothing can be done for the sandbox.

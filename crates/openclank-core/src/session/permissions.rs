@@ -47,10 +47,9 @@ impl Session {
     /// taken: refused, with why, where auto can't start. The commands'
     /// sandbox goes with it, so every change of the mode comes through
     /// here; an agent's own leaves the sandbox, which it shares, alone.
-    /// Nothing is recorded for the mode in force, but auto without the
-    /// sandbox always is, so the interface warns again.
+    /// Nothing is recorded for the mode in force.
     pub(super) fn change_mode(&mut self, choice: ModeChoice) -> Result<bool, SessionError> {
-        if choice == self.mode_choice() && choice != ModeChoice::AutoWithoutSandbox {
+        if choice == self.mode_choice() {
             return Ok(true);
         }
         if self.parent.is_none()

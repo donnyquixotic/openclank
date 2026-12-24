@@ -111,6 +111,33 @@ fn auto_without_the_sandbox_saved_in_a_session_stays_off_the_key_until_the_next_
     assert!(terminal.quit(), "the session ends cleanly");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_start_in_auto_in_your_home_directory_is_refused_before_it_asks_about_trust() {
+    let saved = |mode: &str| format!("model = \"echo/echo\"\nmode = \"{mode}\"\n");
+    for (mode, args) in [
+        ("ask", &["--mode", "auto"][..]),
+        ("ask", &["--mode", "auto", "--no-sandbox"]),
+        ("auto", &[]),
+        ("auto-no-sandbox", &[]),
+    ] {
+        let dir = scratch("start-home");
+        fs::write(dir.join("config/config.toml"), saved(mode)).unwrap();
+        let mut command = CommandBuilder::new("sh");
+        command.args([
+            "-c",
+            "HOME=\"$PWD\" exec \"$0\" \"$@\"",
+            env!("CARGO_BIN_EXE_openclank"),
+        ]);
+        command.args(args);
+        let mut terminal = Terminal::spawned(&dir, command);
+        terminal.wait_for("openclank: Auto mode doesn't start in your home directory");
+        assert!(!terminal.child.wait().unwrap().success());
+        assert!(!terminal.shown().contains("Trust"), "{}", terminal.shown());
+        assert!(!dir.join("data/trusted-folders.json").exists());
+    }
+}
+
 /// The trust question for `dir`'s `work` folder, a repository, asked from
 /// its `sub` folder with `path` as the `PATH`, of a start with `args`.
 #[cfg(target_os = "linux")]

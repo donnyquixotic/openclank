@@ -78,6 +78,42 @@ pub(crate) fn open(
     }))
 }
 
+/// Refuses `workspace` where it is your home directory or a root, such as
+/// `/`, where the sandbox would protect nothing and auto doesn't start.
+///
+/// # Errors
+///
+/// Returns the refusal, worded for you.
+pub(crate) fn in_a_project(workspace: &Path) -> Result<(), String> {
+    let real = |path: &Path| fs::canonicalize(path).ok();
+    let workspace = real(workspace);
+    // A root has no parent: `/`, or a drive's on Windows.
+    if workspace
+        .as_deref()
+        .is_some_and(|path| path.parent().is_none())
+        || std::env::home_dir().is_some_and(|home| real(&home) == workspace)
+    {
+        return Err("Auto mode doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Use it in a project folder; here, use another mode, such as ask (at a start, --mode ask).".to_owned());
+    }
+    Ok(())
+}
+
+/// `doctor`'s line on auto's sandbox in `workspace`: that it works, or as
+/// the error why auto is refused there, with the `network` or without and
+/// with `own` kept read-only.
+pub(crate) fn status(network: bool, workspace: &Path, own: &[PathBuf]) -> Result<String, String> {
+    let Err(why) = in_a_project(workspace) else {
+        return sandbox::status_here(network, workspace, own);
+    };
+    Err(match sandbox::status(network) {
+        Ok(works) => sandbox::not_here(&works, &why),
+        // Every program is inside a root, so none there is taken for the
+        // sandbox's, installed or not.
+        Err(_) if workspace.parent().is_none() => why,
+        Err(unavailable) => unavailable,
+    })
+}
+
 impl Backend {
     /// How auto runs commands now.
     fn runs(&self) -> AutoRuns {
@@ -95,25 +131,9 @@ impl Backend {
     fn start_sandbox(&self) -> Result<(), String> {
         // A refusal isn't kept, so the next try sees what you fixed.
         if self.sandbox.get().is_none() {
-            self.in_a_project()?;
+            in_a_project(&self.workspace)?;
             let started = self.probed()?;
             self.sandbox.get_or_init(|| started);
-        }
-        Ok(())
-    }
-
-    /// Refuses your home directory and a root, such as `/`, where the
-    /// sandbox would protect nothing and auto doesn't start.
-    fn in_a_project(&self) -> Result<(), String> {
-        let real = |path: &Path| fs::canonicalize(path).ok();
-        let workspace = real(&self.workspace);
-        // A root has no parent: `/`, or a drive's on Windows.
-        if workspace
-            .as_deref()
-            .is_some_and(|path| path.parent().is_none())
-            || std::env::home_dir().is_some_and(|home| real(&home) == workspace)
-        {
-            return Err("Auto mode doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Start it in a project folder, or start here with --mode ask.".to_owned());
         }
         Ok(())
     }
@@ -204,7 +224,7 @@ impl CommandBackend for Backend {
 
     fn switch(&self, choice: ModeChoice) -> Result<AutoRuns, String> {
         match choice {
-            ModeChoice::AutoWithoutSandbox => self.in_a_project()?,
+            ModeChoice::AutoWithoutSandbox => in_a_project(&self.workspace)?,
             ModeChoice::Mode(PermissionMode::Auto) => self.start_sandbox()?,
             ModeChoice::Mode(
                 PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow,

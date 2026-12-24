@@ -79,7 +79,8 @@ pub(crate) struct Args {
     /// here; `allow` also allows edits.
     #[arg(long, value_enum)]
     mode: Option<Mode>,
-    /// Runs auto's commands as you, without the sandbox.
+    /// In auto mode, runs commands as you, without the sandbox; in another
+    /// mode, changes nothing.
     #[arg(long)]
     no_sandbox: bool,
     /// Sends no further request once the run's spending, its agents'

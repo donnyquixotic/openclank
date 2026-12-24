@@ -688,7 +688,7 @@ fn auto_refuses_to_start_in_your_home_directory() {
     assert_eq!(refused.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(refused.stderr).unwrap(),
-        "openclank: Auto mode doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Start it in a project folder, or start here with --mode ask.\n"
+        "openclank: Auto mode doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Use it in a project folder; here, use another mode, such as ask (at a start, --mode ask).\n"
     );
 }
 
