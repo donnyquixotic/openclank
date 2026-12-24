@@ -774,7 +774,7 @@ fn the_wait_before_a_retry_shows_its_cause_time_left_and_attempt_until_the_next_
     let line = status.line(120, false, Instant::now()).to_string();
     assert!(
         line.starts_with(
-            "● working 0s · busy (429) · trying again in 2m 13s · attempt 2 of 3 · esc to stop · "
+            "● 0s · busy (429) · trying again in 2m 13s · attempt 2 of 3 · esc to stop · "
         ),
         "{line}"
     );
@@ -799,7 +799,7 @@ fn only_a_connection_that_never_opened_says_to_check_the_network() {
     let line = status.line(120, false, Instant::now()).to_string();
     assert!(
         line.starts_with(
-            "● working 0s · couldn't connect · check your network · trying again in 2s · attempt 2 of 3 · "
+            "● 0s · couldn't connect · check your network · trying again in 2s · attempt 2 of 3 · "
         ),
         "{line}"
     );
@@ -818,7 +818,7 @@ fn only_a_connection_that_never_opened_says_to_check_the_network() {
 #[test]
 fn a_narrow_line_keeps_the_cause_of_a_wait_then_its_time_then_the_attempt() {
     let status = waiting(Duration::from_secs(2), busy());
-    let lines = [90, 80, 60, 30, 8].map(|width| {
+    let lines = [80, 50, 30, 8].map(|width| {
         let line = status.line(width, false, Instant::now());
         assert!(line.width() <= usize::from(width), "{line}");
         line.to_string()
@@ -826,22 +826,39 @@ fn a_narrow_line_keeps_the_cause_of_a_wait_then_its_time_then_the_attempt() {
     assert_eq!(
         lines,
         [
-            "● working 0s · busy (429) · trying again in 2s · attempt 2 of 3 · esc to stop · $0",
-            "● working 0s · busy (429) · trying again in 2s · attempt 2 of 3 · $0",
-            "● working 0s · busy (429) · trying again in 2s · $0",
-            "● working 0s · busy (429) · $0",
+            "● 0s · busy (429) · trying again in 2s · attempt 2 of 3 · esc to stop · $0",
+            "● 0s · busy (429) · trying again in 2s · $0",
+            "● 0s · busy (429) · $0",
             "● $0",
         ]
     );
     let status = waiting(Duration::from_secs(2), unreachable());
     assert_eq!(
-        status.line(90, false, Instant::now()).to_string(),
-        "● working 0s · couldn't connect · trying again in 2s · attempt 2 of 3 · esc to stop · $0"
+        status.line(80, false, Instant::now()).to_string(),
+        "● 0s · couldn't connect · trying again in 2s · attempt 2 of 3 · esc to stop · $0"
     );
 }
 
 #[test]
-fn an_80_column_line_keeps_the_cause_and_time_left_for_every_status_retried() {
+fn a_line_whose_retry_waits_leaves_working_out_until_the_next_attempt_starts() {
+    let mut status = waiting(Duration::from_secs(2), busy());
+    for width in [80, 50] {
+        let line = status.line(width, false, Instant::now()).to_string();
+        assert!(!line.contains("working"), "{line}");
+    }
+    status.apply(&record(RecordBody::RequestStarted(
+        openclank_core::record::RequestStarted {
+            op: Seq(1),
+            attempt: 2,
+            endpoint: "openrouter".to_owned(),
+            model: "vendor/model".to_owned(),
+        },
+    )));
+    assert!(shown(&status).starts_with("● working 0s · "));
+}
+
+#[test]
+fn an_80_column_line_keeps_the_attempt_for_every_status_retried() {
     for code in [408, 429, 500, 502, 503, 504, 529] {
         let mut status = waiting(
             Duration::from_secs(20),
@@ -856,7 +873,10 @@ fn an_80_column_line_keeps_the_cause_and_time_left_for_every_status_retried() {
         status.spent.usd = "0.0412".parse().unwrap();
         let line = status.line(80, false, Instant::now()).to_string();
         assert!(line.contains(&format!("({code})")), "{line}");
-        assert!(line.contains(" · trying again in 20s · "), "{line}");
+        assert!(
+            line.contains(" · trying again in 20s · attempt 2 of 3 · "),
+            "{line}"
+        );
     }
 }
 

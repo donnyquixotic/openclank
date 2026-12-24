@@ -1,5 +1,6 @@
 //! The status line under the input: what the session is doing first, with
-//! "working" and how long while a turn runs, then "esc to stop", the
+//! "working" and how long while a turn runs, or how long and why while a
+//! failed request waits to be sent again, then "esc to stop", the
 //! permission mode, the model by its short name, what the session has
 //! spent, how full the context is, the Git branch and a hint, each taken
 //! from the records and the meter as they arrive. Too narrow, it keeps
@@ -318,9 +319,24 @@ impl Status {
             .map(dim)
     }
 
+    /// What the line leads with, `running` for so long if something runs.
+    fn state(&self, needs_you: bool, running: Option<Duration>) -> State {
+        let mut state = match (needs_you, running) {
+            (true, _) => State::needs_you(),
+            (false, Some(time)) => State::working(time),
+            (false, None) => State::idle(),
+        };
+        // A retry's parts say what is happening, and need the room.
+        if self.retry.is_some() {
+            state.shorten();
+        }
+        state
+    }
+
     /// The line at `width` at `now`: the state first, ● needs you while
     /// `needs_you`. The state's mark, the mode and what the session has
-    /// used are always there. Too narrow for them, an auto warning
+    /// used are always there. While a request waits to retry, the time
+    /// shows without "working". Too narrow for them, an auto warning
     /// shortens, then "working" goes, then the time. Each other part is
     /// kept by importance, only if it fits beside those kept: why a retry
     /// waits, how long, its count and a hint for a connection that failed,
@@ -329,11 +345,7 @@ impl Status {
     #[must_use]
     pub(crate) fn line(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
         let running = self.running_for(now);
-        let mut state = match (needs_you, running) {
-            (true, _) => State::needs_you(),
-            (false, Some(time)) => State::working(time),
-            (false, None) => State::idle(),
-        };
+        let mut state = self.state(needs_you, running);
         let mode = self.mode.map(|choice| match (choice.mode(), self.auto) {
             (PermissionMode::Auto, AutoRuns::Unsandboxed) => Mode::Warning(NO_SANDBOX),
             (PermissionMode::Auto, AutoRuns::SandboxedWithNetwork) => Mode::Warning(NETWORK),
@@ -604,7 +616,8 @@ impl Mode {
 struct State {
     mark: Span<'static>,
     label: Option<Span<'static>>,
-    /// The time without "working", for a line too narrow for both.
+    /// The time without "working", for a line too narrow for both or
+    /// while a request waits to retry.
     short: Option<Span<'static>>,
 }
 
