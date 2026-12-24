@@ -512,7 +512,7 @@ fn asks_approval(app: &mut App) {
 }
 
 #[test]
-fn a_question_in_place_of_the_offer_typing_closed_is_blocked_until_displayed() {
+fn a_question_over_the_offer_or_in_its_place_is_blocked_until_displayed() {
     type Opens = fn(&mut App, &Rc<RefCell<Pairs>>);
     let cases: [(Opens, bool); 4] = [
         (|_, _| {}, false),
@@ -529,21 +529,25 @@ fn a_question_in_place_of_the_offer_typing_closed_is_blocked_until_displayed() {
         (asks_to_pair, true),
     ];
     for (at, (opens, blocks)) in cases.into_iter().enumerate() {
-        let (mut app, pairs) = paired_app(&[]);
-        let mut displayed = offered(&mut app);
-        for c in "ok".chars() {
-            app.key(key(KeyCode::Char(c)));
+        for sent in [false, true] {
+            let (mut app, pairs) = paired_app(&[]);
+            let mut displayed = offered(&mut app);
+            app.key(key(KeyCode::Char('k')));
+            if sent {
+                assert!(app.key(key(KeyCode::Enter)).is_some());
+                assert_eq!(app.question(), None, "sending closed the offer");
+            } else {
+                assert_eq!(app.question(), displayed, "typing left it");
+            }
+            opens(&mut app, &pairs);
+            block_unseen(&mut app, &mut displayed);
+            assert_eq!(app.answers_blocked(), blocks, "case {at}, sent: {sent}");
         }
-        assert_eq!(app.question(), None, "typing closed the offer");
-        opens(&mut app, &pairs);
-        assert_eq!(app.question().is_some(), blocks, "case {at}");
-        block_unseen(&mut app, &mut displayed);
-        assert_eq!(app.answers_blocked(), blocks, "case {at}");
     }
 }
 
 #[test]
-fn an_enter_that_reaches_past_what_covers_the_offer_leaves_it_open() {
+fn a_draft_sent_past_what_covers_the_offer_closes_it_and_not_what_covers_it() {
     for pairing in [false, true] {
         let (mut app, pairs) = paired_app(&[]);
         offered(&mut app);
@@ -552,13 +556,12 @@ fn an_enter_that_reaches_past_what_covers_the_offer_leaves_it_open() {
         } else {
             asks_approval(&mut app);
         }
-        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
-        assert!(
-            matches!(
-                app.picker,
-                Some(crate::app::Open::Picker(_, crate::app::Picking::Plan))
-            ),
-            "pairing: {pairing}"
-        );
+        let mut displayed = app.question();
+        let sent = app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+        assert!(matches!(sent, Some(Command::Submit(_))), "{sent:?}");
+        assert!(app.picker.is_none(), "pairing: {pairing}");
+        block_unseen(&mut app, &mut displayed);
+        assert!(!app.answers_blocked(), "it was already displayed");
+        assert_eq!(app.question(), displayed);
     }
 }

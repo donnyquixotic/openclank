@@ -2276,6 +2276,8 @@ mod plan {
     use openclank_core::record::{ModeSet, PermissionMode, RecordBody, TurnEnd};
 
     use super::*;
+    use crate::command::KEEP_PLANNING;
+    use crate::settings::Screen;
 
     fn planning() -> App {
         let mut app = app();
@@ -2319,21 +2321,19 @@ mod plan {
         );
     }
 
-    #[test]
-    fn typing_over_the_offer_sends_what_was_typed_and_keeps_planning() {
+    /// Planning, with the offer open over `draft`, written before it.
+    fn offered(draft: &str) -> App {
         let mut app = planning();
+        app.paste(draft);
         app.apply(&turn_finished(TurnEnd::Completed));
-        let shown = screen(&app);
-        assert!(shown.contains("Esc or type to close"), "{shown}");
-        for c in "hold on".chars() {
+        assert!(screen(&app).contains("Accept the plan?"));
+        app
+    }
+
+    fn typed(app: &mut App, text: &str) {
+        for c in text.chars() {
             assert_eq!(app.key(key(KeyCode::Char(c))), None, "{c}");
         }
-        assert!(!screen(&app).contains("Accept the plan?"), "it closed");
-        assert_eq!(app.input.text().0, "hold on");
-        let sent = app.key(key(KeyCode::Enter));
-        assert!(held_on(sent.as_ref()), "{sent:?}");
-        app.apply(&turn_finished(TurnEnd::Completed));
-        assert!(screen(&app).contains("Accept the plan?"), "still planning");
     }
 
     /// Whether `sent` is the message "hold on".
@@ -2341,84 +2341,268 @@ mod plan {
         matches!(sent, Some(Command::Submit(sent)) if sent.text == "hold on")
     }
 
+    const PICKS: &str = "↑↓ to move, Enter to pick, Esc to close";
+    const SENDS: &str = "Enter sends what you typed, Esc closes";
+    const HOLDS: &str = "Clear the text to pick, Esc closes";
+
+    /// The offer's items as shown, the highlighted one after ❯, and its
+    /// keys' line.
+    fn offer(app: &App) -> Vec<String> {
+        let (backend, _) = drawn(app, 80, 12);
+        let cells = &backend.buffer().content;
+        let mut rows = cells
+            .chunks(80)
+            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+            .map(|row: String| row.trim_end().to_owned())
+            .skip_while(|row| row != "Accept the plan?");
+        assert!(rows.next().is_some(), "the offer is on the screen");
+        rows.take(4).collect()
+    }
+
+    /// The offer with the item at `highlighted` marked, over `keys`.
+    fn shows(highlighted: usize, keys: &str) -> Vec<String> {
+        let items = crate::command::PLAN_CHOICES.iter().enumerate();
+        let mut rows: Vec<String> = items
+            .map(|(at, item)| format!("{}{item}", if at == highlighted { "❯ " } else { "  " }))
+            .collect();
+        rows.push(keys.to_owned());
+        rows
+    }
+
     #[test]
-    fn enter_on_a_draft_from_before_the_offer_sends_it_and_keeps_planning() {
+    fn the_offer_stays_while_you_type_and_leaves_when_you_send() {
         for pasted in [false, true] {
-            let mut app = planning();
-            if !pasted {
+            let mut app = offered("");
+            if pasted {
+                app.paste("hold on");
+            } else {
                 for c in "hold on".chars() {
-                    app.key(key(KeyCode::Char(c)));
+                    typed(&mut app, &c.to_string());
+                    assert_eq!(offer(&app), shows(KEEP_PLANNING, SENDS), "after {c}");
                 }
             }
-            app.apply(&turn_finished(TurnEnd::Completed));
-            if pasted {
-                // It lands before the offer is on the screen.
-                app.block_answers(true);
-                app.paste("hold on");
-                app.block_answers(false);
-            }
-            assert!(screen(&app).contains("Accept the plan?"));
+            assert_eq!(app.input.text().0, "hold on");
+            assert_eq!(offer(&app), shows(KEEP_PLANNING, SENDS));
             let sent = app.key(key(KeyCode::Enter));
-            assert!(held_on(sent.as_ref()), "pasted: {pasted}, {sent:?}");
-            assert!(app.input.is_empty());
+            assert!(held_on(sent.as_ref()), "{sent:?}");
+            assert!(!screen(&app).contains("Accept the plan?"), "it closed");
             app.apply(&turn_finished(TurnEnd::Completed));
-            assert!(screen(&app).contains("Accept the plan?"), "still planning");
+            assert_eq!(offer(&app), shows(0, PICKS), "still planning");
+        }
+    }
+
+    #[test]
+    fn a_draft_from_before_the_offer_is_sent_or_edited_and_accepts_nothing() {
+        for blocked in [false, true] {
+            let mut app = offered("hold only");
+            // As before the offer is on the screen, when no answer counts.
+            app.block_answers(blocked);
+            app.key(key(KeyCode::Backspace));
+            app.key(key(KeyCode::Backspace));
+            assert_eq!(app.input.text().0, "hold on");
+            let sent = app.key(key(KeyCode::Enter));
+            assert!(held_on(sent.as_ref()), "blocked: {blocked}, {sent:?}");
+            assert!(app.input.is_empty());
+        }
+    }
+
+    #[test]
+    fn typing_highlights_the_last_item_and_deleting_it_all_gives_the_highlight_back() {
+        for (downs, clear) in [(0, false), (1, true)] {
+            let mut app = offered("");
+            for _ in 0..downs {
+                app.key(key(KeyCode::Down));
+            }
+            assert_eq!(offer(&app), shows(downs, PICKS));
+            typed(&mut app, "no");
+            app.key(key(KeyCode::Backspace));
+            assert_eq!(offer(&app), shows(KEEP_PLANNING, SENDS));
+            app.key(key(KeyCode::Backspace));
+            assert_eq!(offer(&app), shows(downs, PICKS));
             assert_eq!(
                 app.key(key(KeyCode::Enter)),
-                Some(Command::AcceptPlan { clear: false }),
-                "nothing is written, so Enter picks"
+                Some(Command::AcceptPlan { clear })
             );
         }
     }
 
     #[test]
-    fn the_offers_keys_line_says_what_enter_does() {
-        let mut app = planning();
-        app.apply(&turn_finished(TurnEnd::Completed));
-        let picks = "↑↓ to move, Enter to pick, Esc or type to close";
-        assert!(screen(&app).contains(picks));
-
-        let mut app = planning();
-        app.paste("hold on");
-        app.apply(&turn_finished(TurnEnd::Completed));
-        let shown = screen(&app);
-        let sends = "↑↓ to move, Enter to send what you typed, Esc or type to close";
-        assert!(shown.contains(sends), "{shown}");
-        // The first item is selected, so Up moves nothing, and still counts.
-        app.key(key(KeyCode::Up));
-        assert!(screen(&app).contains(picks));
-    }
-
-    #[test]
-    fn alt_enter_on_a_draft_over_the_offer_adds_a_line_rather_than_accept() {
-        let mut app = planning();
-        app.paste("hold on");
-        app.apply(&turn_finished(TurnEnd::Completed));
-        assert_eq!(
-            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
-            None
-        );
-        assert_eq!(app.input.text().0, "hold on\n");
-        assert!(!screen(&app).contains("Accept the plan?"));
-    }
-
-    #[test]
-    fn enter_after_an_arrow_picks_from_the_offer_over_a_draft() {
-        for (arrows, clear) in [
-            (&[KeyCode::Down][..], true),
-            (&[KeyCode::Down, KeyCode::Up], false),
-        ] {
-            let mut app = planning();
-            app.paste("hold on");
-            app.apply(&turn_finished(TurnEnd::Completed));
-            for &arrow in arrows {
-                assert_eq!(app.key(key(arrow)), None);
+    fn no_key_accepts_the_plan_while_the_input_holds_text() {
+        let alt_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+        let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+        for (draft, moves) in [("hold on", 0), ("hold on", 1), ("one\ntwo", 1), (" \n ", 1)] {
+            for enter in [key(KeyCode::Enter), alt_enter, ctrl_enter] {
+                let mut app = offered("");
+                for _ in 0..moves {
+                    app.key(key(KeyCode::Down));
+                }
+                app.paste(draft);
+                let keys = if draft.trim().is_empty() {
+                    HOLDS
+                } else {
+                    SENDS
+                };
+                for code in [KeyCode::Up, KeyCode::Down, KeyCode::Home, KeyCode::End] {
+                    assert_eq!(app.key(key(code)), None);
+                    assert_eq!(offer(&app), shows(KEEP_PLANNING, keys));
+                }
+                let sent = app.key(enter);
+                let sends = enter != alt_enter && !draft.trim().is_empty();
+                assert_eq!(
+                    matches!(&sent, Some(Command::Submit(sent)) if sent.text == draft),
+                    sends,
+                    "{draft:?}, {enter:?}: {sent:?}"
+                );
+                assert_eq!(sent.is_some(), sends, "{draft:?}, {enter:?}: {sent:?}");
+                assert_eq!(app.picker.is_none(), sends, "it leaves only when sent");
             }
+        }
+    }
+
+    #[test]
+    fn a_search_of_the_history_over_the_offer_keeps_its_enter_and_esc() {
+        for (ends, draft) in [(KeyCode::Enter, "hold on"), (KeyCode::Esc, "")] {
+            let mut app = offered("");
+            app.input.remember("hold on".to_owned());
+            app.key(ctrl('r'));
+            typed(&mut app, "hold");
+            assert_eq!(offer(&app), shows(KEEP_PLANNING, HOLDS));
+            assert_eq!(app.key(key(ends)), None);
+            assert!(!app.input.searching());
+            assert_eq!(app.input.text().0, draft);
+            let (highlighted, keys) = if draft.is_empty() {
+                (0, PICKS)
+            } else {
+                (KEEP_PLANNING, SENDS)
+            };
+            assert_eq!(offer(&app), shows(highlighted, keys), "{ends:?}");
+        }
+    }
+
+    #[test]
+    fn alt_enter_and_shift_enter_pick_as_enter_does_while_the_input_is_empty() {
+        for modifier in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
             assert_eq!(
-                app.key(key(KeyCode::Enter)),
-                Some(Command::AcceptPlan { clear })
+                offered("").key(KeyEvent::new(KeyCode::Enter, modifier)),
+                Some(Command::AcceptPlan { clear: false })
             );
-            assert_eq!(app.input.text().0, "hold on", "the draft stays");
+        }
+    }
+
+    #[test]
+    fn esc_closes_the_offer_and_keeps_the_draft_and_the_planning() {
+        for draft in ["", "hold on"] {
+            let mut app = offered("");
+            app.paste(draft);
+            assert_eq!(app.key(key(KeyCode::Esc)), None);
+            assert!(!screen(&app).contains("Accept the plan?"));
+            assert_eq!(app.input.text().0, draft);
+            assert_eq!(app.key(ctrl('c')), None);
+            app.apply(&turn_finished(TurnEnd::Completed));
+            assert!(screen(&app).contains("Accept the plan?"));
+        }
+    }
+
+    #[test]
+    fn the_cursor_sits_in_the_draft_under_the_offer() {
+        for tasks_open in [false, true] {
+            let mut app = offered("");
+            if tasks_open {
+                app.open_tasks();
+            }
+            typed(&mut app, "hold");
+            let (backend, cursor) = drawn(&app, 80, 12);
+            assert!(format!("{backend:?}").contains("cursor: true"));
+            assert_eq!((cursor.x, cursor.y), (6, 10));
+        }
+    }
+
+    #[test]
+    fn a_slash_opens_the_menu_in_place_of_the_offer_and_a_command_runs() {
+        let mut app = offered("");
+        typed(&mut app, "/");
+        let shown = screen(&app);
+        assert!(!shown.contains("Accept the plan?"), "{shown}");
+        assert!(app.menu_typed().is_some());
+        typed(&mut app, "cost");
+        assert_eq!(app.key(key(KeyCode::Enter)), None);
+        assert!(app.picker.is_none(), "it closed");
+
+        // A name begun before the offer hid its menu: a key shows it again.
+        let mut app = offered("/co");
+        assert_eq!(offer(&app), shows(KEEP_PLANNING, HOLDS));
+        assert_eq!(app.key(key(KeyCode::Down)), None);
+        assert!(!screen(&app).contains("Accept the plan?"));
+        assert!(app.menu_typed().is_some());
+    }
+
+    #[test]
+    fn a_message_from_the_phone_closes_the_offer_and_leaves_the_desks_draft() {
+        let mut app = offered("draft");
+        let sent = app.submit("hold on".to_owned());
+        assert!(held_on(sent.as_ref()), "{sent:?}");
+        assert!(app.picker.is_none());
+        assert_eq!(app.input.text().0, "draft");
+    }
+
+    #[test]
+    fn shift_tab_switches_the_mode_only_over_a_draft_and_the_offer_goes_with_planning() {
+        let mode = |mode| record(RecordBody::Mode(ModeSet { mode }));
+        let mut app = planning();
+        app.apply(&mode(PermissionMode::Read));
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert_eq!(app.key(key(KeyCode::BackTab)), None);
+        typed(&mut app, "hold on");
+        assert!(matches!(
+            app.key(key(KeyCode::BackTab)),
+            Some(Command::SetMode(..))
+        ));
+        assert!(app.picker.is_some());
+        app.apply(&mode(PermissionMode::Ask));
+        assert!(app.picker.is_none(), "no plan is left to accept");
+    }
+
+    #[test]
+    fn ctrl_o_and_ctrl_t_leave_the_offer_and_its_draft() {
+        for draft in ["", "hold on"] {
+            let mut app = offered(draft);
+            let expanded = app.expanded();
+            assert_eq!(app.key(ctrl('o')), None);
+            assert_ne!(app.expanded(), expanded);
+            assert_eq!(app.key(ctrl('t')), None);
+            assert!(app.tasks.is_none(), "it would open unseen");
+            assert!(screen(&app).contains("Accept the plan?"));
+            assert_eq!(app.input.text().0, draft);
+        }
+    }
+
+    #[test]
+    fn typing_leaves_the_offers_height_as_it_is_at_every_width() {
+        for plain in [false, true] {
+            if plain {
+                crate::mark::use_plain_forms();
+            }
+            let empty = offered("");
+            for draft in ["x", " "] {
+                let drafting = offered(draft);
+                for width in 20..=120 {
+                    assert_eq!(
+                        drafting.height(width, Screen::Scrollback),
+                        empty.height(width, Screen::Scrollback),
+                        "{draft:?} at {width}, plain: {plain}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_whole_draft_and_the_offers_last_rows() {
+        let app = offered("one\ntwo\nthree");
+        let (backend, _) = drawn(&app, 40, 9);
+        let shown = format!("{backend:?}");
+        for text in ["one", "two", "three", "❯ No, keep planning", "Enter sends"] {
+            assert!(shown.contains(text), "{text}: {shown}");
         }
     }
 

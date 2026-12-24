@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openclank_core::frontend::{Command, PromptAnswer};
-use openclank_core::record::{ApprovalRequested, RecordBody, Seq, ToolCall};
+use openclank_core::record::{ApprovalRequested, RecordBody, Seq, ToolCall, TurnEnd};
 use openclank_core::redact::{MARKER, Redactor};
 use openclank_noise::event::{Code, Key};
 use openclank_noise::{Event, Update};
@@ -24,7 +24,7 @@ use crate::remote::{Asking, Offered, PhoneScreen, Remote, RemoteState};
 use crate::settings::Screen as Setting;
 use crate::terminal::tests::Scripted;
 use crate::terminal::{Screen, unblock};
-use crate::testing::{delta, record, turn_started};
+use crate::testing::{delta, record, turn_finished, turn_started};
 
 /// What the fake remote says and was sent.
 #[derive(Default)]
@@ -784,6 +784,36 @@ fn a_question_the_input_crowds_off_a_small_phone_screen_isnt_answered() {
     let screen = painted(&sent(&seen, 1).iter().collect::<Vec<_>>()).join("\n");
     assert!(!screen.contains("cargo test"), "{screen}");
     assert_eq!(commands, Vec::new());
+}
+
+#[test]
+fn a_phone_types_on_and_sends_a_draft_that_crowds_the_plans_offer_off_its_screen() {
+    let seen = Rc::default();
+    let mut app = app(&seen);
+    app.paste("/plan add a flag");
+    app.key(KeyEvent::from(KeyCode::Enter));
+    app.apply(&turn_finished(TurnEnd::Completed));
+    assert!(app.question().is_some(), "the offer");
+    app.paste("one\ntwo\nthree\nfour\nfive\nsix");
+    let mut phone = None;
+    attach(&seen, 1, 20, 8);
+    draw(&mut app, &mut phone, false).unwrap();
+
+    let number = sent(&seen, 1).last().unwrap().number;
+    let typed = send(&mut app, &mut phone, &seen, 1, key('!', number));
+    assert_eq!(typed, Vec::new());
+    let enter = Event::Key {
+        key: Key {
+            code: Code::Enter,
+            modifiers: 0,
+        },
+        seen: number,
+    };
+    let sent = send(&mut app, &mut phone, &seen, 1, enter);
+    assert!(
+        matches!(&sent[..], [Command::Submit(sent)] if sent.text.ends_with("six!")),
+        "{sent:?}"
+    );
 }
 
 #[test]

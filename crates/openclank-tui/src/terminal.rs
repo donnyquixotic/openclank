@@ -216,11 +216,12 @@ fn refreshed(app: &mut App, now: Instant) -> bool {
     remote || doctor || opened
 }
 
-/// Blocks answers while the question open isn't the one `displayed`. One
-/// that typing closed was, so what follows it in the same burst is typed too.
+/// Blocks answers while the question open isn't the one `displayed`. An
+/// offer to accept a plan that [`App::take_offer_closed`] gives was, so the
+/// rest of the burst that closed it is typed too.
 pub(crate) fn block_unseen(app: &mut App, displayed: &mut Option<Question>) {
     if app
-        .take_typed_over()
+        .take_offer_closed()
         .is_some_and(|closed| *displayed == Some(closed))
     {
         *displayed = None;

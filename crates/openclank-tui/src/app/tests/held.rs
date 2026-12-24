@@ -351,17 +351,21 @@ fn a_confirmation_opens_as_you_type() {
 }
 
 #[test]
-fn a_plans_offer_closed_by_typing_leaves_the_held_approval_a_second_and_its_own_display() {
-    let sends = |desk: &mut Desk, ms| {
-        let sent = desk.press(ms, key(KeyCode::Enter));
-        assert!(matches!(&sent, Some(Command::Submit(sent)) if sent.text == "ok"));
-    };
+fn an_approval_waits_out_a_draft_under_a_plans_offer_and_its_own_display() {
     let types = |desk: &mut Desk, ms| desk.types(ms, "ay");
     let pastes = |desk: &mut Desk, ms| {
         let pasted = desk.at(ms);
         desk.app.paste_at("ay", pasted);
     };
-    for over in [&sends as &dyn Fn(&mut Desk, u64), &types, &pastes] {
+    let sends = |desk: &mut Desk, ms| {
+        let sent = desk.press(ms, key(KeyCode::Enter));
+        assert!(matches!(&sent, Some(Command::Submit(sent)) if sent.text == "ok"));
+    };
+    for (over, stays) in [
+        (&types as &dyn Fn(&mut Desk, u64), true),
+        (&pastes, true),
+        (&sends, false),
+    ] {
         // Whether the terminal's loop looks again before the second is up.
         for looks in [true, false] {
             let mut desk = Desk::new(View::Normal);
@@ -370,11 +374,12 @@ fn a_plans_offer_closed_by_typing_leaves_the_held_approval_a_second_and_its_own_
             desk.types(1_000, "ok");
             desk.asks(1_100, CHILD, "make deploy");
             desk.apply(1_200, &turn_finished(TurnEnd::Completed));
-            let mut displayed = desk.app.question();
-            assert!(matches!(displayed, Some(Question::Confirmation(_))));
+            let offer = desk.app.question();
+            assert!(matches!(offer, Some(Question::Confirmation(_))));
+            let mut displayed = offer;
 
             over(&mut desk, 1_500);
-            assert_eq!(desk.app.question(), None, "the offer closed");
+            assert_eq!(desk.app.question(), offer.filter(|_| stays));
             if looks {
                 assert!(!desk.opens(2_499));
                 block_unseen(&mut desk.app, &mut displayed);
@@ -394,6 +399,7 @@ fn a_plans_offer_closed_by_typing_leaves_the_held_approval_a_second_and_its_own_
                 desk.press(2_600, yes),
                 Some(answer(CHILD, PromptAnswer::Yes))
             );
+            assert_eq!(desk.app.question(), offer.filter(|_| stays), "it's back");
         }
     }
 }

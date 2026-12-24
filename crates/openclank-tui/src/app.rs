@@ -183,9 +183,9 @@ pub struct App {
     path_entries: Option<PathEntries>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
-    /// The question typing closed since the terminal last looked, which it
-    /// takes on its next tick.
-    typed_over: Option<Question>,
+    /// The offer to accept a plan that [`Self::close_offer`] closed since
+    /// the terminal last looked, by its number among the confirmations.
+    offer_closed: Option<u32>,
     /// Where what the interface takes in now was typed.
     keyboard: Keyboard,
 }
@@ -310,8 +310,7 @@ impl Open {
 
     /// Whether typing closes the list and goes into the input, as for a
     /// list that takes only the arrows, Enter and Esc; one that filters by
-    /// typing, an open file, and the questions `/undo` and `/resume` ask
-    /// keep their keys.
+    /// typing, an open file, and a question stay open.
     fn yields_to_typing(&self) -> bool {
         match self {
             Self::Picker(picker, picking) => match picking {
@@ -323,14 +322,13 @@ impl Open {
                 | Picking::Remote
                 | Picking::Modes
                 | Picking::Autonomy(_)
-                | Picking::Permissions
-                // What you type goes to the model, still planning.
-                | Picking::Plan => true,
+                | Picking::Permissions => true,
                 // A model line's choices filter.
                 Picking::Setting(_) => picker.filter().is_none(),
                 Picking::Model
                 | Picking::Fork
                 | Picking::Undo(_)
+                | Picking::Plan
                 | Picking::TakeOver(_) => false,
             },
             Self::Resume(_) => false,
@@ -819,6 +817,7 @@ impl App {
         // Switching the mode leaves planning.
         if mode != PermissionMode::Read {
             self.planning = false;
+            self.close_offer();
         }
         // The status line shows a mode Shift+Tab switched to.
         let cycled = self.asked.mode_cycled(choice);
@@ -888,16 +887,22 @@ impl App {
         }
     }
 
-    /// Whether what you type goes into the input: nothing open keeps its
-    /// keys, and the list open, if any, yields to typing and isn't a
-    /// question still to be shown.
+    /// Whether what you type goes into the input: under the offer to accept
+    /// a plan, or where nothing open keeps its keys.
     fn typing_reaches_input(&self) -> bool {
+        self.offer_open()
+            || (self.pairing.is_none()
+                && self.prompt.is_none()
+                && self.tasks.is_none()
+                && self.viewing.is_none()
+                && self.picker.as_ref().is_none_or(Open::yields_to_typing))
+    }
+
+    /// Whether the offer to accept a plan is the question open.
+    const fn offer_open(&self) -> bool {
         self.pairing.is_none()
             && self.prompt.is_none()
-            && self.tasks.is_none()
-            && self.viewing.is_none()
-            && self.picker.as_ref().is_none_or(Open::yields_to_typing)
-            && !(self.answers_blocked && self.question().is_some())
+            && matches!(&self.picker, Some(Open::Picker(_, Picking::Plan)))
     }
 
     /// Whether `code` is a `/` over a list with nothing in its filter,
@@ -993,7 +998,7 @@ impl App {
         {
             return None;
         }
-        if blocked && !interrupt {
+        if blocked && !interrupt && !self.draft_answers_offer() {
             let safe = match key.code {
                 KeyCode::Esc => true,
                 KeyCode::Char('n' | 'N') => self.answer_context().is_some(),
@@ -1054,10 +1059,11 @@ impl App {
         }
         // The key goes on to the input once the list it closes is gone.
         if self.types_over(key) {
-            self.type_over();
+            self.picker = None;
         }
+        let to_input = ctrl || self.offer_yields(key.code);
         if let Some(Open::Picker(_, tab)) = &self.picker
-            && !ctrl
+            && !to_input
             && matches!(
                 key.code,
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
@@ -1065,11 +1071,13 @@ impl App {
         {
             return self.tab_key(*tab, key.code, now);
         }
-        if self.picker.is_some() && !ctrl {
+        if self.picker.is_some() && !to_input {
             return self.picker_key(key.code, now);
         }
         if Menu::takes(key.code) && key.modifiers.is_empty() && self.menu_typed().is_some() {
             self.typed = Some(now);
+            // The offer hid the menu, whose keys need it on the screen.
+            self.close_offer();
             let chose = self.menu.key(key.code, self.input.text().0);
             return self.menu_chose(chose);
         }
@@ -1202,11 +1210,20 @@ impl App {
                 if self.input.text().0 == "/" {
                     self.find_skills();
                 }
-                self.menu.edited(self.input.text().0);
+                self.refresh_menu();
             }
             Edit::Ignored => {}
         }
         None
+    }
+
+    /// Brings the `/` menu up to date with the input just changed; opening,
+    /// it takes the place of the offer to accept a plan.
+    fn refresh_menu(&mut self) {
+        self.menu.edited(self.input.text().0);
+        if self.menu_typed().is_some() {
+            self.close_offer();
+        }
     }
 
     /// What's typed, when the `/` menu shows over it.
@@ -1245,9 +1262,9 @@ impl App {
             Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
                 confirmed: Some(turn),
             }),
-            // The last choice keeps planning: what is typed next goes to
+            // Keeping on planning sends nothing: what is typed next goes to
             // the model, still in read mode.
-            Picking::Plan if index < 2 => {
+            Picking::Plan if index != command::KEEP_PLANNING => {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
@@ -1400,54 +1417,61 @@ impl App {
         }
     }
 
-    /// Whether `key` closes the list open and goes into the input: a
-    /// character where typing goes there, and Enter on a draft over the
-    /// offer to accept a plan, which the draft answers.
+    /// Whether `key` closes the list open and goes into the input.
     fn types_over(&self, key: KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Char(_) => {
-                !key.modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                    && (self.typing_reaches_input() || self.slash_opens_menu(key.code))
-            }
-            // Alt+Enter, a new line in the draft, doesn't accept either.
-            KeyCode::Enter => {
-                !key.modifiers.contains(KeyModifiers::CONTROL) && self.draft_answers_offer()
-            }
-            _ => false,
+        matches!(key.code, KeyCode::Char(_))
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && (self.typing() == Typing::Closes || self.slash_opens_menu(key.code))
+    }
+
+    /// Whether the input holds a draft, or a search for one, under the
+    /// offer to accept a plan, when no key accepts it.
+    const fn draft_answers_offer(&self) -> bool {
+        self.offer_open() && (!self.input.is_empty() || self.input.searching())
+    }
+
+    /// Whether `code` goes to the input under the offer to accept a plan:
+    /// what you type, and a draft's every key but the Esc that closes the
+    /// offer.
+    const fn offer_yields(&self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::Char(_) => self.offer_open(),
+            KeyCode::Esc => self.offer_open() && self.input.searching(),
+            _ => self.draft_answers_offer(),
         }
     }
 
-    /// Whether Enter sends the draft over the offer to accept a plan: one is
-    /// written, no approval or pairing question covers the offer, and no key
-    /// that moves the selection was pressed in it.
-    const fn draft_answers_offer(&self) -> bool {
-        self.pairing.is_none()
-            && self.prompt.is_none()
-            && !self.input.is_empty()
-            && matches!(&self.picker, Some(Open::Picker(picker, Picking::Plan)) if !picker.moved())
-    }
-
-    /// What typing does while a list is open, as its keys' line says.
+    /// What typing does to the list open, as its keys' line says.
     fn typing(&self) -> Typing {
         if self.draft_answers_offer() {
-            Typing::Sends
-        } else if self.typing_reaches_input() {
+            let (typed, _) = self.input.text();
+            // A search or the menu has Enter, and a blank draft isn't sent.
+            if self.input.searching() || self.menu_typed().is_some() || typed.trim().is_empty() {
+                Typing::Holds(command::KEEP_PLANNING)
+            } else {
+                Typing::Answers(command::KEEP_PLANNING)
+            }
+        } else if self.typing_reaches_input() && !self.offer_open() {
             Typing::Closes
         } else {
             Typing::Ignored
         }
     }
 
-    /// Closes the list open for what is typed to go into the input.
-    fn type_over(&mut self) {
-        self.typed_over = self.question().or(self.typed_over);
-        self.picker = None;
+    /// Closes the offer to accept a plan, even one a question covers, for
+    /// something other than its own keys.
+    fn close_offer(&mut self) {
+        if matches!(&self.picker, Some(Open::Picker(_, Picking::Plan))) {
+            self.offer_closed = Some(self.confirmations);
+            self.picker = None;
+        }
     }
 
-    /// Takes the question typing closed, if any.
-    pub(crate) const fn take_typed_over(&mut self) -> Option<Question> {
-        self.typed_over.take()
+    /// Takes the question [`Self::close_offer`] closed, if it closed one.
+    pub(crate) fn take_offer_closed(&mut self) -> Option<Question> {
+        self.offer_closed.take().map(Question::Confirmation)
     }
 
     /// What `code`, typed at `now`, does to the list open.
@@ -1521,6 +1545,7 @@ impl App {
     }
 
     fn submitted(&mut self, text: String) -> Option<Command> {
+        self.close_offer();
         if command::carries_a_secret(&text) {
             self.input.forget(&text);
         } else {
@@ -1649,11 +1674,11 @@ impl App {
             }
             Some(Open::Picker(..) | Open::Resume(_) | Open::Changes(_)) | None => {}
         }
-        if self.typing_reaches_input() {
-            self.type_over();
+        if self.typing() == Typing::Closes {
+            self.picker = None;
         }
         self.input.paste(text);
-        self.menu.edited(self.input.text().0);
+        self.refresh_menu();
     }
 
     /// The transcript lines finished since the last call, wrapped to
