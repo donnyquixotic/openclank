@@ -28,7 +28,7 @@ use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use crate::tools::{
     DelegateArgs, FileTools, InvalidArguments, Problem, ReadOutputArgs, ReadTool, ShellCall,
-    StopCommandArgs, TodoArgs, WebFetchArgs, WriteTool,
+    StopCommandArgs, Stopped, TodoArgs, WebFetchArgs, WriteTool,
 };
 
 /// The tools a session can offer a model, by name, which tells a call
@@ -450,6 +450,12 @@ impl Session {
                 }
                 Err(invalid) => self.invalid_arguments(op, ShellCall::NAME, &invalid)?,
             },
+            // Your cancel cut the call short; the call didn't fail.
+            Route::Rejected(RejectReason::Incomplete) | Route::Stopping
+                if cancel.is_cancelled() =>
+            {
+                self.stopped(op, Stopped::Cancelled, "", 0)?;
+            }
             Route::Rejected(reason) => {
                 self.not_executed(op, Some(DenyReason::Rejected), rejected(reason))?;
             }
