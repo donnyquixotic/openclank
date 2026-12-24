@@ -30,13 +30,16 @@ irm https://openclank.ai/install.ps1 | iex
 
 The script checks the download against the release's `SHA256SUMS` and puts `openclank` in `~/.local/bin`, or in `OPENCLANK_INSTALL_DIR`. Run it again to update. [Install](https://openclank.ai/docs/install/) has the scripts' choices and what each platform needs.
 
+Each release, with its notes, checksums and archives for every platform, is on the [releases page](https://github.com/donnyquixotic/openclank/releases), and the [changelog](https://openclank.ai/changelog/) covers them all. With `OPENCLANK_VERSION` set to a release's version, the script installs that release instead of the latest.
+
 ## Get started
 
 ```sh
-openclank setup      # choose an endpoint and a model, and save its key
 cd ~/projects/shop
-openclank            # start a session in the project
+openclank            # the first run asks for an endpoint, a model and its key
 ```
+
+`openclank setup` changes them later.
 
 Ask for what you want. To hand over a whole task, switch to auto and say what it is:
 
@@ -55,14 +58,14 @@ The [quickstart](https://openclank.ai/docs/quickstart/) takes about five minutes
 
 ## What it does
 
-- **Auto mode, inside a sandbox.** Commands run in the operating system's own sandbox, so the system, not a prompt, keeps them in bounds. Writes stay in the project, and there is no network unless you turn it on. A command that needs more asks first, and what you approve runs as you. [Auto mode](https://openclank.ai/docs/auto/)
+- **Auto mode, inside a sandbox.** Commands run in the operating system's own sandbox. Writes stay in the project, and there is no network unless you turn it on. A command that needs more asks first, and what you approve runs as you. For a project you trust, `/permissions auto --no-sandbox` runs auto without the sandbox, as you. [Auto mode](https://openclank.ai/docs/auto/)
 - **Agents in parallel.** The model hands parts of a task to as many as six agents at once by default. They run in the background and work in your folder, beside each other, while you go on. [Agents](https://openclank.ai/docs/agents/)
 - **Any model.** Any endpoint that speaks the OpenAI chat-completions protocol, such as OpenRouter, Google Gemini, DeepSeek, Groq, Ollama, LM Studio or a server of your own; OpenAI's Responses API, as OpenAI and xAI offer it; or Anthropic's Messages protocol. The model needs to support tool calls. [Models](https://openclank.ai/docs/models/)
-- **Your rules, not the repository's.** Four permission modes and your own rules decide what the model may do, and nothing in a repository can widen them. [Permissions](https://openclank.ai/docs/permissions/)
-- **No telemetry.** OpenClank reports nothing to its authors: no analytics, no crash reports, no update check. It talks to the model endpoint you chose and to what you add yourself, and with a local model, the model's requests stay on your machine. [Privacy and data](https://openclank.ai/docs/privacy/)
+- **Your rules, not the repository's.** Four modes, read, ask, allow and auto, say how much the model may do without asking, and your own allow and deny rules sit on top. Nothing in a repository can widen either. [Permissions](https://openclank.ai/docs/permissions/)
+- **No telemetry.** OpenClank reports nothing to its authors: no analytics, no crash reports, no update check. It talks to the model endpoint you chose, to the web pages the model fetches and to what you add yourself, and with a local model, the model's requests stay on your machine. [Privacy and data](https://openclank.ai/docs/privacy/)
 - **Your own tools.** MCP servers, local or remote, add tools. Skills and an `AGENTS.md` teach it your project, and hooks from your own configuration run around tool calls. [MCP servers](https://openclank.ai/docs/mcp/) · [Instructions and skills](https://openclank.ai/docs/instructions-and-skills/)
 - **Scripts and schedules.** `openclank exec` runs one task without the interface, for CI, cron or a timer. [Headless mode](https://openclank.ai/docs/headless/) · [Scheduled runs](https://openclank.ai/docs/scheduled-runs/)
-- **From your phone.** `/remote` shows a running session in your phone's browser, paired once with a QR code and encrypted end to end through a relay you run on your own server or behind a tunnel; a pre-shared key made at pairing protects recorded sessions if X25519 is later broken. It's off until you turn it on. [Remote](https://openclank.ai/docs/remote/)
+- **From your phone.** `/remote` shows a running session in your phone's browser, paired once with a QR code and encrypted end to end, through a relay you run on your own server or behind a tunnel. It's off until you turn it on. [Remote](https://openclank.ai/docs/remote/)
 - **Every session is a record.** Each session is one file of JSON lines. Continue it later, undo a turn's file changes, or read it from a script. [Sessions](https://openclank.ai/docs/sessions/)
 
 Or drive it step by step, with `/plan`, `/test`, `/review`, `/fix`, `/commit` and `/pr`: [a task from plan to pull request](https://openclank.ai/docs/plan-to-pull-request/).
@@ -75,7 +78,7 @@ Or drive it step by step, with `/plan`, `/test`, `/review`, `/fix`, `/commit` an
 | Commands run in | bash | bash | PowerShell |
 | Auto mode's sandbox | bubblewrap | Seatbelt | Microsoft Execution Containers |
 
-[Platform support](https://openclank.ai/docs/platforms/) has what each sandbox needs.
+Microsoft Execution Containers need Windows 11 24H2 build 26100.9278, 25H2 build 26200.9278, or later. [Platform support](https://openclank.ai/docs/platforms/) has what each sandbox needs.
 
 ## Documentation
 

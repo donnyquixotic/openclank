@@ -31,7 +31,7 @@ pub(crate) fn lines(
         .global()
         .map_or_else(String::new, |path| format!("{} and ", path.display()));
     lines.push(format!(
-        "rules: {global}{}, which \"always\" saves to",
+        "rules: {global}{}, which \"don't ask again\" saves to",
         plain(rules.project()).display()
     ));
     let configs: Vec<String> = rules
@@ -146,7 +146,7 @@ network = true
             "  endpoint openrouter: openai_compatible at https://openrouter.ai/api/v1, key in the keychain".to_owned(),
             "  left out of commands: DEPLOY_TOKEN".to_owned(),
             format!(
-                "rules: {} and {}, which \"always\" saves to",
+                "rules: {} and {}, which \"don't ask again\" saves to",
                 dir.join("rules.toml").display(),
                 plain(rules.project()).display()
             ),
