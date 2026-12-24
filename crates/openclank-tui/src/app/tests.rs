@@ -1247,6 +1247,49 @@ mod prompt {
         assert!(!finished_text(&mut app).contains("needs approval"));
     }
 
+    /// What the session says of the rules saved, once `code` answers a
+    /// command's prompt offering `always` and the engine records `then`.
+    fn said_after(always: &[&str], code: char, then: &[RecordBody]) -> Vec<String> {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        app.apply(&record(command_requested(always)));
+        app.key(key(KeyCode::Char(code)));
+        for body in then {
+            app.apply(&record(body.clone()));
+        }
+        app.apply(&turn_finished(TurnEnd::Completed));
+        let mut shown = finished(&mut app);
+        shown.retain(|line| line.starts_with("Added"));
+        shown
+    }
+
+    #[test]
+    fn dont_ask_again_says_which_rules_it_saved_and_no_other_answer_does() {
+        let runs = RecordBody::ToolIntent(openclank_core::record::ToolIntent {
+            op: Seq(5),
+            tool: "shell".to_owned(),
+            args: openclank_core::record::JsonObject::new(),
+            sandbox: None,
+        });
+        let one = said_after(&["cargo test"], 'a', std::slice::from_ref(&runs));
+        assert_eq!(one, ["Added allow rule: cargo test"]);
+        let two = said_after(
+            &["cargo test", "npm test"],
+            'a',
+            std::slice::from_ref(&runs),
+        );
+        assert_eq!(two, ["Added allow rules: cargo test, npm test"]);
+        let nothing = Vec::<String>::new();
+        let yes = said_after(&["cargo test"], 'y', std::slice::from_ref(&runs));
+        assert_eq!(yes, nothing);
+        let failed = RecordBody::Error(openclank_core::record::EngineError {
+            class: openclank_core::frontend::RULES_REFUSED.to_owned(),
+            message: "The rule was not saved: disk full".to_owned(),
+        });
+        assert_eq!(said_after(&["cargo test"], 'a', &[failed, runs]), nothing);
+    }
+
     #[test]
     fn a_fetch_prompt_offers_always_for_its_host() {
         let mut app = app();
@@ -3214,6 +3257,38 @@ mod delegation {
         assert!(
             thread.iter().any(|line| line == "$ make build"),
             "{thread:?}"
+        );
+    }
+
+    #[test]
+    fn dont_ask_again_to_an_agent_says_in_the_session_which_rule_it_saved() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        let [call, mut asks] = asking(CHILD, "make build");
+        if let EventKind::Record(appended) = &mut asks.kind
+            && let RecordBody::ApprovalRequested(requested) = &mut appended.record.body
+        {
+            requested.always = vec!["make build".to_owned()];
+        }
+        app.apply(&call);
+        app.apply(&asks);
+        app.key(key(KeyCode::Char('a')));
+        finished(&mut app);
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::ToolIntent(ToolIntent {
+                op: Seq(7),
+                tool: "shell".to_owned(),
+                args: JsonObject::new(),
+                sandbox: None,
+            }),
+        ));
+        app.apply(&turn_finished(TurnEnd::Completed));
+        let shown = finished(&mut app);
+        assert!(
+            shown.contains(&"Added allow rule: make build".to_owned()),
+            "{shown:?}"
         );
     }
 

@@ -135,7 +135,7 @@ impl Prompt {
     /// the display itself.
     pub(crate) fn showing(mut self, display: &str) -> Self {
         let command = display.strip_prefix("$ ").unwrap_or(display);
-        if self.saved().as_deref() == Some(command) {
+        if self.saved("; ").as_deref() == Some(command) {
             for (choice, _, label) in &mut self.choices {
                 if *choice == Choice::Always {
                     *label = format!("{ALWAYS}{}", self.kind.outside_too());
@@ -218,7 +218,7 @@ impl Prompt {
                 op: self.op,
                 answer,
             }),
-            Choice::Always => self.saved().map(|rules| Command::AnswerAlways {
+            Choice::Always => self.saved("; ").map(|rules| Command::AnswerAlways {
                 session: self.agent_session(),
                 op: self.op,
                 rules,
@@ -226,11 +226,25 @@ impl Prompt {
         }
     }
 
-    /// What "don't ask again" saves: a command's rules separated by `;`, a
-    /// fetch's host or a tool's rule.
-    fn saved(&self) -> Option<String> {
+    /// The line that says what "don't ask again" saved; `None` when it
+    /// isn't offered.
+    pub(crate) fn added(&self) -> Option<String> {
+        let what = match &self.kind {
+            Kind::Fetch { .. } => "allowed site",
+            Kind::Command { always, .. } if always.len() > 1 => "allow rules",
+            Kind::Command { .. } | Kind::Tool { .. } | Kind::Edit | Kind::Outside { .. } => {
+                "allow rule"
+            }
+        };
+        let saved = self.saved(", ")?;
+        Some(format!("Added {what}: {saved}{}", self.kind.outside_too()))
+    }
+
+    /// What "don't ask again" saves: a command's rules with `separator`
+    /// between them, a fetch's host or a tool's rule.
+    fn saved(&self, separator: &str) -> Option<String> {
         match &self.kind {
-            Kind::Command { always, .. } if !always.is_empty() => Some(always.join("; ")),
+            Kind::Command { always, .. } if !always.is_empty() => Some(always.join(separator)),
             Kind::Fetch { host: Some(saved) } | Kind::Tool { rule: Some(saved) } => {
                 Some(saved.clone())
             }
@@ -461,6 +475,7 @@ mod tests {
                 rules: "example.com".to_owned(),
             })
         );
+        assert_eq!(prompt.added().unwrap(), "Added allowed site: example.com");
         let plain = Prompt::new(Seq(7), Kind::Fetch { host: None });
         assert_eq!(labels(&plain).len(), 4);
     }
@@ -497,6 +512,10 @@ mod tests {
                 op: Seq(7),
                 rules: "curl -s".to_owned()
             })
+        );
+        assert_eq!(
+            prompt.added().unwrap(),
+            "Added allow rule: curl -s, outside the sandbox too"
         );
         assert_eq!(
             labels(&leaving(&["npm test"], "$ npm test"))[3],

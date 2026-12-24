@@ -5,11 +5,12 @@
 //! closes; picking a mode, turning a switch, and `/permissions add` or
 //! `remove` each leave one line, and what is wrong with a rules file.
 
+use std::collections::HashMap;
 use std::iter;
 
 use openclank_core::frontend::{Command, Permissions};
 use openclank_core::permissions::{Autonomy, Decision, ModeChoice};
-use openclank_core::record::PermissionMode;
+use openclank_core::record::{Op, PermissionMode, RecordBody, Refusal, SessionId};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
@@ -58,6 +59,10 @@ pub(super) struct Asked {
     /// What `/permissions add` or `remove` did, said once the engine shows
     /// the rules it changed; a refusal clears it.
     rule_changed: Option<String>,
+    /// The line for each "don't ask again" answered, by the agent that
+    /// asked, `None` for the session itself, and its operation; said once
+    /// that starts, after its rules are saved.
+    pub(super) saving: HashMap<(Option<SessionId>, Op), String>,
 }
 
 impl Asked {
@@ -93,6 +98,23 @@ impl Asked {
 }
 
 impl App {
+    /// Says which rules "don't ask again" saved as `body`, a record of the
+    /// agent `asker` or of the session itself, starts the call it allowed;
+    /// rules that couldn't be saved have their error instead.
+    pub(super) fn rules_saved(&mut self, asker: Option<SessionId>, body: &RecordBody) {
+        match body {
+            RecordBody::ToolIntent(intent) => {
+                if let Some(said) = self.asked.saving.remove(&(asker, intent.op)) {
+                    self.transcript.notice(&[said]);
+                }
+            }
+            RecordBody::Error(error) if error.is(Refusal::Rules) => {
+                self.asked.saving.retain(|(by, _), _| *by != asker);
+            }
+            _ => {}
+        }
+    }
+
     /// What `/permissions` with `asked` does: opens the panel, switches
     /// the mode, adds or removes an allow rule, or says how it is used.
     pub(super) fn permissions_command(&mut self, asked: PermissionCommand) -> Option<Command> {

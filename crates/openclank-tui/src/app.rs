@@ -751,6 +751,7 @@ impl App {
                 .map(|picker| Open::Picker(picker, Picking::Undo(*turn)));
         }
         if let EventKind::Record(appended) = &event.kind {
+            self.rules_saved(None, &appended.record.body);
             match &appended.record.body {
                 // Live only: a session resumed again does not give it back
                 // twice.
@@ -1021,6 +1022,10 @@ impl App {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
             if matches!(answer, Some(Command::AnswerAlways { .. })) {
+                let asked = (prompt.agent_session(), prompt.op());
+                self.asked
+                    .saving
+                    .extend(prompt.added().map(|said| (asked, said)));
                 self.settle_waiting();
             }
             if answer.is_some() {
