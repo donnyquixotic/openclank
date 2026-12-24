@@ -59,10 +59,10 @@ pub(super) struct Asked {
     /// What `/permissions add` or `remove` did, said once the engine shows
     /// the rules it changed; a refusal clears it.
     rule_changed: Option<String>,
-    /// The line for each "don't ask again" answered, by the agent that
-    /// asked, `None` for the session itself, and its operation; said once
-    /// that starts, after its rules are saved.
-    pub(super) saving: HashMap<(Option<SessionId>, Op), String>,
+    /// What each "don't ask again" will say it saved, under the agent whose
+    /// call it answered, `None` for the session's own, and the call's
+    /// operation. It's said once that call starts; a failed save drops it.
+    saving: HashMap<(Option<SessionId>, Op), String>,
 }
 
 impl Asked {
@@ -81,8 +81,19 @@ impl Asked {
         self.cycled_to = None;
     }
 
-    pub(super) fn rules_refused(&mut self) {
-        self.rule_changed = None;
+    /// Keeps `said`, what "don't ask again" saves for the call `op` of
+    /// `asker`, until that call starts.
+    pub(super) fn saving_rules(&mut self, asker: Option<SessionId>, op: Op, said: String) {
+        self.saving.insert((asker, op), said);
+    }
+
+    /// Takes in a change to the rules refused in the agent `asker`, or in
+    /// the session itself: what it was to say is dropped.
+    fn rules_refused(&mut self, asker: Option<SessionId>) {
+        if asker.is_none() {
+            self.rule_changed = None;
+        }
+        self.saving.retain(|(by, _), _| *by != asker);
     }
 
     /// The line for the switch asked to turn, once `permissions` shows it
@@ -98,10 +109,11 @@ impl Asked {
 }
 
 impl App {
-    /// Says which rules "don't ask again" saved as `body`, a record of the
-    /// agent `asker` or of the session itself, starts the call it allowed;
-    /// rules that couldn't be saved have their error instead.
-    pub(super) fn rules_saved(&mut self, asker: Option<SessionId>, body: &RecordBody) {
+    /// Takes in `body`, a record of the agent `asker` or of the session
+    /// itself. When it starts a call that "don't ask again" allowed, the
+    /// session says what that saved; when it refuses a change to the rules,
+    /// what that change was to say is dropped.
+    pub(super) fn rules_record(&mut self, asker: Option<SessionId>, body: &RecordBody) {
         match body {
             RecordBody::ToolIntent(intent) => {
                 if let Some(said) = self.asked.saving.remove(&(asker, intent.op)) {
@@ -109,7 +121,7 @@ impl App {
                 }
             }
             RecordBody::Error(error) if error.is(Refusal::Rules) => {
-                self.asked.saving.retain(|(by, _), _| *by != asker);
+                self.asked.rules_refused(asker);
             }
             _ => {}
         }

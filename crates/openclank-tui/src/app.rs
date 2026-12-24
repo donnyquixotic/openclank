@@ -751,7 +751,7 @@ impl App {
                 .map(|picker| Open::Picker(picker, Picking::Undo(*turn)));
         }
         if let EventKind::Record(appended) = &event.kind {
-            self.rules_saved(None, &appended.record.body);
+            self.rules_record(None, &appended.record.body);
             match &appended.record.body {
                 // Live only: a session resumed again does not give it back
                 // twice.
@@ -800,9 +800,6 @@ impl App {
                 RecordBody::Error(error) if error.is(Refusal::Mode) => {
                     self.asked.mode_refused();
                     self.sandbox = SandboxCheck::Unavailable(error.message.clone());
-                }
-                RecordBody::Error(error) if error.is(Refusal::Rules) => {
-                    self.asked.rules_refused();
                 }
                 _ => {}
             }
@@ -1022,10 +1019,10 @@ impl App {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
             if matches!(answer, Some(Command::AnswerAlways { .. })) {
-                let asked = (prompt.agent_session(), prompt.op());
-                self.asked
-                    .saving
-                    .extend(prompt.added().map(|said| (asked, said)));
+                if let Some(said) = prompt.added() {
+                    self.asked
+                        .saving_rules(prompt.agent_session(), prompt.op(), said);
+                }
                 self.settle_waiting();
             }
             if answer.is_some() {

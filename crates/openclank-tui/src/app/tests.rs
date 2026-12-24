@@ -1146,7 +1146,8 @@ fn a_listed_model_holding_a_key_is_drawn_redacted() {
 mod prompt {
     use openclank_core::frontend::{EventKind, PromptAnswer};
     use openclank_core::record::{
-        Answer, ApprovalAnswered, ApprovalRequested, Seq, ToolCall, ToolOutcome, ToolStatus,
+        Answer, ApprovalAnswered, ApprovalRequested, JsonObject, Seq, ToolCall, ToolIntent,
+        ToolOutcome, ToolStatus,
     };
 
     use super::*;
@@ -1247,13 +1248,13 @@ mod prompt {
         assert!(!finished_text(&mut app).contains("needs approval"));
     }
 
-    /// What the session says of the rules saved, once `code` answers a
-    /// command's prompt offering `always` and the engine records `then`.
-    fn said_after(always: &[&str], code: char, then: &[RecordBody]) -> Vec<String> {
+    /// What the session says was saved, once `code` answers the prompt
+    /// `asked` and the engine records `then`.
+    fn said_after(asked: RecordBody, code: char, then: &[RecordBody]) -> Vec<String> {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("shell")));
-        app.apply(&record(command_requested(always)));
+        app.apply(&record(asked));
         app.key(key(KeyCode::Char(code)));
         for body in then {
             app.apply(&record(body.clone()));
@@ -1264,30 +1265,42 @@ mod prompt {
         shown
     }
 
-    #[test]
-    fn dont_ask_again_says_which_rules_it_saved_and_no_other_answer_does() {
-        let runs = RecordBody::ToolIntent(openclank_core::record::ToolIntent {
-            op: Seq(5),
+    /// The call `op` starts.
+    fn starts(op: u64) -> RecordBody {
+        RecordBody::ToolIntent(ToolIntent {
+            op: Seq(op),
             tool: "shell".to_owned(),
-            args: openclank_core::record::JsonObject::new(),
+            args: JsonObject::new(),
             sandbox: None,
-        });
-        let one = said_after(&["cargo test"], 'a', std::slice::from_ref(&runs));
+        })
+    }
+
+    #[test]
+    fn dont_ask_again_says_which_rules_it_saved() {
+        let one = said_after(command_requested(&["cargo test"]), 'a', &[starts(5)]);
         assert_eq!(one, ["Added allow rule: cargo test"]);
-        let two = said_after(
-            &["cargo test", "npm test"],
-            'a',
-            std::slice::from_ref(&runs),
+        let both = command_requested(&["cargo test", "npm test"]);
+        assert_eq!(
+            said_after(both, 'a', &[starts(5)]),
+            ["Added allow rules: cargo test, npm test"]
         );
-        assert_eq!(two, ["Added allow rules: cargo test, npm test"]);
+    }
+
+    #[test]
+    fn an_answer_that_saved_nothing_says_nothing() {
         let nothing = Vec::<String>::new();
-        let yes = said_after(&["cargo test"], 'y', std::slice::from_ref(&runs));
-        assert_eq!(yes, nothing);
+        let command = || command_requested(&["cargo test"]);
+        assert_eq!(said_after(command(), 'y', &[starts(5)]), nothing);
+        assert_eq!(said_after(command(), 'n', &[starts(5)]), nothing);
+        // An edit's `a` is yes for this session.
+        assert_eq!(said_after(requested(), 'a', &[starts(5)]), nothing);
         let failed = RecordBody::Error(openclank_core::record::EngineError {
             class: openclank_core::frontend::RULES_REFUSED.to_owned(),
             message: "The rule was not saved: disk full".to_owned(),
         });
-        assert_eq!(said_after(&["cargo test"], 'a', &[failed, runs]), nothing);
+        assert_eq!(said_after(command(), 'a', &[failed, starts(5)]), nothing);
+        // The call never started; a later one did.
+        assert_eq!(said_after(command(), 'a', &[starts(9)]), nothing);
     }
 
     #[test]
@@ -3261,34 +3274,40 @@ mod delegation {
     }
 
     #[test]
-    fn dont_ask_again_to_an_agent_says_in_the_session_which_rule_it_saved() {
+    fn the_sessions_and_an_agents_dont_ask_again_each_say_what_they_saved() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&in_background(CHILD, "explorer-1"));
-        let [call, mut asks] = asking(CHILD, "make build");
-        if let EventKind::Record(appended) = &mut asks.kind
-            && let RecordBody::ApprovalRequested(requested) = &mut appended.record.body
-        {
-            requested.always = vec!["make build".to_owned()];
+        // Both calls have the same operation number, each in its session.
+        for (session, rule) in [(PARENT, "make test"), (CHILD, "make build")] {
+            let [call, mut asks] = asking(session, rule);
+            if let EventKind::Record(appended) = &mut asks.kind
+                && let RecordBody::ApprovalRequested(requested) = &mut appended.record.body
+            {
+                requested.always = vec![rule.to_owned()];
+            }
+            app.apply(&call);
+            app.apply(&asks);
+            app.key(key(KeyCode::Char('a')));
         }
-        app.apply(&call);
-        app.apply(&asks);
-        app.key(key(KeyCode::Char('a')));
-        finished(&mut app);
-        app.apply(&in_session(
-            CHILD,
-            RecordBody::ToolIntent(ToolIntent {
+        for session in [CHILD, PARENT] {
+            let starts = RecordBody::ToolIntent(ToolIntent {
                 op: Seq(7),
                 tool: "shell".to_owned(),
                 args: JsonObject::new(),
                 sandbox: None,
-            }),
-        ));
+            });
+            app.apply(&in_session(session, starts));
+        }
         app.apply(&turn_finished(TurnEnd::Completed));
-        let shown = finished(&mut app);
-        assert!(
-            shown.contains(&"Added allow rule: make build".to_owned()),
-            "{shown:?}"
+        let mut shown = finished(&mut app);
+        shown.retain(|line| line.starts_with("Added"));
+        assert_eq!(
+            shown,
+            [
+                "Added allow rule: make build",
+                "Added allow rule: make test"
+            ]
         );
     }
 
