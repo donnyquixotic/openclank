@@ -25,6 +25,10 @@ use crate::row::Row;
 use crate::status::{self, Price};
 use crate::transcript::{self, Transcript};
 
+/// How long you type and paste nothing, in the input box or a list's
+/// filter, before an approval opens, so what you're typing never answers it.
+const TYPING_IDLE: Duration = Duration::from_secs(1);
+
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
     /// Its label.
@@ -168,9 +172,7 @@ impl App {
             RecordBody::TurnFinished(_) => answered = Some(None),
             _ => {}
         }
-        if let Some(prompt) = asked {
-            self.ask(prompt);
-        }
+        self.waiting.extend(asked);
         if let Some(op) = answered {
             self.close_prompt(Some(event.session), op);
         }
@@ -302,22 +304,31 @@ impl App {
         })
     }
 
-    /// Opens `prompt`, or queues it behind the one open: approvals open one
-    /// at a time, in the order they're asked.
-    pub(super) fn ask(&mut self, prompt: Prompt) {
-        if self.prompt.is_some() {
-            self.waiting.push_back(prompt);
-        } else {
-            self.open(prompt);
+    /// Opens the approval waiting longest, unless one is open or you typed
+    /// within [`TYPING_IDLE`] of `now`: approvals open one at a time, in the
+    /// order they're asked.
+    pub(super) fn open_waiting(&mut self, now: Instant) {
+        let typing = self
+            .typed
+            .is_some_and(|typed| now.saturating_duration_since(typed) < TYPING_IDLE);
+        if self.prompt.is_none()
+            && !typing
+            && let Some(next) = self.waiting.pop_front()
+        {
+            self.open(next);
         }
     }
 
-    /// Opens the next approval waiting, if any.
-    pub(super) fn open_next(&mut self) {
-        self.prompt = None;
-        if let Some(next) = self.waiting.pop_front() {
-            self.open(next);
+    /// Opens at `now` the approval your typing held, once you've stopped,
+    /// and makes the bell due when it should ring; whether it opened one.
+    pub(crate) fn open_held(&mut self, now: Instant) -> bool {
+        if self.prompt.is_some() {
+            return false;
         }
+        let before = self.watched();
+        self.open_waiting(now);
+        self.ring_since(before);
+        self.prompt.is_some()
     }
 
     /// Shows what `prompt`'s call will do, then its question; an agent's
@@ -362,15 +373,13 @@ impl App {
 
     /// Closes the prompt for `op`, or every prompt for `None`, that the
     /// session `session` asked (`None` for the session's own), whether open
-    /// or waiting, and opens the next one waiting.
+    /// or waiting.
     pub(super) fn close_prompt(&mut self, session: Option<SessionId>, op: Option<Op>) {
         let asked = |prompt: &Prompt| {
             prompt.agent_session() == session && op.is_none_or(|op| prompt.op() == op)
         };
         self.waiting.retain(|prompt| !asked(prompt));
-        if self.prompt.as_ref().is_some_and(asked) {
-            self.open_next();
-        }
+        self.prompt.take_if(|prompt| asked(prompt));
     }
 }
 

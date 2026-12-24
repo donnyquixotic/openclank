@@ -131,7 +131,7 @@ fn pick(app: &mut App, down: usize) -> Option<Command> {
 fn list(app: &App) -> Vec<String> {
     match &app.picker {
         Some(super::Open::Picker(picker, _)) => picker
-            .rows(80, app.typing_reaches_input(), &app.redactor)
+            .rows(80, app.typing(), &app.redactor)
             .iter()
             .map(Row::text)
             .collect(),

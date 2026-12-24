@@ -3,9 +3,15 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+use openclank_core::frontend::EventKind;
+
+use super::delegation::{PARENT, asking};
 use super::*;
 use crate::remote::{Asking, Offered, PhoneScreen, Remote, RemoteState};
+use crate::terminal::block_unseen;
+use crate::testing::event;
 
 /// The lines each turn-on was given, `None` for none.
 type Asked = Rc<RefCell<Vec<Option<String>>>>;
@@ -476,4 +482,83 @@ fn enter_answers_the_phone_that_was_shown_not_the_one_that_took_its_place() {
     let shown = screen(&app);
     assert!(shown.contains("Pair it only if it shows 9981."), "{shown}");
     assert_eq!(pairs.borrow().answers.len(), 1, "nothing more was answered");
+}
+
+/// The offer to accept a plan open and displayed in `app`, over the draft
+/// "hold on".
+fn offered(app: &mut App) -> Option<crate::app::Question> {
+    app.planning = true;
+    app.paste("hold on");
+    app.apply(&turn_finished(TurnEnd::Completed));
+    app.question()
+}
+
+fn asks_to_pair(app: &mut App, pairs: &Rc<RefCell<Pairs>>) {
+    pairs.borrow_mut().asking = Some(Asking {
+        phone: "Pixel 9".to_owned(),
+        code: "0427".to_owned(),
+        key: [0; 32],
+    });
+    app.refresh_remote();
+}
+
+/// An approval, asked a second after the last key.
+fn asks_approval(app: &mut App) {
+    app.apply(&turn_started());
+    let later = Instant::now() + Duration::from_secs(1);
+    for event in asking(PARENT, "make") {
+        app.apply_at(&event, later);
+    }
+}
+
+#[test]
+fn a_question_in_place_of_the_offer_typing_closed_is_blocked_until_displayed() {
+    type Opens = fn(&mut App, &Rc<RefCell<Pairs>>);
+    let cases: [(Opens, bool); 4] = [
+        (|_, _| {}, false),
+        (|app, _| asks_approval(app), true),
+        (
+            |app, _| {
+                app.apply(&event(EventKind::UndoAsks {
+                    turn: 2,
+                    text: "Undo turn 2?".to_owned(),
+                }));
+            },
+            true,
+        ),
+        (asks_to_pair, true),
+    ];
+    for (at, (opens, blocks)) in cases.into_iter().enumerate() {
+        let (mut app, pairs) = paired_app(&[]);
+        let mut displayed = offered(&mut app);
+        for c in "ok".chars() {
+            app.key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.question(), None, "typing closed the offer");
+        opens(&mut app, &pairs);
+        assert_eq!(app.question().is_some(), blocks, "case {at}");
+        block_unseen(&mut app, &mut displayed);
+        assert_eq!(app.answers_blocked(), blocks, "case {at}");
+    }
+}
+
+#[test]
+fn an_enter_that_reaches_past_what_covers_the_offer_leaves_it_open() {
+    for pairing in [false, true] {
+        let (mut app, pairs) = paired_app(&[]);
+        offered(&mut app);
+        if pairing {
+            asks_to_pair(&mut app, &pairs);
+        } else {
+            asks_approval(&mut app);
+        }
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+        assert!(
+            matches!(
+                app.picker,
+                Some(crate::app::Open::Picker(_, crate::app::Picking::Plan))
+            ),
+            "pairing: {pairing}"
+        );
+    }
 }

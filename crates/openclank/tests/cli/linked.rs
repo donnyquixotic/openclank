@@ -107,11 +107,6 @@ fn doctor_says_why_auto_is_refused_in_a_folder_though_the_sandbox_works() {
             && line.contains(", but not here: Auto's sandbox can't protect your home folder"),
         "{line}"
     );
-    let line = sandbox_line(&data, Path::new("/"), &work);
-    assert!(
-        line.starts_with("note ") && line.contains("Auto's sandbox can't protect your home folder"),
-        "{line}"
-    );
     std::os::unix::fs::symlink(work.join("rules.toml"), config.join("rules.toml")).unwrap();
     let line = sandbox_line(&data, &work, &data);
     assert!(
@@ -121,4 +116,11 @@ fn doctor_says_why_auto_is_refused_in_a_folder_though_the_sandbox_works() {
         "{line}"
     );
     assert_eq!(held(), before, "it made nothing");
+    let line = sandbox_line(&data, Path::new("/"), &data);
+    assert!(
+        line.starts_with("note ")
+            && line.contains("Auto's sandbox can't protect your home folder or a root")
+            && !line.contains("isn't installed"),
+        "{line}"
+    );
 }
