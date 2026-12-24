@@ -172,6 +172,7 @@ impl App {
             RecordBody::TurnFinished(_) => answered = Some(None),
             _ => {}
         }
+        self.rules_record(Some(event.session), body);
         self.waiting.extend(asked);
         if let Some(op) = answered {
             self.close_prompt(Some(event.session), op);
