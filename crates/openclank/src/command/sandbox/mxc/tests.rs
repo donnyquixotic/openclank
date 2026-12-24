@@ -6,11 +6,11 @@ mod escape;
 fn a_windows_without_mxc_says_to_update_it_and_a_failure_stays_short() {
     assert_eq!(
         crate::command::sandbox::unavailable(&Unavailable::NoMxc("not found".to_owned())),
-        "unavailable: this Windows has no MXC sandbox (not found); it needs Windows 11 24H2 build 26100.9278 or 25H2 build 26200.9278, or later. Update Windows, then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
+        "unavailable: this Windows has no MXC sandbox (not found); it needs Windows 11 24H2 build 26100.9278 or 25H2 build 26200.9278, or later. Update Windows, then switch to auto again; or run auto without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions"
     );
     assert_eq!(
         crate::command::sandbox::unavailable(&Unavailable::Mxc("access denied".to_owned())),
-        "unavailable: MXC failed: access denied. Auto mode runs here only without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
+        "unavailable: MXC failed: access denied. Auto mode runs here only without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions"
     );
 }
 
@@ -49,7 +49,7 @@ fn sandbox(workspace: &Path, own: Vec<PathBuf>) -> Sandbox {
         workspace: workspace.to_owned(),
         temp: workspace.join("temp"),
         own,
-        network: false.into(),
+        network: Arc::new(false.into()),
         drives: vec![r"C:\".to_owned()],
         dev_drives: Vec::new(),
         lock: None,

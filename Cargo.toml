@@ -55,6 +55,8 @@ futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.8"
 # HTML rendered as text for `web_fetch`.
 html2text = { version = "0.17.4", default-features = false }
+# Reads the date form of an endpoint's `Retry-After`.
+httpdate = "1.0.3"
 # Decodes a fetched page from the charset its server declares.
 encoding_rs = "0.8.44"
 # Typed command-line parsing.

@@ -12,6 +12,7 @@ use std::ffi::OsStr;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use mxc_sdk::v1::configs::ProcessContainerConfig;
 use mxc_sdk::v1::{
@@ -91,7 +92,7 @@ impl Sandbox {
             workspace,
             temp,
             own: own.to_vec(),
-            network: network.into(),
+            network: Arc::new(network.into()),
             lock: None,
         })
     }
@@ -154,9 +155,10 @@ impl Sandbox {
     /// # Errors
     ///
     /// Returns [`NotRun::Linked`] when a protected folder is reached through
-    /// a link a command could change, [`NotRun::NoGit`] when a missing
-    /// `.git` can't be stood in for, and [`NotRun::Unicode`] for a path MXC
-    /// can't take.
+    /// a link a command could change, [`NotRun::Missing`] when a file of
+    /// OpenClank's own is a link to one a command could make,
+    /// [`NotRun::NoGit`] when a missing `.git` can't be stood in for, and
+    /// [`NotRun::Unicode`] for a path MXC can't take.
     pub(in crate::command) fn launch(
         &self,
         shell: &Path,

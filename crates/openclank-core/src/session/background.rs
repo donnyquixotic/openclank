@@ -16,12 +16,12 @@ use std::task::{Context, Poll};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::commands::{DRAIN_LIMIT, Refusal};
+use super::commands::DRAIN_LIMIT;
 use super::{Session, SessionError};
 use crate::frontend::Command;
 use crate::permissions::Rule;
 use crate::record::{
-    AgentEnding, AgentReport, PermissionMode, RecordBody, SessionId, TurnEnd, TurnFinished,
+    AgentEnding, AgentReport, PermissionMode, RecordBody, Refusal, SessionId, TurnEnd, TurnFinished,
 };
 
 /// The most background agents that run at once unless your configuration
@@ -203,7 +203,7 @@ impl Session {
         for answer in lasting.iter().skip(self.lasting_taken) {
             match answer {
                 Lasting::Edits if self.mode() == PermissionMode::Ask => {
-                    self.change_mode(PermissionMode::Allow)?;
+                    self.change_mode(PermissionMode::Allow.into())?;
                 }
                 Lasting::Edits => {}
                 Lasting::Read(directory) => {

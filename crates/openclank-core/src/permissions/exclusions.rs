@@ -34,14 +34,33 @@ impl Exclusions {
         Ok(())
     }
 
+    /// Puts back the patterns `last` held relative to `root` in place of
+    /// those here.
+    pub(super) fn keep(&mut self, root: &Path, last: &Self) {
+        self.configured.retain(|set| set.path() != root);
+        let kept = last.configured.iter().filter(|set| set.path() == root);
+        self.configured.extend(kept.cloned());
+    }
+
     /// Whether the absolute `path` is secret: a built-in name is any of its
     /// components, or a configured pattern names it or a directory above it.
     #[must_use]
     pub fn excludes(&self, path: &Path) -> bool {
+        self.names(path, false)
+    }
+
+    /// Whether the absolute `path`, a directory, is secret: as
+    /// [`excludes`](Self::excludes) says, and also by a pattern that ends in
+    /// `/`, which names directories alone.
+    pub(crate) fn excludes_directory(&self, path: &Path) -> bool {
+        self.names(path, true)
+    }
+
+    fn names(&self, path: &Path, directory: bool) -> bool {
         matches_builtin_secret_name(path)
             || self.configured.iter().any(|set| {
                 path.starts_with(set.path())
-                    && set.matched_path_or_any_parents(path, false).is_ignore()
+                    && set.matched_path_or_any_parents(path, directory).is_ignore()
             })
     }
 }

@@ -607,6 +607,34 @@ fn every_record_type_as_1_0_0_wrote_it_still_reads() {
     }
 }
 
+#[test]
+fn a_background_commands_end_says_how_long_it_ran_when_that_is_known() {
+    let with = json!({
+        "type": "background_command_ended",
+        "op": 8,
+        "ending": "exited",
+        "exit": { "code": 0 },
+        "duration_ms": 1004,
+        "text": "It ended.",
+    });
+    let mut without = with.clone();
+    without.as_object_mut().unwrap().remove("duration_ms");
+    for (written, duration_ms) in [(with, Some(1004)), (without, None)] {
+        let body: RecordBody = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(
+            body,
+            RecordBody::BackgroundCommandEnded(BackgroundCommandEnded {
+                op: Seq(8),
+                ending: CommandEnding::Exited,
+                exit: Some(Exit::Code(0)),
+                duration_ms,
+                text: "It ended.".to_owned(),
+            })
+        );
+        assert_eq!(serde_json::to_value(body).unwrap(), written);
+    }
+}
+
 /// Whether `read` holds everything `written` does, with the same values.
 fn holds(read: &serde_json::Value, written: &serde_json::Value) -> bool {
     use serde_json::Value;
@@ -761,7 +789,20 @@ fn a_command_intent_says_where_it_runs_and_an_older_one_reads_as_outside() {
 }
 
 #[test]
-fn money_shows_to_at_most_four_decimal_places_and_records_keep_every_digit() {
+fn only_a_shell_call_with_background_starts_a_background_command() {
+    let started = |tool: &str, background: bool| {
+        let args = json!({ "command": "npm run dev", "background": background });
+        let intent: ToolIntent =
+            serde_json::from_value(json!({ "op": 1, "tool": tool, "args": args })).unwrap();
+        intent.background_command().map(str::to_owned)
+    };
+    assert_eq!(started("shell", true).as_deref(), Some("npm run dev"));
+    assert_eq!(started("shell", false), None);
+    assert_eq!(started("mcp__jobs__run", true), None);
+}
+
+#[test]
+fn money_shows_whole_or_to_two_to_four_decimal_places_and_records_keep_every_digit() {
     let money = |text: &str| text.parse::<Money>().unwrap();
 
     assert_eq!(money("0.0009239").shown(), "$0.0009");
@@ -769,6 +810,10 @@ fn money_shows_to_at_most_four_decimal_places_and_records_keep_every_digit() {
     assert_eq!(money("0.004022300").shown(), "$0.004");
     assert_eq!(money("1.23456").shown(), "$1.2346");
     assert_eq!(money("12").shown(), "$12");
+    assert_eq!(money("0.3").shown(), "$0.30");
+    assert_eq!(money("1.49998").shown(), "$1.50");
+    assert_eq!(money("0.12").shown(), "$0.12");
+    assert_eq!(money("0.0412").shown(), "$0.0412");
     assert_eq!(money("0.0000038").shown(), "<$0.0001");
     assert_eq!(Money::ZERO.shown(), "$0");
     assert_eq!(money("0.0009239").to_string(), "0.0009239");
@@ -810,4 +855,33 @@ fn a_refused_payment_recorded_as_final_still_reads() {
             .unwrap()
             .starts_with(r#"{"class":"limited","#)
     );
+}
+
+#[test]
+fn an_engine_errors_class_is_written_by_name() {
+    let names = [
+        (Refusal::Model, "model"),
+        (Refusal::Answer, "answer"),
+        (Refusal::Mode, "mode"),
+        (Refusal::Rules, "rules"),
+        (Refusal::Skill, "skill"),
+        (Refusal::Attachment, "attachment"),
+        (Refusal::Compact, "compact"),
+        (Refusal::Undo, "undo"),
+        (Refusal::Plan, "plan"),
+        (Refusal::Delegate, "delegate"),
+        (Refusal::Goal, "goal"),
+        (Refusal::Hook, "hook"),
+        (Refusal::Reply, "reply"),
+        (Refusal::Budget, "budget"),
+        (Refusal::Fork, "fork"),
+        (Refusal::Fallback, "fallback"),
+    ];
+    for (refusal, name) in names {
+        assert_eq!(refusal.as_str(), name);
+    }
+    let unknown = r#"{"class":"weather","message":"it rains"}"#;
+    let error: EngineError = serde_json::from_str(unknown).unwrap();
+    assert!(names.iter().all(|&(refusal, _)| !error.is(refusal)));
+    assert_eq!(serde_json::to_string(&error).unwrap(), unknown);
 }

@@ -70,7 +70,7 @@ fn minimal_shows_one_line_per_edit_and_command_and_normal_their_diff_and_output(
     let failed = Shown::Failed {
         text: "test failed".to_owned(),
         call: "$ cargo test".to_owned(),
-        refused: false,
+        status: ToolStatus::Error,
     };
     assert_eq!(
         edit_and_command(View::Normal),
@@ -120,7 +120,7 @@ fn a_command_that_succeeded_shows_its_output_without_how_it_ended() {
         Some(Shown::Failed {
             text: "Exit code 1.\nFAILED\n".to_owned(),
             call: "$ python3 -m unittest".to_owned(),
-            refused: false,
+            status: ToolStatus::Error,
         })
     );
 }
@@ -136,7 +136,7 @@ fn a_call_that_fails_before_its_display_is_named_by_its_tool() {
         Some(Shown::Failed {
             text: stale.to_owned(),
             call: "edit".to_owned(),
-            refused: false,
+            status: ToolStatus::Error,
         })
     );
     activity.record(&call(2, "shell"));
@@ -145,7 +145,7 @@ fn a_call_that_fails_before_its_display_is_named_by_its_tool() {
         Some(Shown::Failed {
             text: "A rule denies it.".to_owned(),
             call: "shell".to_owned(),
-            refused: true,
+            status: ToolStatus::Denied,
         })
     );
 }
@@ -198,7 +198,7 @@ fn an_answered_approval_is_the_calls_one_record() {
         Some(Shown::Failed {
             text: "exit 2".to_owned(),
             call: "$ make".to_owned(),
-            refused: false,
+            status: ToolStatus::Error,
         })
     );
     assert_eq!(
@@ -211,6 +211,32 @@ fn an_answered_approval_is_the_calls_one_record() {
         ),
         Some(Shown::Result("exit 0".to_owned()))
     );
+    assert_eq!(
+        answered(View::Minimal, "shell", "$ make", None, STARTED),
+        Some(Shown::Result("background".to_owned()))
+    );
+}
+
+/// What starting a command in the background returns.
+const STARTED: &str =
+    "Started command-1 in the background. read_output with id 1 reads its output.";
+
+#[test]
+fn minimal_shows_a_command_started_in_the_background_on_one_line() {
+    for (view, shown) in [
+        (
+            View::Minimal,
+            Shown::Line("$ npm run dev (background)".to_owned()),
+        ),
+        (View::Normal, Shown::Result(STARTED.to_owned())),
+        (View::Verbose, Shown::Result(STARTED.to_owned())),
+    ] {
+        let mut activity = Activity::new(view);
+        activity.record(&call(1, "shell"));
+        activity.change(Seq(1), "$ npm run dev");
+        let started = activity.record(&outcome(1, ToolStatus::Ok, None, STARTED));
+        assert_eq!(started, Some(shown), "{view:?}");
+    }
 }
 
 #[test]
@@ -236,7 +262,7 @@ fn an_approval_shows_its_diff_in_every_view_and_a_failed_edit_its_error() {
         Some(Shown::Failed {
             text: "disk full".to_owned(),
             call: "edit src/lib.rs (+1 -1)".to_owned(),
-            refused: false,
+            status: ToolStatus::Error,
         })
     );
 }
@@ -277,7 +303,7 @@ fn only_verbose_shows_what_a_delegation_returned_and_every_view_its_failure() {
             Some(Shown::Failed {
                 text: "the answer".to_owned(),
                 call: "delegate".to_owned(),
-                refused: false,
+                status: ToolStatus::Error,
             })
         );
     }
@@ -311,6 +337,11 @@ fn verbose_names_what_each_lookup_covered_and_how_much_came_back() {
             "grep fn main in src · 2 lines",
         ),
         (
+            "glob",
+            json!({"pattern": "**/*.rs"}),
+            "glob **/*.rs in . · 2 lines",
+        ),
+        (
             "web_fetch",
             json!({"url": "https://example.com/"}),
             "fetch https://example.com/ · 2 lines",
@@ -338,7 +369,7 @@ fn verbose_names_what_each_lookup_covered_and_how_much_came_back() {
         Some(Shown::Failed {
             text: "read gone.rs: not found".to_owned(),
             call: "read gone.rs".to_owned(),
-            refused: false,
+            status: ToolStatus::Error,
         })
     );
 }
@@ -410,7 +441,7 @@ fn every_view_says_which_lookup_or_fetch_was_refused() {
                 Some(Shown::Failed {
                     text: format!("{display}: Approval required."),
                     call: (*display).to_owned(),
-                    refused: true,
+                    status: ToolStatus::Denied,
                 }),
                 "{tool} in {view:?}"
             );
@@ -435,11 +466,18 @@ fn a_hook_shows_when_it_refuses_and_every_run_in_verbose() {
     let refused = ran(HookResult::Refused {
         reason: "no".to_owned(),
     });
+    let failed = ran(HookResult::Failed {
+        why: "exited 2".to_owned(),
+    });
     assert_eq!(super::hook_line(&quiet, View::Normal), None);
     assert_eq!(super::hook_line(&added, View::Normal), None);
     assert_eq!(
         super::hook_line(&refused, View::Normal).as_deref(),
         Some("hook `fmt.sh` refused it: no")
+    );
+    assert_eq!(
+        super::hook_line(&failed, View::Normal).as_deref(),
+        Some("hook `fmt.sh` failed: exited 2")
     );
     assert_eq!(
         super::hook_line(&quiet, View::Verbose).as_deref(),

@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::frontend::Retry;
 use crate::provider::{ProviderError, UsageSeen};
 use crate::record::{ErrorClass, RequestOutcome, RequestStarted, RequestStatus};
 use fake::failing;
@@ -69,7 +70,12 @@ fn a_transmitted_failure_is_retried_under_the_same_op_and_succeeds() {
     let retrying = events
         .iter()
         .position(|event| {
-            matches!(event.kind, EventKind::Retrying { delay } if delay == Duration::from_secs(1))
+            event.kind
+                == EventKind::Retrying(Retry {
+                    delay: Duration::from_secs(1),
+                    attempt: 2,
+                    cause: status(503, None),
+                })
         })
         .expect("the wait is announced");
     let second_start = events
@@ -103,6 +109,15 @@ fn attempts_stop_at_three_with_backoff_doubling() {
         .collect();
     assert_eq!(numbers, [1, 2, 3]);
     assert_eq!(waited(&h), [Duration::from_secs(1), Duration::from_secs(2)]);
+    let events = h.events.lock().unwrap();
+    let announced: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Retrying(retry) => Some((retry.attempt, retry.cause.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announced, [(2, status(500, None)), (3, status(502, None))]);
 }
 
 #[test]
@@ -124,6 +139,7 @@ fn only_failures_the_policy_allows_are_retried() {
         status(400, None),
         // A wait longer than the policy honours makes the failure final.
         status(429, Some(Duration::from_secs(40))),
+        status(503, Some(Duration::MAX)),
         ProviderError::Unsupported {
             capability: "images".to_owned(),
         },
@@ -135,10 +151,14 @@ fn only_failures_the_policy_allows_are_retried() {
     }
     let mut h = harness(vec![
         failing(status(429, Some(Duration::from_secs(7)))),
+        failing(status(429, Some(Duration::from_millis(1500)))),
         reply("Ok."),
     ]);
     assert_eq!(h.say("Go.").reason, TurnEnd::Completed);
-    assert_eq!(waited(&h), [Duration::from_secs(7)]);
+    assert_eq!(
+        waited(&h),
+        [Duration::from_secs(7), Duration::from_millis(1500)]
+    );
 }
 
 #[test]

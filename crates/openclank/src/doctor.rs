@@ -1,5 +1,5 @@
 //! `openclank doctor`: checks what a session needs, one line per check, and
-//! says what is wrong. Each configured endpoint is asked for its list of
+//! says what is wrong, a last line naming each check that failed. Each configured endpoint is asked for its list of
 //! models, without its key, to see that something answers there. The exit
 //! code is 1 when any check fails.
 
@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
+use std::iter;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -18,6 +19,8 @@ use std::time::Duration;
 use openclank_core::provider::{EndpointId, ModelRef, Protocol};
 use openclank_core::redact::{RedactError, Redactor};
 use openclank_core::workspace::Workspace;
+use openclank_providers::ProxyError;
+use openclank_providers::http::Unreached;
 use openclank_tui::McpStart;
 use url::{Position, Url};
 
@@ -34,7 +37,8 @@ const REACH_DEADLINE: Duration = Duration::from_secs(3);
 enum Status {
     Ok,
     Fail,
-    /// Worth knowing, and no failure.
+    /// Worth knowing, such as something missing that a session can do
+    /// without, and no failure.
     Note,
 }
 
@@ -59,6 +63,14 @@ impl Check {
             status,
             subject: subject.into(),
             detail: detail.into(),
+        }
+    }
+
+    /// `ok` with what works, or a note with why it doesn't.
+    fn ok_or_note(subject: &str, found: Result<String, String>) -> Self {
+        match found {
+            Ok(works) => Self::new(Status::Ok, subject, works),
+            Err(why) => Self::new(Status::Note, subject, why),
         }
     }
 }
@@ -89,17 +101,28 @@ pub(crate) fn main() -> ExitCode {
     }
 }
 
+/// Why an endpoint wasn't reached.
+#[derive(Debug, thiserror::Error)]
+enum ReachError {
+    #[error(transparent)]
+    Proxy(#[from] ProxyError),
+    #[error(transparent)]
+    Runtime(#[from] io::Error),
+    #[error(transparent)]
+    Unreached(#[from] Unreached),
+}
+
 /// Whether the endpoint at `base_url`, which speaks `protocol`, answers
-/// through the configured proxy; why not, in words, when it doesn't.
-fn reach(protocol: Protocol, base_url: &str) -> Result<(), String> {
-    let proxy = connect::proxy().map_err(|error| error.to_string())?;
-    let runtime = launch::runtime().map_err(|error| error.to_string())?;
+/// through the configured proxy; why not when it doesn't.
+fn reach(protocol: Protocol, base_url: &str) -> Result<(), ReachError> {
+    let proxy = connect::proxy()?;
+    let runtime = launch::runtime()?;
     let asked = openclank_providers::http::reach(protocol, base_url, &proxy, REACH_DEADLINE);
     let reached = runtime.block_on(asked);
     // A name lookup runs on a blocking thread that outlives the deadline;
     // dropping the runtime would wait for it.
     runtime.shutdown_background();
-    reached.map_err(|unreached| unreached.to_string())
+    Ok(reached?)
 }
 
 /// What starts the report a session's `/doctor` shows, on a thread of its
@@ -133,8 +156,7 @@ fn report() -> Report {
         &reach,
     );
     let mut report = with_file_tools(report);
-    report.checks.push(Check::new(
-        Status::Note,
+    report.checks.push(Check::ok_or_note(
         "clipboard",
         openclank_tui::clipboard_status(),
     ));
@@ -254,14 +276,27 @@ fn print(out: &mut impl Write, report: &Report) -> io::Result<()> {
         .try_for_each(|line| writeln!(out, "{line}"))
 }
 
-/// The report's checks, one line each, redacted by its redactor, since a
-/// line can quote a URL or a value from the configuration, and any of
-/// those can hold a key.
+/// The report's checks, one line each, then a line naming those that
+/// failed, redacted by its redactor, since a line can quote a URL or a
+/// value from the configuration, and any of those can hold a key.
 fn lines(report: &Report) -> Vec<String> {
+    let failed: Vec<&str> = report
+        .checks
+        .iter()
+        .filter(|check| check.status == Status::Fail)
+        .map(|check| check.subject.as_str())
+        .collect();
+    let last = if failed.is_empty() {
+        "Nothing failed.".to_owned()
+    } else {
+        format!("{} failed: {}", failed.len(), failed.join(", "))
+    };
     report
         .checks
         .iter()
-        .map(|check| report.redactor.redact(&check.to_string()).into_owned())
+        .map(Check::to_string)
+        .chain(iter::once(last))
+        .map(|line| report.redactor.redact(&line).into_owned())
         .collect()
 }
 
@@ -298,21 +333,27 @@ fn checks(
         )
     });
     checks.push(match keychain.unavailable() {
-        None => Check::new(Status::Note, "keychain", "available"),
+        None => Check::new(Status::Ok, "keychain", "available"),
         Some(error) => Check::new(Status::Note, "keychain", error.to_string()),
     });
     checks.push(data(data_dir));
-    checks.push(Check::new(Status::Note, "commands", launch::COMMANDS));
-    checks.push(Check::new(Status::Note, "sandbox", sandbox(network)));
+    checks.push(Check::new(Status::Ok, "commands", launch::COMMANDS));
+    checks.push(Check::ok_or_note(
+        "sandbox",
+        sandbox(network, config_dir, data_dir),
+    ));
     Report { checks, redactor }
 }
 
-/// Whether a command runs in the sandbox here, with the `network` or
-/// without.
-fn sandbox(network: bool) -> String {
-    match crate::command::sandbox::status(network) {
-        Ok(line) | Err(line) => line,
-    }
+/// Whether auto's sandbox works in the working directory, or why not.
+fn sandbox(
+    network: bool,
+    config_dir: Option<&Path>,
+    data_dir: Option<&Path>,
+) -> Result<String, String> {
+    let here = env::current_dir().unwrap_or_default();
+    let own = data_dir.map_or_else(Vec::new, |data| paths::own(config_dir, data));
+    crate::command::status(network, &here, &own)
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,
@@ -365,9 +406,9 @@ fn creatable(dir: &Path) -> Check {
     }
 }
 
-/// Whether an endpoint speaking a protocol answers at a base URL; why not,
-/// in words, when it doesn't.
-type Reach = dyn Fn(Protocol, &str) -> Result<(), String>;
+/// Whether an endpoint speaking a protocol answers at a base URL; why not
+/// when it doesn't.
+type Reach = dyn Fn(Protocol, &str) -> Result<(), ReachError>;
 
 /// `base_url` as a line shows it: its scheme, host, port and path, without
 /// the user information or the query, either of which can hold a key.
@@ -437,8 +478,8 @@ fn configuration(
         if check.status == Status::Ok {
             match reach(endpoint.protocol, &endpoint.base_url) {
                 Ok(()) => check.detail.push_str(", reachable"),
-                Err(why) => {
-                    check = Check::new(Status::Fail, check.subject, why);
+                Err(error) => {
+                    check = Check::new(Status::Fail, check.subject, error.to_string());
                     model_reached &= config
                         .model
                         .as_ref()
@@ -480,8 +521,7 @@ fn model(config: Config, data_dir: Option<&Path>, reached: bool) -> Check {
         Err(error) => return fail(error.to_string()),
     };
     if !reached {
-        let detail = format!("{name}: its endpoint can't be reached");
-        return Check::new(Status::Note, "model", detail);
+        return fail(format!("{name}: its endpoint can't be reached"));
     }
     let Some(entry) = catalog.entry(&model) else {
         return Check::new(

@@ -30,7 +30,7 @@ use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use openclank_core::record::SessionId;
 
-use crate::launch::{Mode, Opening, Sandboxing};
+use crate::launch::{Mode, Opening};
 
 /// OpenClank, a terminal coding harness.
 #[derive(Debug, Parser)]
@@ -59,7 +59,8 @@ struct Cli {
     /// configured model.
     #[arg(long, value_name = "ENDPOINT/MODEL")]
     model: Option<String>,
-    /// Runs auto's commands as you, without the sandbox or asking.
+    /// In a start in auto, runs commands as you, without the sandbox or
+    /// asking; in any mode, puts auto (no sandbox) on Shift+Tab.
     #[arg(long)]
     no_sandbox: bool,
     /// Turns remote on as the session starts, for your phone.
@@ -123,7 +124,7 @@ pub fn run() -> ExitCode {
     let flags = interactive::Flags {
         mode: cli.mode,
         model: cli.model.clone(),
-        sandboxing: Sandboxing::from_flag(cli.no_sandbox),
+        no_sandbox: cli.no_sandbox,
         remote: cli.remote,
     };
     if opening != Opening::New {

@@ -8,13 +8,15 @@ use std::time::{Duration, Instant};
 
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use rustix::process::{Pid, Signal, kill_process};
 
 use super::{CHILD_CASE, CHILD_KEY, CHILD_SOCKET, PATIENCE, Point, has};
 
 const QUERY: &[u8] = b"\x1b[6n";
 
 pub(super) struct Terminal {
-    master: Box<dyn MasterPty + Send>,
+    /// `None` once [`Terminal::hang_up`] has closed it.
+    master: Option<Box<dyn MasterPty + Send>>,
     child: Box<dyn Child + Send + Sync>,
     output: Vec<u8>,
     reader: Box<dyn Read + Send>,
@@ -76,7 +78,7 @@ impl Terminal {
         let child = pty.slave.spawn_command(command).unwrap();
         drop(pty.slave);
         Self {
-            master: pty.master,
+            master: Some(pty.master),
             child,
             output: Vec::new(),
             reader,
@@ -92,6 +94,8 @@ impl Terminal {
 
     pub(super) fn resize(&self) {
         self.master
+            .as_ref()
+            .unwrap()
             .resize(PtySize {
                 rows: 29,
                 cols: 99,
@@ -101,8 +105,21 @@ impl Terminal {
             .unwrap();
     }
 
+    /// Sends the child SIGTERM.
+    pub(super) fn signal(&self, signal: Signal) {
+        let id = i32::try_from(self.child.process_id().unwrap()).unwrap();
+        kill_process(Pid::from_raw(id).unwrap(), signal).unwrap();
+    }
+
+    /// Closes the terminal, as closing its window does.
+    pub(super) fn hang_up(&mut self) {
+        self.reader = Box::new(io::empty());
+        self.writer = Box::new(io::sink());
+        self.master = None;
+    }
+
     pub(super) fn flags(&self) -> libc::tcflag_t {
-        let termios: libc::termios = self.master.get_termios().unwrap().into();
+        let termios: libc::termios = self.master.as_ref().unwrap().get_termios().unwrap().into();
         termios.c_lflag
     }
 

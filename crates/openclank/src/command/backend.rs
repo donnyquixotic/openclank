@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use openclank_core::record::{Exit, Sandbox};
+use openclank_core::frontend::WideFolder;
+use openclank_core::permissions::ModeChoice;
+use openclank_core::record::{Exit, PermissionMode, Sandbox};
 use openclank_core::tools::command::{AutoRuns, CommandBackend, CommandError, Shell};
 use openclank_core::tools::{ShellCall, Stop};
 use openclank_core::workspace::Workspace;
@@ -25,32 +27,29 @@ pub(super) struct Backend {
     pub(super) runs_in: Shell,
     pub(super) workspace: PathBuf,
     pub(super) environment: Environment,
-    /// Whether you turned the sandbox off, at the start or since, so auto
-    /// runs commands as you.
+    /// Whether the session is in auto without the sandbox, so auto runs
+    /// commands as you.
     pub(super) unsandboxed: AtomicBool,
-    /// Whether sandboxed commands share your network.
-    pub(super) network: AtomicBool,
-    /// OpenClank's configuration and data directories.
+    /// Whether sandboxed commands share your network, which the sandbox
+    /// reads too, so a change while it starts reaches it.
+    pub(super) network: Arc<AtomicBool>,
+    /// OpenClank's configuration and data directories and the files linked
+    /// into them.
     pub(super) own: Vec<PathBuf>,
     /// OpenClank's data directory, where the sandbox keeps its lock.
     pub(super) data: PathBuf,
     /// The session's temp directory, where sandboxed commands write.
     pub(super) temp: TempDir,
-    /// How auto runs commands, settled the first time it starts.
-    pub(super) auto: OnceLock<Placing>,
-}
-
-/// Where auto runs the commands it doesn't ask about.
-pub(super) enum Placing {
-    Sandbox(sandbox::Sandbox),
-    Unsandboxed,
+    /// Started once, at the first command or switch that needs it, and kept
+    /// to the session's end, on or off.
+    pub(super) sandbox: OnceLock<sandbox::Sandbox>,
 }
 
 /// The backend for commands in `workspace`: the shell found on the `PATH`,
-/// your environment without the variables `excluded` names, and for
-/// auto as `runs` says, with a sandbox that keeps `own` read-only and its
-/// lock in `data`. The session's temp directory, where sandboxed commands
-/// write, becomes part of `workspace`.
+/// your environment without the variables `excluded` names, and for auto
+/// a sandbox, with your network when `network` says, that keeps `own`
+/// read-only and its lock in `data`. The session's temp directory, where
+/// sandboxed commands write, becomes part of `workspace`.
 ///
 /// # Errors
 ///
@@ -59,7 +58,7 @@ pub(super) enum Placing {
 pub(crate) fn open(
     workspace: &mut Workspace,
     excluded: &[String],
-    runs: AutoRuns,
+    network: bool,
     own: &[PathBuf],
     data: &Path,
 ) -> io::Result<Arc<dyn CommandBackend>> {
@@ -71,13 +70,55 @@ pub(crate) fn open(
         runs_in,
         workspace: workspace.root().to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded).in_workspace(workspace.root()),
-        unsandboxed: (runs == AutoRuns::Unsandboxed).into(),
-        network: (runs == AutoRuns::SandboxedWithNetwork).into(),
+        unsandboxed: false.into(),
+        network: Arc::new(network.into()),
         own: own.to_vec(),
         data: data.to_owned(),
         temp,
-        auto: OnceLock::new(),
+        sandbox: OnceLock::new(),
     }))
+}
+
+/// Whether `workspace` is a root, such as `/`, or your home folder.
+pub(crate) fn wide_folder(workspace: &Path) -> Option<WideFolder> {
+    let real = |path: &Path| fs::canonicalize(path).ok();
+    let workspace = real(workspace)?;
+    // A root has no parent: `/`, or a drive's on Windows.
+    if workspace.parent().is_none() {
+        return Some(WideFolder::Root);
+    }
+    std::env::home_dir()
+        .is_some_and(|home| real(&home) == Some(workspace))
+        .then_some(WideFolder::Home)
+}
+
+/// Refuses auto's sandbox in `workspace` where it is your home folder or a
+/// root, which it can't protect.
+///
+/// # Errors
+///
+/// Returns the refusal, worded for you.
+pub(crate) fn in_a_project(workspace: &Path) -> Result<(), String> {
+    match wide_folder(workspace) {
+        None => Ok(()),
+        Some(WideFolder::Home | WideFolder::Root) => Err("Auto's sandbox can't protect your home folder or a root, such as / or C:\\: a command could change your shell's start files and the programs you run. Use auto in a project folder; here, use ask, allow or auto (no sandbox).".to_owned()),
+    }
+}
+
+/// `doctor`'s line on auto's sandbox in `workspace`: that it works, or as
+/// the error why auto is refused there, with the `network` or without and
+/// with `own` kept read-only.
+pub(crate) fn status(network: bool, workspace: &Path, own: &[PathBuf]) -> Result<String, String> {
+    let Err(why) = in_a_project(workspace) else {
+        return sandbox::status_here(network, workspace, own);
+    };
+    Err(match sandbox::status(network) {
+        Ok(works) => sandbox::not_here(&works, &why),
+        // Every program is inside a root, so none there is taken for the
+        // sandbox's, installed or not.
+        Err(_) if workspace.parent().is_none() => why,
+        Err(unavailable) => unavailable,
+    })
 }
 
 impl Backend {
@@ -92,49 +133,37 @@ impl Backend {
         }
     }
 
-    /// Starts auto: never in your home directory or at a root, and only
-    /// once one command ran in the sandbox, unless it is off.
-    fn start_auto(&self) -> Result<Placing, String> {
-        self.in_a_project()?;
-        match self.runs() {
-            AutoRuns::Unsandboxed => Ok(Placing::Unsandboxed),
-            AutoRuns::Sandboxed => self.sandbox(false),
-            AutoRuns::SandboxedWithNetwork => self.sandbox(true),
-        }
-    }
-
-    /// Refuses your home directory and a root, such as `/`, where the
-    /// sandbox would protect nothing and auto doesn't start.
-    fn in_a_project(&self) -> Result<(), String> {
-        let real = |path: &Path| fs::canonicalize(path).ok();
-        let workspace = real(&self.workspace);
-        // A root has no parent: `/`, or a drive's on Windows.
-        if workspace
-            .as_deref()
-            .is_some_and(|path| path.parent().is_none())
-            || std::env::home_dir().is_some_and(|home| real(&home) == workspace)
-        {
-            return Err("Auto mode doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Start it in a project folder.".to_owned());
+    /// Starts the sandbox unless it has started: never in your home folder
+    /// or at a root, and only once one command ran in it.
+    fn start_sandbox(&self) -> Result<(), String> {
+        // A refusal isn't kept, so the next try sees what you fixed.
+        if self.sandbox.get().is_none() {
+            in_a_project(&self.workspace)?;
+            let started = self.probed()?;
+            self.sandbox.get_or_init(|| started);
         }
         Ok(())
     }
 
-    /// The sandbox for auto, with the `network` or without.
-    fn sandbox(&self, network: bool) -> Result<Placing, String> {
+    /// The sandbox for auto, once one command ran in it.
+    fn probed(&self) -> Result<sandbox::Sandbox, String> {
         sandbox::Sandbox::find(
             self.environment.path(),
             &self.workspace,
             self.temp.path(),
             &self.own,
-            network,
+            false,
         )
         .and_then(|mut found| {
+            found.share_network(Arc::clone(&self.network));
             found.share_lock(&self.data);
-            found.probe().map(|_| Placing::Sandbox(found))
+            found.probe().map(|_| found)
         })
         .map_err(|error| match error {
             sandbox::Unavailable::NotRun(
-                unprotected @ (sandbox::NotRun::Linked { .. } | sandbox::NotRun::NoGit { .. }),
+                unprotected @ (sandbox::NotRun::Linked { .. }
+                | sandbox::NotRun::Missing { .. }
+                | sandbox::NotRun::NoGit { .. }),
             ) => unprotected.to_string(),
             #[cfg(windows)]
             sandbox::Unavailable::NotRun(movable @ sandbox::NotRun::Movable { .. }) => {
@@ -146,17 +175,14 @@ impl Backend {
 
     /// How `call` starts where `sandbox` says.
     fn launch(&self, call: &ShellCall, sandbox: Sandbox) -> Result<Launch, CommandError> {
-        match (sandbox, self.auto.get()) {
+        match (sandbox, self.sandbox.get()) {
             (Sandbox::Outside, _) => Ok(Launch::plain(
                 &self.shell,
                 call.command(),
                 &self.workspace,
                 &self.environment,
             )),
-            (
-                Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork,
-                Some(Placing::Sandbox(sandbox)),
-            ) => sandbox
+            (Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork, Some(sandbox)) => sandbox
                 .launch(&self.shell, call.command(), &self.environment)
                 .map_err(|error| match error {
                     #[cfg(target_os = "linux")]
@@ -166,11 +192,12 @@ impl Backend {
                     | sandbox::NotRun::Request(_)
                     | sandbox::NotRun::Movable { .. }) => CommandError::NotRun(unrun.to_string()),
                     unprotected @ (sandbox::NotRun::Linked { .. }
+                    | sandbox::NotRun::Missing { .. }
                     | sandbox::NotRun::NoGit { .. }) => {
                         CommandError::NotRun(unprotected.to_string())
                     }
                 }),
-            (Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork, _) => Err(CommandError::Start(
+            (Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork, None) => Err(CommandError::Start(
                 io::Error::other("auto has no sandbox running"),
             )),
         }
@@ -195,29 +222,33 @@ impl CommandBackend for Backend {
     }
 
     fn auto(&self) -> Result<AutoRuns, String> {
-        // A refusal isn't kept, so the next try sees what you fixed.
-        if self.auto.get().is_none() {
-            let started = self.start_auto()?;
-            self.auto.get_or_init(|| started);
+        let runs = self.runs();
+        if runs != AutoRuns::Unsandboxed {
+            self.start_sandbox()?;
         }
-        Ok(self.runs())
+        Ok(runs)
     }
 
-    fn drop_sandbox(&self) -> Result<(), String> {
-        self.in_a_project()?;
-        self.unsandboxed.store(true, Ordering::Relaxed);
-        Ok(())
+    fn switch(&self, choice: ModeChoice) -> Result<AutoRuns, String> {
+        match choice {
+            ModeChoice::Mode(PermissionMode::Auto) => self.start_sandbox()?,
+            ModeChoice::Mode(
+                PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow,
+            )
+            | ModeChoice::AutoWithoutSandbox => {}
+        }
+        let unsandboxed = choice == ModeChoice::AutoWithoutSandbox;
+        self.unsandboxed.store(unsandboxed, Ordering::Relaxed);
+        Ok(self.runs())
     }
 
     fn shell(&self) -> Shell {
         self.runs_in
     }
 
-    fn set_network(&self, network: bool) {
+    fn set_network(&self, network: bool) -> AutoRuns {
         self.network.store(network, Ordering::Relaxed);
-        if let Some(Placing::Sandbox(sandbox)) = self.auto.get() {
-            sandbox.share_network(network);
-        }
+        self.runs()
     }
 }
 

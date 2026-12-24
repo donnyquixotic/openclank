@@ -1,7 +1,8 @@
 //! Keys the terminal sends as escape sequences reach the interface: Shift+Tab
-//! switches the mode in turn and never into auto, and Esc twice clears
+//! switches the mode in turn, and Esc twice clears
 //! a draft into the history, where Up and Ctrl+R find it, the `/` menu
-//! completes and sends a command, and Ctrl+Z leaves the screen and draws it
+//! completes and sends a command, `/permissions add` and `remove` typed
+//! key by key say what they did, and Ctrl+Z leaves the screen and draws it
 //! again once continued.
 
 use super::*;
@@ -33,7 +34,7 @@ fn modes(dir: &Path) -> Vec<Value> {
 }
 
 #[test]
-fn shift_tab_switches_the_mode_in_turn_and_never_into_auto() {
+fn shift_tab_switches_the_mode_in_turn_and_after_no_sandbox_reaches_both_autos() {
     let dir = scratch("shift-tab");
     let (port, _server) = serve(Vec::<String>::new());
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
@@ -42,25 +43,26 @@ fn shift_tab_switches_the_mode_in_turn_and_never_into_auto() {
     terminal.wait_for("· Small ·");
     let started = modes(&dir).len();
     // The status line redraws only the cells that change: auto's `a`
-    // stays for ask, and ask's for allow.
-    for drawn in ["sk", "llow", "read", "ask"] {
+    // stays for ask, and ask's for allow. The separator tells auto from
+    // the start's auto (no sandbox).
+    for drawn in ["auto · ", "sk", "llow", "read", "sandbox is off"] {
         let before = terminal.shown().len();
         // Shift+Tab.
         terminal.send(b"\x1b[Z");
         until(
             || terminal.shown()[before..].contains(drawn),
-            &format!("the status line to show {drawn}"),
+            &format!("the press to show {drawn}"),
             || terminal.shown(),
         );
     }
     until(
-        || modes(&dir).len() == started + 4,
-        "the four switches to be recorded",
+        || modes(&dir).len() == started + 5,
+        "the five switches to be recorded",
         || format!("{:?}", modes(&dir)),
     );
     assert_eq!(
         modes(&dir)[started..],
-        [json!("ask"), json!("allow"), json!("read"), json!("ask")]
+        ["auto", "ask", "allow", "read", "auto"].map(|mode| json!(mode))
     );
     assert!(terminal.quit(), "the session ends cleanly");
 }
@@ -136,6 +138,52 @@ fn the_menu_lists_your_skills_completes_with_tab_and_waits_for_plans_task() {
     assert!(terminal.quit(), "the session ends cleanly");
 }
 
+/// Types `text` a key at a time, as a person does, so the `/` menu sees
+/// each one.
+fn type_keys(terminal: &Terminal, text: &str) {
+    for key in text.bytes() {
+        terminal.send(&[key]);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The project's rules file of the session in `dir`, empty before one is
+/// written.
+fn project_rules(dir: &Path) -> String {
+    fs::read_dir(dir.join("data/projects"))
+        .into_iter()
+        .flatten()
+        .filter_map(|project| fs::read_to_string(project.unwrap().path().join("rules.toml")).ok())
+        .collect()
+}
+
+#[test]
+fn permissions_add_and_remove_typed_key_by_key_say_what_they_did() {
+    let dir = scratch("permissions-add");
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("{SCROLLBACK}model = \"echo/echo\"\n"),
+    )
+    .unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("? for help");
+    // Straight through, the menu open until the space.
+    type_keys(&terminal, "/permissions add git status\r");
+    terminal.wait_for("Added allow rule: git status");
+    assert_eq!(project_rules(&dir), "allow = [\"git status\"]\n");
+    type_keys(&terminal, "/permissions add git status\r");
+    terminal.wait_for("Not added: `git status` is already an allow rule of yours");
+    assert_eq!(project_rules(&dir), "allow = [\"git status\"]\n");
+    // Tab completes the name from the menu, then the words.
+    type_keys(&terminal, "/perm\tremove git status\r");
+    terminal.wait_for("Removed allow rule: git status");
+    assert_eq!(project_rules(&dir), "allow = []\n");
+    type_keys(&terminal, "/permissions add\r");
+    terminal.wait_for("`/permissions add` isn't one of its forms.");
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
 #[test]
 fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
     let dir = scratch("suspend");
@@ -178,5 +226,56 @@ fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
         "{}",
         terminal.shown()
     );
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+#[test]
+fn a_burst_typed_over_the_plans_offer_is_sent_whole_and_accepts_nothing() {
+    let dir = scratch("plan-burst");
+    let (port, _server) = serve(vec![reply("1. Add x."), reply("Held."), reply("Done.")]);
+    fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("· Small ·");
+    terminal.submit("/plan add x");
+    // Drawn cell by cell, so its spaces aren't all written.
+    until(
+        || {
+            terminal
+                .shown()
+                .replace(' ', "")
+                .contains("No,keepplanning")
+        },
+        "the plan to be offered",
+        || terminal.shown(),
+    );
+    // The Down between them moves nothing the Enter could pick.
+    terminal.send(b"hold on\x1b[B\r");
+    until(
+        || sent(&dir).last().is_some_and(|text| text == "hold on"),
+        "the whole burst to be sent",
+        || terminal.shown(),
+    );
+    assert_eq!(modes(&dir).last().unwrap(), "read", "still planning");
+    let offers = || {
+        terminal
+            .shown()
+            .replace(' ', "")
+            .matches("Accepttheplan?")
+            .count()
+    };
+    until(
+        || offers() >= 2,
+        "the plan to be offered again",
+        || terminal.shown(),
+    );
+    // Deleting what was typed gives Enter back to the offer.
+    terminal.send(b"no\x7f\x7f\r");
+    until(
+        || modes(&dir).last().is_some_and(|mode| mode != "read"),
+        "the plan to be accepted",
+        || terminal.shown(),
+    );
+    assert_eq!(sent(&dir).len(), 3, "\"no\" wasn't sent");
     assert!(terminal.quit(), "the session ends cleanly");
 }

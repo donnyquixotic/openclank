@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use openclank_core::frontend::View;
 use openclank_core::hooks::{self, Hook, Hooks};
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::{
     Capabilities, EndpointId, IdError, ModelRef, ModelRefError, Protocol, Provider,
 };
@@ -53,7 +54,7 @@ pub(crate) struct Config {
     pub(crate) model: Option<ModelRef>,
     /// The mode a session starts in when `--mode` names none; `None` for
     /// ask.
-    pub(crate) mode: Option<PermissionMode>,
+    pub(crate) mode: Option<ModeChoice>,
     pub(crate) endpoints: BTreeMap<EndpointId, EndpointConfig>,
     /// Entries that replace or extend the catalog's.
     pub(crate) models: Vec<CatalogEntry>,
@@ -348,11 +349,22 @@ pub(crate) enum Problem {
     )]
     McpTransport(String),
     #[error("MCP server `{0}`: `url` must use https, or http to this machine: {1}")]
-    McpUrl(String, String),
+    McpUrl(String, McpUrlError),
     #[error("hook matcher `{0}` isn't a regular expression: {1}")]
     HookMatcher(String, String),
     #[error("`[colors]`: `{0}` isn't a colour written as #rrggbb")]
     Color(String),
+}
+
+/// Why an MCP server's `url` isn't one its messages may be sent to.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum McpUrlError {
+    #[error(transparent)]
+    Parse(#[from] url::ParseError),
+    #[error("it has no host")]
+    NoHost,
+    #[error("`{scheme}` to {host}")]
+    Scheme { scheme: String, host: String },
 }
 
 /// The file as it is spelled.
@@ -361,7 +373,7 @@ pub(crate) enum Problem {
 struct RawConfig {
     model: Option<String>,
     fallback_model: Option<String>,
-    mode: Option<PermissionMode>,
+    mode: Option<RawMode>,
     effort: Option<Effort>,
     output: Option<View>,
     /// The older name of `output`, still read.
@@ -391,6 +403,30 @@ struct RawConfig {
     hooks: BTreeMap<String, Vec<RawHookGroup>>,
     #[serde(default)]
     remote: remote::RawRemote,
+}
+
+/// `mode`: the four modes, and auto without the sandbox, which `--mode`
+/// has no name for.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum RawMode {
+    Read,
+    Ask,
+    Allow,
+    Auto,
+    AutoNoSandbox,
+}
+
+impl From<RawMode> for ModeChoice {
+    fn from(mode: RawMode) -> Self {
+        match mode {
+            RawMode::Read => PermissionMode::Read.into(),
+            RawMode::Ask => PermissionMode::Ask.into(),
+            RawMode::Allow => PermissionMode::Allow.into(),
+            RawMode::Auto => PermissionMode::Auto.into(),
+            RawMode::AutoNoSandbox => Self::AutoWithoutSandbox,
+        }
+    }
 }
 
 /// `[[hooks.<Event>]]`: the tools it matches, and its commands.
@@ -627,7 +663,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         .map_err(Problem::Model)?;
     Ok(Config {
         model,
-        mode: raw.mode,
+        mode: raw.mode.map(ModeChoice::from),
         endpoints,
         models: raw.models,
         env_exclude: raw.env_exclude,
@@ -782,7 +818,7 @@ impl RawMcpServer {
                 cwd,
             },
             (None, Some(url)) if !stdio_keys => Transport::Http(HttpServer {
-                url: http_url(&url).map_err(|why| Problem::McpUrl(name.to_owned(), why))?,
+                url: http_url(&url).map_err(|error| Problem::McpUrl(name.to_owned(), error))?,
                 bearer_token_env_var,
                 http_headers,
                 env_http_headers,
@@ -799,21 +835,21 @@ impl RawMcpServer {
 
 /// `url` parsed, when it uses `https`, or `http` to a loopback address,
 /// where nothing it carries leaves the machine.
-fn http_url(url: &str) -> Result<Url, String> {
-    let parsed = Url::parse(url).map_err(|error| error.to_string())?;
+fn http_url(url: &str) -> Result<Url, McpUrlError> {
+    let parsed = Url::parse(url)?;
     let loopback = match parsed.host() {
         Some(Host::Domain(domain)) => domain == "localhost",
         Some(Host::Ipv4(address)) => address.is_loopback(),
         Some(Host::Ipv6(address)) => address.is_loopback(),
-        None => return Err("it has no host".to_owned()),
+        None => return Err(McpUrlError::NoHost),
     };
     match parsed.scheme() {
         "https" => Ok(parsed),
         "http" if loopback => Ok(parsed),
-        scheme => Err(format!(
-            "`{scheme}` to {}",
-            parsed.host_str().unwrap_or_default()
-        )),
+        scheme => Err(McpUrlError::Scheme {
+            scheme: scheme.to_owned(),
+            host: parsed.host_str().unwrap_or_default().to_owned(),
+        }),
     }
 }
 

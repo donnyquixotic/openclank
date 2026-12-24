@@ -1,4 +1,5 @@
-use openclank_core::frontend::EventKind;
+use openclank_core::frontend::{EventKind, Retry};
+use openclank_core::provider::{ProviderError, UsageSeen};
 use openclank_core::record::{
     CommandRan, Exit, ModeSet, Money, PermissionMode, RecordBody, Seq, Spending, TurnEnd,
 };
@@ -48,7 +49,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     })));
     assert_eq!(
         shown(&status),
-        "• 0s · esc to stop · vendor/model · $0.01 + price unknown"
+        "● working 0s · esc to stop · vendor/model · $0.01 + price unknown"
     );
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(!status.working());
@@ -252,7 +253,10 @@ fn a_summary_outside_a_turn_shows_as_work_until_its_own_end() {
         window: 200_000,
     })));
     status.record(&started);
-    assert_eq!(shown(&status), "• 0s · esc to stop · $0 · 90% of context");
+    assert_eq!(
+        shown(&status),
+        "● working 0s · esc to stop · $0 · 90% of context"
+    );
     status.record(&error("model"));
     assert!(status.working(), "an unrelated refusal leaves it running");
     status.record(&RecordBody::Compacted(Compacted {
@@ -363,7 +367,7 @@ fn cost_breaks_the_spending_down_by_model_once_there_are_several() {
     assert_eq!(
         status.cost()[1..3],
         [
-            "  openrouter/vendor/opus    $0.3   1 request",
+            "  openrouter/vendor/opus    $0.30  1 request",
             "  openrouter/vendor/sonnet  $0.12  2 requests",
         ]
     );
@@ -371,7 +375,7 @@ fn cost_breaks_the_spending_down_by_model_once_there_are_several() {
 
 #[test]
 fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
-    use openclank_core::record::{Binding, ModelSet, RecordBody};
+    use openclank_core::record::{Binding, ModelSet, RecordBody, RequestStarted, Seq};
     let mut status = Status::default();
     status.apply(&record(header("vendor/session")));
     // `turn_started` runs on openrouter/vendor/model, as a planner would.
@@ -388,8 +392,34 @@ fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
     })));
     assert!(shown(&status).contains(" · vendor/model · "));
     assert_eq!(status.model(), Some("openrouter/vendor/next"));
+    // The fallback takes over inside the turn, at its first request.
+    status.apply(&record(RecordBody::RequestStarted(RequestStarted {
+        op: Seq(9),
+        attempt: 1,
+        endpoint: "openrouter".to_owned(),
+        model: "vendor/spare".to_owned(),
+    })));
+    assert!(shown(&status).contains(" · vendor/spare · "));
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(shown(&status).starts_with("○ vendor/next · "));
+}
+
+#[test]
+fn a_turn_that_alone_ran_on_the_fallback_gives_the_line_back_to_the_sessions_model() {
+    use openclank_core::record::{RecordBody, RequestStarted, Seq};
+    let mut status = Status::default();
+    status.apply(&record(header("vendor/session")));
+    status.apply(&turn_started());
+    status.apply(&record(RecordBody::RequestStarted(RequestStarted {
+        op: Seq(9),
+        attempt: 1,
+        endpoint: "openrouter".to_owned(),
+        model: "vendor/spare".to_owned(),
+    })));
+    assert!(shown(&status).contains(" · vendor/spare · "));
+    assert_eq!(status.model(), Some("openrouter/vendor/session"));
+    status.apply(&turn_finished(TurnEnd::Completed));
+    assert!(shown(&status).starts_with("○ vendor/session · "));
 }
 
 #[test]
@@ -503,49 +533,60 @@ fn narrowing(status: &mut Status, widths: &[u16]) -> Vec<String> {
 }
 
 #[test]
-fn the_line_narrows_as_d92_draws_it() {
-    let widths = [120, 80, 50, 30];
+fn the_line_narrows_by_importance_and_working_leaves_before_esc_to_stop_a_warning_or_the_time() {
+    let widths = [120, 80, 50, 42, 30, 24];
     let mut ask = a7(PermissionMode::Ask, AutoRuns::Sandboxed);
     assert_eq!(
-        narrowing(&mut ask, &widths)[..4],
+        narrowing(&mut ask, &widths),
         [
             "○ ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents · ? for help",
             "○ ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
             "○ ask · Haiku 5.5 · $0.0412 · 12% of context",
+            "○ ask · $0.0412 · 12% of context",
             "○ ask · Haiku 5.5 · $0.0412",
+            "○ ask · $0.0412",
+            "● working 2m 14s · esc to stop · ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● working 2m 14s · esc to stop · ask · Haiku 5.5 · $0.0412 · 12% of context",
+            "● working 2m 14s · esc to stop · ask · $0.0412",
+            "● 2m 14s · esc to stop · ask · $0.0412",
+            "● 2m 14s · ask · $0.0412",
+            "● 2m 14s · ask · $0.0412",
         ]
     );
     let mut allow = a7(PermissionMode::Allow, AutoRuns::Sandboxed);
     assert_eq!(
-        narrowing(&mut allow, &widths)[4..],
+        narrowing(&mut allow, &widths)[6..],
         [
-            "• 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "• 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context",
-            "• 2m 14s · esc to stop · allow · $0.0412",
-            "• 2m 14s · allow · $0.0412",
+            "● working 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● working 2m 14s · esc to stop · allow · Haiku 5.5 · $0.0412 · 12% of context",
+            "● working 2m 14s · esc to stop · allow · $0.0412",
+            "● 2m 14s · esc to stop · allow · $0.0412",
+            "● 2m 14s · allow · $0.0412",
+            "● allow · $0.0412",
         ]
     );
-    let widths = [120, 80, 50, 30, 24];
     let mut unsandboxed = a7(PermissionMode::Auto, AutoRuns::Unsandboxed);
     assert_eq!(
-        narrowing(&mut unsandboxed, &widths)[5..],
+        narrowing(&mut unsandboxed, &widths)[6..],
         [
-            "• 2m 14s · esc to stop · auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "• 2m 14s · esc to stop · auto (no sandbox) · $0.0412 · 12% of context",
-            "• 2m 14s · auto (no sandbox) · Haiku 5.5 · $0.0412",
-            "• no sandbox · $0.0412",
-            "• no sandbox · $0.0412",
+            "● working 2m 14s · esc to stop · auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● working 2m 14s · esc to stop · auto (no sandbox) · $0.0412 · 12% of context",
+            "● working 2m 14s · auto (no sandbox) · $0.0412",
+            "● 2m 14s · auto (no sandbox) · $0.0412",
+            "● no sandbox · $0.0412",
+            "● no sandbox · $0.0412",
         ]
     );
     let mut network = a7(PermissionMode::Auto, AutoRuns::SandboxedWithNetwork);
     assert_eq!(
-        narrowing(&mut network, &widths)[5..],
+        narrowing(&mut network, &widths)[6..],
         [
-            "• 2m 14s · esc to stop · auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
-            "• 2m 14s · esc to stop · auto (network) · Haiku 5.5 · $0.0412 · 12% of context",
-            "• 2m 14s · esc to stop · auto (network) · $0.0412",
-            "• 2m 14s · network · $0.0412",
-            "• network · $0.0412",
+            "● working 2m 14s · esc to stop · auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● working 2m 14s · esc to stop · auto (network) · $0.0412 · 12% of context",
+            "● 2m 14s · esc to stop · auto (network) · $0.0412",
+            "● 2m 14s · auto (network) · $0.0412",
+            "● 2m 14s · network · $0.0412",
+            "● network · $0.0412",
         ]
     );
 }
@@ -617,12 +658,12 @@ fn screens(width: u16) -> Vec<String> {
 }
 
 #[test]
-fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
+fn every_screens_status_line_at_80_and_120_columns() {
     assert_eq!(
         screens(80),
         [
             "○ ask · Haiku 5.5 · $0 · main · ? for help",
-            "• 2m 14s · esc to stop · allow · Haiku 5.5 · $0.19 · 27% of context",
+            "● working 2m 14s · esc to stop · allow · Haiku 5.5 · $0.19 · 27% of context",
             "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
             "○ allow · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
             "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
@@ -632,7 +673,7 @@ fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
         screens(120),
         [
             "○ ask · Haiku 5.5 · $0 · main · ? for help",
-            "• 2m 14s · esc to stop · allow · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
+            "● working 2m 14s · esc to stop · allow · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
             "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
             "○ allow · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
             "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
@@ -641,13 +682,13 @@ fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
 }
 
 #[test]
-fn every_screens_status_line_is_as_d92_draws_it_without_utf_8() {
+fn every_screens_status_line_without_utf_8() {
     crate::mark::use_plain_forms();
     assert_eq!(
         screens(80),
         [
             "o ask | Haiku 5.5 | $0 | main | ? for help",
-            "o 2m 14s | esc to stop | allow | Haiku 5.5 | $0.19 | 27% of context",
+            "* working 2m 14s | esc to stop | allow | Haiku 5.5 | $0.19 | 27% of context",
             "* needs you | ask | Haiku 5.5 | $0.27 | 41% of context | feat/json-status",
             "o allow | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
             "o ask | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
@@ -655,7 +696,7 @@ fn every_screens_status_line_is_as_d92_draws_it_without_utf_8() {
     );
     assert_eq!(
         screens(120)[1],
-        "o 2m 14s | esc to stop | allow | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
+        "* working 2m 14s | esc to stop | allow | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
     );
 }
 
@@ -696,23 +737,50 @@ fn the_line_narrows_the_same_in_its_plain_forms() {
     assert_eq!(
         narrowing(&mut unsandboxed, &widths)[2..],
         [
-            "o 2m 14s | esc to stop | auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
-            "o no sandbox | $0.0412",
+            "* working 2m 14s | esc to stop | auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
+            "* no sandbox | $0.0412",
         ]
     );
 }
 
-#[test]
-fn the_wait_before_a_retry_shows_its_time_left_until_the_next_attempt_starts() {
+/// A turn on `vendor/model` waiting `delay` to be sent the second time
+/// after `cause`.
+fn waiting(delay: Duration, cause: ProviderError) -> Status {
     let mut status = Status::default();
     status.apply(&record(header("vendor/model")));
     status.apply(&turn_started());
-    status.apply(&event(EventKind::Retrying {
-        delay: Duration::from_secs(133),
-    }));
+    status.apply(&event(EventKind::Retrying(Retry {
+        delay,
+        attempt: 2,
+        cause,
+    })));
+    status
+}
+
+fn busy() -> ProviderError {
+    ProviderError::Status {
+        code: 429,
+        retry_after: None,
+        body_excerpt: "slow down".to_owned(),
+        usage: UsageSeen::default(),
+    }
+}
+
+fn unreachable() -> ProviderError {
+    ProviderError::Unreachable {
+        address: "127.0.0.1:9".to_owned(),
+        cause: "connection refused".to_owned(),
+    }
+}
+
+#[test]
+fn the_wait_before_a_retry_shows_its_cause_time_left_and_attempt_until_the_next_starts() {
+    let mut status = waiting(Duration::from_secs(133), busy());
     let line = status.line(120, false, Instant::now()).to_string();
     assert!(
-        line.contains("will retry in 2m 13s · check your network"),
+        line.starts_with(
+            "● 0s · busy (429) · trying again in 2m 13s · attempt 2 of 3 · esc to stop · "
+        ),
         "{line}"
     );
     status.apply(&record(RecordBody::RequestStarted(
@@ -723,7 +791,98 @@ fn the_wait_before_a_retry_shows_its_time_left_until_the_next_attempt_starts() {
             model: "vendor/model".to_owned(),
         },
     )));
-    assert!(!shown(&status).contains("will retry"));
+    let line = shown(&status);
+    assert!(
+        !line.contains("busy") && !line.contains("attempt"),
+        "{line}"
+    );
+}
+
+#[test]
+fn only_a_connection_that_never_opened_says_to_check_the_network() {
+    let status = waiting(Duration::from_secs(2), unreachable());
+    let line = status.line(120, false, Instant::now()).to_string();
+    assert!(
+        line.starts_with(
+            "● 0s · couldn't connect · check your network · trying again in 2s · attempt 2 of 3 · "
+        ),
+        "{line}"
+    );
+    let silent = ProviderError::Transport {
+        reason: "no response in time".to_owned(),
+        usage: UsageSeen::default(),
+    };
+    for (cause, brief) in [(busy(), "busy (429)"), (silent, "no response in time")] {
+        let status = waiting(Duration::from_secs(2), cause);
+        let line = status.line(200, false, Instant::now()).to_string();
+        assert!(line.contains(brief), "{line}");
+        assert!(!line.contains("network"), "{line}");
+    }
+}
+
+#[test]
+fn a_narrow_line_keeps_the_cause_of_a_wait_then_its_time_then_the_attempt() {
+    let status = waiting(Duration::from_secs(2), busy());
+    let lines = [80, 50, 30, 8].map(|width| {
+        let line = status.line(width, false, Instant::now());
+        assert!(line.width() <= usize::from(width), "{line}");
+        line.to_string()
+    });
+    assert_eq!(
+        lines,
+        [
+            "● 0s · busy (429) · trying again in 2s · attempt 2 of 3 · esc to stop · $0",
+            "● 0s · busy (429) · trying again in 2s · $0",
+            "● 0s · busy (429) · $0",
+            "● $0",
+        ]
+    );
+    let status = waiting(Duration::from_secs(2), unreachable());
+    assert_eq!(
+        status.line(80, false, Instant::now()).to_string(),
+        "● 0s · couldn't connect · trying again in 2s · attempt 2 of 3 · esc to stop · $0"
+    );
+}
+
+#[test]
+fn a_line_whose_retry_waits_leaves_working_out_until_the_next_attempt_starts() {
+    let mut status = waiting(Duration::from_secs(2), busy());
+    for width in [80, 50] {
+        let line = status.line(width, false, Instant::now()).to_string();
+        assert!(!line.contains("working"), "{line}");
+    }
+    status.apply(&record(RecordBody::RequestStarted(
+        openclank_core::record::RequestStarted {
+            op: Seq(1),
+            attempt: 2,
+            endpoint: "openrouter".to_owned(),
+            model: "vendor/model".to_owned(),
+        },
+    )));
+    assert!(shown(&status).starts_with("● working 0s · "));
+}
+
+#[test]
+fn an_80_column_line_keeps_the_attempt_for_every_status_retried() {
+    for code in [408, 429, 500, 502, 503, 504, 529] {
+        let mut status = waiting(
+            Duration::from_secs(20),
+            ProviderError::Status {
+                code,
+                retry_after: None,
+                body_excerpt: String::new(),
+                usage: UsageSeen::default(),
+            },
+        );
+        status.mode = Some(PermissionMode::Allow.into());
+        status.spent.usd = "0.0412".parse().unwrap();
+        let line = status.line(80, false, Instant::now()).to_string();
+        assert!(line.contains(&format!("({code})")), "{line}");
+        assert!(
+            line.contains(" · trying again in 20s · attempt 2 of 3 · "),
+            "{line}"
+        );
+    }
 }
 
 #[test]

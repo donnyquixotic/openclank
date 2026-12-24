@@ -3,6 +3,7 @@
 //! and `/init` in a folder trusted just now whose project has no
 //! `AGENTS.md`.
 
+use openclank_core::frontend::WideFolder;
 use openclank_core::record::Binding;
 use ratatui::style::Style;
 
@@ -15,6 +16,11 @@ use crate::theme::{self, Role};
 /// Your skills and the project's, beside the built-in ones, as found when
 /// called: each name, and the first line of what it's for.
 pub type SkillMenu = Box<dyn Fn() -> Vec<(String, String)>>;
+
+/// The names an `@path` can go on with: those in a directory, its text up to
+/// the last `/`, that start with the text after it, sorted, a directory's
+/// with a `/` after it.
+pub type PathEntries = Box<dyn Fn(&str, &str) -> Vec<String>>;
 
 /// What launch knows as a session starts, which its first lines, `/mcp`
 /// and the Status tab show.
@@ -34,6 +40,8 @@ pub struct Start {
     pub mcp: Vec<(String, McpStart)>,
     /// What the start found of the sandbox.
     pub sandbox: SandboxCheck,
+    /// Which folder wider than a project the session works in, if one.
+    pub wide_folder: Option<WideFolder>,
     /// What a copy of a session another process holds says where the copy
     /// ends, in place of a fork's line.
     pub copied: Option<String>,
@@ -53,15 +61,12 @@ pub enum McpStart {
 /// What a start, or a switch to auto since, knows of the sandbox.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SandboxCheck {
-    /// A start outside auto doesn't probe it.
+    /// Only auto in the sandbox probes it.
     #[default]
     NotChecked,
     /// It was probed, and it works.
     Ready,
-    /// Off, by `--no-sandbox` or a switch to auto without it: auto runs
-    /// commands as you.
-    Off,
-    /// A switch to auto was refused, as this says.
+    /// The last switch to auto was refused, as this says.
     Unavailable(String),
 }
 
@@ -72,6 +77,7 @@ impl App {
     pub fn with_start(mut self, start: &Start) -> Self {
         self.transcript.show(start_rows(start));
         self.sandbox.clone_from(&start.sandbox);
+        self.wide_folder = start.wide_folder;
         self.copied.clone_from(&start.copied);
         self.mcp.clone_from(&start.mcp);
         self.name_folder(&start.folder);
@@ -85,6 +91,13 @@ impl App {
     pub fn with_skills(mut self, menu: SkillMenu) -> Self {
         self.skill_menu = Some(menu);
         self.find_skills();
+        self
+    }
+
+    /// The interface completing an `@path` on Tab from what `entries` finds.
+    #[must_use]
+    pub fn with_path_entries(mut self, entries: PathEntries) -> Self {
+        self.path_entries = Some(entries);
         self
     }
 
@@ -126,6 +139,7 @@ mod tests {
     use ratatui::style::Modifier;
 
     use super::*;
+    use crate::picker::Typing;
     use crate::testing::{draw, texts};
 
     /// A1's start: an ordinary one, in ask.
@@ -144,6 +158,7 @@ mod tests {
                 ("github".to_owned(), McpStart::Started(3)),
             ],
             sandbox: SandboxCheck::NotChecked,
+            wide_folder: None,
             copied: None,
         }
     }
@@ -225,7 +240,11 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &app.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows(80, true).iter().map(Row::text).collect();
+        let rows: Vec<String> = picker
+            .rows(80, Typing::Closes, &app.redactor)
+            .iter()
+            .map(Row::text)
+            .collect();
         assert_eq!(
             rows,
             [
@@ -248,7 +267,11 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &offered.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows(80, true).iter().map(Row::text).collect();
+        let rows: Vec<String> = picker
+            .rows(80, Typing::Closes, &app.redactor)
+            .iter()
+            .map(Row::text)
+            .collect();
         assert!(
             !rows.iter().any(|row| row.contains("Add Context7")),
             "{rows:?}"
@@ -262,7 +285,11 @@ mod tests {
         let Some(crate::app::Open::Picker(picker, _)) = &none.picker else {
             panic!("no list open")
         };
-        let rows: Vec<String> = picker.rows(100, true).iter().map(Row::text).collect();
+        let rows: Vec<String> = picker
+            .rows(100, Typing::Closes, &app.redactor)
+            .iter()
+            .map(Row::text)
+            .collect();
         assert_eq!(
             rows[1..3],
             [

@@ -9,8 +9,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::frontend::{Command, Permissions, PromptAnswer};
-use crate::permissions::Decision;
-use crate::permissions::RuleFiles;
+use crate::permissions::{Decision, ModeChoice, RuleFiles};
 use crate::record::{DenyReason, Exit, Sandbox, ToolIntent, ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
 use crate::tools::command::{AutoRuns, CommandBackend, CommandError, Shell};
@@ -18,10 +17,12 @@ use crate::tools::{FileTools, MAX_TIMEOUT_S, ShellCall, Stop, Stopped};
 use crate::workspace::Workspace;
 
 mod allow_rules;
+mod switching;
 
 /// Runs nothing: remembers each command it was asked to run and where,
 /// does to the files what `effect` does for it, prints `output` and ends as
-/// `end` says. Auto mode starts as `auto` says.
+/// `end` says. Auto mode starts as `auto` says; its error is why the
+/// sandbox can't start.
 pub(super) struct Backend {
     pub(super) ran: Arc<Mutex<Vec<String>>>,
     pub(super) placed: Arc<Mutex<Vec<Sandbox>>>,
@@ -29,8 +30,8 @@ pub(super) struct Backend {
     pub(super) output: Vec<u8>,
     end: fn() -> Result<Exit, CommandError>,
     pub(super) auto: Result<AutoRuns, String>,
-    /// Whether [`CommandBackend::drop_sandbox`] was called.
-    pub(super) dropped: Arc<Mutex<bool>>,
+    /// What the last [`CommandBackend::switch`] was taken for.
+    pub(super) switched: Arc<Mutex<Option<ModeChoice>>>,
     /// What the last [`CommandBackend::set_network`] asked for.
     network: Mutex<Option<bool>>,
     /// Set for commands that run on, as a server does: once its output is
@@ -49,7 +50,7 @@ impl Default for Backend {
             output: Vec::new(),
             end: || Ok(Exit::Code(0)),
             auto: Ok(AutoRuns::Sandboxed),
-            dropped: Arc::default(),
+            switched: Arc::default(),
             network: Mutex::default(),
             runs_on: None,
             shell: Shell::Bash,
@@ -92,24 +93,42 @@ impl CommandBackend for Backend {
     }
 
     fn auto(&self) -> Result<AutoRuns, String> {
-        if *self.dropped.lock().unwrap() {
-            return Ok(AutoRuns::Unsandboxed);
+        match self.runs() {
+            AutoRuns::Unsandboxed => Ok(AutoRuns::Unsandboxed),
+            sandboxed => self.auto.clone().map(|_| sandboxed),
         }
-        let network = *self.network.lock().unwrap();
-        self.auto.clone().map(|auto| match (auto, network) {
-            (AutoRuns::Unsandboxed, _) | (_, None) => auto,
-            (_, Some(true)) => AutoRuns::SandboxedWithNetwork,
-            (_, Some(false)) => AutoRuns::Sandboxed,
-        })
     }
 
-    fn drop_sandbox(&self) -> Result<(), String> {
-        *self.dropped.lock().unwrap() = true;
-        Ok(())
+    fn switch(&self, choice: ModeChoice) -> Result<AutoRuns, String> {
+        if choice == ModeChoice::Mode(PermissionMode::Auto) {
+            self.auto.clone()?;
+        }
+        *self.switched.lock().unwrap() = Some(choice);
+        Ok(self.runs())
     }
 
-    fn set_network(&self, network: bool) {
+    fn set_network(&self, network: bool) -> AutoRuns {
         *self.network.lock().unwrap() = Some(network);
+        self.runs()
+    }
+}
+
+impl Backend {
+    fn runs(&self) -> AutoRuns {
+        let off = match *self.switched.lock().unwrap() {
+            Some(choice) => choice == ModeChoice::AutoWithoutSandbox,
+            None => self.auto == Ok(AutoRuns::Unsandboxed),
+        };
+        let network = self
+            .network
+            .lock()
+            .unwrap()
+            .unwrap_or(self.auto == Ok(AutoRuns::SandboxedWithNetwork));
+        match (off, network) {
+            (true, _) => AutoRuns::Unsandboxed,
+            (false, true) => AutoRuns::SandboxedWithNetwork,
+            (false, false) => AutoRuns::Sandboxed,
+        }
     }
 }
 
@@ -550,6 +569,24 @@ fn the_rules_are_read_again_as_the_turn_starts() {
         Backend::default(),
     );
     assert_eq!(ran.commands, ["make all"]);
+}
+
+#[test]
+fn a_rules_file_that_broke_since_still_allows_and_denies_as_last_read() {
+    let project = Project::new("allow = [\"make\"]\ndeny = [\"cargo\"]\n");
+    let rules = project.scratch.join("config/rules.toml");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        Ending::Interactive,
+        &["make all", "cargo test"],
+        vec![NO, NO],
+        &[],
+        &|| fs::write(&rules, "allow = [\n").unwrap(),
+        Backend::default(),
+    );
+    assert_eq!(ran.commands, ["make all"]);
+    assert_eq!(ran.prompts(), Vec::<Vec<String>>::new());
 }
 
 #[test]
@@ -1131,7 +1168,6 @@ fn a_switch_to_auto_is_refused_with_why_it_cannot_start_and_taken_when_it_can() 
 fn the_switch_without_the_sandbox_records_auto_alone_and_runs_every_command_as_you() {
     let project = Project::new("");
     let backend = Backend::default();
-    let dropped = Arc::clone(&backend.dropped);
     let install = outside("npm install");
     let ran = turn_with(
         &project,
@@ -1143,7 +1179,6 @@ fn the_switch_without_the_sandbox_records_auto_alone_and_runs_every_command_as_y
         &|| {},
         backend,
     );
-    assert!(*dropped.lock().unwrap());
     assert_eq!(ran.placed, [Sandbox::Outside, Sandbox::Outside]);
     assert_eq!(ran.outside_prompts(), Vec::<bool>::new());
     // The interface hears the sandbox is off before the mode it's off in,
@@ -1151,7 +1186,7 @@ fn the_switch_without_the_sandbox_records_auto_alone_and_runs_every_command_as_y
     let off = ran
         .events
         .iter()
-        .position(|event| event.kind == EventKind::SandboxOff)
+        .position(|event| event.kind == EventKind::AutoRuns(AutoRuns::Unsandboxed))
         .unwrap();
     let modes: Vec<(usize, serde_json::Value)> = ran
         .events
@@ -1181,7 +1216,7 @@ fn the_switch_without_the_sandbox_records_auto_alone_and_runs_every_command_as_y
 fn text_naming_the_switch_is_input_for_the_model_and_leaves_the_sandbox_on() {
     let project = Project::new("");
     let backend = Backend::default();
-    let dropped = Arc::clone(&backend.dropped);
+    let switched = Arc::clone(&backend.switched);
     let text = "/permissions auto --no-sandbox";
     let ran = turn_with(
         &project,
@@ -1196,11 +1231,11 @@ fn text_naming_the_switch_is_input_for_the_model_and_leaves_the_sandbox_on() {
         &|| {},
         backend,
     );
-    assert!(!*dropped.lock().unwrap());
+    assert_eq!(*switched.lock().unwrap(), None);
     assert!(
         !ran.events
             .iter()
-            .any(|event| event.kind == EventKind::SandboxOff)
+            .any(|event| matches!(event.kind, EventKind::AutoRuns(_)))
     );
     assert!(
         ran.bodies

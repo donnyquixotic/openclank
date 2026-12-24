@@ -8,21 +8,26 @@ use std::collections::HashMap;
 use std::mem;
 use std::time::{Duration, Instant};
 
-use openclank_core::frontend::{Command, Event, EventKind, FALLBACK, PromptAnswer};
+use openclank_core::frontend::{Command, Event, EventKind, PromptAnswer};
 use openclank_core::record::{
-    AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent, Usage,
+    AgentEnding, AgentReport, Delegated, Op, Record, RecordBody, Refusal, SessionId, Spending,
+    ToolIntent, Usage,
 };
-use openclank_core::tools::WebFetchArgs;
+use openclank_core::tools::{ShellCall, WebFetchArgs};
 use serde_json::Value;
 
 use super::background_commands::Task;
-use super::tasks::TaskRow;
+use super::tasks::{Counts, TaskRow};
 use super::{App, kind};
 use crate::mark::{self, Mark};
 use crate::prompt::Prompt;
 use crate::row::Row;
 use crate::status::{self, Price};
 use crate::transcript::{self, Transcript};
+
+/// How long you type and paste nothing, in the input box or a list's
+/// filter, before an approval opens, so what you're typing never answers it.
+const TYPING_IDLE: Duration = Duration::from_secs(1);
 
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
@@ -53,8 +58,8 @@ pub(super) struct Agent {
     started: Option<Instant>,
     /// When it started, in milliseconds since 1970, as its record says.
     began: Option<u64>,
-    /// How long it ran, from its records; `None` for one interrupted,
-    /// whose end is written on resume.
+    /// How long it ran, from its records, once its turn ended; `None` for
+    /// one interrupted, whose end is written on resume.
     took: Option<Duration>,
 }
 
@@ -64,15 +69,23 @@ impl Agent {
         &self.name
     }
 
-    /// What it did last, if `latest`, then its steps and what it spent.
-    fn progress(&self, latest: bool) -> String {
+    /// What it did last, then its steps and what it spent.
+    fn progress(&self) -> String {
         self.latest
             .iter()
-            .filter(|_| latest)
             .cloned()
             .chain([steps(self.steps), self.spending()])
             .collect::<Vec<_>>()
             .join(mark::separator())
+    }
+
+    /// Its steps, then `time`, if known, and what it spent.
+    fn counts(&self, time: Option<Duration>) -> Counts {
+        Counts {
+            steps: Some(steps(self.steps)),
+            time: time.map(status::elapsed),
+            cost: Some(self.spending()),
+        }
     }
 
     /// What it spent: its tokens on this computer.
@@ -124,14 +137,14 @@ impl App {
             return true;
         };
         let body = &appended.record.body;
-        self.agent_record(event.session, body);
+        self.agent_record(event.session, &appended.record);
         let Some(agent) = self.agents.get(&event.session) else {
             return true;
         };
         let mut asked = None;
         let mut answered = None;
         match body {
-            RecordBody::Error(error) if error.class == FALLBACK => {
+            RecordBody::Error(error) if error.is(Refusal::Fallback) => {
                 self.transcript
                     .notice(&[format!("{}: {}", agent.name, error.message)]);
             }
@@ -143,7 +156,7 @@ impl App {
                 let tool = agent.tools.get(&requested.op).map(String::as_str);
                 let kind = kind(
                     requested,
-                    tool == Some("shell"),
+                    tool == Some(ShellCall::NAME),
                     tool == Some(WebFetchArgs::NAME),
                     tool.is_some_and(|tool| tool.starts_with(openclank_core::tools::mcp::PREFIX)),
                 );
@@ -159,9 +172,8 @@ impl App {
             RecordBody::TurnFinished(_) => answered = Some(None),
             _ => {}
         }
-        if let Some(prompt) = asked {
-            self.ask(prompt);
-        }
+        self.rules_record(Some(event.session), body);
+        self.waiting.extend(asked);
         if let Some(op) = answered {
             self.close_prompt(Some(event.session), op);
         }
@@ -171,11 +183,11 @@ impl App {
     /// Takes one record of the agent `session` into what is known of it, as
     /// it happens or from a resumed session's history: its requests count
     /// with the session's.
-    pub(super) fn agent_record(&mut self, session: SessionId, body: &RecordBody) {
+    pub(super) fn agent_record(&mut self, session: SessionId, record: &Record) {
         let Some(agent) = self.agents.get_mut(&session) else {
             return;
         };
-        match body {
+        match &record.body {
             RecordBody::RequestStarted(started) => {
                 if started.attempt == 1 {
                     agent.steps += 1;
@@ -197,6 +209,9 @@ impl App {
                 agent.tools.insert(call.op, call.tool.clone());
             }
             RecordBody::ToolIntent(intent) => agent.latest = Some(step(intent)),
+            RecordBody::TurnFinished(_) => {
+                agent.took = status::between(agent.began, record.millis());
+            }
             RecordBody::UserInput(input) if agent.task.is_empty() => {
                 input
                     .text
@@ -214,27 +229,27 @@ impl App {
     pub(super) fn reported(&mut self, report: &AgentReport, written: Option<u64>) {
         let sep = mark::separator();
         let how = ended(report.ending);
-        let numbers = match self.agents.get_mut(&report.child) {
+        let (task, numbers) = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
-                agent.took = status::between(agent.began, written)
+                // Its report waits for a safe point of the session's turn, so
+                // it's timed from its own last record, if it wrote one.
+                agent.took = agent
+                    .took
+                    .or_else(|| status::between(agent.began, written))
                     .filter(|_| report.ending != AgentEnding::Interrupted);
-                format!("{sep}{}", agent.progress(false))
+                let numbers = format!("{sep}{}", agent.counts(agent.took).joined());
+                (agent.task.as_str(), numbers)
             }
-            None => String::new(),
+            None => ("", String::new()),
         };
         let said = format!("{} {how}", report.label);
-        // An agent that failed or was stopped says so as a turn does; one
-        // that finished or was cut off stays a note.
-        match report.ending {
-            AgentEnding::Failed | AgentEnding::Stopped => {
-                let mark = ending_mark(report.ending);
-                let row = transcript::ended_row(mark, &said, &numbers);
-                self.transcript.show(vec![row]);
-            }
-            AgentEnding::Finished | AgentEnding::Interrupted => {
-                self.transcript.notice(&[format!("{said}{numbers}")]);
-            }
+        if report.ending == AgentEnding::Interrupted {
+            self.transcript.notice(&[format!("{said}{numbers}")]);
+        } else {
+            let mark = ending_mark(report.ending);
+            let row = transcript::ended_row(mark, &said, task, &numbers);
+            self.transcript.show(vec![row]);
         }
     }
 
@@ -243,16 +258,11 @@ impl App {
     /// steps, time and cost. An agent that asks shows as running, since its
     /// approval stands in `/tasks`' place until it's answered.
     pub(super) fn agent_task(&self, child: SessionId, now: Instant) -> Option<TaskRow> {
-        let sep = mark::separator();
         let agent = self.agents.get(&child)?;
-        let time = match agent.ending {
-            None => agent
-                .started
-                .map(|started| now.saturating_duration_since(started)),
-            Some(_) => agent.took,
-        }
-        .map(status::elapsed);
-        let counts = [Some(steps(agent.steps)), time, Some(agent.spending())];
+        let time = agent.took.or_else(|| {
+            let started = agent.started.filter(|_| agent.ending.is_none())?;
+            Some(now.saturating_duration_since(started))
+        });
         let (mark, state) = match agent.ending {
             None => (Mark::Working, agent.latest.clone().unwrap_or_default()),
             Some(ending) => (ending_mark(ending), ended(ending).to_owned()),
@@ -262,7 +272,7 @@ impl App {
             name: agent.name.clone(),
             work: agent.task.clone(),
             state,
-            counts: counts.into_iter().flatten().collect::<Vec<_>>().join(sep),
+            counts: agent.counts(time),
         })
     }
 
@@ -295,22 +305,31 @@ impl App {
         })
     }
 
-    /// Opens `prompt`, or queues it behind the one open: approvals open one
-    /// at a time, in the order they're asked.
-    pub(super) fn ask(&mut self, prompt: Prompt) {
-        if self.prompt.is_some() {
-            self.waiting.push_back(prompt);
-        } else {
-            self.open(prompt);
+    /// Opens the approval waiting longest, unless one is open or you typed
+    /// within [`TYPING_IDLE`] of `now`: approvals open one at a time, in the
+    /// order they're asked.
+    pub(super) fn open_waiting(&mut self, now: Instant) {
+        let typing = self
+            .typed
+            .is_some_and(|typed| now.saturating_duration_since(typed) < TYPING_IDLE);
+        if self.prompt.is_none()
+            && !typing
+            && let Some(next) = self.waiting.pop_front()
+        {
+            self.open(next);
         }
     }
 
-    /// Opens the next approval waiting, if any.
-    pub(super) fn open_next(&mut self) {
-        self.prompt = None;
-        if let Some(next) = self.waiting.pop_front() {
-            self.open(next);
+    /// Opens at `now` the approval your typing held, once you've stopped,
+    /// and makes the bell due when it should ring; whether it opened one.
+    pub(crate) fn open_held(&mut self, now: Instant) -> bool {
+        if self.prompt.is_some() {
+            return false;
         }
+        let before = self.watched();
+        self.open_waiting(now);
+        self.ring_since(before);
+        self.prompt.is_some()
     }
 
     /// Shows what `prompt`'s call will do, then its question; an agent's
@@ -355,15 +374,13 @@ impl App {
 
     /// Closes the prompt for `op`, or every prompt for `None`, that the
     /// session `session` asked (`None` for the session's own), whether open
-    /// or waiting, and opens the next one waiting.
+    /// or waiting.
     pub(super) fn close_prompt(&mut self, session: Option<SessionId>, op: Option<Op>) {
         let asked = |prompt: &Prompt| {
             prompt.agent_session() == session && op.is_none_or(|op| prompt.op() == op)
         };
         self.waiting.retain(|prompt| !asked(prompt));
-        if self.prompt.as_ref().is_some_and(asked) {
-            self.open_next();
-        }
+        self.prompt.take_if(|prompt| asked(prompt));
     }
 }
 
@@ -421,7 +438,7 @@ impl App {
     fn agent_thread(&self, child: SessionId) -> Option<(String, String, String, Vec<Vec<Row>>)> {
         let sep = mark::separator();
         let agent = self.agents.get(&child)?;
-        let progress = agent.progress(true);
+        let progress = agent.progress();
         let state = match agent.ending {
             None => progress,
             Some(ending) => format!("{}{sep}{progress}", ended(ending)),
@@ -436,7 +453,7 @@ impl App {
     pub(super) fn show_whole(&mut self, searched: bool, kept_in_thread: Option<bool>) {
         let open = match self.viewing {
             Some(Task::Agent(child)) => Some(child),
-            _ => None,
+            Some(Task::Command(..)) | None => None,
         };
         self.transcript
             .set_searched(searched, kept_in_thread == Some(false));

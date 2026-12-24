@@ -38,6 +38,11 @@ pub(crate) struct Row {
     /// What the row is painted in, to the window's edge, under its own
     /// styles; `None` for none.
     fill: Option<Style>,
+    /// The span of `body` cut so that the row takes one line, and the
+    /// fewest cells it's cut to; `None` for a row that wraps whole.
+    label: Option<(usize, u16)>,
+    /// Whether it's one line that touches another in the minimal view.
+    touching: bool,
 }
 
 /// How a row sits under the call or heading above it: [`NEST`] cells in,
@@ -61,6 +66,9 @@ const NESTED_FROM: u16 = 50;
 /// What a wide tab becomes; no terminal tab stop survives wrapping.
 const TAB: &str = "    ";
 
+/// The fewest cells a label is cut to; with less room it's left out.
+const LABEL_CELLS: u16 = 8;
+
 impl Row {
     /// A row whose first wrapped line starts with `lead` and whose later
     /// ones start with `hang`.
@@ -72,7 +80,22 @@ impl Row {
             needs: None,
             nest: None,
             fill: None,
+            label: None,
+            touching: false,
         }
+    }
+
+    /// The row, as one line that touches another in the minimal view.
+    pub(crate) fn touching(self) -> Self {
+        Self {
+            touching: true,
+            ..self
+        }
+    }
+
+    /// Whether the row touches another such line in the minimal view.
+    pub(crate) const fn is_touching(&self) -> bool {
+        self.touching
     }
 
     /// The row, painted in `fill` to the window's edge.
@@ -115,6 +138,43 @@ impl Row {
         }
     }
 
+    /// Appends `text` as [`Row::push`] does, as the row's label: the one
+    /// part cut, or left out, for the row to take one line.
+    pub(crate) fn push_label(&mut self, text: &str, style: Style) {
+        self.push_cut(text, style, LABEL_CELLS);
+    }
+
+    /// Appends `text` as [`Row::push`] does, left out where the row
+    /// wouldn't take one line with it.
+    pub(crate) fn push_if_it_fits(&mut self, text: &str, style: Style) {
+        self.push_cut(text, style, screen::width(text));
+    }
+
+    /// Appends `text` as the row's label, cut to no fewer cells than
+    /// `least`.
+    fn push_cut(&mut self, text: &str, style: Style, least: u16) {
+        if !text.is_empty() {
+            self.label = Some((self.body.len(), least));
+            self.push(text, style);
+        }
+    }
+
+    /// The row with its label, the span `at`, cut to the room the rest
+    /// leaves it in `width` columns, or left out with less than `least`.
+    fn labelled(&self, at: usize, least: u16, width: u16) -> Self {
+        let mut row = Self {
+            label: None,
+            ..self.clone()
+        };
+        let label = mem::take(&mut row.body[at].content);
+        let rest = spans_width(&self.prefixes(width).0) + spans_width(&row.body);
+        let room = width.saturating_sub(u16::try_from(rest).unwrap_or(u16::MAX));
+        if room >= least || label.cell_width() <= room {
+            row.body[at].content = screen::cut(&label, room).into();
+        }
+        row
+    }
+
     /// The row wrapped to `width` columns: broken at the last space that
     /// fits, or inside a word longer than the line, never inside a
     /// grapheme, each measured as ratatui draws it so no line it is given is
@@ -133,6 +193,9 @@ impl Row {
     pub(crate) fn wrap_joined(&self, width: u16) -> Vec<(Line<'static>, Join)> {
         if width == 0 || self.needs.is_some_and(|needs| width < needs) {
             return Vec::new();
+        }
+        if let Some((at, least)) = self.label {
+            return self.labelled(at, least, width).wrap_joined(width);
         }
         let (lead, hang) = self.prefixes(width);
         // A prefix leaves at least one cell, so every row advances.
@@ -391,7 +454,8 @@ pub fn inert(text: &str) -> Cow<'_, str> {
 
 /// Control characters, and the formatting characters that reorder text on
 /// screen without being seen.
-const fn is_hidden(c: char) -> bool {
+#[must_use]
+pub const fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
@@ -417,6 +481,13 @@ mod tests {
 
     fn texts(lines: &[Line<'_>]) -> Vec<String> {
         lines.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn an_empty_label_leaves_the_row_wrapping_whole() {
+        let mut row = Row::plain("one two");
+        row.push_label("", Style::new());
+        assert_eq!(texts(&row.wrap(4)), ["one", "two"]);
     }
 
     #[test]

@@ -7,18 +7,21 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
-use openclank_core::frontend::{Command, Event, EventKind, MODE_REFUSED, SANDBOX_OFF, Submission};
+use openclank_core::frontend::{
+    Command, Event, EventKind, Submission, WideFolder, sandbox_off, still_outside,
+};
 use openclank_core::provider::{EndpointId, ModelRef};
 use std::collections::{HashMap, VecDeque};
 
-use openclank_core::permissions::Autonomy;
+use openclank_core::permissions::{Autonomy, ModeChoice};
 use openclank_core::record::{
     ApprovalRequested, Binding, Effort, ForSession, InputSource, Op, PermissionMode, Record,
-    RecordBody, Seq, SessionId, TurnEnd, since_fork,
+    RecordBody, Refusal, SessionId, TurnEnd, since_fork,
 };
 use openclank_core::redact::Redactor;
 use openclank_core::tools::command::AutoRuns;
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
@@ -30,7 +33,7 @@ use crate::command::{
 };
 use crate::input::{Edit, Input};
 use crate::menu::{Chose, Menu};
-use crate::picker::{Picked, Picker};
+use crate::picker::{Picked, Picker, Typing};
 use crate::prompt::{Kind, Prompt};
 use crate::remote::{Asking, Remote};
 use crate::resume::{Resumable, ResumeList, Sessions};
@@ -44,20 +47,20 @@ use crate::transcript::{Transcript, counted, note_row, push_counted};
 mod agents;
 mod attention;
 mod background_commands;
-mod fork;
-mod model;
-mod review;
-pub(crate) use background_commands::Task;
 mod config;
 mod doctor;
+mod fork;
+mod model;
 mod permissions;
 mod remote;
+mod review;
 mod start;
 mod tasks;
 
+pub(crate) use background_commands::Task;
 use model::Details;
 pub use model::ModelDetails;
-pub use start::{McpStart, SandboxCheck, SkillMenu, Start};
+pub use start::{McpStart, PathEntries, SandboxCheck, SkillMenu, Start};
 
 /// Whether a model takes an effort level.
 type Reasons = Box<dyn Fn(&ModelRef) -> bool>;
@@ -82,15 +85,7 @@ pub struct App {
     find: Option<String>,
     /// Whether the terminal's view, then the phone's, has search open.
     searching: [bool; 2],
-    /// Your messages that began a turn, oldest first, which `/fork` can go
-    /// back to: where the fork's copy ends, and what goes into its input.
-    fork_points: Vec<(Seq, String)>,
-    /// The goal set just before the next message, which forking from that
-    /// message leaves out.
-    goal_set: Option<Seq>,
-    /// The message picked for the fork's input, which the fork takes once
-    /// written.
-    fork_draft: Option<String>,
+    fork: fork::Fork,
     /// The sessions of the list `/resume` opened last, by their numbers,
     /// less one, which `/resume` and a number picks from.
     listed: Vec<SessionId>,
@@ -103,13 +98,14 @@ pub struct App {
     /// What the start, or a switch to auto since, found of the
     /// sandbox, which the Status tab shows.
     sandbox: SandboxCheck,
+    /// Which folder wider than a project the session works in, if one.
+    wide_folder: Option<WideFolder>,
     /// The MCP servers in your configuration, as the start found them,
     /// which `/mcp` lists.
     mcp: Vec<(String, McpStart)>,
     /// Starts doctor's report, which arrives redacted on the receiver.
     doctor: Option<Box<dyn Fn() -> Receiver<Vec<String>>>>,
-    /// The report `/doctor` waits for.
-    checking: Option<Receiver<Vec<String>>>,
+    checking: Option<doctor::Checking>,
     /// Your configuration file, which `/config`'s panel reads and saves;
     /// `None` without a configuration directory.
     personal: Option<Box<dyn Personal>>,
@@ -141,8 +137,11 @@ pub struct App {
     next: Option<Next>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
-    /// The approvals asked while one was open, oldest first.
+    /// The approvals asked and not yet opened, oldest first.
     waiting: VecDeque<Prompt>,
+    /// When the input box or a list's filter last took what you typed or
+    /// pasted.
+    typed: Option<Instant>,
     /// Answers to waiting requests that "don't ask again" settled, sent
     /// after its own.
     settled: Vec<Command>,
@@ -152,11 +151,7 @@ pub struct App {
     /// How many confirmations a list has asked, `/undo`'s or the offer to
     /// accept a plan, so each is a new question.
     confirmations: u32,
-    /// The autonomy switch just asked to turn and how, until
-    /// `/permissions`' panel opens again.
-    turned: Option<(Autonomy, bool)>,
-    /// The mode Shift+Tab just asked for, until the next mode is recorded.
-    cycled_to: Option<PermissionMode>,
+    asked: permissions::Asked,
     /// Whether `/plan` asked for a plan that is not yet accepted, so each
     /// turn that completes offers to accept it.
     planning: bool,
@@ -184,8 +179,13 @@ pub struct App {
     menu: Menu,
     /// Finds the skills the menu lists.
     skill_menu: Option<SkillMenu>,
+    /// Finds what Tab completes an `@path` with.
+    path_entries: Option<PathEntries>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
+    /// The offer to accept a plan that [`Self::close_offer`] closed since
+    /// the terminal last looked, by its number among the confirmations.
+    offer_closed: Option<u32>,
     /// Where what the interface takes in now was typed.
     keyboard: Keyboard,
 }
@@ -254,6 +254,10 @@ pub(crate) enum Question {
 }
 
 /// The list open, which takes the keys.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the app holds one list at a time, never a collection of them"
+)]
 enum Open {
     Picker(Picker, Picking),
     Resume(ResumeList),
@@ -266,6 +270,7 @@ enum Picking {
     Model,
     /// The confirmation about this turn.
     Undo(u32),
+    /// The offer to accept the plan.
     Plan,
     /// `/config`'s Config tab.
     Settings,
@@ -294,14 +299,22 @@ enum Picking {
 }
 
 impl Open {
+    /// Whether typing narrows the list.
+    fn filters(&self) -> bool {
+        match self {
+            Self::Picker(picker, _) => picker.filter().is_some(),
+            Self::Resume(_) => true,
+            Self::Changes(_) => false,
+        }
+    }
+
     /// Whether typing closes the list and goes into the input, as for a
     /// list that takes only the arrows, Enter and Esc; one that filters by
-    /// typing, an open file and a question keep their keys.
-    const fn yields_to_typing(&self) -> bool {
+    /// typing, an open file, and a question stay open.
+    fn yields_to_typing(&self) -> bool {
         match self {
-            Self::Picker(_, picking) => match picking {
-                Picking::Model
-                | Picking::Settings
+            Self::Picker(picker, picking) => match picking {
+                Picking::Settings
                 | Picking::Effort
                 | Picking::Theme
                 | Picking::Status
@@ -309,15 +322,28 @@ impl Open {
                 | Picking::Remote
                 | Picking::Modes
                 | Picking::Autonomy(_)
-                | Picking::Permissions
-                | Picking::Setting(_)
-                | Picking::Fork => true,
-                Picking::Undo(_) | Picking::Plan | Picking::TakeOver(_) => false,
+                | Picking::Permissions => true,
+                // A model line's choices filter.
+                Picking::Setting(_) => picker.filter().is_none(),
+                Picking::Model
+                | Picking::Fork
+                | Picking::Undo(_)
+                | Picking::Plan
+                | Picking::TakeOver(_) => false,
             },
             Self::Resume(_) => false,
             Self::Changes(view) => !view.is_open(),
         }
     }
+}
+
+/// What drawing the viewport tells the fullscreen view.
+pub(crate) struct Drawn {
+    /// Whether the question open, if any, was drawn whole.
+    pub(crate) question_shown: bool,
+    /// The draft's rows, without their prompt and hang.
+    pub(crate) draft: Vec<Fitted>,
+    pub(crate) draft_area: Rect,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -329,7 +355,7 @@ struct View {
     question: Option<usize>,
     /// Where among `live` the selection of the list open begins.
     selected: Option<usize>,
-    input: Vec<Line<'static>>,
+    input: Vec<Fitted>,
     /// Where the cursor sits among the input's lines, if anywhere.
     cursor: Option<Position>,
     status: Line<'static>,
@@ -477,12 +503,18 @@ impl App {
         self
     }
 
-    /// The interface for a session whose auto runs commands as
-    /// `auto` says, which the status line shows; without the sandbox,
-    /// a notice says so too.
+    /// The interface for a session whose auto runs commands as `auto` says
+    /// at its start.
     #[must_use]
     pub const fn with_auto(mut self, auto: AutoRuns) -> Self {
         self.status.auto = auto;
+        self
+    }
+
+    /// Sets whether Shift+Tab reaches auto without the sandbox.
+    #[must_use]
+    pub const fn with_unsandboxed_key(mut self, on: bool) -> Self {
+        self.status.unsandboxed_key = on;
         self
     }
 
@@ -588,21 +620,21 @@ impl App {
 
     /// The session's mode, once its records name it.
     #[must_use]
-    pub const fn mode(&self) -> Option<PermissionMode> {
+    pub const fn mode(&self) -> Option<ModeChoice> {
         self.status.mode()
+    }
+
+    /// Whether Shift+Tab reaches auto without the sandbox, which the session
+    /// opened next keeps.
+    #[must_use]
+    pub const fn unsandboxed_key(&self) -> bool {
+        self.status.unsandboxed_key
     }
 
     /// The session model in force, as `endpoint/model`, and its effort.
     #[must_use]
     pub fn model(&self) -> Option<(String, Option<Effort>)> {
         Some((self.status.model()?.to_owned(), self.status.effort()))
-    }
-
-    /// Whether auto runs commands without the sandbox, as `--no-sandbox`
-    /// or a switch to auto without it asked.
-    #[must_use]
-    pub fn sandbox_off(&self) -> bool {
-        self.status.auto == AutoRuns::Unsandboxed
     }
 
     /// Shows the records a resumed session already held, as the transcript
@@ -613,6 +645,7 @@ impl App {
         let (copied, own) = records.split_at(records.len() - since_fork(records).len());
         for record in copied {
             self.earlier_input(record);
+            self.transcript.set_price(self.status.session_price());
             self.transcript.history(record);
             if !matches!(record.body, RecordBody::RequestOutcome(_)) {
                 self.status.record(&record.body);
@@ -626,7 +659,7 @@ impl App {
         for record in own {
             self.command_record(record.session, record, None);
             if self.agents.contains_key(&record.session) {
-                self.agent_record(record.session, &record.body);
+                self.agent_record(record.session, record);
                 continue;
             }
             self.earlier_input(record);
@@ -650,7 +683,7 @@ impl App {
     /// Takes in what you sent before the session was opened: Up and Ctrl+R
     /// reach it, and `/fork` can go back to it.
     fn earlier_input(&mut self, record: &Record) {
-        self.fork_point(record);
+        self.fork.note(record);
         if let RecordBody::UserInput(input) = &record.body
             && input.source == InputSource::Tui
             && !command::written_for_you(&input.text)
@@ -670,6 +703,7 @@ impl App {
     pub(crate) fn apply_at(&mut self, event: &Event, now: Instant) {
         let before = self.watched();
         self.take_in(event, now);
+        self.open_waiting(now);
         self.ring_since(before);
     }
 
@@ -697,7 +731,7 @@ impl App {
         if let EventKind::Forked { fork, reads } = &event.kind {
             self.next = Some(Next::Fork {
                 fork: *fork,
-                draft: self.fork_draft.take(),
+                draft: self.fork.take_draft(),
                 reads: reads.clone(),
             });
         }
@@ -715,15 +749,16 @@ impl App {
                 .map(|picker| Open::Picker(picker, Picking::Undo(*turn)));
         }
         if let EventKind::Record(appended) = &event.kind {
+            self.rules_record(None, &appended.record.body);
             match &appended.record.body {
                 // Live only: a session resumed again does not give it back
                 // twice.
                 RecordBody::InputReturned(returned) => self.input.prepend(&returned.text),
                 RecordBody::UserInput(_) => {
                     self.sent = true;
-                    self.fork_point(&appended.record);
+                    self.fork.note(&appended.record);
                 }
-                RecordBody::Goal(_) => self.fork_point(&appended.record),
+                RecordBody::Goal(_) => self.fork.note(&appended.record),
                 RecordBody::Delegated(delegated) => {
                     self.delegated(delegated, appended.record.millis(), now);
                 }
@@ -735,7 +770,7 @@ impl App {
                         self.transcript.fetch_prompt(op),
                         self.transcript.mcp_prompt(op),
                     );
-                    self.ask(
+                    self.waiting.push_back(
                         Prompt::new(op, kind)
                             .for_call(requested.call)
                             .showing(&requested.display)
@@ -757,11 +792,11 @@ impl App {
                             .map(|picker| Open::Picker(picker, Picking::Plan));
                     }
                 }
-                RecordBody::Mode(set) => self.mode_set(set.mode, previous_mode),
+                RecordBody::Mode(_) => self.mode_set(previous_mode),
                 // A refused switch to auto leaves auto out of the panel
                 // and Shift+Tab until a switch to it is taken.
-                RecordBody::Error(error) if error.class == MODE_REFUSED => {
-                    self.cycled_to = None;
+                RecordBody::Error(error) if error.is(Refusal::Mode) => {
+                    self.asked.mode_refused();
                     self.sandbox = SandboxCheck::Unavailable(error.message.clone());
                 }
                 _ => {}
@@ -769,33 +804,46 @@ impl App {
         }
     }
 
-    /// Takes in `mode`, recorded live after `before`: a change other than
-    /// Shift+Tab's leaves one line naming it, and a switch to a sandboxed
-    /// auto adds the sandbox's check, since the switch ran it.
-    /// Auto mode without the sandbox warns each time it's recorded.
-    fn mode_set(&mut self, mode: PermissionMode, before: Option<PermissionMode>) {
+    /// Takes in the mode just recorded live after `before`: a change other
+    /// than Shift+Tab's leaves one line naming it, and a switch to a
+    /// sandboxed auto adds the sandbox's check, since the switch ran it.
+    /// Auto mode without the sandbox warns each time it's recorded. Leaving
+    /// it for sandboxed auto shows the check for Shift+Tab too, and leaving
+    /// it for any mode then says what still runs outside.
+    fn mode_set(&mut self, before: Option<ModeChoice>) {
+        let Some(choice) = self.status.mode() else {
+            return;
+        };
+        let mode = choice.mode();
         // Switching the mode leaves planning.
         if mode != PermissionMode::Read {
             self.planning = false;
+            self.close_offer();
         }
-        let unsandboxed = mode == PermissionMode::Auto && self.status.auto == AutoRuns::Unsandboxed;
         // The status line shows a mode Shift+Tab switched to.
-        let cycled = self.cycled_to.take() == Some(mode);
-        let switched = before.is_some_and(|before| before != mode);
-        let checked = switched && mode == PermissionMode::Auto && !unsandboxed;
+        let cycled = self.asked.mode_cycled(choice);
+        let switched = before.is_some_and(|before| before != choice);
+        let checked = switched && choice == ModeChoice::Mode(PermissionMode::Auto);
         if checked {
             self.sandbox = SandboxCheck::Ready;
         }
         let mut rows = Vec::new();
-        if !cycled && switched {
+        // From auto in the sandbox, the warning alone says what changed.
+        let named = checked || before.is_some_and(|before| before.mode() != mode);
+        if !cycled && named {
             rows.push(note_row(&format!("Mode: {}", status::mode_name(mode))));
-            if checked {
-                rows.push(sandbox_ready_row());
-            }
         }
-        if unsandboxed {
-            self.sandbox = SandboxCheck::Off;
-            rows.push(note_row(SANDBOX_OFF));
+        let was_unsandboxed = before == Some(ModeChoice::AutoWithoutSandbox);
+        if checked && (!cycled || was_unsandboxed) {
+            rows.push(sandbox_ready_row());
+        }
+        if choice == ModeChoice::AutoWithoutSandbox {
+            rows.push(note_row(sandbox_off(self.wide_folder)));
+        } else if was_unsandboxed
+            && (self.agents_running() + self.commands_running() > 0
+                || self.transcript.command_outside())
+        {
+            rows.push(note_row(still_outside(self.wide_folder)));
         }
         if !rows.is_empty() {
             self.transcript.show(rows);
@@ -841,14 +889,31 @@ impl App {
         }
     }
 
-    /// Whether what you type goes into the input: nothing open keeps its
-    /// keys, and the list open, if any, yields to typing.
+    /// Whether what you type goes into the input: under the offer to accept
+    /// a plan, or where nothing open keeps its keys.
     fn typing_reaches_input(&self) -> bool {
+        self.offer_open()
+            || (self.pairing.is_none()
+                && self.prompt.is_none()
+                && self.tasks.is_none()
+                && self.viewing.is_none()
+                && self.picker.as_ref().is_none_or(Open::yields_to_typing))
+    }
+
+    /// Whether the offer to accept a plan is the question open.
+    const fn offer_open(&self) -> bool {
         self.pairing.is_none()
             && self.prompt.is_none()
+            && matches!(&self.picker, Some(Open::Picker(_, Picking::Plan)))
+    }
+
+    /// Whether `code` is a `/` over a list with nothing in its filter,
+    /// which opens the `/` menu as it does over the lists typing closes.
+    fn slash_opens_menu(&self, code: KeyCode) -> bool {
+        code == KeyCode::Char('/')
             && self.tasks.is_none()
             && self.viewing.is_none()
-            && self.picker.as_ref().is_none_or(Open::yields_to_typing)
+            && matches!(&self.picker, Some(Open::Picker(picker, _)) if picker.filter() == Some(""))
     }
 
     /// Whether collapsed output is shown whole, as Ctrl+O switches it.
@@ -911,13 +976,18 @@ impl App {
     /// quits on a second press; Ctrl+D quits when the input is empty. A submitted line is
     /// input for the model, except `/model`, `/permissions` and `/resume`.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
-        self.key_answering(key, self.answers_blocked)
+        self.key_answering(key, self.answers_blocked, Instant::now())
     }
 
-    /// As [`App::key`], from a surface whose keys are kept from answering
-    /// the question open now when `blocked`, as they are until the question
-    /// was on its screen.
-    pub(crate) fn key_answering(&mut self, key: KeyEvent, blocked: bool) -> Option<Command> {
+    /// As [`App::key`], of a key typed at `now` on a surface whose keys are
+    /// kept from answering the question open now when `blocked`, as they
+    /// are until the question was on its screen.
+    pub(crate) fn key_answering(
+        &mut self,
+        key: KeyEvent,
+        blocked: bool,
+        now: Instant,
+    ) -> Option<Command> {
         let again = self.again.take();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
@@ -930,7 +1000,7 @@ impl App {
         {
             return None;
         }
-        if blocked && !interrupt {
+        if blocked && !interrupt && !self.draft_answers_offer() {
             let safe = match key.code {
                 KeyCode::Esc => true,
                 KeyCode::Char('n' | 'N') => self.answer_context().is_some(),
@@ -956,10 +1026,15 @@ impl App {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
             if matches!(answer, Some(Command::AnswerAlways { .. })) {
+                if let Some(said) = prompt.added() {
+                    self.asked
+                        .saving_rules(prompt.agent_session(), prompt.op(), said);
+                }
                 self.settle_waiting();
             }
             if answer.is_some() {
-                self.open_next();
+                self.prompt = None;
+                self.open_waiting(now);
             }
             return answer;
         }
@@ -984,47 +1059,78 @@ impl App {
                 _ => None,
             };
         }
-        // The key typed goes on to the input once the list it closes is gone.
-        let typed = matches!(key.code, KeyCode::Char(_))
-            && !ctrl
-            && !key.modifiers.contains(KeyModifiers::ALT);
-        if typed && self.typing_reaches_input() {
+        // The key goes on to the input once the list it closes is gone.
+        if self.types_over(key) {
             self.picker = None;
         }
+        let to_input = ctrl || self.offer_yields(key.code);
         if let Some(Open::Picker(_, tab)) = &self.picker
-            && !ctrl
+            && !to_input
             && matches!(
                 key.code,
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right
             )
         {
-            match *tab {
-                Picking::Settings => self.open_status(),
-                Picking::Status => self.open_panel(Setting::Model),
-                // The Rules tab shows what the engine reads.
-                Picking::Modes => return Some(Command::ShowPermissions),
-                Picking::Autonomy(_) | Picking::Permissions => self.open_modes(),
-                _ => return self.picker_key(key.code),
-            }
-            return None;
+            return self.tab_key(*tab, key.code, now);
         }
-        if self.picker.is_some() && !ctrl {
-            return self.picker_key(key.code);
+        if self.picker.is_some() && !to_input {
+            return self.picker_key(key.code, now);
         }
         if Menu::takes(key.code) && key.modifiers.is_empty() && self.menu_typed().is_some() {
+            self.typed = Some(now);
+            // The offer hid the menu, whose keys need it on the screen.
+            self.close_offer();
             let chose = self.menu.key(key.code, self.input.text().0);
             return self.menu_chose(chose);
         }
         if key.code == KeyCode::Tab {
+            self.typed = Some(now);
             self.complete();
             return None;
         }
-        self.prompt_key(key, ctrl, again)
+        // Esc drops doctor's report on its way before it stops a turn.
+        if key.code == KeyCode::Esc && self.checking.take().is_some() {
+            return None;
+        }
+        self.prompt_key(key, ctrl, again, now)
     }
 
-    /// What `key` does at the prompt, with no picker or panel open.
-    fn prompt_key(&mut self, key: KeyEvent, ctrl: bool, again: Option<Again>) -> Option<Command> {
+    /// What Tab, Shift+Tab, Left or Right, as `code`, does to `list`: goes to
+    /// its other tab, saves `/model`'s choice as the default, or does what
+    /// any key does to a list without tabs.
+    fn tab_key(&mut self, list: Picking, code: KeyCode, now: Instant) -> Option<Command> {
+        match list {
+            Picking::Settings => self.open_status(),
+            Picking::Status => self.open_panel(Setting::Model),
+            // The Rules tab shows what the engine reads.
+            Picking::Modes => return Some(Command::ShowPermissions),
+            Picking::Autonomy(_) | Picking::Permissions => self.open_modes(),
+            Picking::Model if code == KeyCode::Tab => return self.pick_default(),
+            Picking::Model
+            | Picking::Undo(_)
+            | Picking::Plan
+            | Picking::Effort
+            | Picking::Theme
+            | Picking::Mcp
+            | Picking::Remote
+            | Picking::TakeOver(_)
+            | Picking::Setting(_)
+            | Picking::Fork => return self.picker_key(code, now),
+        }
+        None
+    }
+
+    /// What `key`, typed at `now`, does at the prompt, with no picker or
+    /// panel open.
+    fn prompt_key(
+        &mut self,
+        key: KeyEvent,
+        ctrl: bool,
+        again: Option<Again>,
+        now: Instant,
+    ) -> Option<Command> {
         if self.input.searching() {
+            self.typed = Some(now);
             self.input.key(key);
             return None;
         }
@@ -1045,6 +1151,7 @@ impl App {
                     && self.input.on_first_line()
                     && self.transcript.holds_input() =>
             {
+                self.typed = Some(now);
                 Some(Command::TakeBack)
             }
             KeyCode::Char('c') if ctrl => {
@@ -1073,33 +1180,51 @@ impl App {
                 None
             }
             KeyCode::BackTab => {
-                let auto = !self.sandbox_off() && !self.auto_unavailable();
-                let mode = cycled(self.status.mode()?, auto);
-                self.cycled_to = Some(mode);
-                Some(Command::SetMode(mode))
+                let next = cycled(
+                    self.status.mode()?,
+                    !self.auto_unavailable(),
+                    self.status.unsandboxed_key,
+                );
+                self.asked.cycle(next);
+                Some(permissions::switch_to(next))
             }
             // As the idle status line's hint says.
             KeyCode::Char('?') if !ctrl && self.input.is_empty() => {
                 self.transcript.notice(&command::help());
                 None
             }
-            _ => match self.input.key(key) {
-                Edit::Submitted(text) => self.submitted(text),
-                // A line Up or Down recalls doesn't open the menu, so they
-                // keep walking the history; the next edit to it does.
-                Edit::Edited if matches!(key.code, KeyCode::Up | KeyCode::Down) => {
-                    self.menu.close();
-                    None
+            _ => self.input_key(key, now),
+        }
+    }
+
+    /// What `key`, typed at `now`, does in the input box.
+    fn input_key(&mut self, key: KeyEvent, now: Instant) -> Option<Command> {
+        let edit = self.input.key(key);
+        if edit != Edit::Ignored {
+            self.typed = Some(now);
+        }
+        match edit {
+            Edit::Submitted(text) => return self.submitted(text),
+            // A line Up or Down recalls doesn't open the menu, so they
+            // keep walking the history; the next edit to it does.
+            Edit::Edited if matches!(key.code, KeyCode::Up | KeyCode::Down) => self.menu.close(),
+            Edit::Edited => {
+                if self.input.text().0 == "/" {
+                    self.find_skills();
                 }
-                Edit::Edited => {
-                    if self.input.text().0 == "/" {
-                        self.find_skills();
-                    }
-                    self.menu.edited(self.input.text().0);
-                    None
-                }
-                Edit::Ignored => None,
-            },
+                self.refresh_menu();
+            }
+            Edit::Ignored => {}
+        }
+        None
+    }
+
+    /// Brings the `/` menu up to date with the input just changed; opening,
+    /// it takes the place of the offer to accept a plan.
+    fn refresh_menu(&mut self) {
+        self.menu.edited(self.input.text().0);
+        if self.menu_typed().is_some() {
+            self.close_offer();
         }
     }
 
@@ -1139,9 +1264,9 @@ impl App {
             Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
                 confirmed: Some(turn),
             }),
-            // The last choice keeps planning: what is typed next goes to
+            // Keeping on planning sends nothing: what is typed next goes to
             // the model, still in read mode.
-            Picking::Plan if index < 2 => {
+            Picking::Plan if index != command::KEEP_PLANNING => {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
@@ -1176,14 +1301,21 @@ impl App {
         }
     }
 
-    /// Completes the model a `/model` line names as far as the models
-    /// agree, or lists the ones that match.
+    /// Completes the model a `/model` line names, or the `@path` that ends
+    /// any other, as far as the names that match agree, or lists them.
     fn complete(&mut self) {
         let (line, at_end) = self.input.text();
-        if !at_end {
+        if !at_end || self.input.searching() {
             return;
         }
-        match command::complete_model(line, &self.models) {
+        let completion = if line.starts_with("/model ") {
+            command::complete_model(line, &self.models)
+        } else {
+            self.path_entries
+                .as_ref()
+                .and_then(|entries| command::complete_path(line, entries))
+        };
+        match completion {
             Some(Completion::Line(line)) => self.input.replace(line),
             Some(Completion::Candidates(names)) => {
                 let shown: Vec<String> = names
@@ -1219,9 +1351,10 @@ impl App {
             Some(goal) => {
                 let time = status::elapsed(Instant::now().saturating_duration_since(goal.since));
                 let state = if goal.paused { "paused" } else { "running" };
+                let turns = if goal.turns == 1 { "turn" } else { "turns" };
                 let mut lines = vec![
                     format!("goal: {}", goal.condition),
-                    format!("{state} for {time}, {} turns", goal.turns),
+                    format!("{state} for {time}, {} {turns}", goal.turns),
                 ];
                 lines.extend(
                     goal.reason
@@ -1286,9 +1419,70 @@ impl App {
         }
     }
 
-    /// What `code` does to the list open.
-    fn picker_key(&mut self, code: KeyCode) -> Option<Command> {
-        let picked = match self.picker.as_mut()? {
+    /// Whether `key` closes the list open and goes into the input.
+    fn types_over(&self, key: KeyEvent) -> bool {
+        matches!(key.code, KeyCode::Char(_))
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && (self.typing() == Typing::Closes || self.slash_opens_menu(key.code))
+    }
+
+    /// Whether the input holds a draft, or a search for one, under the
+    /// offer to accept a plan, when no key accepts it.
+    const fn draft_answers_offer(&self) -> bool {
+        self.offer_open() && (!self.input.is_empty() || self.input.searching())
+    }
+
+    /// Whether `code` goes to the input under the offer to accept a plan:
+    /// what you type, and a draft's every key but the Esc that closes the
+    /// offer.
+    const fn offer_yields(&self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::Char(_) => self.offer_open(),
+            KeyCode::Esc => self.offer_open() && self.input.searching(),
+            _ => self.draft_answers_offer(),
+        }
+    }
+
+    /// What typing does to the list open, as its keys' line says.
+    fn typing(&self) -> Typing {
+        if self.draft_answers_offer() {
+            let (typed, _) = self.input.text();
+            // A search or the menu has Enter, and a blank draft isn't sent.
+            if self.input.searching() || self.menu_typed().is_some() || typed.trim().is_empty() {
+                Typing::Holds(command::KEEP_PLANNING)
+            } else {
+                Typing::Answers(command::KEEP_PLANNING)
+            }
+        } else if self.typing_reaches_input() && !self.offer_open() {
+            Typing::Closes
+        } else {
+            Typing::Ignored
+        }
+    }
+
+    /// Closes the offer to accept a plan, even one a question covers, for
+    /// something other than its own keys.
+    fn close_offer(&mut self) {
+        if matches!(&self.picker, Some(Open::Picker(_, Picking::Plan))) {
+            self.offer_closed = Some(self.confirmations);
+            self.picker = None;
+        }
+    }
+
+    /// Takes the question [`Self::close_offer`] closed, if it closed one.
+    pub(crate) fn take_offer_closed(&mut self) -> Option<Question> {
+        self.offer_closed.take().map(Question::Confirmation)
+    }
+
+    /// What `code`, typed at `now`, does to the list open.
+    fn picker_key(&mut self, code: KeyCode, now: Instant) -> Option<Command> {
+        let list = self.picker.as_mut()?;
+        if list.filters() && matches!(code, KeyCode::Char(_) | KeyCode::Backspace) {
+            self.typed = Some(now);
+        }
+        let picked = match list {
             Open::Picker(picker, picking) => (picker.key(code), Some(*picking)),
             Open::Resume(list) => (list.key(code), None),
             Open::Changes(_) => return self.changes_key(code),
@@ -1353,6 +1547,7 @@ impl App {
     }
 
     fn submitted(&mut self, text: String) -> Option<Command> {
+        self.close_offer();
         if command::carries_a_secret(&text) {
             self.input.forget(&text);
         } else {
@@ -1464,17 +1659,28 @@ impl App {
     }
 
     /// Inserts pasted text into the input, closing a list that yields to
-    /// typing.
+    /// typing, or into the filter of a list that filters while no
+    /// question covers it.
     pub fn paste(&mut self, text: &str) {
-        if let Some(Open::Resume(list)) = &mut self.picker {
-            list.filter_more(text);
-            return;
+        self.paste_at(text, Instant::now());
+    }
+
+    /// As [`App::paste`], of text pasted at `now`.
+    fn paste_at(&mut self, text: &str, now: Instant) {
+        self.typed = Some(now);
+        let in_view = self.question().is_none();
+        match &mut self.picker {
+            Some(Open::Resume(list)) if in_view => return list.filter_more(text),
+            Some(Open::Picker(picker, _)) if in_view && picker.filter().is_some() => {
+                return picker.filter_more(text);
+            }
+            Some(Open::Picker(..) | Open::Resume(_) | Open::Changes(_)) | None => {}
         }
-        if self.typing_reaches_input() {
+        if self.typing() == Typing::Closes {
             self.picker = None;
         }
         self.input.paste(text);
-        self.menu.edited(self.input.text().0);
+        self.refresh_menu();
     }
 
     /// The transcript lines finished since the last call, wrapped to
@@ -1510,7 +1716,7 @@ impl App {
                 let line = pieces.map(|(piece, style)| Span::styled(piece.to_owned(), style));
                 (line.collect(), body)
             }
-            _ => {
+            Some(Open::Picker(..) | Open::Resume(_) | Open::Changes(_)) | None => {
                 let (head, body) = self.thread_parts()?;
                 (Line::from(screen::cut(&head, width)), body)
             }
@@ -1527,7 +1733,9 @@ impl App {
             Some(Open::Changes(view)) if self.prompt.is_none() && view.is_open() => {
                 Some(format!("file {}", view.selected))
             }
-            _ => self.viewing().map(|task| format!("{task:?}")),
+            Some(Open::Picker(..) | Open::Resume(_) | Open::Changes(_)) | None => {
+                self.viewing().map(|task| format!("{task:?}"))
+            }
         }
     }
 
@@ -1574,11 +1782,15 @@ impl App {
     /// nothing runs.
     #[must_use]
     pub(crate) fn running_time(&self, now: Instant) -> Option<Duration> {
-        let background = [self.agents_since(), self.commands_since()]
-            .into_iter()
-            .flatten()
-            .min()
-            .map(|since| now.saturating_duration_since(since));
+        let background = [
+            self.agents_since(),
+            self.commands_since(),
+            self.doctor_since(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(|since| now.saturating_duration_since(since));
         self.status.running_for(now).or(background)
     }
 
@@ -1603,7 +1815,11 @@ impl App {
         let (prompt, selected) = match (screen, question, list) {
             (_, Some(question), _) => (Some(question), None),
             (Screen::Scrollback, None, Some((rows, selected))) => (Some(rows), selected),
-            (_, None, None) => (self.tasks_rows(width, now), None),
+            (_, None, None) => (
+                self.tasks_rows(width, now)
+                    .or_else(|| self.doctor_rows(now)),
+                None,
+            ),
             (Screen::Fullscreen, None, Some(_)) => (None, None),
         };
         // The fullscreen view draws a thread in the conversation's place.
@@ -1649,14 +1865,16 @@ impl App {
         }
         self.pairing
             .as_ref()
-            .map(|(picker, _)| picker.rows(width, false))
+            .map(|(picker, _)| picker.rows(width, Typing::Ignored, &self.redactor))
             .or_else(|| self.prompt.as_ref().map(|prompt| prompt.rows(width)))
             .or_else(|| {
                 self.picker
                     .as_ref()
                     .filter(|_| self.question().is_some())
                     .and_then(|open| match open {
-                        Open::Picker(picker, _) => Some(picker.rows(width, false)),
+                        Open::Picker(picker, _) => {
+                            Some(picker.rows(width, self.typing(), &self.redactor))
+                        }
                         Open::Resume(_) | Open::Changes(_) => None,
                     })
             })
@@ -1670,7 +1888,7 @@ impl App {
         }
         match &self.picker {
             Some(Open::Picker(picker, _)) => Some((
-                picker.rows(width, self.typing_reaches_input()),
+                picker.rows(width, self.typing(), &self.redactor),
                 picker.selected_row(),
             )),
             Some(Open::Resume(list)) => Some(list.rows(width, SystemTime::now(), &self.redactor)),
@@ -1719,16 +1937,15 @@ impl App {
     /// Draws the viewport into `area` of `frame` on `screen`: the rule and
     /// the status line always, then as much of the input as fits around
     /// the cursor, and the newest live rows in what is left, down to no
-    /// further than a list's selection; returns
-    /// whether the question open, if any, was drawn whole.
-    pub fn draw(&self, frame: &mut Frame<'_>, area: Rect, screen: Screen) -> bool {
+    /// further than a list's selection.
+    pub(crate) fn draw(&self, frame: &mut Frame<'_>, area: Rect, screen: Screen) -> Drawn {
         let view = self.view(area.width, Instant::now(), screen);
         let height = usize::from(area.height);
         let input_room = height.saturating_sub(FIXED_ROWS).max(1);
         let cursor_row = view.cursor.map_or(0, |cursor| usize::from(cursor.y));
         let skip = cursor_row.saturating_sub(input_room - 1);
-        let input: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
-        let live_room = height.saturating_sub(FIXED_ROWS + input.len());
+        let mut draft: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
+        let live_room = height.saturating_sub(FIXED_ROWS + draft.len());
         // Rows above the room go, but never the list's selection.
         let older = view
             .live
@@ -1739,14 +1956,16 @@ impl App {
         let live: Vec<_> = view.live.into_iter().skip(older).collect();
         let rows = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));
         let [live_area, rule_area, input_area, status_area] =
-            Layout::vertical([rows(live_room), rows(1), rows(input.len()), rows(1)]).areas(area);
+            Layout::vertical([rows(live_room), rows(1), rows(draft.len()), rows(1)]).areas(area);
         let rule = crate::mark::rule().repeat(usize::from(area.width));
         frame.render_widget(Paragraph::new(live), live_area);
         frame.render_widget(
             Paragraph::new(rule).style(theme::style(Role::Dim)),
             rule_area,
         );
-        frame.render_widget(Paragraph::new(input), input_area);
+        for ((line, _), row) in draft.iter().zip(input_area.rows()) {
+            frame.render_widget(line, row);
+        }
         frame.render_widget(Paragraph::new(view.status), status_area);
         // A cursor with no cell of the input to sit in, or while something
         // else takes what you type, stays hidden.
@@ -1758,7 +1977,24 @@ impl App {
         {
             frame.set_cursor_position(Position::new(input_area.x + cursor.x, input_area.y + row));
         }
-        question_shown
+        let mut draft_area = input_area;
+        if self.input.searching() {
+            draft.clear();
+            draft_area.height = 0;
+        } else if let Some((first, _)) = draft.first() {
+            // The prompt and the hang are as wide as each other.
+            let lead = first.spans[0].content.cell_width();
+            draft_area.x += lead;
+            draft_area.width -= lead;
+            for (line, _) in &mut draft {
+                line.spans.remove(0);
+            }
+        }
+        Drawn {
+            question_shown,
+            draft,
+            draft_area,
+        }
     }
 }
 
@@ -1770,22 +2006,25 @@ fn fit_units<'a>(units: impl IntoIterator<Item = &'a [Row]>, width: u16) -> Vec<
         .collect()
 }
 
-/// The mode Shift+Tab switches to from `mode`: ask, allow and read in
-/// turn, then auto when `auto` says it can be had in the sandbox, and ask
-/// after it, so no key turns the sandbox off.
-const fn cycled(mode: PermissionMode, auto: bool) -> PermissionMode {
-    match mode {
-        PermissionMode::Ask => PermissionMode::Allow,
-        PermissionMode::Allow => PermissionMode::Read,
-        PermissionMode::Read if auto => PermissionMode::Auto,
-        PermissionMode::Read | PermissionMode::Auto => PermissionMode::Ask,
+/// What Shift+Tab switches to from `current`: ask, allow and read in turn,
+/// then auto without the sandbox when `unsandboxed` says it was chosen
+/// before, then auto in the sandbox when `auto` says it can be had.
+const fn cycled(current: ModeChoice, auto: bool, unsandboxed: bool) -> ModeChoice {
+    use ModeChoice::{AutoWithoutSandbox, Mode};
+    use PermissionMode::{Allow, Ask, Auto, Read};
+    match current {
+        Mode(Ask) => Mode(Allow),
+        Mode(Allow) => Mode(Read),
+        Mode(Read) if unsandboxed => AutoWithoutSandbox,
+        Mode(Read) | AutoWithoutSandbox if auto => Mode(Auto),
+        Mode(Read | Auto) | AutoWithoutSandbox => Mode(Ask),
     }
 }
 
-/// The sandbox's check once a switch to auto ran it: `● sandbox  ready`.
+/// The sandbox's check once a switch to auto ran it: `● sandbox ready`.
 fn sandbox_ready_row() -> Row {
     let mut row = Row::new(crate::mark::Mark::Finished.lead(), vec![Span::raw("  ")]);
-    row.push("sandbox  ready", Style::new());
+    row.push("sandbox ready", Style::new());
     row
 }
 

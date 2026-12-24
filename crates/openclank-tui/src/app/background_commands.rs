@@ -9,17 +9,21 @@ use openclank_core::frontend::{Command, Event, EventKind};
 use openclank_core::record::{
     BackgroundCommandEnded, CommandEnding, Exit, Op, Record, RecordBody, SessionId,
 };
-use serde_json::Value;
 
 use super::App;
-use super::tasks::TaskRow;
+use super::tasks::{Counts, TaskRow};
 use crate::mark::{self, Mark};
 use crate::row::Row;
 use crate::status;
+use crate::transcript;
 
 /// About this much of a command's last output is kept, all of which its
 /// view shows.
 const KEPT_BYTES: usize = 64 * 1024;
+
+/// What an interrupted command's outcome is followed by: nothing saw its
+/// end.
+const MAY_RUN: &str = "may still be running";
 
 /// A row of `/tasks`: a background agent, or a background command by the
 /// session that started it and its `shell` call.
@@ -57,8 +61,6 @@ pub(super) struct BackgroundCommand {
     /// When it started, as the interface saw it; `None` from a resumed
     /// session's history.
     started: Option<Instant>,
-    /// When it started, in milliseconds since 1970, as its record says.
-    began: Option<u64>,
 }
 
 /// How a background command ended.
@@ -67,24 +69,33 @@ struct Ended {
     ending: CommandEnding,
     /// Its exit, for one that exited.
     exit: Option<Exit>,
-    /// How long it ran, from its records; `None` for one interrupted,
-    /// whose end is written on resume.
+    /// How long it ran, as its end's record says; `None` for one
+    /// interrupted, whose end nothing saw.
     took: Option<Duration>,
 }
 
 impl Ended {
-    /// How it's described.
+    /// How it's described: its outcome, and what else is known of one
+    /// interrupted.
     fn how(self) -> String {
+        match self.ending {
+            CommandEnding::Interrupted => {
+                format!("{}{}{MAY_RUN}", self.outcome(), mark::separator())
+            }
+            CommandEnding::Exited | CommandEnding::Stopped => self.outcome(),
+        }
+    }
+
+    fn outcome(self) -> String {
         match (self.ending, self.exit) {
-            (CommandEnding::Exited, Some(Exit::Code(code))) => format!("exited ({code})"),
+            (CommandEnding::Exited, Some(Exit::Code(0))) => "finished".to_owned(),
+            (CommandEnding::Exited, Some(Exit::Code(code))) => format!("failed (exit {code})"),
             (CommandEnding::Exited, Some(Exit::Signal(signal))) => {
-                format!("exited (signal {signal})")
+                format!("failed (signal {signal})")
             }
             (CommandEnding::Exited, None) => "failed".to_owned(),
             (CommandEnding::Stopped, _) => "stopped".to_owned(),
-            (CommandEnding::Interrupted, _) => {
-                format!("interrupted{}may still be running", mark::separator())
-            }
+            (CommandEnding::Interrupted, _) => "interrupted".to_owned(),
         }
     }
 
@@ -101,9 +112,8 @@ impl Ended {
 
 impl App {
     /// Takes in one record of `session` about its background commands, as
-    /// it happens, `at` now, or from a resumed session's history: a `shell`
-    /// call with `background` writes its intent only as the command starts,
-    /// and each end.
+    /// it happens, `at` now, or from a resumed session's history: each
+    /// start and each end.
     pub(super) fn command_record(
         &mut self,
         session: SessionId,
@@ -111,57 +121,54 @@ impl App {
         at: Option<Instant>,
     ) {
         match &record.body {
-            RecordBody::ToolIntent(intent)
-                if intent.tool == "shell"
-                    && intent.args.get("background") == Some(&true.into()) =>
-            {
-                let command = intent.args.get("command").and_then(Value::as_str);
-                let first = command.and_then(|command| command.lines().next());
+            RecordBody::ToolIntent(intent) => {
+                let Some(command) = intent.background_command() else {
+                    return;
+                };
                 let name = match self.agents.get(&session) {
                     Some(agent) => format!("{}'s command-{}", agent.name(), intent.op),
                     None => format!("command-{}", intent.op),
                 };
                 let started = BackgroundCommand {
                     name,
-                    command: first.unwrap_or_default().to_owned(),
+                    command: command.lines().next().unwrap_or_default().to_owned(),
                     output: String::new(),
                     dropped_lines: 0,
                     ending: None,
                     started: at,
-                    began: record.millis(),
                 };
                 self.commands.insert((session, intent.op), started);
                 self.background.push(Task::Command(session, intent.op));
             }
             RecordBody::BackgroundCommandEnded(ended) => {
-                self.command_ended(session, ended, record.millis());
+                self.command_ended(session, ended);
             }
             _ => {}
         }
     }
 
-    /// Notes how the background command of `ended` ended, its record
-    /// written at `written`, with a line for one of the session's own.
-    fn command_ended(
-        &mut self,
-        session: SessionId,
-        ended: &BackgroundCommandEnded,
-        written: Option<u64>,
-    ) {
+    /// Notes how the background command of `ended` ended, with a line for
+    /// one of the session's own.
+    fn command_ended(&mut self, session: SessionId, ended: &BackgroundCommandEnded) {
         let own = !self.agents.contains_key(&session);
         let Some(command) = self.commands.get_mut(&(session, ended.op)) else {
             return;
         };
-        let took = status::between(command.began, written)
-            .filter(|_| ended.ending != CommandEnding::Interrupted);
+        let took = ended.duration_ms.map(Duration::from_millis);
         let ended = Ended {
             ending: ended.ending,
             exit: ended.exit,
             took,
         };
-        if own {
-            self.transcript
-                .notice(&[format!("{} {}", command.name, ended.how())]);
+        let said = format!("{} {}", command.name, ended.how());
+        if own && ended.ending == CommandEnding::Interrupted {
+            self.transcript.notice(&[said]);
+        } else if own {
+            let took = took
+                .map(|took| format!("{}{}", mark::separator(), status::elapsed(took)))
+                .unwrap_or_default();
+            let row = transcript::ended_row(ended.mark(), &said, &command.command, &took);
+            self.transcript.show(vec![row]);
         }
         command.ending = Some(ended);
     }
@@ -212,7 +219,7 @@ impl App {
             Some(ended) => ended.took,
         }
         .map(status::elapsed);
-        let (mark, state) = match command.ending {
+        let (mark, state, time) = match command.ending {
             None => {
                 let running =
                     time.map_or_else(|| "running".to_owned(), |time| format!("running {time}"));
@@ -225,11 +232,12 @@ impl App {
                     Some(last) => format!("{running}{sep}{}", last.trim()),
                     None => running,
                 };
-                (Mark::Working, state)
+                (Mark::Working, state, None)
             }
             Some(ended) => {
-                let time = time.map(|time| format!("{sep}{time}")).unwrap_or_default();
-                (ended.mark(), format!("{}{time}", ended.how()))
+                let interrupted = ended.ending == CommandEnding::Interrupted;
+                let time = time.or_else(|| interrupted.then(|| MAY_RUN.to_owned()));
+                (ended.mark(), ended.outcome(), time)
             }
         };
         Some(TaskRow {
@@ -237,7 +245,10 @@ impl App {
             name: command.name.clone(),
             work: command.command.clone(),
             state,
-            counts: String::new(),
+            counts: Counts {
+                time,
+                ..Counts::default()
+            },
         })
     }
 
@@ -273,7 +284,7 @@ impl App {
                 .commands
                 .get(&(session, op))
                 .map_or(0, |command| command.dropped_lines),
-            _ => 0,
+            Some(Task::Agent(_)) | None => 0,
         }
     }
 

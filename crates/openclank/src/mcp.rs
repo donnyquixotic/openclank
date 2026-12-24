@@ -27,7 +27,7 @@ use openclank_core::redact::{MIN_KEY_BYTES, Redactor};
 use openclank_core::tools::mcp::{McpError, McpResult, McpServers, PREFIX};
 use openclank_core::tools::{Stop, Stopped};
 use openclank_providers::Proxy;
-use openclank_providers::mcp_http::McpHttp;
+use openclank_providers::mcp_http::{McpHttp, McpHttpError};
 use serde_json::{Value, json};
 use tokio::runtime::{Handle, Runtime};
 use tokio_util::sync::CancellationToken;
@@ -72,9 +72,8 @@ struct Running {
 }
 
 /// Starts the servers that start in `workspace`, and returns them with a
-/// line for each one that couldn't start and each pair of tools left out
-/// for sharing a name. Servers start in parallel, and stop starting on
-/// `quit`.
+/// line for each name more than one tool has, whose tools are left out.
+/// Servers start in parallel, and stop starting on `quit`.
 pub(crate) fn start(
     servers: &BTreeMap<String, McpServer>,
     workspace: &Path,
@@ -101,7 +100,6 @@ pub(crate) fn start(
             .filter_map(|handle| handle.join().ok())
             .collect()
     });
-    let mut problems = Vec::new();
     let mut running = Vec::new();
     let mut found: BTreeMap<&str, McpStart> = servers
         .keys()
@@ -113,16 +111,15 @@ pub(crate) fn start(
                 let tools = offered(name, servers[name].enabled_tools.as_deref(), listed);
                 running.push((name.as_str(), Running { client, tools }));
             }
-            Err(why) => {
+            Err(error) => {
                 // A server's error can quote what it was sent.
-                let why = redactor.redact(&why).into_owned();
-                problems.push(format!("MCP server `{name}` didn't start: {why}"));
+                let why = redactor.redact(&error.to_string()).into_owned();
                 found.insert(name, McpStart::Failed(why));
             }
         }
     }
     let (names, mut running): (Vec<&str>, Vec<Running>) = running.into_iter().unzip();
-    problems.extend(leave_out_shared_names(&mut running));
+    let problems = leave_out_shared_names(&mut running);
     for (name, server) in names.into_iter().zip(&running) {
         found.insert(name, McpStart::Started(server.tools.len()));
     }
@@ -148,16 +145,17 @@ pub(crate) fn status(
         .map(|(name, server)| {
             let said = if starts_in(server, workspace) {
                 let quit = CancellationToken::new();
-                Client::start(name, server, workspace, excluded, (proxy, redactor), &quit).map(
-                    |(_client, listed)| {
+                Client::start(name, server, workspace, excluded, (proxy, redactor), &quit)
+                    .map(|(_client, listed)| {
                         let tools: Vec<String> =
                             offered(name, server.enabled_tools.as_deref(), listed)
                                 .into_iter()
                                 .map(|(tool, _)| tool.name)
                                 .collect();
-                        format!("{} tools: {}", tools.len(), tools.join(", "))
-                    },
-                )
+                        let noun = if tools.len() == 1 { "tool" } else { "tools" };
+                        format!("{} {noun}: {}", tools.len(), tools.join(", "))
+                    })
+                    .map_err(|error| error.to_string())
             } else {
                 Ok("not started here: outside its folders".to_owned())
             };
@@ -311,6 +309,42 @@ struct Http {
 /// A server's answer to one request.
 type Answer = Result<Value, String>;
 
+/// Why a server didn't start.
+#[derive(Debug, thiserror::Error)]
+enum StartError {
+    #[error("`{command}`: {source}")]
+    Program {
+        command: String,
+        source: std::io::Error,
+    },
+    #[error("`{0}` isn't set")]
+    Unset(String),
+    #[error("the value of `{0}` is too short to keep out of the transcript")]
+    TooShort(String),
+    #[error("the value of `{0}` is too long to keep out of the transcript")]
+    TooLong(String),
+    #[error(transparent)]
+    Runtime(std::io::Error),
+    #[error(transparent)]
+    Http(#[from] McpHttpError),
+    #[error("no answer within {} seconds", STARTUP.as_secs())]
+    TimedOut,
+    #[error("the start was stopped")]
+    Cancelled,
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<McpError> for StartError {
+    fn from(error: McpError) -> Self {
+        match error {
+            McpError::Stopped(Stopped::TimedOut) => Self::TimedOut,
+            McpError::Stopped(Stopped::Cancelled) => Self::Cancelled,
+            McpError::Failed(why) => Self::Failed(why),
+        }
+    }
+}
+
 impl Client {
     /// Starts `server`, agrees on a protocol and lists its tools, all within
     /// [`STARTUP`] and until `quit`; a server at an address is reached
@@ -322,7 +356,7 @@ impl Client {
         excluded: &[String],
         (proxy, redactor): (&Proxy, &Redactor),
         quit: &CancellationToken,
-    ) -> Result<(Self, Vec<ToolSpec>), String> {
+    ) -> Result<(Self, Vec<ToolSpec>), StartError> {
         let link = match &server.transport {
             Transport::Stdio {
                 command,
@@ -334,10 +368,12 @@ impl Client {
                 let environment =
                     Environment::new(env::vars_os(), excluded).in_workspace(workspace);
                 let program = program(command, args, started_in, &environment, env);
-                Link::Program(
-                    Program::start(name, program)
-                        .map_err(|error| format!("`{command}`: {error}"))?,
-                )
+                Link::Program(Program::start(name, program).map_err(|source| {
+                    StartError::Program {
+                        command: command.clone(),
+                        source,
+                    }
+                })?)
             }
             Transport::Http(server) => Link::Http(Http::new(name, server, proxy, redactor)?),
         };
@@ -347,15 +383,8 @@ impl Client {
             version: Mutex::new(CURRENT),
         };
         let stop = Stop::new(quit.clone(), Instant::now() + STARTUP);
-        let failed = |error: McpError| match error {
-            McpError::Stopped(Stopped::TimedOut) => {
-                format!("no answer within {} seconds", STARTUP.as_secs())
-            }
-            McpError::Stopped(Stopped::Cancelled) => "the start was stopped".to_owned(),
-            McpError::Failed(why) => why,
-        };
-        client.agree(&stop).map_err(failed)?;
-        let tools = client.list(&stop).map_err(failed)?;
+        client.agree(&stop)?;
+        let tools = client.list(&stop)?;
         Ok((client, tools))
     }
 
@@ -596,16 +625,15 @@ impl Http {
         server: &HttpServer,
         proxy: &Proxy,
         redactor: &Redactor,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, StartError> {
         let headers = headers(server, |variable| env::var(variable).ok(), redactor)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name(format!("mcp-{name}"))
             .enable_all()
             .build()
-            .map_err(|error| error.to_string())?;
-        let server =
-            McpHttp::new(server.url.clone(), &headers, proxy).map_err(|error| error.to_string())?;
+            .map_err(StartError::Runtime)?;
+        let server = McpHttp::new(server.url.clone(), &headers, proxy)?;
         Ok(Self {
             server: Arc::new(server),
             handle: runtime.handle().clone(),
@@ -699,18 +727,15 @@ fn headers(
     server: &HttpServer,
     read: impl Fn(&str) -> Option<String>,
     redactor: &Redactor,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<(String, String)>, StartError> {
     let value = |variable: &str| {
-        let value = read(variable).ok_or_else(|| format!("`{variable}` isn't set"))?;
+        let value = read(variable).ok_or_else(|| StartError::Unset(variable.to_owned()))?;
         if redactor.redact(&value) == value {
-            let length = if value.len() < MIN_KEY_BYTES {
-                "too short"
+            return Err(if value.len() < MIN_KEY_BYTES {
+                StartError::TooShort(variable.to_owned())
             } else {
-                "too long"
-            };
-            return Err(format!(
-                "the value of `{variable}` is {length} to keep out of the transcript"
-            ));
+                StartError::TooLong(variable.to_owned())
+            });
         }
         Ok(value)
     };

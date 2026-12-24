@@ -264,10 +264,10 @@ fn a_running_turn_shows_its_reply_and_queued_input_above_the_prompt() {
     for c in "typing".chars() {
         app.key(key(KeyCode::Char(c)));
     }
-    assert_eq!(app.height(30, app.screen()), 8);
-    let (backend, cursor) = drawn(&app, 30, 8);
+    assert_eq!(app.height(30, app.screen()), 7);
+    let (backend, cursor) = drawn(&app, 30, 7);
     assert_snapshot!(backend);
-    assert_eq!(cursor, Position::new(8, 6));
+    assert_eq!(cursor, Position::new(8, 5));
 }
 
 #[test]
@@ -481,7 +481,7 @@ fn a_hook_shows_when_it_refuses_or_fails_and_every_run_only_in_verbose() {
         said(&mut app),
         [
             "● hook `guard.sh` refused it: no force pushes",
-            "● hook failed: `guard.sh` exited 127"
+            "● hook `guard.sh` failed: exited 127"
         ]
     );
     let mut verbose = App::new(Arc::default()).with_view(openclank_core::frontend::View::Verbose);
@@ -546,6 +546,11 @@ fn goal_sets_clears_with_any_of_its_words_and_alone_shows_the_goal() {
         "{shown:?}"
     );
     assert_eq!(shown[2], "last verdict: two tests still fail");
+    app.apply(&turn_started());
+    app.apply(&turn_finished(TurnEnd::Completed));
+    said(&mut app);
+    submit(&mut app, "/goal");
+    assert!(said(&mut app)[1].ends_with(", 1 turn"));
 }
 
 #[test]
@@ -644,6 +649,18 @@ fn compact_asks_the_engine_and_the_record_is_noted() {
         shown
             .iter()
             .any(|line| line == "compacted: turns 1 to 3 are now a summary"),
+        "{shown:?}"
+    );
+    app.apply(&record(RecordBody::Compacted(
+        openclank_core::record::Compacted {
+            op: Seq(12),
+            kept_from: 2,
+            summary: "The summary.".to_owned(),
+        },
+    )));
+    let shown = finished(&mut app);
+    assert!(
+        shown.contains(&"compacted: turn 1 is now a summary".to_owned()),
         "{shown:?}"
     );
 }
@@ -763,12 +780,12 @@ fn only_a_submitted_permissions_add_or_remove_line_changes_a_rule() {
         Some(Command::AddAllowRule("rm".to_owned()))
     );
     // `allow` names the mode; with words after it, or `add` alone, the
-    // line is refused and says where to go.
+    // line is refused and names every form.
     for line in ["/permissions allow cargo build", "/permissions add"] {
         assert_eq!(submit(&mut app, line), None, "{line}");
         let said = finished(&mut app).join(" ");
         assert!(
-            said.contains("add or remove an allow rule with /permissions add or remove <words>"),
+            said.contains(&format!("`{line}` isn't one of its forms. Use /permissions alone for the panel, /permissions read, ask, allow, auto or auto --no-sandbox to switch the mode, or /permissions add or remove <words> to change an allow rule.")),
             "{said}"
         );
     }
@@ -781,7 +798,10 @@ fn only_a_submitted_permissions_add_or_remove_line_changes_a_rule() {
         finished(&mut app)
     };
     assert!(
-        help.contains(&"  /permissions [mode]  pick a mode; see, add or remove rules".to_owned()),
+        help.contains(
+            &"  /permissions [mode]  pick a mode; add or remove <words> for an allow rule"
+                .to_owned()
+        ),
         "{help:?}"
     );
 }
@@ -988,6 +1008,45 @@ fn tab_completes_the_model_a_model_line_names() {
 }
 
 #[test]
+fn tab_completes_an_at_path_then_lists_what_matches() {
+    let mut app = app().with_path_entries(Box::new(|directory, typed| {
+        let names = if directory == "src/" {
+            ["app.rs", "app/"].as_slice()
+        } else {
+            ["notes.txt", "src/"].as_slice()
+        };
+        let matching = names.iter().filter(|name| name.starts_with(typed));
+        matching.map(|&name| name.to_owned()).collect()
+    }));
+    let tab = |app: &mut App| {
+        assert_eq!(app.key(key(KeyCode::Tab)), None);
+        app.input.text().0.to_owned()
+    };
+    app.paste("read @s");
+    assert_eq!(tab(&mut app), "read @src/");
+    assert_eq!(tab(&mut app), "read @src/app");
+    assert!(finished(&mut app).is_empty(), "nothing is listed yet");
+    assert_eq!(tab(&mut app), "read @src/app");
+    assert_eq!(finished(&mut app), ["  app.rs", "  app/"]);
+    app.paste("x");
+    assert_eq!(tab(&mut app), "read @src/appx");
+    assert!(finished(&mut app).is_empty(), "no match says nothing");
+
+    // Not before the end of the input, in Ctrl+R's search or for `/model`.
+    for (draft, first) in [("@s", KeyCode::Left), ("/model @s", KeyCode::End)] {
+        app.key(ctrl('u'));
+        app.paste(draft);
+        app.key(key(first));
+        assert_eq!(tab(&mut app), draft);
+        app.key(key(KeyCode::End));
+    }
+    app.key(ctrl('u'));
+    app.paste("@s");
+    app.key(ctrl('r'));
+    assert_eq!(tab(&mut app), "@s");
+}
+
+#[test]
 fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
     let mut app = app().with_models(vec!["local/qwen".parse().unwrap()]);
     app.apply(&turn_started());
@@ -1087,7 +1146,8 @@ fn a_listed_model_holding_a_key_is_drawn_redacted() {
 mod prompt {
     use openclank_core::frontend::{EventKind, PromptAnswer};
     use openclank_core::record::{
-        Answer, ApprovalAnswered, ApprovalRequested, Seq, ToolCall, ToolOutcome, ToolStatus,
+        Answer, ApprovalAnswered, ApprovalRequested, JsonObject, Seq, ToolCall, ToolIntent,
+        ToolOutcome, ToolStatus,
     };
 
     use super::*;
@@ -1186,6 +1246,61 @@ mod prompt {
         })));
         assert!(!screen(&app).contains("needs approval"), "{}", screen(&app));
         assert!(!finished_text(&mut app).contains("needs approval"));
+    }
+
+    /// What the session says was saved, once `code` answers the prompt
+    /// `asked` and the engine records `then`.
+    fn said_after(asked: RecordBody, code: char, then: &[RecordBody]) -> Vec<String> {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        app.apply(&record(asked));
+        app.key(key(KeyCode::Char(code)));
+        for body in then {
+            app.apply(&record(body.clone()));
+        }
+        app.apply(&turn_finished(TurnEnd::Completed));
+        let mut shown = finished(&mut app);
+        shown.retain(|line| line.starts_with("Added"));
+        shown
+    }
+
+    /// The call `op` starts.
+    fn starts(op: u64) -> RecordBody {
+        RecordBody::ToolIntent(ToolIntent {
+            op: Seq(op),
+            tool: "shell".to_owned(),
+            args: JsonObject::new(),
+            sandbox: None,
+        })
+    }
+
+    #[test]
+    fn dont_ask_again_says_which_rules_it_saved() {
+        let one = said_after(command_requested(&["cargo test"]), 'a', &[starts(5)]);
+        assert_eq!(one, ["Added allow rule: cargo test"]);
+        let both = command_requested(&["cargo test", "npm test"]);
+        assert_eq!(
+            said_after(both, 'a', &[starts(5)]),
+            ["Added allow rules: cargo test, npm test"]
+        );
+    }
+
+    #[test]
+    fn an_answer_that_saved_nothing_says_nothing() {
+        let nothing = Vec::<String>::new();
+        let command = || command_requested(&["cargo test"]);
+        assert_eq!(said_after(command(), 'y', &[starts(5)]), nothing);
+        assert_eq!(said_after(command(), 'n', &[starts(5)]), nothing);
+        // An edit's `a` is yes for this session.
+        assert_eq!(said_after(requested(), 'a', &[starts(5)]), nothing);
+        let failed = RecordBody::Error(openclank_core::record::EngineError {
+            class: openclank_core::frontend::RULES_REFUSED.to_owned(),
+            message: "The rule was not saved: disk full".to_owned(),
+        });
+        assert_eq!(said_after(command(), 'a', &[failed, starts(5)]), nothing);
+        // The call never started; a later one did.
+        assert_eq!(said_after(command(), 'a', &[starts(9)]), nothing);
     }
 
     #[test]
@@ -1660,7 +1775,7 @@ mod permissions {
         assert!(
             finished(&mut app)
                 .join("\n")
-                .contains("switch with /permissions")
+                .contains("`/permissions everything` isn't one of its forms.")
         );
     }
 
@@ -1739,6 +1854,97 @@ mod permissions {
     }
 
     #[test]
+    fn add_and_remove_say_what_they_did_and_a_refused_one_says_nothing_later() {
+        let mut app = app();
+        let rules = || {
+            event(EventKind::Permissions(Permissions {
+                mode: PermissionMode::Ask,
+                rules: vec![],
+                problems: vec![],
+                switches: vec![],
+            }))
+        };
+        for (line, said) in [
+            (
+                "/permissions add git status",
+                "Added allow rule: git status",
+            ),
+            (
+                "/permissions remove git status",
+                "Removed allow rule: git status",
+            ),
+        ] {
+            submit(&mut app, line);
+            app.apply(&rules());
+            assert!(app.picker.is_none(), "{line}");
+            let shown = finished(&mut app);
+            assert!(shown.contains(&said.to_owned()), "{shown:?}");
+        }
+        submit(&mut app, "/permissions remove npm test");
+        app.apply(&record(RecordBody::Error(
+            openclank_core::record::EngineError {
+                class: openclank_core::frontend::RULES_REFUSED.to_owned(),
+                message: "No allow rule of yours reads `npm test`.".to_owned(),
+            },
+        )));
+        finished(&mut app);
+        // The Rules tab, from the Modes tab's Tab.
+        app.apply(&rules());
+        assert!(app.picker.is_some());
+        assert_eq!(finished(&mut app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_added_rule_says_so_with_what_is_wrong_with_a_rules_file() {
+        let mut app = app();
+        submit(&mut app, "/permissions add git status");
+        app.apply(&event(EventKind::Permissions(Permissions {
+            mode: PermissionMode::Ask,
+            rules: vec![],
+            problems: vec!["/rules.toml, line 2: unknown field `x`".to_owned()],
+            switches: vec![],
+        })));
+        assert!(app.picker.is_none());
+        let shown = finished(&mut app);
+        let said = [
+            "Added allow rule: git status",
+            "! /rules.toml, line 2: unknown field `x`; using the rules read before it broke",
+        ];
+        assert!(shown.ends_with(&said.map(str::to_owned)), "{shown:?}");
+    }
+
+    #[test]
+    fn a_changed_rule_and_a_turned_switch_are_each_said_once() {
+        use openclank_core::permissions::Autonomy;
+
+        let shown = |git| {
+            event(EventKind::Permissions(Permissions {
+                mode: PermissionMode::Ask,
+                rules: vec![],
+                problems: vec![],
+                switches: vec![
+                    (Autonomy::Git, git),
+                    (Autonomy::PushOrigin, false),
+                    (Autonomy::FetchAny, false),
+                ],
+            }))
+        };
+        let mut app = app();
+        submit(&mut app, "/permissions add git status");
+        app.apply(&shown(false));
+        finished(&mut app);
+        app.apply(&shown(false));
+        assert!(app.picker.is_some());
+        assert_eq!(finished(&mut app), Vec::<String>::new());
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Enter));
+        app.apply(&shown(true));
+        assert!(finished(&mut app).contains(&"Turned on: Git without asking".to_owned()));
+        app.apply(&shown(true));
+        assert_eq!(finished(&mut app), Vec::<String>::new());
+    }
+
+    #[test]
     fn the_rules_tab_shows_each_rule_with_its_source_and_esc_leaves_nothing() {
         let mut app = app();
         app.apply(&event(EventKind::Permissions(Permissions {
@@ -1755,9 +1961,7 @@ mod permissions {
                     source: Some("/work/config/rules.toml".to_owned()),
                 },
             ],
-            problems: vec![
-                "/repo/.openclank/config.toml, line 2: unknown field `allow`".to_owned(),
-            ],
+            problems: vec!["/repo/config.toml, line 2: unknown field `allow`".to_owned()],
             switches: vec![],
         })));
         let shown = panel(&app);
@@ -1768,7 +1972,7 @@ mod permissions {
             "  ask    git push  built in",
             "  allow  cargo test  /work/config/rules.toml",
             "  /permissions add <words> adds an allow rule; remove <words> takes one out",
-            "  ! /repo/.openclank/config.toml, line 2: unknown field `allow`",
+            "  ! /repo/config.toml, line 2: unknown field `allow`; using the rules read before it broke",
             "Tab switches, Esc or type to close",
         ] {
             assert!(shown.iter().any(|row| row == line), "{line}: {shown:#?}");
@@ -1908,7 +2112,7 @@ mod permissions {
         app.apply(&record(RecordBody::Error(
             openclank_core::record::EngineError {
                 class: "mode".to_owned(),
-                message: "Auto mode runs here only without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions".to_owned(),
+                message: "Auto mode runs here only without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions".to_owned(),
             },
         )));
         let shown = finished(&mut app).join("\n");
@@ -1921,7 +2125,7 @@ mod permissions {
         in_mode(&mut app, PermissionMode::Auto);
         let switched = app.take_finished(80);
         let texts: Vec<String> = switched.iter().map(ToString::to_string).collect();
-        assert_eq!(texts, ["", "Mode: auto", "● sandbox  ready"]);
+        assert_eq!(texts, ["", "Mode: auto", "● sandbox ready"]);
         assert_eq!(
             switched[2].spans[0].style.fg,
             Some(ratatui::style::Color::Green)
@@ -2072,6 +2276,8 @@ mod plan {
     use openclank_core::record::{ModeSet, PermissionMode, RecordBody, TurnEnd};
 
     use super::*;
+    use crate::command::KEEP_PLANNING;
+    use crate::settings::Screen;
 
     fn planning() -> App {
         let mut app = app();
@@ -2113,6 +2319,291 @@ mod plan {
             app.key(key(KeyCode::Enter)),
             Some(Command::AcceptPlan { clear: false })
         );
+    }
+
+    /// Planning, with the offer open over `draft`, written before it.
+    fn offered(draft: &str) -> App {
+        let mut app = planning();
+        app.paste(draft);
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert!(screen(&app).contains("Accept the plan?"));
+        app
+    }
+
+    fn typed(app: &mut App, text: &str) {
+        for c in text.chars() {
+            assert_eq!(app.key(key(KeyCode::Char(c))), None, "{c}");
+        }
+    }
+
+    /// Whether `sent` is the message "hold on".
+    fn held_on(sent: Option<&Command>) -> bool {
+        matches!(sent, Some(Command::Submit(sent)) if sent.text == "hold on")
+    }
+
+    const PICKS: &str = "↑↓ to move, Enter to pick, Esc to close";
+    const SENDS: &str = "Enter sends what you typed, Esc closes";
+    const HOLDS: &str = "Clear the text to pick, Esc closes";
+
+    /// The offer's items as shown, the highlighted one after ❯, and its
+    /// keys' line.
+    fn offer(app: &App) -> Vec<String> {
+        let (backend, _) = drawn(app, 80, 12);
+        let cells = &backend.buffer().content;
+        let mut rows = cells
+            .chunks(80)
+            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+            .map(|row: String| row.trim_end().to_owned())
+            .skip_while(|row| row != "Accept the plan?");
+        assert!(rows.next().is_some(), "the offer is on the screen");
+        rows.take(4).collect()
+    }
+
+    /// The offer with the item at `highlighted` marked, over `keys`.
+    fn shows(highlighted: usize, keys: &str) -> Vec<String> {
+        let items = crate::command::PLAN_CHOICES.iter().enumerate();
+        let mut rows: Vec<String> = items
+            .map(|(at, item)| format!("{}{item}", if at == highlighted { "❯ " } else { "  " }))
+            .collect();
+        rows.push(keys.to_owned());
+        rows
+    }
+
+    #[test]
+    fn the_offer_stays_while_you_type_and_leaves_when_you_send() {
+        for pasted in [false, true] {
+            let mut app = offered("");
+            if pasted {
+                app.paste("hold on");
+            } else {
+                for c in "hold on".chars() {
+                    typed(&mut app, &c.to_string());
+                    assert_eq!(offer(&app), shows(KEEP_PLANNING, SENDS), "after {c}");
+                }
+            }
+            assert_eq!(app.input.text().0, "hold on");
+            assert_eq!(offer(&app), shows(KEEP_PLANNING, SENDS));
+            let sent = app.key(key(KeyCode::Enter));
+            assert!(held_on(sent.as_ref()), "{sent:?}");
+            assert!(!screen(&app).contains("Accept the plan?"), "it closed");
+            app.apply(&turn_finished(TurnEnd::Completed));
+            assert_eq!(offer(&app), shows(0, PICKS), "still planning");
+        }
+    }
+
+    #[test]
+    fn a_draft_from_before_the_offer_is_sent_or_edited_and_accepts_nothing() {
+        for blocked in [false, true] {
+            let mut app = offered("hold only");
+            // As before the offer is on the screen, when no answer counts.
+            app.block_answers(blocked);
+            app.key(key(KeyCode::Backspace));
+            app.key(key(KeyCode::Backspace));
+            assert_eq!(app.input.text().0, "hold on");
+            let sent = app.key(key(KeyCode::Enter));
+            assert!(held_on(sent.as_ref()), "blocked: {blocked}, {sent:?}");
+            assert!(app.input.is_empty());
+        }
+    }
+
+    #[test]
+    fn typing_highlights_the_last_item_and_deleting_it_all_gives_the_highlight_back() {
+        for (downs, clear) in [(0, false), (1, true)] {
+            let mut app = offered("");
+            for _ in 0..downs {
+                app.key(key(KeyCode::Down));
+            }
+            assert_eq!(offer(&app), shows(downs, PICKS));
+            typed(&mut app, "no");
+            app.key(key(KeyCode::Backspace));
+            assert_eq!(offer(&app), shows(KEEP_PLANNING, SENDS));
+            app.key(key(KeyCode::Backspace));
+            assert_eq!(offer(&app), shows(downs, PICKS));
+            assert_eq!(
+                app.key(key(KeyCode::Enter)),
+                Some(Command::AcceptPlan { clear })
+            );
+        }
+    }
+
+    #[test]
+    fn no_key_accepts_the_plan_while_the_input_holds_text() {
+        let alt_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+        let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+        for (draft, moves) in [("hold on", 0), ("hold on", 1), ("one\ntwo", 1), (" \n ", 1)] {
+            for enter in [key(KeyCode::Enter), alt_enter, ctrl_enter] {
+                let mut app = offered("");
+                for _ in 0..moves {
+                    app.key(key(KeyCode::Down));
+                }
+                app.paste(draft);
+                let keys = if draft.trim().is_empty() {
+                    HOLDS
+                } else {
+                    SENDS
+                };
+                for code in [KeyCode::Up, KeyCode::Down, KeyCode::Home, KeyCode::End] {
+                    assert_eq!(app.key(key(code)), None);
+                    assert_eq!(offer(&app), shows(KEEP_PLANNING, keys));
+                }
+                let sent = app.key(enter);
+                let sends = enter != alt_enter && !draft.trim().is_empty();
+                assert_eq!(
+                    matches!(&sent, Some(Command::Submit(sent)) if sent.text == draft),
+                    sends,
+                    "{draft:?}, {enter:?}: {sent:?}"
+                );
+                assert_eq!(sent.is_some(), sends, "{draft:?}, {enter:?}: {sent:?}");
+                assert_eq!(app.picker.is_none(), sends, "it leaves only when sent");
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_of_the_history_over_the_offer_keeps_its_enter_and_esc() {
+        for (ends, draft) in [(KeyCode::Enter, "hold on"), (KeyCode::Esc, "")] {
+            let mut app = offered("");
+            app.input.remember("hold on".to_owned());
+            app.key(ctrl('r'));
+            typed(&mut app, "hold");
+            assert_eq!(offer(&app), shows(KEEP_PLANNING, HOLDS));
+            assert_eq!(app.key(key(ends)), None);
+            assert!(!app.input.searching());
+            assert_eq!(app.input.text().0, draft);
+            let (highlighted, keys) = if draft.is_empty() {
+                (0, PICKS)
+            } else {
+                (KEEP_PLANNING, SENDS)
+            };
+            assert_eq!(offer(&app), shows(highlighted, keys), "{ends:?}");
+        }
+    }
+
+    #[test]
+    fn alt_enter_and_shift_enter_pick_as_enter_does_while_the_input_is_empty() {
+        for modifier in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
+            assert_eq!(
+                offered("").key(KeyEvent::new(KeyCode::Enter, modifier)),
+                Some(Command::AcceptPlan { clear: false })
+            );
+        }
+    }
+
+    #[test]
+    fn esc_closes_the_offer_and_keeps_the_draft_and_the_planning() {
+        for draft in ["", "hold on"] {
+            let mut app = offered("");
+            app.paste(draft);
+            assert_eq!(app.key(key(KeyCode::Esc)), None);
+            assert!(!screen(&app).contains("Accept the plan?"));
+            assert_eq!(app.input.text().0, draft);
+            assert_eq!(app.key(ctrl('c')), None);
+            app.apply(&turn_finished(TurnEnd::Completed));
+            assert!(screen(&app).contains("Accept the plan?"));
+        }
+    }
+
+    #[test]
+    fn the_cursor_sits_in_the_draft_under_the_offer() {
+        for tasks_open in [false, true] {
+            let mut app = offered("");
+            if tasks_open {
+                app.open_tasks();
+            }
+            typed(&mut app, "hold");
+            let (backend, cursor) = drawn(&app, 80, 12);
+            assert!(format!("{backend:?}").contains("cursor: true"));
+            assert_eq!((cursor.x, cursor.y), (6, 10));
+        }
+    }
+
+    #[test]
+    fn a_slash_opens_the_menu_in_place_of_the_offer_and_a_command_runs() {
+        let mut app = offered("");
+        typed(&mut app, "/");
+        let shown = screen(&app);
+        assert!(!shown.contains("Accept the plan?"), "{shown}");
+        assert!(app.menu_typed().is_some());
+        typed(&mut app, "cost");
+        assert_eq!(app.key(key(KeyCode::Enter)), None);
+        assert!(app.picker.is_none(), "it closed");
+
+        // A name begun before the offer hid its menu: a key shows it again.
+        let mut app = offered("/co");
+        assert_eq!(offer(&app), shows(KEEP_PLANNING, HOLDS));
+        assert_eq!(app.key(key(KeyCode::Down)), None);
+        assert!(!screen(&app).contains("Accept the plan?"));
+        assert!(app.menu_typed().is_some());
+    }
+
+    #[test]
+    fn a_message_from_the_phone_closes_the_offer_and_leaves_the_desks_draft() {
+        let mut app = offered("draft");
+        let sent = app.submit("hold on".to_owned());
+        assert!(held_on(sent.as_ref()), "{sent:?}");
+        assert!(app.picker.is_none());
+        assert_eq!(app.input.text().0, "draft");
+    }
+
+    #[test]
+    fn shift_tab_switches_the_mode_only_over_a_draft_and_the_offer_goes_with_planning() {
+        let mode = |mode| record(RecordBody::Mode(ModeSet { mode }));
+        let mut app = planning();
+        app.apply(&mode(PermissionMode::Read));
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert_eq!(app.key(key(KeyCode::BackTab)), None);
+        typed(&mut app, "hold on");
+        assert!(matches!(
+            app.key(key(KeyCode::BackTab)),
+            Some(Command::SetMode(..))
+        ));
+        assert!(app.picker.is_some());
+        app.apply(&mode(PermissionMode::Ask));
+        assert!(app.picker.is_none(), "no plan is left to accept");
+    }
+
+    #[test]
+    fn ctrl_o_and_ctrl_t_leave_the_offer_and_its_draft() {
+        for draft in ["", "hold on"] {
+            let mut app = offered(draft);
+            let expanded = app.expanded();
+            assert_eq!(app.key(ctrl('o')), None);
+            assert_ne!(app.expanded(), expanded);
+            assert_eq!(app.key(ctrl('t')), None);
+            assert!(app.tasks.is_none(), "it would open unseen");
+            assert!(screen(&app).contains("Accept the plan?"));
+            assert_eq!(app.input.text().0, draft);
+        }
+    }
+
+    #[test]
+    fn typing_leaves_the_offers_height_as_it_is_at_every_width() {
+        for plain in [false, true] {
+            if plain {
+                crate::mark::use_plain_forms();
+            }
+            let empty = offered("");
+            for draft in ["x", " "] {
+                let drafting = offered(draft);
+                for width in 20..=120 {
+                    assert_eq!(
+                        drafting.height(width, Screen::Scrollback),
+                        empty.height(width, Screen::Scrollback),
+                        "{draft:?} at {width}, plain: {plain}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_whole_draft_and_the_offers_last_rows() {
+        let app = offered("one\ntwo\nthree");
+        let (backend, _) = drawn(&app, 40, 9);
+        let shown = format!("{backend:?}");
+        for text in ["one", "two", "three", "❯ No, keep planning", "Enter sends"] {
+            assert!(shown.contains(text), "{text}: {shown}");
+        }
     }
 
     #[test]
@@ -2576,8 +3067,7 @@ mod delegation {
     }
 
     #[test]
-    fn a_failed_agents_line_leads_with_a_red_mark_a_stopped_ones_a_dim_mark_and_a_finished_ones_none()
-     {
+    fn an_ended_agents_mark_is_green_when_it_finished_red_when_it_failed_and_dim_when_stopped() {
         use ratatui::style::{Color, Modifier, Style};
         let line = |ending| {
             let mut app = app();
@@ -2606,7 +3096,17 @@ mod delegation {
         assert!(stopped.spans[0].style.add_modifier.contains(Modifier::DIM));
         assert_eq!(stopped.spans[1].style, Style::new());
         let finished = line(AgentEnding::Finished);
-        assert_eq!(finished.to_string(), "explorer-1 finished · 1 step · $0.01");
+        assert_eq!(
+            finished.to_string(),
+            "● explorer-1 finished · 1 step · $0.01"
+        );
+        assert_eq!(finished.spans[0].style.fg, Some(Color::Green));
+        assert_eq!(finished.spans[1].style, Style::new());
+        let interrupted = line(AgentEnding::Interrupted);
+        assert_eq!(
+            interrupted.to_string(),
+            "explorer-1 interrupted · 1 step · $0.01"
+        );
     }
 
     /// `child`'s task, as its session records it.
@@ -2659,15 +3159,12 @@ mod delegation {
             CHILD,
             RecordBody::Error(openclank_core::record::EngineError {
                 class: openclank_core::frontend::FALLBACK.to_owned(),
-                message: "Retrying on fake/fallback, your fallback model, for this turn."
-                    .to_owned(),
+                message: "Switched to fake/fallback, your fallback model.".to_owned(),
             }),
         ));
         let shown = finished(&mut app).join("\n");
         assert!(
-            shown.contains(
-                "explorer: Retrying on fake/fallback, your fallback model, for this turn."
-            ),
+            shown.contains("explorer: Switched to fake/fallback, your fallback model."),
             "{shown}"
         );
         assert!(!shown.contains("error: explorer"), "{shown}");
@@ -2763,7 +3260,7 @@ mod delegation {
         app.history(&records);
         let text = finished(&mut app).join("\n");
         assert!(
-            text.contains("explorer-1 finished · 1 step · $0.01"),
+            text.contains("● explorer-1 finished: Find the retries. · 1 step · $0.01"),
             "{text}"
         );
         app.submitted("/tasks".to_owned());
@@ -2903,7 +3400,7 @@ mod delegation {
         let row = app
             .agent_task(id(CHILD), std::time::Instant::now())
             .unwrap();
-        assert_eq!(row.counts.split(" · ").last(), Some("100 tokens"));
+        assert_eq!(row.counts.cost.as_deref(), Some("100 tokens"));
         let cost = app.status.cost().join("\n");
         assert!(
             cost.contains("openrouter/vendor/model   100 tokens  1 request")
@@ -2957,6 +3454,44 @@ mod delegation {
         assert!(
             thread.iter().any(|line| line == "$ make build"),
             "{thread:?}"
+        );
+    }
+
+    #[test]
+    fn the_sessions_and_an_agents_dont_ask_again_each_say_what_they_saved() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        // Both calls have the same operation number, each in its session.
+        for (session, rule) in [(PARENT, "make test"), (CHILD, "make build")] {
+            let [call, mut asks] = asking(session, rule);
+            if let EventKind::Record(appended) = &mut asks.kind
+                && let RecordBody::ApprovalRequested(requested) = &mut appended.record.body
+            {
+                requested.always = vec![rule.to_owned()];
+            }
+            app.apply(&call);
+            app.apply(&asks);
+            app.key(key(KeyCode::Char('a')));
+        }
+        for session in [CHILD, PARENT] {
+            let starts = RecordBody::ToolIntent(ToolIntent {
+                op: Seq(7),
+                tool: "shell".to_owned(),
+                args: JsonObject::new(),
+                sandbox: None,
+            });
+            app.apply(&in_session(session, starts));
+        }
+        app.apply(&turn_finished(TurnEnd::Completed));
+        let mut shown = finished(&mut app);
+        shown.retain(|line| line.starts_with("Added"));
+        assert_eq!(
+            shown,
+            [
+                "Added allow rule: make build",
+                "Added allow rule: make test"
+            ]
         );
     }
 
@@ -3074,6 +3609,8 @@ mod delegation {
         ]
     }
 
+    /// The background command of `session` started as op `op`, ended as
+    /// `ending` and `exit` say, after 65 seconds unless interrupted.
     pub(super) fn command_ended(
         session: &str,
         op: u64,
@@ -3086,6 +3623,7 @@ mod delegation {
                 op: Seq(op),
                 ending,
                 exit,
+                duration_ms: (ending != CommandEnding::Interrupted).then_some(65_000),
                 text: String::new(),
             }),
         )
@@ -3095,6 +3633,10 @@ mod delegation {
 #[test]
 fn auto_with_the_sandbox_off_says_so_each_time_it_starts() {
     use openclank_core::record::{ModeSet, PermissionMode};
+    use openclank_core::tools::command::AutoRuns;
+
+    use crate::testing::event;
+
     let auto = || {
         record(RecordBody::Mode(ModeSet {
             mode: PermissionMode::Auto,
@@ -3107,14 +3649,17 @@ fn auto_with_the_sandbox_off_says_so_each_time_it_starts() {
             .iter()
             .any(|line| line.contains("sandbox"))
     );
-    let mut off = app().with_auto(openclank_core::tools::command::AutoRuns::Unsandboxed);
+    let mut off = app();
+    let runs = |runs| event(openclank_core::frontend::EventKind::AutoRuns(runs));
     for _ in 0..2 {
+        off.apply(&runs(AutoRuns::Unsandboxed));
         off.apply(&auto());
         let shown = finished(&mut off);
         assert_eq!(
             shown.last().map(String::as_str),
             Some("The sandbox is off: commands run as you, without asking.")
         );
+        off.apply(&runs(AutoRuns::Sandboxed));
         off.apply(&record(RecordBody::Mode(ModeSet {
             mode: PermissionMode::Ask,
         })));
@@ -3148,10 +3693,14 @@ fn the_time_a_turn_has_run_counts_only_while_it_runs() {
     assert_eq!(seconds(&app, later), None);
 }
 
+mod doctor;
 mod fork;
+mod held;
+mod minimal;
 mod modes;
 mod remote;
 mod resume;
+mod resumed_calls;
 mod review;
 mod tasks;
 mod typing;
@@ -3165,7 +3714,7 @@ fn a_mode_or_a_session_number_that_isnt_one_is_named_in_the_answer() {
 
     let said = finished(&mut app).join("\n");
     assert!(
-        said.contains("`bogus` isn't a mode; switch with /permissions"),
+        said.contains("`/permissions bogus` isn't one of its forms."),
         "{said}"
     );
     assert!(said.contains("there's no session 99"), "{said}");
@@ -3206,93 +3755,5 @@ fn find_in_scrollback_points_to_the_terminals_own_search() {
     assert_eq!(
         finished(&mut app).last().unwrap(),
         "In scrollback, find with your terminal's own search."
-    );
-}
-
-#[test]
-fn doctor_says_it_is_checking_then_shows_the_report_as_one_note_and_sends_nothing() {
-    let report = vec![
-        "ok    model                echo/echo, built in, offline and free".to_owned(),
-        "note  sandbox              works: bubblewrap".to_owned(),
-    ];
-    let (sender, lines) = std::sync::mpsc::channel();
-    let lines = std::cell::Cell::new(Some(lines));
-    let mut app = app().with_doctor(move || lines.take().unwrap());
-    assert_eq!(submit(&mut app, "/doctor"), None);
-    assert_eq!(finished(&mut app), ["Checking…"]);
-    assert!(!app.refresh_doctor(), "nothing has arrived");
-    sender.send(report.clone()).unwrap();
-    assert!(app.refresh_doctor());
-    let one_note: Vec<String> = std::iter::once(String::new()).chain(report).collect();
-    assert_eq!(finished(&mut app), one_note);
-}
-
-#[test]
-fn a_second_doctor_while_one_runs_starts_nothing() {
-    // Each run's sender is kept, so no report ever arrives.
-    let runs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let started = std::rc::Rc::clone(&runs);
-    let mut app = app().with_doctor(move || {
-        let (sender, lines) = std::sync::mpsc::channel::<Vec<String>>();
-        started.borrow_mut().push(sender);
-        lines
-    });
-    app.apply(&turn_started());
-    assert_eq!(
-        submit(&mut app, "/doctor"),
-        None,
-        "allowed while a turn runs"
-    );
-    assert_eq!(submit(&mut app, "/doctor"), None);
-    assert_eq!(runs.borrow().len(), 1);
-    assert!(
-        screen(&app).contains("Doctor is still checking; its report comes here."),
-        "{}",
-        screen(&app)
-    );
-}
-
-#[test]
-fn a_doctor_that_stops_without_a_report_says_so_and_can_run_again() {
-    let runs = std::rc::Rc::new(std::cell::Cell::new(0));
-    let started = std::rc::Rc::clone(&runs);
-    let mut app = app().with_doctor(move || {
-        started.set(started.get() + 1);
-        // The sender goes at once, as when the report's thread dies.
-        std::sync::mpsc::channel::<Vec<String>>().1
-    });
-    assert_eq!(submit(&mut app, "/doctor"), None);
-    assert!(app.refresh_doctor());
-    assert_eq!(
-        finished(&mut app),
-        ["Checking…", "", "Doctor stopped before it finished."]
-    );
-    assert_eq!(submit(&mut app, "/doctor"), None);
-    assert_eq!(runs.get(), 2, "a later /doctor runs again");
-}
-
-#[test]
-fn doctors_report_is_drawn_redacted_by_the_sessions_redactor() {
-    let mut redactor = openclank_core::redact::Redactor::new();
-    redactor.add_key("mcp-token-0123456789").unwrap();
-    let (sender, lines) = std::sync::mpsc::channel();
-    let lines = std::cell::Cell::new(Some(lines));
-    let mut app = App::new(Arc::new(redactor))
-        .with_screen(crate::settings::Screen::Scrollback)
-        .with_doctor(move || lines.take().unwrap());
-    assert_eq!(submit(&mut app, "/doctor"), None);
-    sender
-        .send(vec![
-            "ok    hook Stop            `notify --token mcp-token-0123456789`".to_owned(),
-        ])
-        .unwrap();
-    assert!(app.refresh_doctor());
-    assert_eq!(
-        finished(&mut app),
-        [
-            "Checking…",
-            "",
-            "ok    hook Stop            `notify --token [REDACTED:credential]`"
-        ]
     );
 }

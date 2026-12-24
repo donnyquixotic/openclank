@@ -116,6 +116,7 @@ impl Session {
                 op,
                 ending: CommandEnding::Interrupted,
                 exit: None,
+                duration_ms: None,
                 text: format!(
                     "The session ended while the background command command-{op} `{command}` ran, without recording its end, so it may still be running. Nothing restarted it."
                 ),
@@ -228,8 +229,7 @@ impl Session {
 }
 
 /// The background commands `records` started with no recorded end, each
-/// with its command as written: a `shell` call with `background` writes
-/// its intent only as the command starts.
+/// with its command as written.
 fn unended_commands(records: &[Record]) -> Vec<(Op, &str)> {
     let ended = |op: Op| {
         records.iter().any(|record| {
@@ -239,16 +239,7 @@ fn unended_commands(records: &[Record]) -> Vec<(Op, &str)> {
     records
         .iter()
         .filter_map(|record| match &record.body {
-            RecordBody::ToolIntent(intent)
-                if intent.tool == "shell"
-                    && intent.args.get("background") == Some(&true.into()) =>
-            {
-                let command = intent
-                    .args
-                    .get("command")
-                    .and_then(serde_json::Value::as_str);
-                Some((intent.op, command.unwrap_or_default()))
-            }
+            RecordBody::ToolIntent(intent) => Some((intent.op, intent.background_command()?)),
             _ => None,
         })
         .filter(|&(op, _)| !ended(op))

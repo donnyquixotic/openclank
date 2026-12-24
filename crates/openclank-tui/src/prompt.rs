@@ -226,6 +226,22 @@ impl Prompt {
         }
     }
 
+    /// The line that says what "don't ask again" saved; `None` when it
+    /// isn't offered.
+    pub(crate) fn added(&self) -> Option<String> {
+        let (what, saved) = match &self.kind {
+            Kind::Command { always, .. } => match always.as_slice() {
+                [] => return None,
+                [rule] => ("allow rule", rule.clone()),
+                rules => ("allow rules", rules.join(", ")),
+            },
+            Kind::Fetch { host } => ("allowed site", host.clone()?),
+            Kind::Tool { rule } => ("allow rule", rule.clone()?),
+            Kind::Edit | Kind::Outside { .. } => return None,
+        };
+        Some(format!("Added {what}: {saved}{}", self.kind.outside_too()))
+    }
+
     /// What "don't ask again" saves: a command's rules separated by `;`, a
     /// fetch's host or a tool's rule.
     fn saved(&self) -> Option<String> {
@@ -461,6 +477,7 @@ mod tests {
                 rules: "example.com".to_owned(),
             })
         );
+        assert_eq!(prompt.added().unwrap(), "Added allowed site: example.com");
         let plain = Prompt::new(Seq(7), Kind::Fetch { host: None });
         assert_eq!(labels(&plain).len(), 4);
     }
@@ -497,6 +514,10 @@ mod tests {
                 op: Seq(7),
                 rules: "curl -s".to_owned()
             })
+        );
+        assert_eq!(
+            prompt.added().unwrap(),
+            "Added allow rule: curl -s, outside the sandbox too"
         );
         assert_eq!(
             labels(&leaving(&["npm test"], "$ npm test"))[3],

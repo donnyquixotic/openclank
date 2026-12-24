@@ -11,10 +11,13 @@ use openclank_core::record::{ApprovalRequested, RecordBody, Seq, ToolCall};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, TestBackend, WindowSize};
 use ratatui::buffer::Cell as BufferCell;
 use ratatui::buffer::{Buffer, Cell};
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
 use ratatui::layout::{Position, Size};
 
-use super::{Copied, NoProgram, Screen, Surface, reach, rows_above};
+use super::{Copied, NoProgram, Screen, Surface, input, reach, rows_above};
 use crate::app::App;
 use crate::testing::{delta, record, turn_started};
 
@@ -687,10 +690,8 @@ fn the_terminal_is_sent_the_synchronized_update_and_purge_sequences() {
 
 mod fullscreen;
 
-/// A screen of 40 by 12 with an approval open, whose heading is colored.
-fn approving() -> (Screen<TestBackend>, App) {
-    let mut screen = open(TestBackend::new(40, 12), 3);
-    let mut app = scrollback();
+/// A command's approval, asked at `now`.
+fn ask_at(app: &mut App, now: Instant) {
     app.apply(&turn_started());
     app.apply(&record(RecordBody::ToolCall(ToolCall {
         op: Seq(5),
@@ -698,7 +699,7 @@ fn approving() -> (Screen<TestBackend>, App) {
         tool: "command".to_owned(),
         args_display: String::new(),
     })));
-    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+    let requested = RecordBody::ApprovalRequested(ApprovalRequested {
         op: Seq(5),
         display: "$ cargo test".to_owned(),
         for_session: None,
@@ -706,7 +707,55 @@ fn approving() -> (Screen<TestBackend>, App) {
         outside_sandbox: false,
         reason: String::new(),
         call: 0,
-    })));
+    });
+    app.apply_at(&record(requested), now);
+}
+
+#[test]
+fn only_keys_and_pastes_hold_an_approval_not_the_mouse_a_resize_or_focus() {
+    let key = |kind| {
+        TerminalEvent::Key(KeyEvent::new_with_kind(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+            kind,
+        ))
+    };
+    let mouse = |kind| {
+        TerminalEvent::Mouse(MouseEvent {
+            kind,
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    for (event, holds) in [
+        (key(KeyEventKind::Press), true),
+        (key(KeyEventKind::Repeat), true),
+        (TerminalEvent::Paste("text".to_owned()), true),
+        (key(KeyEventKind::Release), false),
+        (mouse(MouseEventKind::Moved), false),
+        (mouse(MouseEventKind::ScrollUp), false),
+        (mouse(MouseEventKind::Down(MouseButton::Left)), false),
+        (TerminalEvent::Resize(40, 12), false),
+        (TerminalEvent::FocusGained, false),
+        (TerminalEvent::FocusLost, false),
+    ] {
+        let mut app = App::new(Arc::default());
+        let backend = TestBackend::new(40, 12);
+        let mut screen =
+            Screen::start(&app, backend, Size::new(40, 12), 3, TestBackend::clone).unwrap();
+        let before = Instant::now();
+        input(&mut app, &mut screen, event.clone(), false);
+        ask_at(&mut app, before);
+        assert_eq!(app.question().is_none(), holds, "{event:?}");
+    }
+}
+
+/// A screen of 40 by 12 with an approval open, whose heading is colored.
+fn approving() -> (Screen<TestBackend>, App) {
+    let mut screen = open(TestBackend::new(40, 12), 3);
+    let mut app = scrollback();
+    ask_at(&mut app, *START);
     screen.draw(&mut app, *START).unwrap();
     (screen, app)
 }
@@ -740,4 +789,32 @@ fn without_color_every_cell_is_drawn_in_the_terminals_own_colors() {
             .any(|row| row.starts_with("● needs you · "))
     );
     assert!(!colored(&screen));
+}
+
+#[test]
+fn without_color_a_failed_check_in_doctors_report_is_still_bold() {
+    crate::mark::use_no_color();
+    let report = ["ok    data  /data", "fail  model  none", "1 failed: model"];
+    let mut app = scrollback().with_doctor(move || {
+        let (sender, lines) = std::sync::mpsc::channel();
+        sender.send(report.map(str::to_owned).to_vec()).unwrap();
+        lines
+    });
+    app.paste("/doctor");
+    assert_eq!(
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        None
+    );
+    assert!(app.refresh_doctor(*START));
+    let mut screen = open(TestBackend::new(40, 12), 3);
+    screen.draw(&mut app, *START).unwrap();
+    assert!(!colored(&screen));
+    let buffer = screen.terminal.backend().inner().buffer();
+    let bold = |text: &str| {
+        let shown = rows(buffer);
+        let row = shown.iter().position(|row| row == text).unwrap();
+        let cell = &buffer[(0, u16::try_from(row).unwrap())];
+        cell.modifier.contains(ratatui::style::Modifier::BOLD)
+    };
+    assert_eq!(report.map(bold), [false, true, true]);
 }

@@ -5,7 +5,10 @@
 use std::io;
 use std::path::PathBuf;
 
+use serde::Serialize;
+
 use super::{ShellCall, Stop, Stopped};
+use crate::permissions::ModeChoice;
 use crate::record::{Exit, Sandbox};
 
 /// Runs commands for a session, configured when it starts.
@@ -33,27 +36,28 @@ pub trait CommandBackend: Send + Sync {
     /// when no directory holds it.
     fn locate(&self, program: &str) -> Option<PathBuf>;
 
-    /// Whether auto may start here, and how it runs the commands it
-    /// doesn't ask about; the same answer for the whole session but for
-    /// what [`CommandBackend::set_network`] and [`CommandBackend::drop_sandbox`] change.
+    /// How auto runs the next command it doesn't ask about, starting the
+    /// sandbox if it's on and hasn't started.
     ///
     /// # Errors
     ///
-    /// Returns why auto can't start, in words for the user.
+    /// Returns why the sandbox can't start, in words for the user.
     fn auto(&self) -> Result<AutoRuns, String>;
 
-    /// Turns the sandbox off for the rest of the session: from the next
-    /// command on, auto runs commands as you.
+    /// Turns the sandbox off for auto without it and on for every other
+    /// `choice`, from the next command on, and returns how auto runs
+    /// commands then. Only auto starts the sandbox, before it's on.
     ///
     /// # Errors
     ///
-    /// Returns why auto can't start here, in words for the user; the
-    /// sandbox stays as it was.
-    fn drop_sandbox(&self) -> Result<(), String>;
+    /// Returns why auto's sandbox can't start here, in words for the user;
+    /// nothing changes then. No other choice is refused.
+    fn switch(&self, choice: ModeChoice) -> Result<AutoRuns, String>;
 
     /// Whether sandboxed commands share your network, from the next one on;
-    /// nothing changes when auto runs commands without the sandbox.
-    fn set_network(&self, network: bool);
+    /// returns how auto runs commands then, which stays as you while the
+    /// sandbox is off.
+    fn set_network(&self, network: bool) -> AutoRuns;
 
     /// The shell every command runs in.
     fn shell(&self) -> Shell;
@@ -74,7 +78,8 @@ pub enum Shell {
 }
 
 /// How auto runs the commands it doesn't ask about.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AutoRuns {
     /// In the sandbox.
     #[default]

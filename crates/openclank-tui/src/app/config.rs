@@ -1,17 +1,19 @@
 //! `/config`'s panel, in two tabs that Tab or the side arrows switch. The
 //! Config tab lists the settings with their values in your configuration
-//! file. Enter on one lists its choices, and picking one saves it at once;
-//! effort, the output, the network, the screen and the theme also apply to
-//! this session, and the rest at the next. The Status tab shows the
-//! version, the model, the sandbox, and the files and endpoints in use. Esc
-//! closes the choices, then the panel.
+//! file. Enter on one lists its choices, and picking one saves it at once
+//! and applies it to this session, except for the default model and mode,
+//! which apply from the next start, and the agents at once, which apply at
+//! the next session. The Status tab shows the version, the model, the
+//! sandbox, and the files and endpoints in use. Esc closes the choices,
+//! then the panel.
 
 use std::iter;
 use std::num::NonZeroUsize;
 
 use openclank_core::session::MOST_AGENTS;
 
-use openclank_core::frontend::{Command, View};
+use openclank_core::frontend::{Command, ModelRole, View};
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, PermissionMode};
 use openclank_core::tools::command::AutoRuns;
@@ -20,17 +22,20 @@ use openclank_core::tools::mcp::CONTEXT7_OFFER;
 use super::{App, McpStart, Next, Open, Picking, SandboxCheck};
 use crate::mark;
 use crate::picker::Picker;
+use crate::row::Row;
 use crate::settings::{
-    Change, Screen, ServersChanged, Setting, UsageShown, effort_name, mode_name, screen_name,
-    theme_name, usage_name, view_name,
+    Change, Screen, ServersChanged, Setting, UsageShown, effort_name, screen_name, theme_name,
+    usage_name, view_name,
 };
+use crate::status::{NO_SANDBOX, mode_name};
 use crate::theme::{self, Theme};
 
-const MODES: [PermissionMode; 4] = [
-    PermissionMode::Read,
-    PermissionMode::Ask,
-    PermissionMode::Allow,
-    PermissionMode::Auto,
+const MODES: [ModeChoice; 5] = [
+    ModeChoice::Mode(PermissionMode::Read),
+    ModeChoice::Mode(PermissionMode::Ask),
+    ModeChoice::Mode(PermissionMode::Allow),
+    ModeChoice::Mode(PermissionMode::Auto),
+    ModeChoice::AutoWithoutSandbox,
 ];
 
 /// The effort levels, lowest first.
@@ -44,6 +49,10 @@ const SCREENS: [Screen; 2] = [Screen::Fullscreen, Screen::Scrollback];
 const USAGES: [UsageShown; 3] = [UsageShown::Cost, UsageShown::Tokens, UsageShown::Both];
 
 const THEMES: [Theme; 4] = [Theme::Auto, Theme::Dark, Theme::Light, Theme::Terminal];
+
+/// When the default mode chosen applies.
+const MODE_APPLIES: &str =
+    "Applies from the next start. The mode in force stays, also after /clear.";
 
 /// How wide a setting's name is on its line.
 const LABEL_WIDTH: usize = 17;
@@ -119,11 +128,11 @@ impl App {
     /// start found of the sandbox, then the files and endpoints in use.
     pub(super) fn open_status(&mut self) {
         let model = self.status.model().unwrap_or("none");
-        let sandbox = match &self.sandbox {
-            SandboxCheck::NotChecked => "checked when you switch to auto",
-            SandboxCheck::Ready => "ready",
-            SandboxCheck::Off => "off: auto runs commands as you",
-            SandboxCheck::Unavailable(why) => why,
+        let sandbox = match (self.status.mode(), &self.sandbox) {
+            (Some(ModeChoice::AutoWithoutSandbox), _) => "off: auto runs commands as you",
+            (_, SandboxCheck::NotChecked) => "checked when you switch to auto",
+            (_, SandboxCheck::Ready) => "ready",
+            (_, SandboxCheck::Unavailable(why)) => why,
         };
         let network = if self.status.auto == AutoRuns::SandboxedWithNetwork {
             format!("{}network on", mark::separator())
@@ -258,7 +267,21 @@ impl App {
             .iter()
             .position(|choice| Some(choice) == current.as_ref());
         let items = choices.iter().map(|choice| self.label(choice)).collect();
+        let models = matches!(
+            setting,
+            Setting::Model
+                | Setting::Planner
+                | Setting::Reviewer
+                | Setting::Agents
+                | Setting::Fallback
+        );
+        let details = (setting == Setting::Mode).then(|| Row::plain(MODE_APPLIES));
         self.picker = Picker::new(setting.label(), items, index.unwrap_or(0))
+            .map(|picker| {
+                picker
+                    .with_details(details.into_iter().collect())
+                    .filtered(models.then_some("model"))
+            })
             .map(|picker| Open::Picker(picker, Picking::Setting(setting)));
         if self.picker.is_none() {
             self.open_panel(setting);
@@ -317,22 +340,21 @@ impl App {
 
     /// What a saved `change` does to this session.
     fn take_effect(&mut self, change: &Change) -> Option<Command> {
+        let set = |role, model: &Option<ModelRef>| {
+            let model = model.clone();
+            Some(Command::SetRole { role, model })
+        };
         match *change {
             Change::Effort(effort) => Some(Command::SetEffort(effort)),
+            Change::Planner(ref model) => set(ModelRole::Planner, model),
+            Change::Reviewer(ref model) => set(ModelRole::Reviewer, model),
+            Change::Agents(ref model) => set(ModelRole::Agents, model),
+            Change::Fallback(ref model) => set(ModelRole::Fallback, model),
             Change::Output(view) => {
                 self.transcript.set_view(view);
                 None
             }
-            Change::Network(network) => {
-                if self.status.auto != AutoRuns::Unsandboxed {
-                    self.status.auto = if network {
-                        AutoRuns::SandboxedWithNetwork
-                    } else {
-                        AutoRuns::Sandboxed
-                    };
-                }
-                Some(Command::SetNetwork(network))
-            }
+            Change::Network(network) => Some(Command::SetNetwork(network)),
             Change::Screen(screen) => {
                 self.screen = screen;
                 None
@@ -345,13 +367,7 @@ impl App {
                 theme::switch(chosen);
                 None
             }
-            Change::Model(_)
-            | Change::Mode(_)
-            | Change::Planner(_)
-            | Change::Reviewer(_)
-            | Change::Agents(_)
-            | Change::Fallback(_)
-            | Change::MaxAgents(_) => None,
+            Change::Model(_) | Change::Mode(_) | Change::MaxAgents(_) => None,
         }
     }
 
@@ -390,7 +406,9 @@ impl App {
         let values = &self.values;
         Some(match setting {
             Setting::Model => Change::Model(values.model.clone()?),
-            Setting::Mode => Change::Mode(values.mode.unwrap_or(PermissionMode::Ask)),
+            Setting::Mode => {
+                Change::Mode(values.mode.unwrap_or(ModeChoice::Mode(PermissionMode::Ask)))
+            }
             Setting::Effort => Change::Effort(values.effort),
             Setting::Output => Change::Output(values.output),
             Setting::Planner => Change::Planner(values.planner.clone()),
@@ -423,7 +441,8 @@ impl App {
                 "use fallback: session model".to_owned()
             }
             Change::Fallback(None) => "none".to_owned(),
-            Change::Mode(mode) => mode_name(*mode).to_owned(),
+            Change::Mode(ModeChoice::AutoWithoutSandbox) => NO_SANDBOX.to_owned(),
+            Change::Mode(ModeChoice::Mode(mode)) => mode_name(*mode).to_owned(),
             Change::Effort(None) => "model default".to_owned(),
             Change::Effort(Some(effort)) => effort_name(*effort).to_owned(),
             Change::Output(view) => view_name(*view).to_owned(),

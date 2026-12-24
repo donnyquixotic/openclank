@@ -36,7 +36,7 @@ fn finding(responses: Vec<Vec<Scripted>>, models: FakeModels, roles: Roles) -> D
 }
 
 /// The notes the session's turns gave, in order.
-fn notes(d: &Delegation) -> Vec<String> {
+pub(super) fn notes(d: &Delegation) -> Vec<String> {
     let events = d.events.lock().unwrap();
     events
         .iter()

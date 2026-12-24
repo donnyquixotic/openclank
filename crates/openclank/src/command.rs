@@ -16,7 +16,7 @@ mod runner;
 pub(crate) mod sandbox;
 mod temp;
 
-pub(crate) use backend::open;
+pub(crate) use backend::{in_a_project, open, status, wide_folder};
 pub(crate) use hook::Hooks;
 
 /// The shell commands run in: bash on the `PATH`, or else `/bin/sh`.
@@ -84,20 +84,18 @@ fn shell(path: Option<&std::ffi::OsStr>, workspace: &Path) -> io::Result<(PathBu
 pub(crate) fn contain() -> io::Result<()> {
     // Never dropped: closing the job's last handle ends everything in it,
     // OpenClank included.
-    static CONTAINED: std::sync::LazyLock<Result<win32job::Job, String>> =
+    static CONTAINED: std::sync::LazyLock<io::Result<win32job::Job>> =
         std::sync::LazyLock::new(|| {
             let mut limits = win32job::ExtendedLimitInfo::new();
             limits.limit_kill_on_job_close();
-            let job = win32job::Job::create_with_limit_info(&limits)
-                .map_err(|error| io::Error::from(error).to_string())?;
-            job.assign_current_process()
-                .map_err(|error| io::Error::from(error).to_string())?;
+            let job = win32job::Job::create_with_limit_info(&limits)?;
+            job.assign_current_process()?;
             Ok(job)
         });
     CONTAINED
         .as_ref()
         .map(drop)
-        .map_err(|error| io::Error::other(error.clone()))
+        .map_err(|error| io::Error::other(error.to_string()))
 }
 
 /// The file `program` names in `directory`.
@@ -207,11 +205,11 @@ mod tests {
             workspace,
             environment: environment::Environment::new([("Path".into(), path)], &[]),
             unsandboxed: true.into(),
-            network: false.into(),
+            network: std::sync::Arc::new(false.into()),
             own: Vec::new(),
             data: root.join("data"),
             temp: temp::TempDir::create().unwrap(),
-            auto: std::sync::OnceLock::new(),
+            sandbox: std::sync::OnceLock::new(),
         };
         // The workspace's script comes first, so `git --version` can't be
         // taken for the program outside.

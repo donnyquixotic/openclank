@@ -1,18 +1,21 @@
-//! The status line under the input: what the session is doing first, and
-//! how long a turn has run, then "esc to stop", the permission mode, the
-//! model by its short name, what the session has spent, how full the
-//! context is, the Git branch and a hint, each taken from the records and
-//! the meter as they arrive. Too narrow, it keeps whole parts by
-//! importance.
+//! The status line under the input: what the session is doing first, with
+//! "working" and how long while a turn runs, or how long and why while a
+//! failed request waits to be sent again, then "esc to stop", the
+//! permission mode, the model by its short name, what the session has
+//! spent, how full the context is, the Git branch and a hint, each taken
+//! from the records and the meter as they arrive. Too narrow, it keeps
+//! whole parts by importance.
 
 use crate::remote::RemoteState;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use openclank_core::frontend::{ContextUse, Event, EventKind};
-use openclank_core::provider::ModelRef;
+use openclank_core::frontend::{ContextUse, Event, EventKind, Retry};
+use openclank_core::permissions::ModeChoice;
+use openclank_core::provider::{MAX_ATTEMPTS, ModelRef, ProviderError};
 use openclank_core::record::{
-    Effort, Goal, InputSource, Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage,
+    Effort, Goal, InputSource, Money, PermissionMode, RecordBody, Refusal, RequestOutcome,
+    Spending, Usage,
 };
 use openclank_core::tools::command::AutoRuns;
 use ratatui::style::Style;
@@ -47,8 +50,8 @@ pub(crate) struct Status {
     /// The session's model, as `endpoint/model`, from the header or the
     /// latest switch.
     model: Option<String>,
-    /// When a failed request is retried, while it waits.
-    retry_at: Option<Instant>,
+    /// When a failed request is retried, and why, while it waits.
+    retry: Option<(Instant, Retry)>,
     /// The goal `/goal` set, while one is.
     goal: Option<Pursued>,
     /// What the phone remote is doing.
@@ -59,12 +62,17 @@ pub(crate) struct Status {
     /// The session model's effort, from the same record; `None` for the
     /// model's own default.
     effort: Option<Effort>,
-    /// The model the open turn runs on, which a planner can make another.
+    /// The model the open turn runs on, which a planner or the
+    /// fallback can make another.
     running: Option<String>,
-    mode: Option<PermissionMode>,
-    /// How auto runs commands, as `--no-sandbox`, a switch to auto
-    /// without the sandbox and the network setting say.
+    /// As last recorded, auto as `auto` said then.
+    mode: Option<ModeChoice>,
+    /// How auto runs commands, as the engine last said.
     pub(crate) auto: AutoRuns,
+    /// Whether Shift+Tab reaches auto without the sandbox: from a launch
+    /// with `--no-sandbox` or with that mode saved, or once the engine said
+    /// auto runs without it.
+    pub(crate) unsandboxed_key: bool,
     /// The session's own, from the meter.
     spent: Spending,
     /// What the agents it delegated to spent, from their records.
@@ -107,8 +115,13 @@ impl Status {
             EventKind::Meter(cost) => self.spent = *cost,
             EventKind::Context(context) => self.context = Some(*context),
             EventKind::Record(appended) => self.record(&appended.record.body),
-            EventKind::Retrying { delay } => self.retry_at = Some(Instant::now() + *delay),
-            EventKind::SandboxOff => self.auto = AutoRuns::Unsandboxed,
+            EventKind::Retrying(retry) => {
+                self.retry = Some((Instant::now() + retry.delay, retry.clone()));
+            }
+            EventKind::AutoRuns(runs) => {
+                self.auto = *runs;
+                self.unsandboxed_key |= *runs == AutoRuns::Unsandboxed;
+            }
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
@@ -137,7 +150,7 @@ impl Status {
             body,
             RecordBody::RequestStarted(_) | RecordBody::TurnFinished(_) | RecordBody::Error(_)
         ) {
-            self.retry_at = None;
+            self.retry = None;
         }
         match body {
             RecordBody::Header(header) => {
@@ -148,7 +161,12 @@ impl Status {
                 self.model = Some(set.model.to_string());
                 self.effort = set.model.effort;
             }
-            RecordBody::Mode(set) => self.mode = Some(set.mode),
+            RecordBody::Mode(set) => {
+                self.mode = Some(match (set.mode, self.auto) {
+                    (PermissionMode::Auto, AutoRuns::Unsandboxed) => ModeChoice::AutoWithoutSandbox,
+                    (mode, _) => mode.into(),
+                });
+            }
             RecordBody::RequestOutcome(outcome) => {
                 self.used = self.used.saturating_add(outcome.usage);
                 self.requests = self.requests.saturating_add(1);
@@ -182,7 +200,10 @@ impl Status {
             RecordBody::CommandStarted(_) => self.working = true,
             RecordBody::RequestStarted(started) => {
                 self.requesting = Some(format!("{}/{}", started.endpoint, started.model));
-                if !self.turn {
+                if self.turn {
+                    // The fallback model takes over inside a turn.
+                    self.running.clone_from(&self.requesting);
+                } else {
                     self.working = true;
                 }
             }
@@ -191,7 +212,7 @@ impl Status {
                 self.context = None;
             }
             // A compaction that did not happen ends with its own error.
-            RecordBody::Error(error) if error.class == "compact" => self.working = false,
+            RecordBody::Error(error) if error.is(Refusal::Compact) => self.working = false,
             RecordBody::CommandRan(_) => {
                 self.working = false;
                 self.read_branch();
@@ -298,25 +319,40 @@ impl Status {
             .map(dim)
     }
 
-    /// The line at `width` at `now`: the state first, ● needs you while
-    /// `needs_you`. The state's mark, the mode and what the session has
-    /// used are always there. Too narrow for them, an auto warning shortens, then the
-    /// time goes. Each other part is kept by importance, only if it fits
-    /// beside those kept: a retry's wait, "esc to stop", the context, the
-    /// model, the branch, the hint. Under the fewest columns the line is cut
-    /// at the edge.
-    #[must_use]
-    pub(crate) fn line(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
-        let running = self.running_for(now);
-        let mut state = match (needs_you, running) {
+    /// What the line leads with; `running` is how long the work under way
+    /// has run.
+    fn state(&self, needs_you: bool, running: Option<Duration>) -> State {
+        let state = match (needs_you, running) {
             (true, _) => State::needs_you(),
             (false, Some(time)) => State::working(time),
             (false, None) => State::idle(),
         };
-        let mode = self.mode.map(|mode| match (mode, self.auto) {
+        // A retry's parts say what is happening, and need the room.
+        if self.retry.is_some() {
+            state.shortened()
+        } else {
+            state
+        }
+    }
+
+    /// The line at `width` at `now`: the state first, ● needs you while
+    /// `needs_you`. The state's mark, the mode and what the session has
+    /// used are always there. While a request waits to retry, the time
+    /// shows without "working". Too narrow for them, "working" goes, then
+    /// an auto warning shortens, then the time goes. Each other part is
+    /// kept by importance, only if it fits beside those kept: why a retry
+    /// waits, how long, its count and a hint for a connection that failed,
+    /// then "esc to stop", which "working" makes room for, the context,
+    /// the model, the branch, the hint. Under the fewest columns the line
+    /// is cut at the edge.
+    #[must_use]
+    pub(crate) fn line(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
+        let running = self.running_for(now);
+        let mut state = self.state(needs_you, running);
+        let mode = self.mode.map(|choice| match (choice.mode(), self.auto) {
             (PermissionMode::Auto, AutoRuns::Unsandboxed) => Mode::Warning(NO_SANDBOX),
             (PermissionMode::Auto, AutoRuns::SandboxedWithNetwork) => Mode::Warning(NETWORK),
-            _ => Mode::Plain(mode_name(mode)),
+            (mode, _) => Mode::Plain(mode_name(mode)),
         });
         let mut parts = Vec::new();
         if let Some(mode) = mode {
@@ -333,6 +369,9 @@ impl Status {
             short: None,
         });
         let fits = |state: &State, parts: &[Part]| state.width(parts) <= width;
+        if !fits(&state, &parts) {
+            state = state.shortened();
+        }
         if !fits(&state, &parts) {
             for part in &mut parts {
                 part.shorten();
@@ -356,18 +395,9 @@ impl Status {
             .as_ref()
             .or(self.model.as_ref())
             .map(|model| dim(&format!("{}{effort}", self.name(model))));
-        let retry = self.retry_at.filter(|_| running.is_some()).map(|at| {
-            let left = at.saturating_duration_since(now);
-            // A time left reads rounded up, as a countdown does.
-            let left = Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0));
-            format!(
-                "will retry in {}{}check your network",
-                elapsed(left),
-                mark::separator()
-            )
-        });
+        let waiting = self.retry.as_ref().filter(|_| running.is_some());
+        let waiting = waiting.map_or_else(Vec::new, |(at, retry)| retry_parts(*at, retry, now));
         let optional = [
-            (Place::Retry, retry.as_deref().map(dim)),
             (
                 Place::Esc,
                 running.filter(|_| !needs_you).map(|_| dim("esc to stop")),
@@ -397,7 +427,12 @@ impl Status {
                 (running.is_none() && !needs_you).then(|| dim("? for help")),
             ),
         ];
-        for (place, span) in optional.into_iter().filter(|_| !(crowded && needs_you)) {
+        for (place, span) in waiting
+            .into_iter()
+            .map(|(place, text)| (place, Some(dim(&text))))
+            .chain(optional)
+            .filter(|_| !(crowded && needs_you))
+        {
             if let Some(span) = span {
                 let mut tried = parts.clone();
                 tried.push(Part {
@@ -405,6 +440,10 @@ impl Status {
                     span,
                     short: None,
                 });
+                let short = state.shortened();
+                if place == Place::Esc && !fits(&state, &tried) && fits(&short, &tried) {
+                    state = short;
+                }
                 if fits(&state, &tried) {
                     parts = tried;
                 }
@@ -518,7 +557,10 @@ impl Status {
 /// Where a part goes on the line, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
-    Retry,
+    Cause,
+    Network,
+    Wait,
+    Attempt,
     Esc,
     Goal,
     Remote,
@@ -576,11 +618,14 @@ impl Mode {
     }
 }
 
-/// What the line leads with: the state's mark, and the time or "needs
-/// you" beside it.
+/// What the line leads with: the state's mark, and "working" with the time
+/// or "needs you" beside it.
 struct State {
     mark: Span<'static>,
     label: Option<Span<'static>>,
+    /// The time without "working", for a line too narrow for both or
+    /// while a request waits to retry.
+    short: Option<Span<'static>>,
 }
 
 impl State {
@@ -588,14 +633,18 @@ impl State {
         Self {
             mark: Span::styled(Mark::Waiting.glyph(), Mark::Waiting.style()),
             label: None,
+            short: None,
         }
     }
 
-    /// While something runs: the working mark, moving, and the time.
+    /// While something runs: the working mark, moving, the word and the
+    /// time.
     fn working(time: Duration) -> Self {
+        let time_shown = elapsed(time);
         Self {
             mark: Span::styled(Mark::Working.glyph(), mark::working_at(time)),
-            label: Some(dim(&elapsed(time))),
+            label: Some(dim(&format!("working {time_shown}"))),
+            short: Some(dim(&time_shown)),
         }
     }
 
@@ -604,6 +653,16 @@ impl State {
         Self {
             mark: Span::styled(Mark::NeedsYou.glyph(), style),
             label: Some(Span::styled("needs you", style)),
+            short: None,
+        }
+    }
+
+    /// The state with the shorter label, if there is one.
+    fn shortened(&self) -> Self {
+        Self {
+            mark: self.mark.clone(),
+            label: self.short.as_ref().or(self.label.as_ref()).cloned(),
+            short: None,
         }
     }
 
@@ -629,6 +688,24 @@ impl State {
             used.saturating_add(screen::width(&span.content))
         })
     }
+}
+
+/// What the line says at `now` of `retry`, sent at `at`, the most
+/// important part first.
+fn retry_parts(at: Instant, retry: &Retry, now: Instant) -> Vec<(Place, String)> {
+    let left = at.saturating_duration_since(now);
+    // A time left reads rounded up, as a countdown does.
+    let left = Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0));
+    let attempt = format!("attempt {} of {MAX_ATTEMPTS}", retry.attempt);
+    let mut parts = vec![
+        (Place::Cause, retry.cause.in_brief()),
+        (Place::Wait, format!("trying again in {}", elapsed(left))),
+        (Place::Attempt, attempt),
+    ];
+    if matches!(retry.cause, ProviderError::Unreachable { .. }) {
+        parts.push((Place::Network, "check your network".to_owned()));
+    }
+    parts
 }
 
 /// `spans`, sanitized and cut to the start that fits `width`, as ratatui
@@ -670,7 +747,7 @@ pub(crate) fn elapsed(time: Duration) -> String {
 }
 
 /// The status line's mode when auto runs commands without the sandbox.
-const NO_SANDBOX: &str = "auto (no sandbox)";
+pub(crate) const NO_SANDBOX: &str = "auto (no sandbox)";
 
 /// The status line's mode when auto's sandbox has your network.
 const NETWORK: &str = "auto (network)";
@@ -687,7 +764,7 @@ pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
 
 impl Status {
     /// The session's mode, once the records name it.
-    pub(crate) const fn mode(&self) -> Option<PermissionMode> {
+    pub(crate) const fn mode(&self) -> Option<ModeChoice> {
         self.mode
     }
 
@@ -771,12 +848,38 @@ pub(crate) const fn all_tokens(usage: Usage) -> u64 {
 /// `count` tokens, as the line shows them: `512 tokens`, `48.2k tokens`,
 /// `1.3M tokens`.
 pub(crate) fn tokens(count: u64) -> String {
+    format!("{} tokens", rounded(count))
+}
+
+/// What one request took, as the verbose view shows it: its tokens and its
+/// cost.
+pub(crate) fn request(outcome: &RequestOutcome) -> String {
+    let usage = &outcome.usage;
+    let cost = outcome
+        .cost_usd
+        .map_or_else(|| "price unknown".to_owned(), Money::shown);
+    [
+        "request".to_owned(),
+        format!("{} input", rounded(usage.input)),
+        format!("{} output", rounded(usage.output)),
+        format!(
+            "cache {} read, {} written",
+            rounded(usage.cache_read),
+            rounded(usage.cache_write)
+        ),
+        cost,
+    ]
+    .join(mark::separator())
+}
+
+/// `count` as it's read at a glance: `512`, `48.2k`, `1.3M`.
+fn rounded(count: u64) -> String {
     #[expect(clippy::cast_precision_loss, reason = "shown to one decimal place")]
     let shown = count as f64;
     match count {
-        0..1_000 => format!("{count} tokens"),
-        1_000..1_000_000 => format!("{:.1}k tokens", shown / 1_000.0),
-        _ => format!("{:.1}M tokens", shown / 1_000_000.0),
+        0..1_000 => count.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", shown / 1_000.0),
+        _ => format!("{:.1}M", shown / 1_000_000.0),
     }
 }
 

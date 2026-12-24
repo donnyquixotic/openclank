@@ -2,6 +2,8 @@
 use std::ffi::OsStr;
 
 use super::*;
+#[cfg(unix)]
+use crate::endpoint::shell_call;
 use crate::endpoint::{KEY, fixture_config, serve};
 
 #[test]
@@ -604,7 +606,7 @@ fn auto_without_a_sandbox_refuses_with_doctors_line() {
     let said = String::from_utf8(refused.stderr).unwrap();
     assert_eq!(
         said.trim_end(),
-        "openclank: sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
+        "openclank: sandbox unavailable: bubblewrap isn't installed. Install your distribution's bubblewrap package (with apt: sudo apt install bubblewrap), then switch to auto again; or run auto without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions"
     );
 }
 
@@ -619,23 +621,99 @@ fn auto_with_no_sandbox_says_so_and_runs() {
     );
 }
 
+#[test]
+fn no_sandbox_says_nothing_in_another_mode() {
+    let text = "model = \"echo/echo\"\nmode = \"ask\"\n";
+    let ran = exec_configured("exec-ask-no-sandbox", text, &["--no-sandbox"], None);
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(String::from_utf8(ran.stderr).unwrap(), "");
+}
+
+/// Runs `exec` with `extra` arguments and auto without the sandbox as the
+/// configured mode, on a model that writes a file outside the folder;
+/// returns the output and whether the file was written. The folder is your
+/// home folder when `home` says so.
+#[cfg(unix)]
+fn saved_without_a_sandbox(name: &str, extra: &[&str], home: bool) -> (Output, bool) {
+    let data = data_dir(name);
+    let (config, work) = (data.join("config"), data.join("work"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let written = data.join("written");
+    let (port, _server) = serve(vec![
+        shell_call(&format!("echo > '{}'", written.display())),
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned(),
+    ]);
+    let text = format!("mode = \"auto-no-sandbox\"\n{}", fixture_config(port));
+    std::fs::write(config.join("config.toml"), text).unwrap();
+    let mut command = binary();
+    if home {
+        command.env("HOME", &work);
+    }
+    let output = command
+        .current_dir(&work)
+        .arg("exec")
+        .args(extra)
+        .arg("Write it.")
+        .env("OPENCLANK_DATA_DIR", &data)
+        .env("OPENCLANK_CONFIG_DIR", &config)
+        .env("OPENCLANK_NO_KEYCHAIN", "1")
+        .env("OPENCLANK_TEST_KEY", KEY)
+        .env_remove("OPENCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (output, written.exists())
+}
+
 #[cfg(unix)]
 #[test]
-fn auto_refuses_to_start_in_your_home_directory() {
+fn exec_in_a_saved_auto_without_the_sandbox_says_so_unless_the_flag_names_a_mode() {
+    let off = "The sandbox is off: commands run as you, without asking.\n";
+    let (ran, written) = saved_without_a_sandbox("exec-saved-no-sandbox", &[], false);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(String::from_utf8(ran.stderr).unwrap().starts_with(off));
+    assert!(written);
+    let (ran, written) = saved_without_a_sandbox("exec-saved-ask", &["--mode", "ask"], false);
+    assert!(!String::from_utf8(ran.stderr).unwrap().contains(off));
+    assert!(!written);
+    let (ran, written) = saved_without_a_sandbox("exec-saved-home", &[], true);
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(said.contains("asking. This is your home folder"), "{said}");
+    assert!(written);
+}
+
+#[cfg(unix)]
+#[test]
+fn your_home_folder_and_a_root_refuse_auto_and_run_it_without_the_sandbox_with_a_warning() {
     let home = data_dir("exec-auto-home");
     std::fs::create_dir_all(&home).unwrap();
-    let refused = auto(
-        "exec-auto-home-data",
-        &home,
-        &["--no-sandbox"],
-        &[("HOME", home.as_os_str())],
-    );
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(
-        String::from_utf8(refused.stderr)
-            .unwrap()
-            .contains("Auto mode doesn't start in your home directory or at a root"),
-    );
+    for (folder, warning) in [
+        (
+            &*home,
+            "The sandbox is off: commands run as you, without asking. This is your home folder, so file edits reach all of it too.\n",
+        ),
+        (
+            Path::new("/"),
+            "The sandbox is off: commands run as you, without asking. This is a root folder, so file edits reach every file you can write too.\n",
+        ),
+    ] {
+        let ran = |extra: &[&str]| {
+            let variables = [("HOME", home.as_os_str())];
+            auto("exec-auto-home-data", folder, extra, &variables)
+        };
+        let refused = ran(&[]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            "openclank: Auto's sandbox can't protect your home folder or a root, such as / or C:\\: a command could change your shell's start files and the programs you run. Use auto in a project folder; here, use ask, allow or auto (no sandbox).\n"
+        );
+        for extra in [&["--no-sandbox"][..], &["--no-sandbox", "--json"]] {
+            let off = ran(extra);
+            assert!(off.status.success(), "{off:?}");
+            assert_eq!(String::from_utf8(off.stderr).unwrap(), warning);
+        }
+    }
 }
 
 #[test]

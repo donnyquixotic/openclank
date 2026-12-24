@@ -41,7 +41,11 @@ impl Session {
         let inside = match auto {
             Some(Ok(AutoRuns::Sandboxed)) => Some(Sandbox::Sandboxed),
             Some(Ok(AutoRuns::SandboxedWithNetwork)) => Some(Sandbox::SandboxedWithNetwork),
-            Some(Ok(AutoRuns::Unsandboxed) | Err(_)) | None => None,
+            Some(Ok(AutoRuns::Unsandboxed)) | None => None,
+            Some(Err(why)) => {
+                self.refuse_unsandboxable(op, &why)?;
+                return Ok(Ran::Finished);
+            }
         };
         let sandboxed = inside.is_some();
         let context = self.context(files.workspace(), &locate, backend.shell());
@@ -79,7 +83,7 @@ impl Session {
         }
         self.append_synced(RecordBody::ToolIntent(ToolIntent {
             op,
-            tool: "shell".into(),
+            tool: ShellCall::NAME.to_owned(),
             args,
             sandbox: Some(sandbox),
         }))?;
@@ -88,6 +92,19 @@ impl Session {
             return Ok(Ran::Finished);
         }
         self.run_command(op, backend, call, sandbox, cancel).await
+    }
+
+    /// Refuses the command `op` asks for in auto, as the sandbox can't take
+    /// it for the reason `why`.
+    fn refuse_unsandboxable(&mut self, op: Op, why: &str) -> Result<(), SessionError> {
+        const LEAD: &str = "Not run: ";
+        let lead = if why.starts_with(LEAD) { "" } else { LEAD };
+        let text = format!("{lead}{why}");
+        let error = ErrorInfo {
+            class: ErrorClass::PreExecution,
+            message: error_message(&self.redactor, &text),
+        };
+        self.finish_call(op, ToolStatus::Error, None, Some(error), 0, &text)
     }
 
     /// Runs the command, and records how it ended.

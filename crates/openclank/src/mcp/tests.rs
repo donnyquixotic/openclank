@@ -10,7 +10,7 @@ use openclank_providers::Proxy;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::{Servers, plain, start};
+use super::{McpStart, Servers, plain, start};
 use crate::config::{McpServer, Transport};
 use crate::fixture::{Scratch, ends_within, running};
 
@@ -175,12 +175,19 @@ fn a_server_that_cant_start_or_exits_is_named_and_the_others_run() {
             ("works", server(&dir, "current")),
         ],
     );
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(problems[0].starts_with("MCP server `gone` didn't start: `openclank-no-such-server`"));
-    assert!(
-        problems[1].starts_with("MCP server `quits` didn't start:"),
-        "{problems:?}"
-    );
+    assert_eq!(problems, Vec::<String>::new(), "`found` says it");
+    let found = servers.found();
+    let [
+        (gone, McpStart::Failed(why)),
+        (quits, McpStart::Failed(_)),
+        (works, started),
+    ] = found.as_slice()
+    else {
+        panic!("{found:?}")
+    };
+    assert_eq!([gone, quits, works], ["gone", "quits", "works"]);
+    assert!(why.starts_with("`openclank-no-such-server`"), "{why}");
+    assert_eq!(*started, McpStart::Started(2));
     assert_eq!(names(&servers), ["mcp__works__echo", "mcp__works__slow"]);
 }
 

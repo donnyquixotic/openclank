@@ -95,6 +95,9 @@ pub struct ReadArgs {
 }
 
 impl ReadArgs {
+    /// The tool's name.
+    pub const NAME: &str = "read";
+
     pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["path", "offset", "limit"])?;
         Ok(Self {
@@ -140,6 +143,9 @@ pub struct ListArgs {
 }
 
 impl ListArgs {
+    /// The tool's name.
+    pub const NAME: &str = "list";
+
     pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["path"])?;
         Ok(Self {
@@ -162,6 +168,9 @@ pub struct GlobArgs {
 }
 
 impl GlobArgs {
+    /// The tool's name.
+    pub const NAME: &str = "glob";
+
     pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["pattern", "path"])?;
         Ok(Self {
@@ -195,6 +204,9 @@ pub struct GrepArgs {
 }
 
 impl GrepArgs {
+    /// The tool's name.
+    pub const NAME: &str = "grep";
+
     pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
         only(args, &["pattern", "path", "glob", "ignore_case"])?;
         Ok(Self {

@@ -4,15 +4,18 @@
 //! turn keeps the model it started with, and the next turn starts on the
 //! new one. While a plan is being made, turns run on the planner when one
 //! is set, and an agent without a model of its own runs on the reviewer or
-//! agents role. A turn whose request the endpoint refused or kept limiting
-//! moves to the fallback model for the rest of that turn alone.
+//! agents role. When the endpoint keeps limiting a request on the session's
+//! model, the rest of that turn runs on the fallback model; when it refuses
+//! one or can't be reached, the session moves there at once.
 
 use std::sync::Arc;
 
-use super::commands::Refusal;
+use super::commands::Ending;
+use super::step::Moves;
 use super::{Session, SessionError};
+use crate::frontend::ModelRole;
 use crate::provider::{ModelRef, Prices, Provider};
-use crate::record::{Binding, Effort, ModelSet, RecordBody};
+use crate::record::{Binding, Effort, ModelSet, RecordBody, Refusal};
 
 /// Makes a model usable: the binary opens one from its catalog and
 /// configuration, and a test from its doubles.
@@ -49,11 +52,12 @@ pub struct Roles {
     pub reviewer: Option<ModelRef>,
     /// For any agent without a model of its own.
     pub agents: Option<ModelRef>,
-    /// For a goal's judge; when unset, the model the judged turn ended on:
-    /// the session's, or the fallback model after the turn moved to it.
+    /// For a goal's judge; when unset, the model the judged turn ended on.
     pub judge: Option<ModelRef>,
-    /// For the rest of a turn whose request the endpoint refused or kept
-    /// limiting, before anything of a reply was accepted.
+    /// Takes over when a request failed before anything of a reply was
+    /// accepted: for the rest of the turn when the endpoint kept limiting
+    /// it, and as the session's model when the endpoint refused it, asked
+    /// for too long a wait or could not be reached.
     pub fallback: Option<ModelRef>,
 }
 
@@ -88,6 +92,17 @@ impl Active {
     }
 }
 
+/// The configuration's name for `role`'s model.
+const fn setting(role: ModelRole) -> &'static str {
+    match role {
+        ModelRole::Planner => "roles.planner",
+        ModelRole::Reviewer => "roles.reviewer",
+        ModelRole::Agents => "roles.agents",
+        ModelRole::Judge => "roles.judge",
+        ModelRole::Fallback => "fallback_model",
+    }
+}
+
 impl Session {
     /// `model` made usable, or why it can't be.
     pub(super) fn open_model(&self, model: &ModelRef) -> Result<Active, String> {
@@ -112,46 +127,57 @@ impl Session {
     /// which setting names it and what is done instead.
     pub(super) fn open_roles(&mut self, roles: &Roles) -> Result<(), SessionError> {
         const NEXT_IN_LINE: &str = "its work runs on the next model in line";
-        self.roles = RoleModels {
-            planner: self.open_role("roles.planner", NEXT_IN_LINE, roles.planner.as_ref())?,
-            reviewer: self.open_role("roles.reviewer", NEXT_IN_LINE, roles.reviewer.as_ref())?,
-            agents: self.open_role("roles.agents", NEXT_IN_LINE, roles.agents.as_ref())?,
-            judge: self.open_role("roles.judge", NEXT_IN_LINE, roles.judge.as_ref())?,
-            fallback: self.open_role(
-                "fallback_model",
-                "there is no fallback",
-                roles.fallback.as_ref(),
-            )?,
-        };
+        for (role, model, instead) in [
+            (ModelRole::Planner, &roles.planner, NEXT_IN_LINE),
+            (ModelRole::Reviewer, &roles.reviewer, NEXT_IN_LINE),
+            (ModelRole::Agents, &roles.agents, NEXT_IN_LINE),
+            (ModelRole::Judge, &roles.judge, NEXT_IN_LINE),
+            (ModelRole::Fallback, &roles.fallback, "there is no fallback"),
+        ] {
+            self.open_role(role, model.as_ref(), instead)?;
+        }
         Ok(())
     }
 
-    fn open_role(
+    /// Opens `model` for `role`, or clears the role for `None`. A model
+    /// that can't be used leaves the role as it was, saying which setting
+    /// names it and what is done `instead`.
+    pub(super) fn open_role(
         &mut self,
-        setting: &str,
-        instead: &str,
+        role: ModelRole,
         model: Option<&ModelRef>,
-    ) -> Result<Option<Active>, SessionError> {
-        let Some(model) = model else {
-            return Ok(None);
+        instead: &str,
+    ) -> Result<(), SessionError> {
+        let opened = match model {
+            None => None,
+            Some(model) => match self.open_model(model) {
+                Ok(active) => Some(active),
+                Err(why) => {
+                    let setting = setting(role);
+                    let text =
+                        format!("{setting} names {model}, which can't be used ({why}); {instead}.");
+                    return self.refuse(Refusal::Model, &text);
+                }
+            },
         };
-        match self.open_model(model) {
-            Ok(active) => Ok(Some(active)),
-            Err(why) => {
-                let text =
-                    format!("{setting} names {model}, which can't be used ({why}); {instead}.");
-                self.refuse(Refusal::Model, &text)?;
-                Ok(None)
-            }
-        }
+        let roles = &mut self.roles;
+        *match role {
+            ModelRole::Planner => &mut roles.planner,
+            ModelRole::Reviewer => &mut roles.reviewer,
+            ModelRole::Agents => &mut roles.agents,
+            ModelRole::Judge => &mut roles.judge,
+            ModelRole::Fallback => &mut roles.fallback,
+        } = opened;
+        Ok(())
     }
 
-    /// Moves the rest of the turn to the fallback model, saying so, when
-    /// one is open, the turn runs on the session's own model and not on it,
-    /// and the run's spending limit allows another request; says whether
-    /// it did. The session's model stays as it is, so the next turn tries
-    /// it first again.
-    pub(super) fn fall_back(&mut self) -> Result<bool, SessionError> {
+    /// Moves the rest of the running turn to the fallback model, and the
+    /// session too when `moves` says, and says so; returns whether it did.
+    /// It needs a fallback that is open and isn't the model that failed, a
+    /// turn on the session's own model, and room under the run's spending
+    /// limit. A model you switched to while the turn ran still takes over at
+    /// the next one.
+    pub(super) fn fall_back(&mut self, moves: Moves) -> Result<bool, SessionError> {
         let Some(fallback) = self.roles.fallback.as_ref().filter(|fallback| {
             self.active.model == self.implementer.model && fallback.model != self.active.model
         }) else {
@@ -160,15 +186,42 @@ impl Session {
         if self.limit_reached() {
             return Ok(false);
         }
+        if moves == Moves::Turn {
+            let active = Active {
+                effort: self.active.effort,
+                ..fallback.clone()
+            };
+            let text = format!(
+                "Retrying on {}, your fallback model, for this turn.",
+                active.model
+            );
+            self.refuse(Refusal::Fallback, &text)?;
+            self.active = active;
+            return Ok(true);
+        }
+        let waiting = self.next.as_ref().unwrap_or(&self.implementer);
+        let switched = waiting.model != self.implementer.model;
         let active = Active {
-            effort: self.active.effort,
+            effort: waiting.effort,
             ..fallback.clone()
         };
-        let text = format!(
-            "Retrying on {}, your fallback model, for this turn.",
-            active.model
-        );
+        let stays = !switched || waiting.model == active.model;
+        // `/model` switches your session, never an agent's, and `exec` has
+        // no such command.
+        let back = if stays && self.parent.is_none() && self.ending == Ending::Interactive {
+            "; /model switches back"
+        } else {
+            ""
+        };
+        let text = format!("Switched to {}, your fallback model{back}.", active.model);
         self.refuse(Refusal::Fallback, &text)?;
+        if !switched {
+            self.append(RecordBody::Model(ModelSet {
+                model: active.binding(),
+            }))?;
+            self.next = None;
+            self.implementer = active.clone();
+        }
         self.active = active;
         Ok(true)
     }
@@ -211,7 +264,7 @@ impl Session {
         };
         active.effort = binding.effort;
         self.append(RecordBody::Model(ModelSet { model: binding }))?;
-        if self.planned_from.is_some()
+        if self.planning.is_on()
             && let Some(planner) = &self.roles.planner
         {
             let note = format!(
@@ -231,8 +284,8 @@ impl Session {
         if let Some(next) = self.next.take() {
             self.implementer = next;
         }
-        self.active = match (&self.planned_from, &self.roles.planner) {
-            (Some(_), Some(planner)) => planner.clone(),
+        self.active = match (self.planning.is_on(), &self.roles.planner) {
+            (true, Some(planner)) => planner.clone(),
             _ => self.implementer.clone(),
         };
     }

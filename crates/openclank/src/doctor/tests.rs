@@ -97,10 +97,31 @@ fn a_priced_model_on_usable_endpoints_passes() {
         line(&checks, "endpoint openrouter").detail,
         "https://openrouter.ai/api/v1, key in the keychain, reachable"
     );
-    assert_eq!(line(&checks, "keychain").detail, "available");
+    let keychain = line(&checks, "keychain");
+    assert_eq!(keychain.status, Status::Ok);
+    assert_eq!(keychain.detail, "available");
     assert!(line(&checks, "data").detail.ends_with("data"));
-    assert_eq!(line(&checks, "sandbox").status, Status::Note);
-    assert_eq!(line(&checks, "commands").detail, launch::COMMANDS);
+    let commands = line(&checks, "commands");
+    assert_eq!(commands.status, Status::Ok);
+    assert_eq!(commands.detail, launch::COMMANDS);
+    // Whether this machine has a sandbox or not, its line says which.
+    let sandbox = line(&checks, "sandbox");
+    assert_eq!(
+        sandbox.status == Status::Ok,
+        sandbox.detail.starts_with("works: "),
+        "{sandbox:?}"
+    );
+}
+
+#[test]
+fn what_works_is_ok_and_what_a_session_can_do_without_is_a_note() {
+    let works = Check::ok_or_note("sandbox", Ok("works: bubblewrap".to_owned()));
+    assert_eq!(
+        works,
+        Check::new(Status::Ok, "sandbox", "works: bubblewrap")
+    );
+    let missing = Check::ok_or_note("sandbox", Err("unavailable".to_owned()));
+    assert_eq!(missing, Check::new(Status::Note, "sandbox", "unavailable"));
 }
 
 #[test]
@@ -189,7 +210,7 @@ fn local_unreached(model: &str) -> Vec<Check> {
     )));
     let reach = |_: Protocol, base_url: &str| {
         if base_url.contains("127.0.0.1") {
-            Err("nothing is listening at 127.0.0.1:8080; start the server there".to_owned())
+            Err(Unreached::NothingListening("127.0.0.1:8080".to_owned()).into())
         } else {
             Ok(())
         }
@@ -205,7 +226,7 @@ fn local_unreached(model: &str) -> Vec<Check> {
 }
 
 #[test]
-fn an_endpoint_that_cant_be_reached_fails_and_notes_its_model() {
+fn an_endpoint_that_cant_be_reached_fails_and_so_does_its_model() {
     let checks = local_unreached("local/qwen3-coder");
     let local = line(&checks, "endpoint local");
     assert_eq!(local.status, Status::Fail);
@@ -214,7 +235,7 @@ fn an_endpoint_that_cant_be_reached_fails_and_notes_its_model() {
         "nothing is listening at 127.0.0.1:8080; start the server there"
     );
     let model = line(&checks, "model");
-    assert_eq!(model.status, Status::Note);
+    assert_eq!(model.status, Status::Fail);
     assert_eq!(
         model.detail,
         "local/qwen3-coder: its endpoint can't be reached"
@@ -399,6 +420,26 @@ fn lines_align_by_status_and_subject() {
     );
 }
 
+#[test]
+fn the_last_line_names_each_check_that_failed() {
+    let mut report = empty();
+    report.redactor.add_key(KEY).unwrap();
+    let mut last = |status, subject: &str| {
+        report.checks.push(Check::new(status, subject, "detail"));
+        printed(&report).lines().last().unwrap().to_owned()
+    };
+    assert_eq!(last(Status::Ok, "model"), "Nothing failed.");
+    assert_eq!(last(Status::Note, "sandbox"), "Nothing failed.");
+    assert_eq!(
+        last(Status::Fail, "endpoint ollama"),
+        "1 failed: endpoint ollama"
+    );
+    assert_eq!(
+        last(Status::Fail, &format!("mcp {KEY}")),
+        "2 failed: endpoint ollama, mcp [REDACTED:credential]"
+    );
+}
+
 /// An MCP server offering one tool, named for whether the variable its
 /// first argument names reached it.
 const PROBE: &str = r#"
@@ -437,10 +478,10 @@ fn an_mcp_server_starts_without_the_variables_a_session_keeps_from_it() {
             .detail
             .clone()
     };
-    assert_eq!(offered(""), "1 tools: mcp__probe__seen");
+    assert_eq!(offered(""), "1 tool: mcp__probe__seen");
     assert_eq!(
         offered(&format!("\"{variable}\"")),
-        "1 tools: mcp__probe__unseen"
+        "1 tool: mcp__probe__unseen"
     );
 }
 
@@ -478,6 +519,7 @@ fn the_in_session_report_is_redacted_and_says_what_the_session_started() {
             "ok    mcp one              started, 1 tool",
             "ok    mcp elsewhere        not started here: outside its folders",
             "fail  mcp leaky            rejected [REDACTED:credential]",
+            "1 failed: mcp leaky",
         ]
     );
 }
@@ -494,7 +536,7 @@ fn the_in_session_report_starts_no_mcp_server() {
     fs::write(dir.join(config::FILE), text).unwrap();
     let lines = session_lines(empty(), &[], Some(&dir));
     assert!(!started.exists(), "the server ran");
-    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(lines, ["Nothing failed."]);
 }
 
 #[test]

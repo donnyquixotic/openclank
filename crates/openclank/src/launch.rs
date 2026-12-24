@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use openclank_core::agents::Agents;
 use openclank_core::hooks::HookRunner;
-use openclank_core::permissions::{RuleFiles, Rules};
+use openclank_core::permissions::{ModeChoice, RuleFiles, Rules};
 use openclank_core::provider::{Limits, ModelRefError};
 use openclank_core::record::{
     Binding, Conversation, InputSource, OpenError, Opened, PermissionMode, Record, RecordBody,
@@ -24,8 +24,9 @@ use openclank_core::skills::{Folders, Skills};
 use openclank_core::tools::FileTools;
 use openclank_core::tools::command::AutoRuns;
 use openclank_core::tools::mcp::McpServers;
-use openclank_core::workspace::{Names, Workspace};
-use openclank_tui::{Resumable, SandboxCheck, SkillMenu};
+use openclank_core::workspace::{Names, Workspace, plain};
+use openclank_tui::settings::Screen;
+use openclank_tui::{PathEntries, Restore, Resumable, SandboxCheck, SkillMenu};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::panel::PersonalFile;
@@ -37,6 +38,8 @@ use crate::{models, paths};
 mod interaction;
 mod prompts;
 pub(crate) mod trust;
+
+pub(crate) use interaction::{left_out, say};
 use prompts::PromptFile;
 
 /// The most output a request asks for; a model that allows less, or whose
@@ -74,6 +77,9 @@ pub(crate) enum LaunchError {
     ModelArg(ModelRefError),
     #[error(transparent)]
     Config(#[from] ConfigError),
+    /// What is wrong with each rules file that can't be read.
+    #[error("{}; nothing was started. Fix the file and run again.", .0.join("; "))]
+    Rules(Vec<String>),
     #[error(transparent)]
     Connect(#[from] ConnectError),
     #[error("the working directory: {0}")]
@@ -84,17 +90,20 @@ pub(crate) enum LaunchError {
     Auto(String),
     #[error("the working directory's path holds a configured key; nothing was started")]
     KeyInPath,
-    #[error("{} is not trusted; nothing was started", .0.display())]
+    #[error("{} is not trusted; nothing was started", plain(.0).display())]
     Untrusted(PathBuf),
     #[error("the trusted folders: {0}")]
     Trust(io::Error),
     #[error("the data directory: {0}")]
     DataDirectory(io::Error),
-    #[error("no earlier session in {}", .0.display())]
+    #[error("no earlier session in {}", plain(.0).display())]
     NoSessionHere(PathBuf),
     #[error("That session belongs to a delegated agent; resume {0} instead.")]
     Delegated(SessionId),
-    #[error("session {id} belongs to {workspace}; run openclank from there to resume it")]
+    #[error(
+        "session {id} belongs to {}; run openclank from there to resume it",
+        plain(Path::new(workspace)).display()
+    )]
     OtherWorkspace { id: SessionId, workspace: String },
     #[error(transparent)]
     Open(#[from] OpenError),
@@ -128,35 +137,22 @@ impl From<Mode> for PermissionMode {
     }
 }
 
-/// The mode a session starts in: the one `flag` names, or else the
-/// configuration's, or else ask.
-pub(crate) fn mode(flag: Option<Mode>, configured: Option<PermissionMode>) -> PermissionMode {
-    flag.map_or(configured, |flag| Some(flag.into()))
-        .unwrap_or(PermissionMode::Ask)
-}
-
-/// Whether auto's commands run in the sandbox, as `--no-sandbox` says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Sandboxing {
-    On,
-    /// `--no-sandbox`: auto runs commands as you, without asking.
-    Off,
-}
-
-impl Sandboxing {
-    /// What `--no-sandbox`'s presence says.
-    pub(crate) const fn from_flag(no_sandbox: bool) -> Self {
-        if no_sandbox { Self::Off } else { Self::On }
-    }
-
-    /// How auto runs commands: in the sandbox, with your network when
-    /// `network` says, or as you when the sandbox is off.
-    pub(crate) const fn auto(self, network: bool) -> AutoRuns {
-        match (self, network) {
-            (Self::Off, _) => AutoRuns::Unsandboxed,
-            (Self::On, false) => AutoRuns::Sandboxed,
-            (Self::On, true) => AutoRuns::SandboxedWithNetwork,
-        }
+/// What a session starts in: the mode `flag` names, or else the
+/// configuration's, or else ask; auto without the sandbox when
+/// `no_sandbox`, which says nothing of another mode.
+pub(crate) fn mode(
+    flag: Option<Mode>,
+    configured: Option<ModeChoice>,
+    no_sandbox: bool,
+) -> ModeChoice {
+    let choice = flag
+        .map(|flag| PermissionMode::from(flag).into())
+        .or(configured)
+        .unwrap_or(ModeChoice::Mode(PermissionMode::Ask));
+    if no_sandbox && choice.mode() == PermissionMode::Auto {
+        ModeChoice::AutoWithoutSandbox
+    } else {
+        choice
     }
 }
 
@@ -187,6 +183,8 @@ pub(crate) enum Opening {
 pub(crate) struct Place {
     data: PathBuf,
     config: Option<PathBuf>,
+    /// OpenClank's own directories and files, as [`paths::own`] lists them.
+    own: Vec<PathBuf>,
     workspace: Workspace,
     /// The session to resume; `None` for a new one.
     resume: Option<SessionId>,
@@ -266,8 +264,12 @@ pub(crate) struct Started {
     pub(crate) history: Vec<Record>,
     /// What the session's first lines say.
     pub(crate) start: openclank_tui::Start,
+    /// How auto runs commands as the session starts.
+    pub(crate) auto: AutoRuns,
     /// Finds your skills and the project's for the `/` menu.
     pub(crate) menu: SkillMenu,
+    /// Finds what Tab completes an `@path` with.
+    pub(crate) path_entries: PathEntries,
     /// The project's `AGENTS.md` files the session reads, by their names
     /// from the repository's top.
     pub(crate) project_guidance: Vec<String>,
@@ -293,7 +295,7 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
     crate::filesystem::create_data_directory(&data).map_err(LaunchError::DataDirectory)?;
     let data = std::fs::canonicalize(data).map_err(LaunchError::DataDirectory)?;
     let config = paths::config_dir();
-    let own: Vec<_> = config.iter().cloned().chain([data.clone()]).collect();
+    let own = paths::own(config.as_deref(), &data);
     let workspace = names_as_here(Workspace::open(&cwd, &own).map_err(LaunchError::WorkingDir)?);
     let listed =
         || openclank_core::record::list(&data.join("sessions")).map_err(LaunchError::DataDirectory);
@@ -334,6 +336,7 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
     Ok(Place {
         data,
         config,
+        own,
         workspace,
         resume,
         just_trusted: false,
@@ -492,21 +495,24 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
 }
 
 /// Starts the session at `place`: refuses a workspace whose path holds a
-/// configured key, which its records could name only redacted, reads the
-/// rules, and creates the session or resumes it, as `if_held` says when
-/// another process holds it. MCP servers still starting stop on `quit`.
+/// configured key, which its records could name only redacted, or a rules
+/// file that can't be read, and creates the session or resumes it, as
+/// `if_held` says when another process holds it. MCP servers still starting
+/// stop on `quit`. What is wrong or left out joins `kept`, or goes to
+/// standard error when there is none.
 pub(crate) fn start(
     place: Place,
     connection: Connection,
-    mode: PermissionMode,
-    sandboxing: Sandboxing,
+    choice: ModeChoice,
     events: EventSink,
     if_held: IfHeld,
     quit: &CancellationToken,
+    kept: &mut Option<Vec<String>>,
 ) -> Result<Started, LaunchError> {
     let Place {
         data,
         config,
+        own,
         mut workspace,
         resume,
         just_trusted,
@@ -518,6 +524,10 @@ pub(crate) fn start(
     let folder = workspace.project_root();
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
+    if !rules.problems().is_empty() {
+        let problems = rules.problems().iter().map(|why| interaction::escaped(why));
+        return Err(LaunchError::Rules(problems.collect()));
+    }
     let folders = Folders {
         skills: config.as_ref().map(|dir| dir.join("skills")),
         agents: config.as_ref().map(|dir| dir.join("agents")),
@@ -526,26 +536,21 @@ pub(crate) fn start(
         reserved: &openclank_tui::COMMANDS,
     };
     let (skills, agents, left_out) = folders.find(rules.exclusions(), &connection.redactor);
-    interaction::left_out(&left_out, &connection.redactor).map_err(LaunchError::Output)?;
-    interaction::problems(rules.problems(), &connection.redactor).map_err(LaunchError::Output)?;
+    interaction::left_out(&left_out, &connection.redactor, kept).map_err(LaunchError::Output)?;
     if let Some(reason) = workspace.unreadable_git() {
-        interaction::unreadable_git(reason, &connection.redactor).map_err(LaunchError::Output)?;
+        interaction::unreadable_git(reason, &connection.redactor, kept)
+            .map_err(LaunchError::Output)?;
     }
-    let own: Vec<PathBuf> = config.iter().cloned().chain([data.clone()]).collect();
     let shell = crate::command::open(
         &mut workspace,
         &connection.excluded_variables,
-        sandboxing.auto(connection.network),
+        connection.network,
         &own,
         &data,
     )
     .map_err(LaunchError::Commands)?;
-    if mode == PermissionMode::Auto
-        && let Err(why) = shell.auto()
-    {
-        return Err(LaunchError::Auto(why));
-    }
-    let mcp = mcp_servers(&connection, workspace.root(), quit)?;
+    let auto = shell.switch(choice).map_err(LaunchError::Auto)?;
+    let mcp = mcp_servers(&connection, workspace.root(), quit, kept)?;
     let mcp_found = mcp
         .as_ref()
         .map_or_else(Vec::new, crate::mcp::Servers::found);
@@ -562,7 +567,8 @@ pub(crate) fn start(
         model_note: connection.assumed.then(connect::assumed_limits),
         offer_init: just_trusted && resume.is_none() && files.project_guidance().is_empty(),
         mcp: mcp_found,
-        sandbox: sandbox_check(mode, sandboxing),
+        sandbox: sandbox_check(choice),
+        wide_folder: crate::command::wide_folder(files.workspace().root()),
         copied: None,
     };
     let project_guidance = files.project_guidance().to_vec();
@@ -570,8 +576,9 @@ pub(crate) fn start(
     let redactor = Arc::clone(&connection.redactor);
     let fetcher = openclank_providers::WebFetcher::new(&connection.proxy)?;
     let hooks = hook_runner(&connection, files.workspace().root())?;
-    let menu = skill_menu(&folders, &rule_files, &connection.redactor);
-    let mut setup = setup(connection, root.clone(), mode, rules);
+    let menu = skill_menu(&folders, &rule_files, &rules, &connection.redactor);
+    let path_entries = path_entries(&files, &rule_files, &rules);
+    let mut setup = setup(connection, root.clone(), choice.mode(), rules);
     setup.hook_runner = hooks;
     setup.rule_files = Some(rule_files);
     setup.folders = Some(folders);
@@ -583,7 +590,7 @@ pub(crate) fn start(
     setup.skills = skills;
     setup.agents = agents;
     let (session, history, copied) =
-        open_session(&sessions, resume, if_held, setup, events, &redactor)?;
+        open_session(&sessions, resume, if_held, setup, events, &redactor, kept)?;
     start.copied = copied;
     let others = FolderSessions {
         sessions,
@@ -594,7 +601,9 @@ pub(crate) fn start(
         session,
         history,
         start,
+        auto,
         menu,
+        path_entries,
         project_guidance,
         others,
     })
@@ -610,6 +619,7 @@ fn open_session(
     setup: Setup,
     events: EventSink,
     redactor: &Arc<Redactor>,
+    kept: &mut Option<Vec<String>>,
 ) -> Result<(Session, Vec<Record>, Option<String>), LaunchError> {
     let Some(id) = resume else {
         let writer = Writer::create(sessions, Arc::clone(redactor))?;
@@ -617,7 +627,7 @@ fn open_session(
     };
     let (opened, copied) = open_or_copy(sessions, id, if_held, redactor)?;
     let (history, problems) = with_agents(sessions, &opened.records);
-    interaction::left_out(&problems, redactor).map_err(LaunchError::Output)?;
+    left_out(&problems, redactor, kept).map_err(LaunchError::Output)?;
     Ok((Session::resume(opened, setup, events)?, history, copied))
 }
 
@@ -658,12 +668,18 @@ fn open_or_copy(
 
 /// The skills in `folders` as the `/` menu lists them when asked, under
 /// the rules `rule_files` hold then: each name, and the first line of what
-/// it's for.
-fn skill_menu(folders: &Folders, rule_files: &RuleFiles, redactor: &Arc<Redactor>) -> SkillMenu {
-    let (folders, rule_files, redactor) =
-        (folders.clone(), rule_files.clone(), Arc::clone(redactor));
+/// it's for. A file that broke since keeps what `rules` read at the start.
+fn skill_menu(
+    folders: &Folders,
+    rule_files: &RuleFiles,
+    rules: &Rules,
+    redactor: &Arc<Redactor>,
+) -> SkillMenu {
+    let (folders, redactor) = (folders.clone(), Arc::clone(redactor));
+    let (rule_files, rules) = (rule_files.clone(), rules.clone());
     Box::new(move || {
-        let (skills, _) = Skills::discover(&folders, rule_files.load().exclusions(), &redactor);
+        let (skills, _) =
+            Skills::discover(&folders, rule_files.reload(&rules).exclusions(), &redactor);
         let listed = skills.as_slice().iter().map(|skill| {
             let says = skill.description.lines().next().unwrap_or_default();
             (skill.name.clone(), says.trim().to_owned())
@@ -672,21 +688,32 @@ fn skill_menu(folders: &Folders, rule_files: &RuleFiles, redactor: &Arc<Redactor
     })
 }
 
-/// What a start in `mode` says of the sandbox: only auto probes it,
+/// What Tab completes an `@path` with in the workspace `files` read, under
+/// the exclusions `rule_files` hold then, as a turn reads them again before
+/// it attaches a file. A file that broke since keeps what `rules` read at
+/// the start.
+fn path_entries(files: &Arc<FileTools>, rule_files: &RuleFiles, rules: &Rules) -> PathEntries {
+    let (files, rule_files, rules) = (Arc::clone(files), rule_files.clone(), rules.clone());
+    Box::new(move |directory, prefix| {
+        files
+            .workspace()
+            .entries(directory, prefix, rule_files.reload(&rules).exclusions())
+    })
+}
+
+/// What a start in `choice` says of the sandbox: only auto in it probes it,
 /// and an auto start that couldn't use it has stopped.
-const fn sandbox_check(mode: PermissionMode, sandboxing: Sandboxing) -> SandboxCheck {
-    match (mode, sandboxing) {
-        (PermissionMode::Auto, Sandboxing::On) => SandboxCheck::Ready,
-        (PermissionMode::Auto, Sandboxing::Off) => SandboxCheck::Off,
-        (PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow, _) => {
-            SandboxCheck::NotChecked
-        }
+const fn sandbox_check(choice: ModeChoice) -> SandboxCheck {
+    match choice {
+        ModeChoice::Mode(PermissionMode::Auto) => SandboxCheck::Ready,
+        ModeChoice::Mode(PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow)
+        | ModeChoice::AutoWithoutSandbox => SandboxCheck::NotChecked,
     }
 }
 
 /// `folder` as you'd type it, under your home as `~`.
 fn shown_folder(folder: &Path) -> String {
-    let folder = openclank_core::workspace::plain(folder);
+    let folder = plain(folder);
     let under_home = env::home_dir().and_then(|home| folder.strip_prefix(home).ok());
     match under_home {
         Some(under) if under.as_os_str().is_empty() => "~".to_owned(),
@@ -725,32 +752,50 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
 /// it is listed already, with what the sandbox's check found when it isn't
 /// usable, and lists it on a yes; `quit` cancelled answers no. A folder
 /// whose path holds a key the connection's redactor knows is refused first,
-/// so the question never shows it. A headless start doesn't ask.
+/// so the question never shows it, and so is a start in sandboxed auto in
+/// your home folder or at a root, which no answer would let start. A headless
+/// start doesn't ask. Returns the fullscreen view for the session:
+/// `screen`, which the one before left up, or the question's, unless the
+/// session draws in the scrollback.
 pub(crate) fn trust_folder(
     place: &mut Place,
     connection: &Connection,
-    sandboxing: Sandboxing,
+    choice: ModeChoice,
+    screen: Option<Restore>,
     quit: &CancellationToken,
-) -> Result<(), LaunchError> {
+) -> Result<Option<Restore>, LaunchError> {
     if connection.redactor.finds_key(&recorded(&place.workspace)) {
         return Err(LaunchError::KeyInPath);
     }
     let folder = place.workspace.project_root();
     if trust::trusted(&place.data, folder).map_err(LaunchError::Trust)? {
-        return Ok(());
+        return Ok(screen);
     }
-    let sandbox = match sandboxing {
-        Sandboxing::Off => Some("Sandbox off, as --no-sandbox asked".to_owned()),
-        Sandboxing::On => crate::command::sandbox::status_outside(connection.network, folder)
+    if choice == ModeChoice::Mode(PermissionMode::Auto) {
+        crate::command::in_a_project(place.workspace.root()).map_err(LaunchError::Auto)?;
+    }
+    let sandbox = match choice {
+        ModeChoice::AutoWithoutSandbox => {
+            let asked = if connection.mode == Some(choice) {
+                "Sandbox off, as mode in config.toml asks"
+            } else {
+                "Sandbox off, as --no-sandbox asked"
+            };
+            Some(match crate::command::wide_folder(place.workspace.root()) {
+                Some(wide) => format!("{asked}. {}", wide.named()),
+                None => asked.to_owned(),
+            })
+        }
+        ModeChoice::Mode(_) => crate::command::sandbox::status_outside(connection.network, folder)
             .err()
             .map(|unavailable| format!("Sandbox {unavailable}")),
     };
-    if !interaction::trust(folder, sandbox.as_deref(), quit).map_err(LaunchError::Output)? {
-        return Err(LaunchError::Untrusted(folder.to_owned()));
-    }
+    let screen = interaction::trust(folder, sandbox.as_deref(), screen, quit)
+        .map_err(LaunchError::Output)?
+        .ok_or_else(|| LaunchError::Untrusted(folder.to_owned()))?;
     trust::trust(&place.data, folder).map_err(LaunchError::Trust)?;
     place.just_trusted = true;
-    Ok(())
+    Ok((connection.tui == Screen::Fullscreen).then_some(screen))
 }
 
 /// What runs your hooks, in the shell commands in `workspace` use, when
@@ -799,11 +844,13 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
 }
 
 /// The MCP servers the configuration starts in `workspace`, with a line
-/// said for each problem; none without a configured server.
+/// said for each name whose tools are left out; none without a configured
+/// server.
 fn mcp_servers(
     connection: &Connection,
     workspace: &Path,
     quit: &CancellationToken,
+    kept: &mut Option<Vec<String>>,
 ) -> Result<Option<crate::mcp::Servers>, LaunchError> {
     if connection.mcp_servers.is_empty() {
         return Ok(None);
@@ -816,7 +863,7 @@ fn mcp_servers(
         &connection.redactor,
         quit,
     );
-    interaction::left_out(&problems, &connection.redactor).map_err(LaunchError::Output)?;
+    left_out(&problems, &connection.redactor, kept).map_err(LaunchError::Output)?;
     Ok(Some(servers))
 }
 
@@ -844,6 +891,61 @@ mod tests {
     use openclank_tui::Sessions;
 
     use super::*;
+
+    #[test]
+    fn a_folder_a_start_is_refused_in_is_named_without_its_resolved_prefix() {
+        let folder = || PathBuf::from(r"\\?\C:\repo");
+        let id = SessionId::generate();
+        let other = LaunchError::OtherWorkspace {
+            id,
+            workspace: folder().display().to_string(),
+        };
+        assert_eq!(
+            [
+                LaunchError::Untrusted(folder()),
+                LaunchError::NoSessionHere(folder()),
+                other
+            ]
+            .map(|e| e.to_string()),
+            [
+                r"C:\repo is not trusted; nothing was started".to_owned(),
+                r"no earlier session in C:\repo".to_owned(),
+                format!(r"session {id} belongs to C:\repo; run openclank from there to resume it"),
+            ]
+        );
+    }
+
+    #[test]
+    fn tab_and_the_menu_leave_out_what_a_since_broken_file_excludes() {
+        let scratch = crate::fixture::Scratch::created("offered");
+        let project = std::fs::canonicalize(&*scratch).unwrap();
+        for dir in [".git", "secrets", "src", ".openclank/skills/notes"] {
+            std::fs::create_dir_all(project.join(dir)).unwrap();
+        }
+        let skill = "---\nname: notes\ndescription: Takes notes.\n---\nNote.\n";
+        std::fs::write(project.join(".openclank/skills/notes/SKILL.md"), skill).unwrap();
+        let config = project.join(".openclank/config.toml");
+        std::fs::write(&config, "exclude = [\"secrets/\", \"notes/\"]\n").unwrap();
+        let workspace = Workspace::open(&project, &[]).unwrap();
+        let rule_files = RuleFiles::new(&workspace, None, &project.join("data"));
+        let rules = rule_files.load();
+        let files = FileTools::new(workspace, None, rules.exclusions(), Arc::default());
+        let folders = Folders {
+            skills: None,
+            agents: None,
+            home: None,
+            project,
+            reserved: &[],
+        };
+        let entries = path_entries(&Arc::new(files), &rule_files, &rules);
+        let menu = skill_menu(&folders, &rule_files, &rules, &Arc::default());
+        std::fs::write(&config, "exclude = [\n").unwrap();
+        assert_eq!(entries("", "s"), ["src/"]);
+        assert!(menu().iter().all(|(name, _)| name != "notes"));
+        std::fs::write(&config, "").unwrap();
+        assert_eq!(entries("", "s"), ["secrets/", "src/"]);
+        assert!(menu().iter().any(|(name, _)| name == "notes"));
+    }
 
     #[test]
     fn resume_lists_this_folders_sessions_you_typed_in_by_last_use_with_your_last_message() {
@@ -1013,25 +1115,18 @@ mod tests {
 
     #[test]
     fn only_an_auto_start_says_whether_the_sandbox_is_ready() {
-        for mode in [
-            PermissionMode::Read,
-            PermissionMode::Ask,
-            PermissionMode::Allow,
+        for unchecked in [
+            PermissionMode::Read.into(),
+            PermissionMode::Ask.into(),
+            PermissionMode::Allow.into(),
+            ModeChoice::AutoWithoutSandbox,
         ] {
-            for sandboxing in [Sandboxing::On, Sandboxing::Off] {
-                assert_eq!(sandbox_check(mode, sandboxing), SandboxCheck::NotChecked);
-            }
+            assert_eq!(sandbox_check(unchecked), SandboxCheck::NotChecked);
         }
-        let auto = |sandboxing| sandbox_check(PermissionMode::Auto, sandboxing);
-        assert_eq!(auto(Sandboxing::On), SandboxCheck::Ready);
-        assert_eq!(auto(Sandboxing::Off), SandboxCheck::Off);
-    }
-
-    #[test]
-    fn auto_has_the_network_only_in_the_sandbox_and_only_when_turned_on() {
-        assert_eq!(Sandboxing::On.auto(false), AutoRuns::Sandboxed);
-        assert_eq!(Sandboxing::On.auto(true), AutoRuns::SandboxedWithNetwork);
-        assert_eq!(Sandboxing::Off.auto(true), AutoRuns::Unsandboxed);
+        assert_eq!(
+            sandbox_check(PermissionMode::Auto.into()),
+            SandboxCheck::Ready
+        );
     }
 
     #[test]
@@ -1055,11 +1150,33 @@ mod tests {
 
     #[test]
     fn the_flag_wins_over_the_configured_mode() {
-        assert_eq!(mode(None, None), PermissionMode::Ask);
-        let configured = Some(PermissionMode::Read);
-        assert_eq!(mode(None, configured), PermissionMode::Read);
-        assert_eq!(mode(Some(Mode::Allow), configured), PermissionMode::Allow);
-        assert_eq!(mode(Some(Mode::Auto), None), PermissionMode::Auto);
+        let starts = |flag, configured| mode(flag, configured, false);
+        assert_eq!(starts(None, None), PermissionMode::Ask.into());
+        let allow = Some(Mode::Allow);
+        for configured in [PermissionMode::Read.into(), ModeChoice::AutoWithoutSandbox] {
+            assert_eq!(starts(None, Some(configured)), configured);
+            assert_eq!(
+                starts(allow, Some(configured)),
+                PermissionMode::Allow.into()
+            );
+            // `auto` on the command line is auto in the sandbox.
+            let auto = starts(Some(Mode::Auto), Some(configured));
+            assert_eq!(auto, PermissionMode::Auto.into());
+        }
+    }
+
+    #[test]
+    fn no_sandbox_means_auto_without_it_and_nothing_in_another_mode() {
+        for auto in [
+            mode(Some(Mode::Auto), None, true),
+            mode(None, Some(PermissionMode::Auto.into()), true),
+        ] {
+            assert_eq!(auto, ModeChoice::AutoWithoutSandbox);
+        }
+        for flag in [None, Some(Mode::Read), Some(Mode::Ask), Some(Mode::Allow)] {
+            let configured = flag.map(|_| PermissionMode::Auto.into());
+            assert_eq!(mode(flag, configured, true), mode(flag, configured, false));
+        }
     }
 
     #[test]

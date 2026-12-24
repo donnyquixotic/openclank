@@ -38,11 +38,78 @@ pub(super) struct TaskRow {
     pub(super) name: String,
     /// Its task, or its command's first line.
     pub(super) work: String,
-    /// What it does or how it ended, cut to fit before `counts`.
+    /// What it does, cut to fit before `counts`, or how it ended, which is
+    /// never cut.
     pub(super) state: String,
-    /// Its steps, time and cost, which are never cut; empty for a command,
-    /// whose time is in its state.
-    pub(super) counts: String,
+    pub(super) counts: Counts,
+}
+
+impl TaskRow {
+    /// Whether it ended, so its state says how.
+    const fn ended(&self) -> bool {
+        part(self.mark) == ENDED
+    }
+
+    /// Where it stands, in `width` cells: its state, then the counts that
+    /// fit, beside the state for a task that ended and else beside none.
+    fn standing(&self, width: u16) -> String {
+        let sep = mark::separator();
+        let beside = |text: &str| width.saturating_sub(screen::width(text) + screen::width(sep));
+        let (state, counts) = if self.ended() {
+            let counts = self.counts.within(beside(&self.state));
+            (self.state.clone(), counts)
+        } else {
+            let counts = self.counts.within(width);
+            let room = if counts.is_empty() {
+                width
+            } else {
+                beside(&counts)
+            };
+            (screen::cut(&self.state, room), counts)
+        };
+        [state, counts]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(sep)
+    }
+}
+
+/// What a task has used so far, or by its end.
+#[derive(Clone, Default)]
+pub(super) struct Counts {
+    pub(super) steps: Option<String>,
+    /// How long it has run or took; for a command that runs, in its state.
+    pub(super) time: Option<String>,
+    pub(super) cost: Option<String>,
+}
+
+impl Counts {
+    /// Those there are, separated.
+    pub(super) fn joined(&self) -> String {
+        [&self.steps, &self.time, &self.cost]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(mark::separator())
+    }
+
+    /// Those that fit `width` cells: the steps go first, then the cost.
+    fn within(&self, width: u16) -> String {
+        let fits = |counts: &Self| screen::width(&counts.joined()) <= width;
+        let mut counts = self.clone();
+        if !fits(&counts) {
+            counts.steps = None;
+        }
+        if !fits(&counts) {
+            counts.cost = None;
+        }
+        if !fits(&counts) {
+            counts.time = None;
+        }
+        counts.joined()
+    }
 }
 
 /// `/tasks` while it's open.
@@ -52,8 +119,8 @@ pub(super) struct Tasks {
 }
 
 impl App {
-    /// Opens `/tasks` with its first task selected, or says there's nothing
-    /// to list.
+    /// Opens `/tasks` with its first task selected in place of a list open
+    /// that isn't a question, or says there's nothing to list.
     pub(super) fn open_tasks(&mut self) {
         if self.background.is_empty() && self.transcript.todo().is_none() {
             self.transcript
@@ -67,12 +134,20 @@ impl App {
         // Keys go to `/tasks` first, so a `/` menu left open would show
         // while they went to the list hidden under it.
         self.menu.close();
+        if self.question().is_none() {
+            self.picker = None;
+        }
         self.tasks = Some(Tasks { selected });
     }
 
-    /// How many things need you: the approvals open and waiting.
+    /// How many things need you: the approval open and those waiting behind
+    /// it. One your typing holds back, with none open, doesn't yet.
     pub(super) fn needs_you(&self) -> usize {
-        usize::from(self.prompt.is_some()) + self.waiting.len()
+        if self.prompt.is_some() {
+            1 + self.waiting.len()
+        } else {
+            0
+        }
     }
 
     /// Each background agent and command with its row at `now`: what needs
@@ -95,8 +170,8 @@ impl App {
     }
 
     /// `/tasks` at `width` and `now`, if it's open, after a blank row: the
-    /// tasks in columns, whose widths the names and the work set, each state
-    /// cut at the edge, then the todo list and the keys.
+    /// tasks in columns, whose widths the names, the work and how each task
+    /// ended set, then the todo list and the keys.
     pub(super) fn tasks_rows(&self, width: u16, now: Instant) -> Option<Vec<Row>> {
         let selected = self.tasks.as_ref()?.selected;
         let working = mark::working_at(self.running_time(now).unwrap_or_default());
@@ -111,7 +186,11 @@ impl App {
         let name_width = widest(|row| &row.name);
         let gaps = 2 * screen::width(GAP);
         let room = width.saturating_sub(LEAD + name_width + gaps);
-        let work_width = widest(|row| &row.work).min(room / 3);
+        // How a task ended is told whole, whatever its work then loses.
+        let outcome = widest(|row| if row.ended() { &row.state } else { "" });
+        let work_width = widest(|row| &row.work)
+            .min(room / 3)
+            .min(room.saturating_sub(outcome));
         let state_width = room - work_width;
         let mut rows = vec![Row::default()];
         if !order.is_empty() {
@@ -205,12 +284,12 @@ impl App {
     }
 
     /// The line above the input at `width` and `now` while something needs
-    /// you that isn't on screen, a turn runs with no question open, a todo
-    /// step is left or a background agent or command runs: how many need
-    /// you, which is never left out, that it's working, the todo list's
-    /// steps done, the agents and commands running, each kept if it fits,
-    /// and, when `/tasks` has something to list, the key that opens it at
-    /// the right edge.
+    /// you that isn't on screen, a todo step is left or a background agent
+    /// or command runs: how many need you, which is never left out, the
+    /// todo list's steps done, the agents and commands running, each kept
+    /// if it fits, and, when `/tasks` has something to list, the key that
+    /// opens it at the right edge. Its mark is still while the status
+    /// line's moves, so only one of them moves.
     pub(super) fn activity_line(&self, width: u16, now: Instant) -> Option<Row> {
         // The open approval is on screen already.
         let needs_you = self
@@ -224,11 +303,12 @@ impl App {
         let agents = self.agents_running();
         let commands = self.commands_running();
         let running = agents + commands > 0;
-        let working = self.working() && self.prompt.is_none();
-        if needs_you == 0 && todo.is_none() && !running && !working {
+        if needs_you == 0 && todo.is_none() && !running {
             return None;
         }
+        let status_moves = self.working() && self.prompt.is_none();
         let lead = match needs_you {
+            0 if status_moves => Span::styled(Mark::Step.glyph(), Mark::Step.style()),
             0 if running || self.working() => Span::styled(
                 Mark::Working.glyph(),
                 mark::working_at(self.running_time(now).unwrap_or_default()),
@@ -241,7 +321,6 @@ impl App {
         let lead_width = screen::width(&lead.content) + 1;
         let mut text = needs.clone().unwrap_or_default();
         let rest = [
-            working.then(|| "working".to_owned()),
             todo.map(|todo| format!("todo {}", done_of(todo))),
             counted(agents, "agent"),
             counted(commands, "command"),
@@ -292,17 +371,11 @@ fn task_line(row: &TaskRow, chosen: bool, widths: (u16, u16, u16), working: Styl
         Span::styled(format!("{} ", row.mark.glyph()), style),
     ];
     let mut line = Row::new(lead, vec![Span::raw("    ")]);
-    let sep = mark::separator();
-    let room = state.saturating_sub(screen::width(&row.counts) + screen::width(sep));
-    let shown = match (row.state.as_str(), row.counts.as_str()) {
-        (doing, "") => screen::cut(doing, state),
-        (doing, counts) if doing.is_empty() || room == 0 => counts.to_owned(),
-        (doing, counts) => format!("{}{sep}{counts}", screen::cut(doing, room)),
-    };
     let text = format!(
-        "{}{GAP}{}{GAP}{shown}",
+        "{}{GAP}{}{GAP}{}",
         pad(&row.name, name),
         pad(&screen::cut(&row.work, work), work),
+        row.standing(state),
     );
     let text_style = if chosen {
         Style::new().add_modifier(Modifier::BOLD)
@@ -313,12 +386,15 @@ fn task_line(row: &TaskRow, chosen: bool, widths: (u16, u16, u16), working: Styl
     line
 }
 
+/// The last part of `/tasks`: what ended.
+const ENDED: u8 = 2;
+
 /// Which part of `/tasks` a row with `mark` goes in, in order.
 const fn part(mark: Mark) -> u8 {
     match mark {
         Mark::NeedsYou => 0,
         Mark::Working => 1,
-        Mark::Waiting | Mark::Finished | Mark::Failed | Mark::Stopped | Mark::Step => 2,
+        Mark::Waiting | Mark::Finished | Mark::Failed | Mark::Stopped | Mark::Step => ENDED,
     }
 }
 

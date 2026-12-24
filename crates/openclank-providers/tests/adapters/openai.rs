@@ -283,6 +283,35 @@ fn a_status_is_reported_with_its_wait_and_an_excerpt() {
     assert!(body_excerpt.contains("slow down"));
 }
 
+#[test]
+fn the_wait_an_endpoint_asks_for_is_the_wait_before_the_next_attempt() {
+    for (name, value, delay) in [
+        ("retry-after-ms", "1500", Some(Duration::from_millis(1500))),
+        ("retry-after-ms", "30001", None),
+        ("x-should-retry", "false", None),
+        // Long past, so the engine's own backoff stands.
+        (
+            "retry-after",
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            Some(Duration::from_secs(1)),
+        ),
+    ] {
+        let fixture = Fixture::serve(Reply {
+            status: 429,
+            headers: vec![(name, value.to_owned())],
+            body: Vec::new(),
+        });
+        let items = run(
+            &adapter(&fixture),
+            request("Hi.", Duration::from_secs(5)),
+            None,
+        );
+        let error = last_error(&items);
+        assert!(error.retryable(false));
+        assert_eq!(error.retry_delay(2, 0.0), delay, "{name}: {value}");
+    }
+}
+
 /// The excerpt of a 401 whose body is sent as `pieces`, read with an idle
 /// limit of `idle`.
 fn excerpt_of(pieces: Vec<Piece>, idle: Duration) -> String {

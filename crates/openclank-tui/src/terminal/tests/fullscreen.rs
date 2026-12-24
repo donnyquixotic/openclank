@@ -3,14 +3,15 @@
 //! redrawn at a new size, switched to and from scrollback, and entered and
 //! left with the main screen as it was.
 
-use ratatui::crossterm::event::{Event as TerminalEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Modifier;
+
+use openclank_core::record::{ModeSet, PermissionMode};
 
 use super::*;
 
 use crate::settings::Screen as Setting;
 use crate::terminal::fullscreen::JUMP;
-use crate::terminal::{CONTINUE, input, undo};
+use crate::terminal::{CONTINUE, undo};
 
 /// Paragraphs `1..=count` as one finished reply, then a reply still
 /// streaming.
@@ -270,6 +271,450 @@ fn a_drag_selects_and_copies_on_release_and_ctrl_c_copies_it_again() {
     );
 }
 
+#[test]
+fn ctrl_c_while_a_copy_says_so_is_the_copy_you_meant_and_after_it_cancels() {
+    let (mut screen, mut app, row) = drafted(80, "");
+    app.apply(&turn_started());
+    let ctrl_c = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    // Copies from a row that then changes under the notice, which takes the
+    // selection.
+    let copied = |screen: &mut Screen<TestBackend>, app: &mut App, mode| {
+        screen.draw(app, *START).unwrap();
+        drag(app, screen, (0, row + 1), (9, row + 1));
+        assert_eq!(status_row(screen), "Copied with test-copy");
+        app.apply(&record(RecordBody::Mode(ModeSet { mode })));
+    };
+    copied(&mut screen, &mut app, PermissionMode::Ask);
+    screen.draw(&mut app, after(1900)).unwrap();
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+    assert_eq!(input(&mut app, &mut screen, ctrl_c.clone(), false), None);
+    assert_eq!(clipboard(), "", "nothing was left to copy again");
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c.clone(), false),
+        Some(Command::Cancel),
+        "the first took the notice with it"
+    );
+    copied(&mut screen, &mut app, PermissionMode::Allow);
+    screen.draw(&mut app, after(2100)).unwrap();
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c.clone(), false),
+        Some(Command::Cancel)
+    );
+    failed_paste(&mut app, &mut screen);
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c, false),
+        Some(Command::Cancel),
+        "no copy, so nothing else it could mean"
+    );
+}
+
+#[test]
+fn ctrl_c_after_the_one_that_copied_a_selection_again_cancels() {
+    let (mut screen, mut app) = fullscreen(40, 9, &paragraphs(3));
+    app.apply(&turn_started());
+    drag(&mut app, &mut screen, (0, 1), (5, 2));
+    let ctrl_c = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+    assert_eq!(input(&mut app, &mut screen, ctrl_c.clone(), false), None);
+    assert_ne!(clipboard(), "", "it copied the selection again");
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c, false),
+        Some(Command::Cancel)
+    );
+}
+
+#[test]
+fn ctrl_c_under_a_drags_copy_the_terminal_was_sent_is_taken_once() {
+    let (mut screen, mut app) = fullscreen(80, 9, &paragraphs(3));
+    app.apply(&turn_started());
+    let sent = Copied::Terminal(NoProgram::Missing(Some("xclip")));
+    let view = screen.conversation.as_mut().unwrap();
+    view.notify_copy(&sent, true);
+    screen.draw(&mut app, *START).unwrap();
+    screen.draw(&mut app, after(5900)).unwrap();
+    let ctrl_c = TerminalEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(input(&mut app, &mut screen, ctrl_c.clone(), false), None);
+    assert_eq!(
+        input(&mut app, &mut screen, ctrl_c, false),
+        Some(Command::Cancel)
+    );
+}
+
+#[test]
+fn ctrl_c_while_a_copy_says_so_neither_asks_to_exit_nor_clears_the_draft() {
+    let (mut screen, mut app, row) = drafted(60, "hello");
+    drag(&mut app, &mut screen, (0, row + 1), (9, row + 1));
+    let ask = PermissionMode::Ask;
+    app.apply(&record(RecordBody::Mode(ModeSet { mode: ask })));
+    screen.draw(&mut app, *START).unwrap();
+    let ctrl_c = KeyCode::Char('c');
+    press(&mut app, &mut screen, ctrl_c, KeyModifiers::CONTROL);
+    assert_eq!(shown(&screen)[usize::from(row)], "❯ hello");
+    assert_ne!(status_row(&screen), "Press Ctrl+C again to exit");
+}
+
+/// The first row of the input, under the rule.
+fn input_row(screen: &Screen<TestBackend>) -> u16 {
+    let rows = shown(screen);
+    let rule = rows.iter().rposition(|row| row.starts_with('─')).unwrap();
+    u16::try_from(rule + 1).unwrap()
+}
+
+/// The cells drawn reversed, as (column, row).
+fn reversed(screen: &Screen<TestBackend>) -> Vec<(u16, u16)> {
+    let buffer = screen.terminal.backend().inner().buffer();
+    let cells = buffer.area.positions();
+    cells
+        .filter(|&at| buffer[at].modifier.contains(Modifier::REVERSED))
+        .map(|at| (at.x, at.y))
+        .collect()
+}
+
+/// A session with `draft` typed, and the row its text starts on.
+fn drafted(width: u16, draft: &str) -> (Screen<TestBackend>, App, u16) {
+    let (mut screen, mut app) = fullscreen(width, 12, &paragraphs(1));
+    app.paste(draft);
+    screen.draw(&mut app, *START).unwrap();
+    let row = input_row(&screen);
+    (screen, app, row)
+}
+
+#[test]
+fn a_drag_in_the_input_copies_the_draft_and_typing_clears_it() {
+    let (mut screen, mut app, row) = drafted(40, "run three agents");
+    drag(&mut app, &mut screen, (6, row), (10, row));
+    assert_eq!(clipboard(), "three");
+    assert_eq!(status_row(&screen), "Copied with test-copy");
+    let marked: Vec<_> = (6..=10).map(|column| (column, row)).collect();
+    assert_eq!(reversed(&screen), marked);
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    );
+    assert_eq!(clipboard(), "three", "Ctrl+C copied it again");
+    let left = shown(&screen)[usize::from(row)].clone();
+    assert_eq!(left, "❯ run three agents", "and left the draft");
+    drag(&mut app, &mut screen, (6, row), (10, row));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('!'),
+        KeyModifiers::NONE,
+    );
+    assert_eq!(reversed(&screen), []);
+    assert_eq!(shown(&screen)[usize::from(row)], "❯ run three agents!");
+}
+
+#[test]
+fn a_drag_over_the_whole_draft_joins_wrapped_rows_and_keeps_its_own_lines() {
+    let draft = "one two three four five sixseveneightnineteneleven\nnext  line\n\nlast";
+    let (mut screen, mut app, row) = drafted(20, draft);
+    assert!(shown(&screen)[usize::from(row)..].contains(&"  next  line".to_owned()));
+    let last = shown(&screen)
+        .iter()
+        .position(|row| row == "  last")
+        .unwrap();
+    let last = u16::try_from(last).unwrap();
+    drag(&mut app, &mut screen, (0, row), (19, last));
+    assert_eq!(clipboard(), draft);
+    assert!(
+        reversed(&screen).iter().all(|&(column, _)| column >= 2),
+        "the prompt and hang aren't marked"
+    );
+    drag(&mut app, &mut screen, (3, last), (6, row));
+    assert_eq!(clipboard(), draft[4..].trim_end_matches("st"), "dragged up");
+}
+
+#[test]
+fn a_wide_character_in_the_draft_is_copied_from_its_first_cell() {
+    let (mut screen, mut app, row) = drafted(40, "a\u{754C}bc");
+    drag(&mut app, &mut screen, (3, row), (5, row));
+    assert_eq!(clipboard(), "\u{754C}b");
+}
+
+#[test]
+fn a_drag_stays_in_the_part_it_began_in() {
+    let (mut screen, mut app, row) = drafted(40, "first line\nsecond line");
+    drag(&mut app, &mut screen, (4, row + 1), (8, 0));
+    assert_eq!(
+        clipboard(),
+        "line\nsec",
+        "it stops at the draft's first row"
+    );
+    drag(&mut app, &mut screen, (8, row), (7, row + 2));
+    assert_eq!(clipboard(), "line\nsecond", "and at its last");
+    drag(&mut app, &mut screen, (0, 0), (39, row + 1));
+    assert_eq!(clipboard().lines().next(), Some("paragraph 1"));
+    assert!(!clipboard().contains("line"), "{}", clipboard());
+    assert!(reversed(&screen).iter().all(|&(_, y)| y < row));
+}
+
+#[test]
+fn a_click_in_the_input_or_a_drag_over_an_empty_one_copies_nothing() {
+    CLIPBOARD.with(|clipboard| clipboard.replace(None));
+    let (mut screen, mut app, row) = drafted(40, "hello");
+    drag(&mut app, &mut screen, (4, row), (4, row));
+    assert_eq!(reversed(&screen), []);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    );
+    drag(&mut app, &mut screen, (2, row), (9, row));
+    assert_eq!(CLIPBOARD.with(|clipboard| clipboard.borrow().clone()), None);
+}
+
+#[test]
+fn a_key_in_the_draft_is_copied_as_the_marker() {
+    let mut redactor = openclank_core::redact::Redactor::new();
+    redactor.add_key("abcdefgh-1234").unwrap();
+    let mut backend = TestBackend::new(60, 10);
+    backend.set_cursor_position(Position::new(0, 1)).unwrap();
+    let size = backend.size().unwrap();
+    let mut app = App::new(Arc::new(redactor));
+    let mut screen = Screen::start(&app, backend, size, 3, TestBackend::clone).unwrap();
+    app.paste("use abcdefgh-1234 now");
+    screen.draw(&mut app, *START).unwrap();
+    let row = input_row(&screen);
+    drag(&mut app, &mut screen, (2, row), (50, row));
+    assert_eq!(clipboard(), "use [REDACTED:credential] now");
+}
+
+#[test]
+fn a_drag_on_the_status_line_copies_it_and_nothing_above() {
+    let (mut screen, mut app, row) = drafted(60, "hello");
+    let status = status_row(&screen);
+    let last = row + 1;
+    drag(&mut app, &mut screen, (0, last), (59, last));
+    assert_eq!(clipboard(), status, "trailing spaces are left out");
+    assert_eq!(status_row(&screen), "Copied with test-copy");
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    );
+    assert_eq!(clipboard(), status, "Ctrl+C copied it again");
+    press(&mut app, &mut screen, KeyCode::Left, KeyModifiers::NONE);
+    drag(&mut app, &mut screen, (3, last), (0, 0));
+    assert_eq!(clipboard(), status.chars().take(4).collect::<String>());
+    press(&mut app, &mut screen, KeyCode::End, KeyModifiers::NONE);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    );
+    assert_eq!(shown(&screen)[usize::from(row)], "❯");
+    let status = status_row(&screen);
+    drag(&mut app, &mut screen, (0, last), (59, 0));
+    assert_eq!(clipboard(), status, "nor the empty input");
+}
+
+#[test]
+fn a_drag_over_a_list_copies_what_it_shows_not_what_it_covers() {
+    let (mut screen, mut app) = fullscreen(60, 30, &paragraphs(20));
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    app.paste("/theme");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let rows = shown(&screen);
+    let at = rows.iter().position(|row| row.contains("Theme")).unwrap();
+    let row = u16::try_from(at).unwrap();
+    drag(&mut app, &mut screen, (0, row), (59, row + 2));
+    assert_eq!(clipboard(), rows[at..=at + 2].join("\n"));
+    assert!(reversed(&screen).contains(&(0, row)));
+    let foot = input_row(&screen) - 3;
+    drag(&mut app, &mut screen, (0, foot), (59, foot));
+    assert_eq!(clipboard(), rows[usize::from(foot)], "not a jump");
+    drag(&mut app, &mut screen, (0, row - 3), (59, row + 2));
+    assert_eq!(
+        clipboard().trim_end(),
+        rows[at - 3..at - 1].join("\n").trim_end(),
+        "a drag from the conversation stops where the list begins"
+    );
+}
+
+#[test]
+fn a_drag_on_a_question_copies_it_and_leaves_it_open() {
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(2));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "command".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(5),
+        display: "$ cargo test".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+        reason: String::new(),
+        call: 0,
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    let rows = shown(&screen);
+    let at = rows
+        .iter()
+        .position(|row| row.contains("Make this change?"));
+    let at = at.unwrap();
+    let row = u16::try_from(at).unwrap();
+    drag(&mut app, &mut screen, (0, row), (59, row + 2));
+    assert_eq!(clipboard(), "Make this change?\n❯ Yes (y)\n  No (n)");
+    assert!(app.question().is_some());
+}
+
+#[test]
+fn text_that_changes_during_a_drag_is_copied_as_it_was_at_the_press() {
+    let (mut screen, mut app, row) = drafted(60, "hello");
+    let (last, before) = (row + 1, status_row(&screen));
+    let down = MouseEventKind::Down(MouseButton::Left);
+    mouse(&mut app, &mut screen, down, (0, last));
+    app.apply(&turn_started());
+    let held = MouseEventKind::Drag(MouseButton::Left);
+    mouse(&mut app, &mut screen, held, (59, last));
+    assert_ne!(status_row(&screen), before);
+    let up = MouseEventKind::Up(MouseButton::Left);
+    mouse(&mut app, &mut screen, up, (59, last));
+    assert_eq!(clipboard(), before);
+}
+
+#[test]
+fn a_finished_selection_on_the_status_line_goes_when_the_line_changes() {
+    let (mut screen, mut app, row) = drafted(60, "hello");
+    drag(&mut app, &mut screen, (0, row + 1), (9, row + 1));
+    screen.draw(&mut app, after(3000)).unwrap();
+    assert!(reversed(&screen).contains(&(0, row + 1)), "past the notice");
+    app.apply(&turn_started());
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some("kept".to_owned())));
+    screen.draw(&mut app, after(3000)).unwrap();
+    assert_eq!(reversed(&screen), []);
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    );
+    assert_eq!(clipboard(), "kept", "nothing is selected to copy again");
+}
+
+#[test]
+fn a_resize_ends_a_drag_on_the_status_line() {
+    let (mut screen, mut app, row) = drafted(60, "hello");
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some("kept".to_owned())));
+    let left = MouseButton::Left;
+    let last = row + 1;
+    mouse(&mut app, &mut screen, MouseEventKind::Down(left), (0, last));
+    mouse(
+        &mut app,
+        &mut screen,
+        MouseEventKind::Drag(left),
+        (50, last),
+    );
+    screen.terminal.backend_mut().inner_mut().resize(30, 6);
+    screen.draw(&mut app, *START).unwrap();
+    assert_eq!(reversed(&screen), []);
+    mouse(&mut app, &mut screen, MouseEventKind::Up(left), (20, 5));
+    assert_eq!(clipboard(), "kept");
+}
+
+#[test]
+fn a_drag_ends_above_the_jump_row_and_the_rule() {
+    let (mut screen, mut app) = fullscreen(60, 12, &paragraphs(20));
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    let rows = shown(&screen);
+    let at = rows.iter().position(|row| row.contains(JUMP)).unwrap();
+    let foot = u16::try_from(at).unwrap();
+    drag(&mut app, &mut screen, (0, 0), (59, foot));
+    assert_eq!(clipboard().trim_end(), rows[..at].join("\n").trim_end());
+    app.paste("/theme");
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let rows = shown(&screen);
+    let at = rows.iter().position(|row| row.contains("Theme")).unwrap();
+    let top = u16::try_from(at).unwrap();
+    let rule = input_row(&screen) - 1;
+    drag(&mut app, &mut screen, (0, top), (59, rule));
+    let list = rows[at..usize::from(rule)].join("\n");
+    assert_eq!(clipboard().trim_end(), list.trim_end());
+}
+
+#[test]
+fn the_conversation_and_the_draft_keep_the_presses_on_them() {
+    let sentence = "one two three four five six seven eight nine ten";
+    let (mut screen, mut app) = fullscreen(24, 14, &format!("{sentence}\n\nlast"));
+    app.paste(sentence);
+    screen.draw(&mut app, *START).unwrap();
+    let row = input_row(&screen);
+    drag(&mut app, &mut screen, (0, row), (23, row + 2));
+    assert_eq!(clipboard(), sentence, "the draft's wrapped rows join");
+    drag(&mut app, &mut screen, (0, 0), (23, 1));
+    assert_eq!(clipboard(), sentence, "and so do the conversation's");
+    let (mut screen, mut app) = fullscreen(24, 10, &paragraphs(20));
+    let rows = shown(&screen);
+    let foot = rows.iter().position(|row| row == "still stre").unwrap();
+    let foot = u16::try_from(foot).unwrap();
+    let left = MouseButton::Left;
+    mouse(&mut app, &mut screen, MouseEventKind::Down(left), (9, foot));
+    for _ in 0..4 {
+        wheel(&mut app, &mut screen, MouseEventKind::ScrollUp);
+    }
+    let top = shown(&screen)[0].clone();
+    mouse(&mut app, &mut screen, MouseEventKind::Drag(left), (0, 0));
+    mouse(&mut app, &mut screen, MouseEventKind::Up(left), (0, 0));
+    assert!(clipboard().starts_with(&top), "{}", clipboard());
+    assert!(
+        clipboard().ends_with("paragraph 20\n\nstill stre"),
+        "past the screen"
+    );
+}
+
+#[test]
+fn a_drag_over_blank_cells_leaves_the_clipboard_alone_and_says_nothing() {
+    let (mut screen, mut app, row) = drafted(60, "hello");
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some("kept".to_owned())));
+    let status = status_row(&screen);
+    for (from, to) in [
+        ((30, 0), (50, 1)),
+        ((30, row), (50, row)),
+        ((55, row + 1), (59, row + 1)),
+    ] {
+        drag(&mut app, &mut screen, from, to);
+        assert_eq!(clipboard(), "kept");
+        assert_eq!(status_row(&screen), status);
+        assert_eq!(reversed(&screen), []);
+    }
+}
+
+#[test]
+fn a_drag_on_the_search_line_copies_it_with_a_wide_character_whole() {
+    let (mut screen, mut app) = fullscreen(60, 12, &paragraphs(20));
+    press(&mut app, &mut screen, KeyCode::PageUp, KeyModifiers::NONE);
+    assert!(jump(&screen).is_some());
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('f'),
+        KeyModifiers::CONTROL,
+    );
+    for typed in ['\u{754C}', 'g'] {
+        press(
+            &mut app,
+            &mut screen,
+            KeyCode::Char(typed),
+            KeyModifiers::NONE,
+        );
+    }
+    let scrolled = shown(&screen)[0].clone();
+    let foot = input_row(&screen) - 3;
+    drag(&mut app, &mut screen, (0, foot), (8, foot));
+    assert_eq!(clipboard(), "Find: \u{754C}g");
+    assert_eq!(shown(&screen)[0], scrolled, "not a jump");
+}
+
 /// The status row, the screen's last.
 fn status_row(screen: &Screen<TestBackend>) -> String {
     shown(screen).pop().unwrap()
@@ -309,22 +754,72 @@ fn the_notice_goes_two_seconds_after_it_shows_with_one_redraw() {
     assert!(!screen.notice_ended(after(2200)), "it redraws again");
 }
 
-#[test]
-fn a_notice_that_asks_for_an_install_stays_six_seconds() {
-    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+/// What the status row says after [`failed_paste`].
+const FAILED_PASTE: &str = "Couldn't paste: install wl-clipboard, or paste with Ctrl+Shift+V";
+
+/// A right click with no clipboard program to paste from.
+fn failed_paste(app: &mut App, screen: &mut Screen<TestBackend>) {
     CLIPBOARD.with(|clipboard| clipboard.replace(None));
-    mouse(
+    let right = MouseEventKind::Down(MouseButton::Right);
+    mouse(app, screen, right, (2, 3));
+    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+    assert_eq!(status_row(screen), FAILED_PASTE);
+}
+
+#[test]
+fn a_warning_stays_its_time_while_you_type() {
+    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+    failed_paste(&mut app, &mut screen);
+    for (typed, modifiers) in [('H', KeyModifiers::SHIFT), ('i', KeyModifiers::NONE)] {
+        press(&mut app, &mut screen, KeyCode::Char(typed), modifiers);
+    }
+    assert_eq!(status_row(&screen), FAILED_PASTE);
+    let row = usize::from(input_row(&screen));
+    assert_eq!(shown(&screen)[row], "❯ Hi");
+    screen.draw(&mut app, after(5900)).unwrap();
+    assert_eq!(status_row(&screen), FAILED_PASTE);
+    screen.draw(&mut app, after(6100)).unwrap();
+    assert_ne!(status_row(&screen), FAILED_PASTE);
+}
+
+#[test]
+fn a_key_that_types_nothing_uncovers_the_status_row() {
+    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+    let ask = PermissionMode::Ask;
+    app.apply(&record(RecordBody::Mode(ModeSet { mode: ask })));
+    screen.draw(&mut app, *START).unwrap();
+    let status = status_row(&screen);
+    assert!(status.contains("ask"), "{status}");
+    for (code, modifiers) in [
+        (KeyCode::BackTab, KeyModifiers::SHIFT),
+        (KeyCode::Char('x'), KeyModifiers::ALT),
+    ] {
+        failed_paste(&mut app, &mut screen);
+        press(&mut app, &mut screen, code, modifiers);
+        assert_eq!(status_row(&screen), status, "{code:?}");
+    }
+    failed_paste(&mut app, &mut screen);
+    let ctrl_c = KeyCode::Char('c');
+    press(&mut app, &mut screen, ctrl_c, KeyModifiers::CONTROL);
+    assert_eq!(status_row(&screen), "Press Ctrl+C again to exit");
+}
+
+#[test]
+fn a_typed_character_clears_how_a_copy_went() {
+    let (mut screen, mut app) = fullscreen(80, 8, &paragraphs(3));
+    let status = status_row(&screen);
+    drag(&mut app, &mut screen, (0, 1), (5, 2));
+    assert_eq!(status_row(&screen), "Copied with test-copy");
+    let typed = KeyCode::Char('x');
+    press(&mut app, &mut screen, typed, KeyModifiers::NONE);
+    assert!(!status_row(&screen).contains("Copied"));
+    press(
         &mut app,
         &mut screen,
-        MouseEventKind::Down(MouseButton::Right),
-        (2, 3),
+        KeyCode::Backspace,
+        KeyModifiers::NONE,
     );
-    let notice = "Couldn't paste: install wl-clipboard, or paste with Ctrl+Shift+V";
-    screen.draw(&mut app, after(5900)).unwrap();
-    assert_eq!(status_row(&screen), notice);
-    screen.draw(&mut app, after(6100)).unwrap();
-    assert_ne!(status_row(&screen), notice);
-    CLIPBOARD.with(|clipboard| clipboard.replace(Some(String::new())));
+    assert_eq!(status_row(&screen), status);
 }
 
 #[test]
@@ -519,6 +1014,79 @@ fn switching_screens_writes_the_conversation_to_scrollback_once_and_back() {
 }
 
 #[test]
+fn whats_folded_while_scrolled_up_is_no_new_message() {
+    use openclank_core::frontend::{EventKind, View};
+    let (mut screen, app) = fullscreen(50, 10, "");
+    let mut app = app.with_view(View::Minimal);
+    app.apply(&delta(1, &paragraphs(20)));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "t".to_owned(),
+        tool: "todo".to_owned(),
+        args_display: String::new(),
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    press(&mut app, &mut screen, KeyCode::Home, KeyModifiers::CONTROL);
+    app.apply(&crate::testing::todo(5, &[("parse", "done")]));
+    app.apply(&crate::testing::event(EventKind::Change {
+        op: Seq(5),
+        display: "Todo\n[x] parse".to_owned(),
+    }));
+    screen.draw(&mut app, *START).unwrap();
+    // The end of the reply before the list is the one message.
+    assert_eq!(
+        jump(&screen).as_deref(),
+        Some("↓ Jump to bottom · 1 new message")
+    );
+}
+
+#[test]
+fn ctrl_o_shows_a_folded_reply_and_folds_it_again_on_either_screen() {
+    use openclank_core::frontend::View;
+    use openclank_core::record::{Delegated, SessionId, TurnEnd};
+    let started = record(RecordBody::Delegated(Delegated {
+        op: Seq(5),
+        child: SessionId::generate(),
+        agent: "explorer".to_owned(),
+        label: "explorer-1".to_owned(),
+    }));
+    let events = [
+        started,
+        turn_started(),
+        delta(1, "explorer-1 is still at work.\n\n"),
+        delta(1, "It will take a minute."),
+        crate::testing::turn_finished(TurnEnd::Completed),
+    ];
+    for setting in [Setting::Fullscreen, Setting::Scrollback] {
+        let mut app = App::new(Arc::default())
+            .with_screen(setting)
+            .with_view(View::Minimal);
+        let backend = TestBackend::new(60, 20);
+        let size = backend.size().unwrap();
+        let mut screen = Screen::start(&app, backend, size, 3, TestBackend::clone).unwrap();
+        let times = |screen: &Screen<TestBackend>, said: &str| {
+            everything(screen, &[]).join("\n").matches(said).count()
+        };
+        for event in &events {
+            app.apply(event);
+            screen.draw(&mut app, *START).unwrap();
+            assert_eq!(times(&screen, "still at work"), 0, "{setting:?}");
+            assert_eq!(times(&screen, "a minute"), 0, "{setting:?}");
+        }
+        for shown in [1, 0, 1] {
+            press(
+                &mut app,
+                &mut screen,
+                KeyCode::Char('o'),
+                KeyModifiers::CONTROL,
+            );
+            assert_eq!(times(&screen, "still at work"), shown, "{setting:?}");
+            assert_eq!(times(&screen, "a minute"), shown, "{setting:?}");
+        }
+    }
+}
+
+#[test]
 fn ctrl_o_expands_and_collapses_a_long_result_in_place() {
     let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
     app.apply(&record(RecordBody::ToolCall(ToolCall {
@@ -633,10 +1201,10 @@ fn a_panic_leaves_the_fullscreen_view_as_quitting_does() {
         .enter_fullscreen()
         .unwrap();
     let mut restored = Vec::new();
-    undo(&mut restored).unwrap();
+    undo(&mut restored, Some(CONTINUE)).unwrap();
     assert!(restored.starts_with(&quitting), "{restored:?}");
     let mut again = Vec::new();
-    undo(&mut again).unwrap();
+    undo(&mut again, Some(CONTINUE)).unwrap();
     assert_eq!(
         &restored[quitting.len()..],
         &again[..],
@@ -962,6 +1530,20 @@ fn a_thread_opened_from_another_opens_at_its_own_newest_row() {
 }
 
 #[test]
+fn a_drag_on_a_threads_heading_copies_only_the_heading() {
+    let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
+    let child = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
+    agent(&mut app, child, "explorer-1", 3);
+    let ctrl = KeyModifiers::CONTROL;
+    press(&mut app, &mut screen, KeyCode::Char('t'), ctrl);
+    press(&mut app, &mut screen, KeyCode::Enter, KeyModifiers::NONE);
+    let heading = shown(&screen)[0].clone();
+    assert!(heading.contains("Esc returns"), "{heading}");
+    drag(&mut app, &mut screen, (0, 0), (43, 5));
+    assert_eq!(clipboard(), heading);
+}
+
+#[test]
 fn output_arriving_during_a_drag_keeps_a_selection_of_rows_that_stay() {
     let (mut screen, mut app) = fullscreen(44, 14, &paragraphs(3));
     let child = "019a6d0e-7c00-7000-8000-0000000000c1".parse().unwrap();
@@ -1120,6 +1702,8 @@ fn an_approval_shows_its_request_in_front_of_an_open_file() {
         reason: String::new(),
         call: 0,
     })));
+    // A second after the last key.
+    app.open_held(Instant::now() + Duration::from_secs(1));
     screen.draw(&mut app, *START).unwrap();
     let rows = shown(&screen);
     assert!(
@@ -1590,11 +2174,16 @@ fn one_blank_row_sets_the_conversation_off_from_the_rule_or_the_activity_line() 
     let rows = shown(&screen);
     let rule = rows.iter().position(|row| row.starts_with('─')).unwrap();
     assert_eq!(rows[rule - 2..rule], ["still stre", ""], "{rows:#?}");
+    let conversation = rows[..=rule].to_vec();
     app.apply(&turn_started());
     screen.draw(&mut app, *START).unwrap();
     let rows = shown(&screen);
+    assert_eq!(rows[..=rule], conversation, "a plain turn adds no row");
+    app.apply(&crate::testing::todo(4, &[("one", "pending")]));
+    screen.draw(&mut app, *START).unwrap();
+    let rows = shown(&screen);
     let rule = rows.iter().position(|row| row.starts_with('─')).unwrap();
-    assert!(rows[rule - 1].contains("working"), "{rows:#?}");
+    assert!(rows[rule - 1].starts_with("● todo 0/1"), "{rows:#?}");
     assert_eq!(rows[rule - 3..rule - 1], ["still stre", ""], "{rows:#?}");
 }
 

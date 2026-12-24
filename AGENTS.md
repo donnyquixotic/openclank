@@ -40,7 +40,7 @@ The lint table in `Cargo.toml` is the rule. Clippy `all` and `pedantic` plus the
 ## Code style
 
 - Rust 2024 edition and `rustfmt` with the settings in `rustfmt.toml`.
-- Library crates expose typed errors; `anyhow` appears only in the binary.
+- Every crate defines typed errors, the binary included; a command that fails reports its error in one line on standard error.
 - Tests sit beside the code they pin, with integration tests under each crate's `tests/`. No test touches the network, the real home directory or the real keychain.
 
 ## Idiomatic Rust

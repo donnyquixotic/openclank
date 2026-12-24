@@ -60,6 +60,13 @@ fn help_is_pinned() {
 }
 
 #[test]
+fn exec_help_is_pinned() {
+    let output = openclank(&["exec", "--help"]);
+    assert!(output.status.success());
+    insta::assert_snapshot!(String::from_utf8(output.stdout).unwrap());
+}
+
+#[test]
 fn relay_help_shows_only_the_domain_form() {
     let output = openclank(&["relay", "--help"]);
     assert!(output.status.success());
@@ -159,6 +166,11 @@ mod endpoint;
 #[cfg(target_os = "linux")]
 #[path = "cli/hooks.rs"]
 mod hooks;
+#[cfg(unix)]
+#[path = "cli/linked.rs"]
+mod linked;
+#[path = "cli/rules.rs"]
+mod rules;
 #[cfg(unix)]
 #[path = "cli/stopping.rs"]
 mod stopping;
@@ -593,6 +605,8 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
                 .join(" ")
         })
         .collect();
+    // Whether this machine has a sandbox and a clipboard program.
+    let status = |works: &str| if stdout.contains(works) { "ok" } else { "note" };
     assert_eq!(
         subjects,
         [
@@ -601,16 +615,17 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
             "ok endpoint",
             "note keychain",
             "ok data",
-            "note commands",
-            "note sandbox",
+            "ok commands",
+            &format!("{} sandbox", status(" works: ")),
             "ok file",
-            "note clipboard",
+            &format!("{} clipboard", status(" copies with ")),
+            "Nothing failed.",
         ]
     );
 }
 
 #[test]
-fn doctor_fails_an_endpoint_nothing_listens_at_and_notes_its_model() {
+fn doctor_fails_an_endpoint_nothing_listens_at_and_its_model() {
     let config = data_dir("doctor-dead-config");
     let data = data_dir("doctor-dead-data");
     std::fs::create_dir_all(&config).unwrap();
@@ -623,7 +638,12 @@ fn doctor_fails_an_endpoint_nothing_listens_at_and_notes_its_model() {
     let stdout = String::from_utf8(dead.stdout).unwrap();
     let lines: Vec<_> = stdout.lines().collect();
     assert!(
-        lines.contains(&"note  model                openrouter/anthropic/claude-sonnet-5.5: its endpoint can't be reached"),
+        lines.contains(&"fail  model                openrouter/anthropic/claude-sonnet-5.5: its endpoint can't be reached"),
+        "{stdout}"
+    );
+    assert_eq!(
+        lines.last(),
+        Some(&"2 failed: model, endpoint openrouter"),
         "{stdout}"
     );
     // A refused connection on Windows takes about 2 s of the 3 s deadline.
@@ -685,21 +705,6 @@ fn an_unreadable_repository_is_a_warning_and_the_session_still_starts() {
         "{stderr}"
     );
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hello.\n");
-}
-
-#[test]
-fn a_bad_rules_file_is_shown_and_the_session_still_starts() {
-    let data = data_dir("exec-bad-rules");
-    std::fs::create_dir_all(data.join("no-config")).unwrap();
-    std::fs::write(data.join("no-config/rules.toml"), "allow = [\"a && b\"]\n").unwrap();
-    let output = exec(&data, &["Hello."], "");
-    assert!(output.status.success(), "{output:?}");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("rules.toml"), "{stderr}");
-    assert!(
-        stderr.contains("every command asks until it is fixed"),
-        "{stderr}"
-    );
 }
 
 /// Writes a delegated agent's session, newer than every other, as the
@@ -800,10 +805,12 @@ fn an_mcp_servers_token_quoted_back_is_redacted_in_doctor_and_an_echo_session() 
         String::from_utf8_lossy(&output.stdout).into_owned()
             + &String::from_utf8_lossy(&output.stderr)
     };
-    for said in [
-        run(&["doctor"]),
-        run(&["exec", "--model", "echo/echo", "hello"]),
-    ] {
+    let exec = run(&["exec", "--model", "echo/echo", "hello"]);
+    assert!(
+        exec.contains("openclank: MCP server `leaky` didn't start: "),
+        "{exec}"
+    );
+    for said in [run(&["doctor"]), exec] {
         assert!(said.contains("rejected Bearer [REDACTED"), "{said}");
         assert!(!said.contains(token), "{said}");
     }

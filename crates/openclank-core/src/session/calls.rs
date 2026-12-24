@@ -28,7 +28,7 @@ use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use crate::tools::{
     DelegateArgs, FileTools, InvalidArguments, Problem, ReadOutputArgs, ReadTool, ShellCall,
-    StopCommandArgs, TodoArgs, WebFetchArgs, WriteTool,
+    StopCommandArgs, Stopped, TodoArgs, WebFetchArgs, WriteTool,
 };
 
 /// The tools a session can offer a model, by name, which tells a call
@@ -64,7 +64,7 @@ pub(super) fn registry(files: bool, shell: bool, delegate: bool) -> Registry {
         tools.names.extend(names.map(str::to_owned));
     }
     if shell {
-        tools.names.insert("shell".into());
+        tools.names.insert(ShellCall::NAME.into());
     }
     if files && delegate {
         tools.names.insert(DelegateArgs::NAME.into());
@@ -99,7 +99,7 @@ impl Tool {
         match self {
             Self::Read(tool) => tool.name(),
             Self::Write(tool) => tool.name(),
-            Self::Shell => "shell",
+            Self::Shell => ShellCall::NAME,
             Self::Todo => TodoArgs::NAME,
             Self::ReadOutput => ReadOutputArgs::NAME,
             Self::StopCommand => StopCommandArgs::NAME,
@@ -448,8 +448,14 @@ impl Session {
                             .await?,
                     ));
                 }
-                Err(invalid) => self.invalid_arguments(op, "shell", &invalid)?,
+                Err(invalid) => self.invalid_arguments(op, ShellCall::NAME, &invalid)?,
             },
+            // Your cancel cut the call short; the call didn't fail.
+            Route::Rejected(RejectReason::Incomplete) | Route::Stopping
+                if cancel.is_cancelled() =>
+            {
+                self.stopped(op, Stopped::Cancelled, "", 0)?;
+            }
             Route::Rejected(reason) => {
                 self.not_executed(op, Some(DenyReason::Rejected), rejected(reason))?;
             }

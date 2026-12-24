@@ -6,6 +6,7 @@
 use std::num::NonZeroUsize;
 
 use openclank_core::frontend::View;
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, PermissionMode};
 use openclank_core::session::DEFAULT_MAX_AGENTS;
@@ -74,7 +75,7 @@ pub struct Values {
     /// `None` until setup picks one.
     pub model: Option<ModelRef>,
     /// `None` for ask.
-    pub mode: Option<PermissionMode>,
+    pub mode: Option<ModeChoice>,
     /// `None` for the model's own default.
     pub effort: Option<Effort>,
     /// How much the interface shows, the file's `output`, or its older
@@ -142,7 +143,7 @@ pub enum UsageShown {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Model(ModelRef),
-    Mode(PermissionMode),
+    Mode(ModeChoice),
     Effort(Option<Effort>),
     Output(View),
     Planner(Option<ModelRef>),
@@ -209,12 +210,13 @@ pub trait Prompts {
 
 /// A mode as the configuration file spells it.
 #[must_use]
-pub const fn mode_name(mode: PermissionMode) -> &'static str {
+pub const fn mode_name(mode: ModeChoice) -> &'static str {
     match mode {
-        PermissionMode::Read => "read",
-        PermissionMode::Ask => "ask",
-        PermissionMode::Allow => "allow",
-        PermissionMode::Auto => "auto",
+        ModeChoice::Mode(PermissionMode::Read) => "read",
+        ModeChoice::Mode(PermissionMode::Ask) => "ask",
+        ModeChoice::Mode(PermissionMode::Allow) => "allow",
+        ModeChoice::Mode(PermissionMode::Auto) => "auto",
+        ModeChoice::AutoWithoutSandbox => "auto-no-sandbox",
     }
 }
 

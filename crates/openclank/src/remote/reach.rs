@@ -40,7 +40,7 @@ pub(crate) async fn offer(
     mut state: watch::Receiver<RemoteState>,
     address: &Url,
     relay: &Relay,
-    link: impl FnOnce() -> Result<String, String>,
+    link: impl FnOnce() -> Result<String, openclank_noise::Error>,
     offers: &mpsc::UnboundedSender<Offered>,
 ) {
     // A session that turned remote on again has no use for what's sent.
@@ -56,7 +56,7 @@ pub(crate) async fn offer(
     };
     match link() {
         Ok(link) => send(Offered::Link(link)),
-        Err(why) => return send(Offered::Said(why)),
+        Err(error) => return send(Offered::Said(format!("remote: {error}"))),
     }
     if let (RemoteState::Unreachable, Relay::Server(server)) = (first, relay) {
         return send(Offered::Said(format!(

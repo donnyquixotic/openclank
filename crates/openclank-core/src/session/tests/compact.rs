@@ -429,3 +429,81 @@ fn compact_with_text_asks_the_summary_to_keep_it_and_alone_asks_as_before() {
     );
     assert_eq!(compact_prompt(""), SUMMARY_PROMPT);
 }
+
+#[test]
+fn a_compaction_asked_twice_runs_once_with_the_last_text() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        reply("The summary."),
+        reply("Never."),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    for text in ["keep the first", "keep the second"] {
+        let compact = Command::Compact(text.to_owned());
+        h.session.handle(Inbound::Command(compact), None).unwrap();
+    }
+    block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
+    let asked = h.provider.requests().pop().unwrap();
+    assert!(first_text(asked.messages.last().unwrap()).ends_with("keep the second"));
+    let compacted = h.bodies();
+    block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
+    assert_eq!(h.bodies(), compacted);
+}
+
+#[test]
+fn compact_again_with_no_turn_since_says_so_and_sends_nothing_whatever_its_focus() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        reply("First summary."),
+        reply("Four."),
+        reply("Second summary."),
+    ]);
+    let compact = |h: &mut Harness, focus: &str| {
+        let compact = Command::Compact(focus.to_owned());
+        h.session.handle(Inbound::Command(compact), None).unwrap();
+        block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
+    };
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    compact(&mut h, "");
+    let held = h.conversation().messages;
+    compact(&mut h, "");
+    compact(&mut h, "the names");
+    assert_eq!(h.provider.requests().len(), 4, "one summary was asked for");
+    assert_eq!(
+        errors(&h),
+        ["Nothing to compact yet: the last turns are kept as they are."; 2]
+    );
+    assert_eq!(h.conversation().messages, held);
+    h.say("d");
+    compact(&mut h, "");
+    let summaries: Vec<String> = compacted(&h).into_iter().map(|one| one.summary).collect();
+    assert_eq!(summaries, ["First summary.", "Second summary."]);
+}
+
+#[test]
+fn compact_summarizes_a_first_turn_that_is_one_unanswered_message() {
+    let refused = ProviderError::Unsupported {
+        capability: "images".to_owned(),
+    };
+    let mut h = harness(vec![
+        failing(refused),
+        reply("Two."),
+        reply("Three."),
+        reply("The summary."),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    let compact = Command::Compact(String::new());
+    h.session.handle(Inbound::Command(compact), None).unwrap();
+    block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
+    assert_eq!(compacted(&h).len(), 1);
+}

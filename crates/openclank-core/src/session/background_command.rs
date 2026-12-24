@@ -41,6 +41,7 @@ pub(super) struct Running {
     /// The command as the model wrote it.
     command: String,
     sandbox: Sandbox,
+    began: Instant,
     stop: CancellationToken,
     live: Arc<Mutex<Live>>,
     /// Bytes of `live`'s output already passed to the front-end.
@@ -65,6 +66,7 @@ pub(super) struct Ended {
     sandbox: Sandbox,
     /// Whether it ended because it was stopped.
     stopped: bool,
+    duration_ms: u64,
     finished: Finished,
 }
 
@@ -101,6 +103,7 @@ impl Session {
             op,
             command,
             sandbox,
+            began: Instant::now(),
             stop,
             live,
             passed: 0,
@@ -153,6 +156,7 @@ impl Session {
                 command: running.command,
                 sandbox: running.sandbox,
                 stopped: running.stop.is_cancelled(),
+                duration_ms: u64::try_from(running.began.elapsed().as_millis()).unwrap_or(u64::MAX),
                 finished: (result, output.unwrap_or_default()),
             });
         }
@@ -189,6 +193,7 @@ impl Session {
                 op: ended.op,
                 ending,
                 exit,
+                duration_ms: Some(ended.duration_ms),
                 text,
             }))?;
         }

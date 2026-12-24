@@ -154,16 +154,25 @@ fn esc_closes_the_list_and_keeps_the_draft() {
 }
 
 #[test]
-fn the_list_takes_the_keys_over_a_task_list_opened_behind_it() {
-    use super::delegation::{CHILD, in_background};
+fn ctrl_t_closes_the_list_and_its_filter_for_tasks_which_take_the_keys() {
+    use super::delegation::{CHILD, id, in_background};
     let mut app = folder();
     app.apply(&in_background(CHILD, "explorer-1"));
     assert_eq!(submit(&mut app, "/resume"), None);
+    typed(&mut app, "retry");
     assert_eq!(app.key(ctrl('t')), None);
-    for c in "xad".chars() {
-        assert_eq!(app.key(key(KeyCode::Char(c))), None, "{c}");
-    }
-    assert!(screen(&app).contains("Filter: xad"), "{}", screen(&app));
+    assert!(app.picker.is_none(), "the list and its filter are gone");
+    assert!(app.tasks.is_some());
+    assert_eq!(
+        app.key(key(KeyCode::Char('x'))),
+        Some(Command::StopAgent(id(CHILD))),
+        "x stops the agent selected in /tasks"
+    );
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
+    assert!(
+        app.picker.is_none() && app.tasks.is_none(),
+        "nothing reopens"
+    );
 }
 
 #[test]
@@ -178,6 +187,14 @@ fn a_number_picks_from_the_list_last_opened_and_keeps_its_numbers_while_filterin
     typed(&mut app, "task 6");
     assert!(screen(&app).contains("❯  6  "), "{}", screen(&app));
     app.key(key(KeyCode::Esc));
+    assert!(app.picker.is_some(), "Esc cleared the filter, not the list");
+    assert!(
+        !screen(&app).contains("Filter: task"),
+        "Esc cleared the filter"
+    );
+    assert!(screen(&app).contains("❯  1  "), "{}", screen(&app));
+    app.key(key(KeyCode::Esc));
+    assert!(app.picker.is_none(), "Esc again closed the list");
     assert_eq!(submit(&mut app, "/resume 6"), Some(Command::Quit));
     assert_eq!(app.next(), Some(&crate::Next::Resume(session_id(6))));
 }
@@ -296,4 +313,15 @@ fn a_claim_counts_on_the_session_open_here_unless_another_opens_next() {
         !app.claimed(),
         "a session ending to open another has nothing to hand over"
     );
+}
+
+#[test]
+fn a_long_filter_takes_one_row_cut_to_the_width() {
+    let mut app = folder();
+    assert_eq!(submit(&mut app, "/resume"), None);
+    app.paste(&"x".repeat(100));
+    let shown = format!("{:?}", drawn(&app, 44, 14).0);
+    let rows = shown.lines().filter(|row| row.contains("xxxx")).count();
+    assert_eq!(rows, 1, "{shown}");
+    assert!(shown.contains("No session matches"), "{shown}");
 }

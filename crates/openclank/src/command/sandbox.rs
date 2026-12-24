@@ -16,11 +16,14 @@ use std::fs::{self, File};
 use std::io;
 use std::iter;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use openclank_core::hash::ContentHash;
+use openclank_core::workspace::plain;
 
 use super::temp::TempDir;
+use crate::paths;
 
 #[cfg(target_os = "linux")]
 mod bubblewrap;
@@ -54,11 +57,12 @@ pub(crate) struct Sandbox {
     launcher: PathBuf,
     workspace: PathBuf,
     temp: PathBuf,
-    /// OpenClank's configuration and data directories, as written.
+    /// OpenClank's configuration and data directories and the files linked
+    /// into them, as written.
     own: Vec<PathBuf>,
     /// Whether commands share your network, as your configuration or the
     /// `/config` panel says.
-    network: AtomicBool,
+    network: Arc<AtomicBool>,
     #[cfg(target_os = "linux")]
     filter: Vec<u8>,
     /// The drives commands read, as their roots: those ready when the
@@ -79,11 +83,19 @@ pub(crate) enum NotRun {
     /// A protected folder is reached through `link`, inside a writable
     /// place, so a command could point it elsewhere.
     #[error(
-        "Not run: the sandbox can't protect `{}`, because `{}` is a link a command could change. Replace the link with what it points to, or use another mode or `--no-sandbox`.",
+        "Not run: the sandbox can't protect `{}`, because `{}` is a link a command could change. Replace the link with what it points to, or use another mode or auto (no sandbox).",
         path.display(),
         link.display()
     )]
     Linked { path: PathBuf, link: PathBuf },
+    /// One of OpenClank's own files is a link to `target`, inside a writable
+    /// place, where nothing is yet to keep read-only.
+    #[error(
+        "Not run: the sandbox can't protect `{}`, because it links to `{}`, which doesn't exist and a command could make. Make that file or remove the link, or use another mode or auto (no sandbox).",
+        path.display(),
+        target.display()
+    )]
+    Missing { path: PathBuf, target: PathBuf },
     /// The empty `.git` couldn't be made, for a reason a command could undo.
     #[error(
         "The sandbox can't make an empty `{}`, which keeps commands from making a repository there ({error}). Make the folder writable for you, or use another mode.",
@@ -97,20 +109,28 @@ pub(crate) enum NotRun {
     /// which a command could rename, and MXC can't stop that alone.
     #[cfg(windows)]
     #[error(
-        "Not run: the sandbox can't keep `{}` in place, because a command could rename `{}` above it. Move what it names out of the workspace, or use another mode or `--no-sandbox`.",
+        "Not run: the sandbox can't keep `{}` in place, because a command could rename `{}` above it. Move what it names out of the workspace, or use another mode or auto (no sandbox).",
         path.display(),
         folder.display()
     )]
     Movable { path: PathBuf, folder: PathBuf },
     #[cfg(windows)]
     #[error(
-        "Not run: MXC takes only Unicode paths, and `{}` isn't one. Use another mode or `--no-sandbox`.",
+        "Not run: MXC takes only Unicode paths, and `{}` isn't one. Use another mode or auto (no sandbox).",
         .0.display()
     )]
     Unicode(PathBuf),
     #[cfg(windows)]
     #[error("Not run: the sandbox's request couldn't be written: {0}")]
     Request(String),
+}
+
+impl NotRun {
+    /// Why, without saying first that a command didn't run.
+    fn reason(&self) -> String {
+        let said = self.to_string();
+        said.strip_prefix("Not run: ").unwrap_or(&said).to_owned()
+    }
 }
 
 /// Why commands can't run in the sandbox here.
@@ -180,9 +200,10 @@ impl Unavailable {
 }
 
 impl Sandbox {
-    /// Whether the next commands share your network.
-    pub(in crate::command) fn share_network(&self, network: bool) {
-        self.network.store(network, Ordering::Relaxed);
+    /// Has commands share your network while `network`, which its owner
+    /// goes on setting, says.
+    pub(in crate::command) fn share_network(&mut self, network: Arc<AtomicBool>) {
+        self.network = network;
     }
 
     /// Shares the workspace's lock in `folder`, OpenClank's data directory,
@@ -225,16 +246,27 @@ impl Sandbox {
 
     /// What stays read-only within the writable places, as far as it
     /// exists: the workspace's `.git` and the directory a `.git` file there
-    /// names, its `.openclank`, and OpenClank's own directories, each where
-    /// [`Sandbox::follow`] leads. A missing `.git` is first made as an
-    /// empty folder, so that no command can make a repository there.
+    /// names, its `.openclank`, and OpenClank's own directories and files,
+    /// each where [`Sandbox::follow`] leads. A missing `.git` is first made
+    /// as an empty folder, so that no command can make a repository there.
+    ///
+    /// # Errors
+    ///
+    /// As [`Sandbox::follow`], [`NotRun::Missing`] for a link to a file a
+    /// command could make, and [`NotRun::NoGit`].
     fn protected(&self) -> Result<Vec<PathBuf>, NotRun> {
+        let git = self.workspace.join(".git");
+        // Git takes an empty `.git` for no repository.
+        stood_in(fs::create_dir(&git), &git)?;
+        self.found()
+    }
+
+    /// What of [`Sandbox::protected`] is there now, making nothing.
+    fn found(&self) -> Result<Vec<PathBuf>, NotRun> {
         let (git, project) = (
             self.workspace.join(".git"),
             self.workspace.join(".openclank"),
         );
-        // Git takes an empty `.git` for no repository.
-        stood_in(fs::create_dir(&git), &git)?;
         // Read only as a plain file no larger than Git reads, so that a pipe
         // or a huge file a command made in its place can't stall the launch.
         let file = fs::symlink_metadata(&git)
@@ -256,10 +288,18 @@ impl Sandbox {
             .chain([&project])
             .chain(&self.own)
         {
-            if let Some(real) = self.follow(path)?
-                && self.place(&real).is_some()
+            if let Some(real) = self.follow(path)? {
+                if self.place(&real).is_some() {
+                    protected.push(real);
+                }
+            } else if path.is_symlink()
+                && let Some(target) = paths::real(path)
+                && self.place(&target).is_some()
             {
-                protected.push(real);
+                return Err(NotRun::Missing {
+                    path: path.clone(),
+                    target: plain(&target),
+                });
             }
         }
         Ok(protected)
@@ -416,8 +456,35 @@ fn status_line(
     }
 }
 
+/// [`status`], or what of `workspace` or `own`, OpenClank's own directories
+/// and files, keeps the sandbox from starting there. It writes nothing in
+/// the workspace.
+pub(crate) fn status_here(
+    network: bool,
+    workspace: &Path,
+    own: &[PathBuf],
+) -> Result<String, String> {
+    let works = status(network)?;
+    let path = std::env::var_os("PATH");
+    // It runs nothing, so it needs no temp directory of its own.
+    let found = Sandbox::find(path.as_deref(), workspace, workspace, own, network)
+        .and_then(|sandbox| sandbox.found().map_err(Into::into));
+    match found {
+        // Where a missing `.git` couldn't be made, only making it would tell.
+        Ok(_) => Ok(works),
+        Err(Unavailable::NotRun(why)) => Err(not_here(&works, &why.reason())),
+        Err(error) => Err(unavailable(&error)),
+    }
+}
+
+/// `doctor`'s line where the sandbox `works` but auto is refused, for the
+/// reason `why`.
+pub(super) fn not_here(works: &str, why: &str) -> String {
+    format!("{works}, but not here: {why}")
+}
+
 /// What auto needs where nothing can be done for the sandbox.
-const ONLY_UNSANDBOXED: &str = "Auto mode runs here only without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions";
+const ONLY_UNSANDBOXED: &str = "Auto mode runs here only without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions";
 
 /// How `doctor` and auto say that the sandbox can't run, and what to
 /// do: fix it and switch to auto again, which looks for the sandbox
@@ -425,7 +492,7 @@ const ONLY_UNSANDBOXED: &str = "Auto mode runs here only without the sandbox, as
 pub(crate) fn unavailable(error: &Unavailable) -> String {
     match error.fix() {
         Some(fix) => format!(
-            "unavailable: {error}. {fix}, then switch to auto again; or run auto without the sandbox, as you: start with --no-sandbox, or pick auto (no sandbox) in /permissions"
+            "unavailable: {error}. {fix}, then switch to auto again; or run auto without the sandbox, as you: start with --mode auto --no-sandbox, or pick auto (no sandbox) in /permissions"
         ),
         None => format!("unavailable: {error}. {ONLY_UNSANDBOXED}"),
     }

@@ -184,9 +184,15 @@ fn ctrl_c_on_the_turn_leaves_it_running() {
 fn one_that_exits_by_itself_reaches_the_next_step_with_its_output_saved_whole() {
     let Running { mut d, exit, .. } =
         running(vec![starting("make watch"), reply("Watching.")], "built\n");
+    let began = Instant::now();
     d.say("Watch the build.");
+    let least = Duration::from_millis(20);
+    std::thread::sleep(least);
     *exit.lock().unwrap() = Some(2);
     d.wait_for_ends();
+    let ended = began.elapsed();
+    // Its end waits for a safe point, which its time doesn't count.
+    std::thread::sleep(Duration::from_millis(50));
     d.session.report_ended().unwrap();
     let records = d.records().0;
     let op = started(&records);
@@ -195,6 +201,8 @@ fn one_that_exits_by_itself_reaches_the_next_step_with_its_output_saved_whole() 
     };
     assert_eq!(end.ending, CommandEnding::Exited);
     assert_eq!(end.exit, Some(Exit::Code(2)));
+    let ran = Duration::from_millis(end.duration_ms.unwrap());
+    assert!(least <= ran && ran <= ended, "{ran:?} of {ended:?}");
     assert_eq!(
         end.text,
         format!(
@@ -505,6 +513,7 @@ fn after_a_crash_between_its_start_and_its_outcome_a_resume_shows_it_interrupted
         panic!("{:?}", ends(&records));
     };
     assert_eq!((end.op, end.ending), (op, CommandEnding::Interrupted));
+    assert_eq!(end.duration_ms, None);
 }
 
 #[test]
@@ -550,4 +559,29 @@ fn after_a_crash_an_agents_command_with_no_end_is_named_in_its_report() {
         report.contains("may still be running: command-") && report.contains("`npm run dev`"),
         "{report}"
     );
+}
+
+#[test]
+fn a_command_already_running_as_you_runs_on_when_the_sandbox_goes_back_on() {
+    let mut r = running(vec![starting("npm run dev"), reply("Up.")], "ready");
+    let mut send = |command| {
+        r.d.session.handle(Inbound::Command(command), None).unwrap();
+    };
+    send(Command::AutoWithoutSandbox);
+    r.d.say("Start it.");
+    let op = started(&r.d.records().0);
+    r.d.wait_for_output(op);
+    r.d.session
+        .handle(
+            Inbound::Command(Command::SetMode(PermissionMode::Auto)),
+            None,
+        )
+        .unwrap();
+    assert_eq!(*r.placed.lock().unwrap(), [Sandbox::Outside]);
+    assert_eq!(
+        ends(&r.d.records().0),
+        Vec::<&BackgroundCommandEnded>::new()
+    );
+    *r.exit.lock().unwrap() = Some(0);
+    r.d.wait_for_ends();
 }

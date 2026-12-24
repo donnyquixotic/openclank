@@ -55,10 +55,78 @@ pub struct Shutdown {
 /// An engine error the user saw.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineError {
-    /// What the error is about, such as `input` or `model`.
+    /// The name of what it is about, as [`EngineError::is`] compares it.
     pub class: String,
     /// At most 4 KiB.
     pub message: String,
+}
+
+impl EngineError {
+    /// Whether the error is about `refusal`.
+    #[must_use]
+    pub fn is(&self, refusal: Refusal) -> bool {
+        self.class == refusal.as_str()
+    }
+}
+
+/// What an engine error is about, as its class names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// A model switch.
+    Model,
+    /// An answer no open prompt takes.
+    Answer,
+    /// A permission mode that cannot be switched to.
+    Mode,
+    /// Rules "always" could not save.
+    Rules,
+    /// A skill that can no longer be used.
+    Skill,
+    /// A file an input named that could not be attached.
+    Attachment,
+    /// A compaction that did not happen.
+    Compact,
+    /// An undo that did not happen, or not all of it.
+    Undo,
+    /// A plan that could not be accepted.
+    Plan,
+    /// An agent that runs on the session's model instead of its own.
+    Delegate,
+    /// A goal that couldn't be set or cleared.
+    Goal,
+    /// A `Stop` hook that kept sending the model back.
+    Hook,
+    /// A reply with neither text nor a call.
+    Reply,
+    /// A request not sent past `exec`'s spending limit.
+    Budget,
+    /// A fork whose copy couldn't be written.
+    Fork,
+    /// A request that goes once more, on the fallback model.
+    Fallback,
+}
+
+impl Refusal {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Answer => "answer",
+            Self::Mode => crate::frontend::MODE_REFUSED,
+            Self::Rules => crate::frontend::RULES_REFUSED,
+            Self::Skill => "skill",
+            Self::Attachment => "attachment",
+            Self::Compact => "compact",
+            Self::Undo => "undo",
+            Self::Plan => "plan",
+            Self::Delegate => "delegate",
+            Self::Goal => "goal",
+            Self::Hook => "hook",
+            Self::Reply => "reply",
+            Self::Budget => "budget",
+            Self::Fork => "fork",
+            Self::Fallback => crate::frontend::FALLBACK,
+        }
+    }
 }
 
 /// A session's permission mode.
@@ -106,7 +174,8 @@ impl fmt::Display for Binding {
     }
 }
 
-/// The session model from the next turn on.
+/// The session model from the next turn on, or from the next request when
+/// the running turn moved the session to the fallback model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelSet {
     pub model: Binding,
@@ -311,6 +380,9 @@ pub struct BackgroundCommandEnded {
     /// session lost it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<Exit>,
+    /// How long it ran; `None` when the session lost it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     /// What the model is told: how it ended, and whether `read_output`
     /// reads its output, which is saved whole; bounded as a tool result is.
     pub text: String,

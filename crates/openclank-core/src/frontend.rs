@@ -13,14 +13,18 @@ use crate::workspace::changes::{self, Change};
 use serde::Serialize;
 
 use crate::permissions::{Autonomy, Decision};
+use crate::provider::{ModelRef, ProviderError};
 use crate::record::{
     Appended, Binding, Effort, InputSource, Op, PermissionMode, Seq, SessionId, Spending,
 };
+use crate::tools::command::AutoRuns;
 
 mod view;
 
 pub(crate) use view::SUCCEEDED;
-pub use view::{Activity, Shown, View, command_output, delegation, delegation_line, hook_line};
+pub use view::{
+    Activity, Shown, View, command_output, delegation, delegation_line, hook_line, recorded_display,
+};
 
 /// What a front-end asks the engine to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,9 +61,16 @@ pub enum Command {
     /// Sets the session model's effort from the next turn on; `None` for
     /// the model's own default.
     SetEffort(Option<Effort>),
-    /// Changes the permission mode from the next decision on.
+    /// Sets the model of `role` from the next request that asks for it on,
+    /// or clears it; a model that can't be used changes nothing.
+    SetRole {
+        role: ModelRole,
+        model: Option<ModelRef>,
+    },
+    /// Changes the permission mode from the next decision on, with the
+    /// sandbox on.
     SetMode(PermissionMode),
-    /// Switches to auto with the sandbox off for the rest of the session:
+    /// Switches to auto with the sandbox off until the mode changes:
     /// commands run as you, without asking.
     AutoWithoutSandbox,
     /// Whether sandboxed commands share your network, from the next one on.
@@ -114,6 +125,16 @@ pub enum Command {
     ClearGoal,
     /// Ends the session cleanly.
     Quit,
+}
+
+/// Work beside the session's own that a configured model can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelRole {
+    Planner,
+    Reviewer,
+    Agents,
+    Judge,
+    Fallback,
 }
 
 /// One input from the user.
@@ -176,15 +197,27 @@ pub enum EventKind {
     /// What the background command the `shell` call `op` started printed
     /// since its last such event, redacted; nothing after its first 8 MB.
     CommandOutput { op: Op, text: String },
-    /// A failed request is retried after `delay`; the next request's
+    /// A failed request is retried after a wait; the next request's
     /// record, or the turn's end, says the wait is over.
-    Retrying { delay: Duration },
-    /// The sandbox is off for the rest of the session, just before the
-    /// mode record that switches to auto.
-    SandboxOff,
+    Retrying(Retry),
+    /// How auto runs commands from now on: sent by the session you talk to
+    /// just before the record of a mode it switches to, and as the
+    /// sandbox's network is turned on or off.
+    AutoRuns(AutoRuns),
     /// What a turn's start found of the skills and agents: each added,
-    /// changed or dropped, and each file newly left out, a sentence each.
+    /// changed or dropped, and each file newly left out, a sentence each;
+    /// or each new problem with a rules file read again.
     Found(Vec<String>),
+}
+
+/// The wait before a failed request is sent again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Retry {
+    pub delay: Duration,
+    /// The attempt after the wait, from 2, of at most
+    /// [`MAX_ATTEMPTS`](crate::provider::MAX_ATTEMPTS).
+    pub attempt: u32,
+    pub cause: ProviderError,
 }
 
 /// How full a model's context window is.
@@ -199,13 +232,62 @@ pub struct ContextUse {
 /// The class of the `error` record that refuses a switch of mode.
 pub const MODE_REFUSED: &str = "mode";
 
-/// The class of the `error` record that says the rest of a turn runs on
+/// The class of the `error` record that refuses a change to the rules.
+pub const RULES_REFUSED: &str = "rules";
+
+/// The class of the `error` record that says the running turn moved to
 /// your fallback model.
 pub const FALLBACK: &str = "fallback";
 
+/// A workspace wider than a project, which auto's sandbox can't protect:
+/// it holds your shell's start files and the programs you run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WideFolder {
+    Home,
+    /// `/`, or the root of a drive or a share on Windows.
+    Root,
+}
+
+impl WideFolder {
+    /// The sentence that says the workspace is this folder.
+    #[must_use]
+    pub const fn named(self) -> &'static str {
+        match self {
+            Self::Home => "This is your home folder.",
+            Self::Root => "This is a root folder.",
+        }
+    }
+}
+
 /// What the interface and `exec` say when auto starts with the sandbox
-/// turned off.
-pub const SANDBOX_OFF: &str = "The sandbox is off: commands run as you, without asking.";
+/// turned off, and what file edits reach when the workspace is `wide`.
+#[must_use]
+pub const fn sandbox_off(wide: Option<WideFolder>) -> &'static str {
+    match wide {
+        None => "The sandbox is off: commands run as you, without asking.",
+        Some(WideFolder::Home) => {
+            "The sandbox is off: commands run as you, without asking. This is your home folder, so file edits reach all of it too."
+        }
+        Some(WideFolder::Root) => {
+            "The sandbox is off: commands run as you, without asking. This is a root folder, so file edits reach every file you can write too."
+        }
+    }
+}
+
+/// What leaving auto without the sandbox says while an agent or a command
+/// runs, in a workspace that is `wide`, where auto's sandbox, which an
+/// agent still in auto needs for its commands, is refused.
+#[must_use]
+pub const fn still_outside(wide: Option<WideFolder>) -> &'static str {
+    match wide {
+        None => {
+            "Commands already running finish outside the sandbox; agents use it from their next command."
+        }
+        Some(WideFolder::Home | WideFolder::Root) => {
+            "Commands already running finish outside the sandbox. Here, agents' next commands are refused; their file edits go on."
+        }
+    }
+}
 
 /// The mode and the rules in force.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -214,8 +296,8 @@ pub struct Permissions {
     pub mode: PermissionMode,
     /// The built-in rules first, then each file's in the order read.
     pub rules: Vec<ListedRule>,
-    /// What is wrong with a rules file; while there is any, every command
-    /// asks.
+    /// What is wrong with a rules file, whose rules listed are those last
+    /// read from it.
     pub problems: Vec<String>,
     /// Each autonomy switch and whether it's on; none without a
     /// configuration directory to keep them in.
@@ -290,8 +372,9 @@ enum Transient<'a> {
         session: SessionId,
         fork: SessionId,
     },
-    SandboxOff {
+    AutoRuns {
         session: SessionId,
+        runs: AutoRuns,
     },
     Found {
         session: SessionId,
@@ -378,11 +461,14 @@ impl Event {
                 op: *op,
                 text,
             },
-            EventKind::Retrying { delay } => Transient::Retrying {
+            EventKind::Retrying(Retry { delay, .. }) => Transient::Retrying {
                 session,
                 delay_ms: delay.as_millis(),
             },
-            EventKind::SandboxOff => Transient::SandboxOff { session },
+            EventKind::AutoRuns(runs) => Transient::AutoRuns {
+                session,
+                runs: *runs,
+            },
             EventKind::Found(notes) => Transient::Found { session, notes },
         };
         serde_json::to_string(&transient).map(Cow::Owned)

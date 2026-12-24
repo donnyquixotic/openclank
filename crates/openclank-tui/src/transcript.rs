@@ -13,12 +13,13 @@ use std::time::Duration;
 use std::{iter, mem};
 
 use openclank_core::frontend::{
-    Activity, Event, EventKind, FALLBACK, Shown, View, command_output, hook_line,
+    Activity, Event, EventKind, View, command_output, hook_line, recorded_display,
 };
 use openclank_core::provider::ContentBlock;
 use openclank_core::record::{
     CommandRan, ErrorClass, Exit, Goal, GoalStop, HookRan, HookResult, InputSource, InputState, Op,
-    Record, RecordBody, RequestOutcome, TurnEnd, TurnFinished, Undone, UserInput, Verdict,
+    PermissionMode, Record, RecordBody, Refusal, RequestOutcome, TurnEnd, TurnFinished, Undone,
+    UserInput, Verdict,
 };
 use openclank_core::tools::TodoArgs;
 use ratatui::style::{Modifier, Style};
@@ -33,6 +34,17 @@ use crate::theme::{self, Role};
 
 /// The hint under a request the endpoint refused or kept limiting.
 const SWITCH_MODEL: &str = "/model switches to another model.";
+
+/// What one record leaves to the one after it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    /// [`SWITCH_MODEL`] is owed under the failure, unless the turn moves to
+    /// the fallback model.
+    Hint,
+    /// The turn moved to the fallback model, whose line already says the
+    /// switch recorded next, if the session moved with it.
+    Switch,
+}
 
 /// Whether collapsed units are shown whole: as Ctrl+O sets, and while a
 /// search is open, whatever Ctrl+O set.
@@ -55,10 +67,16 @@ pub(crate) struct Transcript {
     /// there.
     whole: BTreeMap<usize, Vec<Row>>,
     expanded: Expanded,
-    /// Whether the next entry starts after a blank row: once any row was
-    /// finished, but for your painted message, whose own rows set it apart.
-    blank_before: bool,
+    /// What the next entry comes after, with units collapsed.
+    above: Above,
+    /// What it comes after, with units whole.
+    above_whole: Above,
     reply: Option<Reply>,
+    /// The replies held back, each in pieces, until the turn goes on or
+    /// ends.
+    settling: Vec<Vec<Vec<Row>>>,
+    /// How many replies were folded since a closing line last counted them.
+    folded: usize,
     /// Input that arrived while a turn ran, and notes made then, shown live
     /// until the turn takes the input or ends.
     queued: Vec<Held>,
@@ -83,12 +101,32 @@ pub(crate) struct Transcript {
     /// The request failure shown last, so a retry that fails the same way
     /// isn't shown again.
     failed: Option<(Op, String)>,
-    /// The note owed under the last request failure, shown with the next
-    /// record unless that record says the turn moves to the fallback model.
-    owed_note: Option<&'static str>,
+    /// What the last record leaves to the next one.
+    pending: Option<Pending>,
     /// The call of this session whose display is the last unit finished,
     /// so its result, coming next, hangs under it.
     parent: Option<Op>,
+    /// How many units were finished once a request's failure was, so what
+    /// else is said of it, coming next, hangs under it.
+    failure: Option<usize>,
+}
+
+/// What an entry comes after, which decides the blank row before it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Above {
+    /// Nothing, or your painted message, whose own rows set it apart.
+    #[default]
+    Edge,
+    /// A line that touches another in the minimal view.
+    Line,
+    Entry,
+}
+
+impl Above {
+    /// Whether a blank row comes between this and `entry`.
+    fn sets_off(self, entry: Self) -> bool {
+        self != Self::Edge && (self, entry) != (Self::Line, Self::Line)
+    }
 }
 
 /// The turn running, as its records say.
@@ -101,6 +139,12 @@ struct Turn {
     /// Whether it only took in agents' reports and called no tool, so it
     /// ends without its line while another agent is at work.
     reports_only: bool,
+    /// Whether its last call started an agent, so its reply says no more
+    /// than that.
+    delegated: bool,
+    /// Whether it runs in read mode, where its reply can be a plan you're
+    /// asked to accept.
+    read_mode: bool,
 }
 
 /// The reasoning summary of one attempt, as it streams.
@@ -118,6 +162,24 @@ struct Reply {
     /// The byte offset in `source` up to which rows are finished.
     finished: usize,
     cuts: Cuts,
+    /// Whether it isn't drawn while it's written, as the minimal view may
+    /// fold it.
+    held: bool,
+}
+
+impl Reply {
+    /// The rows of the next piece whose end has streamed, if any.
+    fn next_piece(&mut self) -> Option<Vec<Row>> {
+        let cut = self.cuts.next(&self.source)?;
+        let rows = markdown::render(&self.source[self.finished..cut]);
+        self.finished = cut;
+        Some(rows)
+    }
+
+    /// The rows after the last finished piece.
+    fn tail(&self) -> Vec<Row> {
+        markdown::render(&self.source[self.finished..])
+    }
 }
 
 impl Transcript {
@@ -182,6 +244,20 @@ impl Transcript {
         self.expanded.by_key || self.expanded.searched
     }
 
+    /// Whether the view is the minimal one.
+    fn minimal(&self) -> bool {
+        self.activity.view() == View::Minimal
+    }
+
+    /// Whether the minimal view folds the turn's reply if the turn ends
+    /// now: agents are still at work, so it settles nothing.
+    fn folds_reply(&self) -> bool {
+        self.minimal()
+            && self.agents_working
+            && (self.turn.reports_only || self.turn.delegated)
+            && !self.turn.read_mode
+    }
+
     /// The finished unit at `index`, as shown now.
     fn unit(&self, index: usize) -> &[Row] {
         match self.whole.get(&index) {
@@ -194,14 +270,7 @@ impl Transcript {
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
             EventKind::TextDelta { op, attempt, text } => self.stream(*op, *attempt, text),
-            // An approval's display is shown when its question opens, which
-            // may be after other approvals are answered.
-            EventKind::Record(appended) => match &appended.record.body {
-                body @ RecordBody::ApprovalRequested(_) => {
-                    self.activity.record(body);
-                }
-                _ => self.record(&appended.record),
-            },
+            EventKind::Record(appended) => self.record(&appended.record),
             EventKind::Change { op, display } => self.change(*op, display),
             EventKind::UndoAsks { text, .. } => self.notice(&text.lines().collect::<Vec<_>>()),
             EventKind::Found(notes) => self.notice(notes),
@@ -216,8 +285,8 @@ impl Transcript {
             | EventKind::Forked { .. }
             | EventKind::Context(_)
             | EventKind::CommandOutput { .. }
-            | EventKind::Retrying { .. }
-            | EventKind::SandboxOff => {}
+            | EventKind::Retrying(_)
+            | EventKind::AutoRuns(_) => {}
         }
     }
 
@@ -246,12 +315,17 @@ impl Transcript {
         (from..self.finished.len()).map(|unit| self.unit(unit))
     }
 
-    /// The units still changing: the unfinished end of the reply, then the
-    /// input queued behind it, each with the blank row before it.
+    /// The units still changing: the unfinished end of the reply, unless
+    /// it's held back, then the input queued behind it, each with the blank
+    /// row before it.
     #[must_use]
     pub(crate) fn live(&self) -> Vec<Vec<Row>> {
         let mut units = Vec::new();
-        let mut blank_before = self.blank_before;
+        let mut above = if self.expanded() {
+            self.above_whole
+        } else {
+            self.above
+        };
         let reasoning = self
             .reasoning
             .as_ref()
@@ -260,7 +334,8 @@ impl Transcript {
         let tail = self
             .reply
             .as_ref()
-            .map(|reply| markdown::render(&reply.source[reply.finished..]))
+            .filter(|reply| !reply.held)
+            .map(Reply::tail)
             .unwrap_or_default();
         let delegations: Vec<Vec<Row>> = self
             .delegations
@@ -275,19 +350,21 @@ impl Transcript {
             if entry.is_empty() {
                 continue;
             }
+            let kind = self.kind(entry);
             let mut unit = Vec::with_capacity(entry.len() + 1);
-            if blank_before {
+            if above.sets_off(kind) {
                 unit.push(Row::default());
             }
             unit.extend(entry.iter().cloned());
             units.push(unit);
-            blank_before = true;
+            above = kind;
         }
         units
     }
 
     /// Takes in one record of a resumed session's history, whose replies
-    /// were never streamed: a reply is shown from its recorded text.
+    /// were never streamed: a reply is shown from its recorded text, and a
+    /// call from what you were asked or else its recorded arguments.
     pub(crate) fn history(&mut self, record: &Record) {
         if let RecordBody::ModelOutput(output) = &record.body {
             for block in &output.content {
@@ -301,6 +378,17 @@ impl Transcript {
             }
         }
         self.record(record);
+        match &record.body {
+            RecordBody::ApprovalRequested(requested) => {
+                self.approval(requested.op, &requested.display);
+            }
+            RecordBody::ToolIntent(intent) => {
+                if let Some(display) = recorded_display(intent) {
+                    self.change(intent.op, &display);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Shows your message, or holds it while it's queued; a goal's next
@@ -341,7 +429,7 @@ impl Transcript {
         };
         let mut row = Row::new(mark.lead(), vec![]);
         row.push(&said, Style::new());
-        self.show(vec![row]);
+        self.show(vec![row.touching()]);
     }
 
     /// Shows the line a goal's record says, if any.
@@ -349,49 +437,52 @@ impl Transcript {
         if let Some((mark, said)) = goal_line(goal) {
             let mut row = Row::new(mark.lead(), vec![]);
             row.push(&said, Style::new());
-            self.show(vec![row]);
+            self.show(vec![row.touching()]);
         }
     }
 
-    /// Shows how an attempt ended, `body` being its record: a failure once
-    /// however many attempts fail alike, and the tokens it took.
-    fn request_outcome(&mut self, outcome: &RequestOutcome, body: &RecordBody) {
+    /// Shows how an attempt ended: a failure once however many attempts fail
+    /// alike, and in the verbose view the tokens it took.
+    fn request_outcome(&mut self, outcome: &RequestOutcome) {
         self.end_reply_of(outcome.op, outcome.attempt);
         if let Some(error) = &outcome.error {
             let failed = Some((outcome.op, error.message.clone()));
             if self.failed != failed {
-                self.error(&error.message);
+                self.finish(vec![error_row(&error.message)]);
+                self.failure = Some(self.finished.len());
                 self.failed = failed;
             }
             // Only a request's last attempt carries either class.
-            self.owed_note = matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
-                .then_some(SWITCH_MODEL);
+            self.pending = matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
+                .then_some(Pending::Hint);
+        } else {
+            self.failure = None;
         }
         // A request's tokens are a note, not a step.
-        if let Some(Shown::Line(line)) = self.activity.record(body) {
+        if self.activity.view() == View::Verbose {
             self.end_reply();
-            self.finish(vec![note_row(&line)]);
+            self.finish_failure(note_row(&status::request(outcome)));
         }
     }
 
     /// Takes in one record.
     fn record(&mut self, record: &Record) {
         let body = &record.body;
-        let fallback = matches!(body, RecordBody::Error(error) if error.class == FALLBACK);
-        if let Some(note) = self.owed_note.take()
-            && !fallback
-        {
-            self.push_unit(vec![note_row(note)], None, true);
+        let fallback = matches!(body, RecordBody::Error(error) if error.is(Refusal::Fallback));
+        let pending = self.pending.take();
+        if pending == Some(Pending::Hint) && !fallback {
+            self.finish_failure(note_row(SWITCH_MODEL));
         }
         match body {
             RecordBody::UserInput(input) => self.user_input(input),
             RecordBody::ModelOutput(output) => {
                 self.end_reply_of(output.op, output.attempt);
             }
-            RecordBody::RequestOutcome(outcome) => self.request_outcome(outcome, body),
+            RecordBody::RequestOutcome(outcome) => self.request_outcome(outcome),
             // Under the failure, at once, as the turn goes on.
             RecordBody::Error(error) if fallback => {
-                self.push_unit(vec![note_row(&error.message)], None, true);
+                self.finish_failure(note_row(&error.message));
+                self.pending = Some(Pending::Switch);
             }
             // An engine error names a command it refused, or a step that
             // ends the turn; either way the reply is left whole.
@@ -401,10 +492,10 @@ impl Transcript {
             }
             RecordBody::Goal(goal) => self.goal(goal),
             RecordBody::HookRan(ran) => self.hook(ran),
+            RecordBody::Model(_) if pending == Some(Pending::Switch) => {}
             RecordBody::Model(set) => {
                 self.notice(&[format!("switched to {}, from the next turn", set.model)]);
             }
-            RecordBody::Resumed => self.note("resumed; nothing that was interrupted runs again"),
             // Taken back while a turn runs; otherwise given back on resume.
             RecordBody::InputReturned(_) => {
                 self.queued.retain(|held| matches!(held, Held::Note(_)));
@@ -425,19 +516,25 @@ impl Transcript {
             },
             RecordBody::CommandRan(ran) => self.command_ran(ran),
             RecordBody::Repair(_) => self.note("a torn last record was cut off"),
-            RecordBody::Compacted(compacted) => self.note(&format!(
-                "compacted: turns 1 to {} are now a summary",
-                compacted.kept_from - 1
-            )),
+            RecordBody::Compacted(compacted) => self.note(&match compacted.kept_from - 1 {
+                1 => "compacted: turn 1 is now a summary".to_owned(),
+                last => format!("compacted: turns 1 to {last} are now a summary"),
+            }),
             RecordBody::CompactedInTurn(_) => {
                 self.note("compacted: this turn's earlier steps are now a summary");
             }
             RecordBody::Undone(undone) => self.notice(&undone_lines(undone)),
             RecordBody::ToolCall(call) => {
                 self.turn.reports_only = false;
+                self.turn.delegated = false;
+                self.settle(false);
                 self.show_activity(call.op, body);
             }
-            RecordBody::ApprovalRequested(requested) => self.show_activity(requested.op, body),
+            // Its display is shown when its question opens, which may be
+            // after other approvals are answered.
+            RecordBody::ApprovalRequested(_) => {
+                self.activity.record(body);
+            }
             RecordBody::ToolIntent(intent) => {
                 self.show_activity(intent.op, body);
                 self.delegation(intent);
@@ -457,12 +554,18 @@ impl Transcript {
                     began: record.millis(),
                     files: 0,
                     reports_only: started.inputs.is_empty(),
+                    delegated: false,
+                    read_mode: started.mode == PermissionMode::Read,
                 };
             }
-            RecordBody::Delegated(delegated) => self.delegated(delegated),
+            RecordBody::Delegated(delegated) => {
+                self.turn.delegated = true;
+                self.delegated(delegated);
+            }
             RecordBody::TurnFiles(files) => self.turn.files = files.files.len(),
             RecordBody::TurnFinished(finished) => self.turn_finished(finished, record.millis()),
             RecordBody::Header(_)
+            | RecordBody::Resumed
             | RecordBody::Shutdown(_)
             | RecordBody::Mode(_)
             | RecordBody::RequestStarted(_)
@@ -505,7 +608,7 @@ impl Transcript {
             Some(reply) if (reply.op, reply.attempt) == (op, attempt) => reply,
             other => {
                 if let Some(earlier) = other {
-                    self.close(&earlier);
+                    self.close(earlier);
                 }
                 Reply {
                     op,
@@ -513,14 +616,15 @@ impl Transcript {
                     source: String::new(),
                     finished: 0,
                     cuts: Cuts::default(),
+                    held: self.folds_reply(),
                 }
             }
         };
         reply.source.push_str(text);
-        while let Some(cut) = reply.cuts.next(&reply.source) {
-            let rows = markdown::render(&reply.source[reply.finished..cut]);
-            self.finish(rows);
-            reply.finished = cut;
+        if !reply.held {
+            while let Some(rows) = reply.next_piece() {
+                self.finish(rows);
+            }
         }
         self.reply = Some(reply);
     }
@@ -538,18 +642,44 @@ impl Transcript {
     /// Finishes the reply streaming now, if one is.
     pub(super) fn end_reply(&mut self) {
         if let Some(reply) = self.reply.take() {
-            self.close(&reply);
+            self.close(reply);
         }
     }
 
-    fn close(&mut self, reply: &Reply) {
-        let rows = markdown::render(&reply.source[reply.finished..]);
-        self.finish(rows);
+    fn close(&mut self, mut reply: Reply) {
+        if !reply.held {
+            self.finish(reply.tail());
+            return;
+        }
+        let mut pieces: Vec<_> = iter::from_fn(|| reply.next_piece()).collect();
+        pieces.push(reply.tail());
+        pieces.retain(|rows| !rows.is_empty());
+        if !pieces.is_empty() {
+            self.settling.push(pieces);
+        }
     }
 
-    fn error(&mut self, message: &str) {
-        let rows = vec![error_row(message)];
-        self.finish(rows);
+    /// Finishes the replies held back, folded if `folded` says, which the
+    /// next closing line counts.
+    fn settle(&mut self, folded: bool) {
+        let replies = mem::take(&mut self.settling);
+        if folded {
+            self.folded += replies.len();
+        }
+        for rows in replies.into_iter().flatten() {
+            self.push_unit(rows, folded.then(Vec::new), false);
+        }
+    }
+
+    /// Finishes `row` in one block with a request's failure when that's the
+    /// last unit finished, and otherwise as an entry of its own.
+    fn finish_failure(&mut self, row: Row) {
+        self.end_reasoning();
+        let hung = self.failure == Some(self.finished.len());
+        self.push_unit(vec![row], None, hung);
+        if hung {
+            self.failure = Some(self.finished.len());
+        }
     }
 
     /// Ends the turn `finished`, written at `written`, with its line, and
@@ -558,13 +688,19 @@ impl Transcript {
     fn turn_finished(&mut self, finished: &TurnFinished, written: Option<u64>) {
         self.running = false;
         self.end_reply();
+        let completed = finished.reason == TurnEnd::Completed;
+        self.settle(completed && self.folds_reply());
         let turn = mem::take(&mut self.turn);
-        let quiet =
-            turn.reports_only && self.agents_working && finished.reason == TurnEnd::Completed;
+        let quiet = turn.reports_only && self.agents_working && completed;
         if !quiet {
             let took = status::between(turn.began, written);
             let row = turn_end(finished, took, turn.files, self.price);
-            self.finish(vec![row]);
+            let counted =
+                (self.folded > 0).then(|| vec![counting(row.clone(), mem::take(&mut self.folded))]);
+            self.end_reasoning();
+            let hung =
+                finished.reason == TurnEnd::Error && self.failure == Some(self.finished.len());
+            self.push_unit(vec![row], counted, hung);
         }
         self.release_held();
     }
@@ -653,9 +789,17 @@ impl Transcript {
         self.push_unit(rows, None, false);
     }
 
+    /// Which kind of entry `rows` are.
+    fn kind(&self, rows: &[Row]) -> Above {
+        match rows {
+            [row] if row.is_touching() && self.minimal() => Above::Line,
+            _ => Above::Entry,
+        }
+    }
+
     /// Adds `rows` as a unit, shown as `collapsed` until expanded when
-    /// given, after a blank row when an entry came before, unless the unit
-    /// is `hung` under the one before it.
+    /// given, and not at all when that's empty, after a blank row when what
+    /// came before asks for one, unless the unit is `hung` under it.
     pub(super) fn push_unit(&mut self, rows: Vec<Row>, collapsed: Option<Vec<Row>>, hung: bool) {
         // Reasoning comes before whatever follows it.
         self.end_reasoning();
@@ -663,15 +807,30 @@ impl Transcript {
         if rows.is_empty() {
             return;
         }
-        let blank = (self.blank_before && !hung).then(Row::default);
-        let unit = |rows: Vec<Row>| blank.iter().cloned().chain(rows).collect();
-        if let Some(collapsed) = collapsed {
-            self.whole.insert(self.finished.len(), unit(rows));
-            self.finished.push(unit(collapsed));
+        self.settle(false);
+        let kind = self.kind(&rows);
+        let blank = !hung && self.above.sets_off(kind);
+        let blank_whole = !hung && self.above_whole.sets_off(kind);
+        let led = |blank: bool, rows: Vec<Row>| -> Vec<Row> {
+            blank.then(Row::default).into_iter().chain(rows).collect()
+        };
+        let at = self.finished.len();
+        let mut shown = if let Some(collapsed) = collapsed {
+            self.whole.insert(at, led(blank_whole, rows));
+            collapsed
         } else {
-            self.finished.push(unit(rows));
+            // Set off from what's folded above it, once that shows.
+            if blank != blank_whole {
+                self.whole.insert(at, led(blank_whole, rows.clone()));
+            }
+            rows
+        };
+        if !shown.is_empty() {
+            shown = led(blank, shown);
+            self.above = kind;
         }
-        self.blank_before = true;
+        self.above_whole = kind;
+        self.finished.push(shown);
     }
 
     /// Finishes your message `text` as sent: painted, where the theme
@@ -689,13 +848,14 @@ impl Transcript {
             .chain([pad()])
             .collect();
         self.push_unit(rows, None, true);
-        self.blank_before = false;
+        self.above = Above::Edge;
+        self.above_whole = Above::Edge;
     }
 }
 
 /// An error that no call's line names: "error:", then `message`, red.
 pub(super) fn error_row(message: &str) -> Row {
-    styled_row(&format!("error: {message}"), theme::style(Role::Failed))
+    styled_row(&format!("error: {message}"), theme::style(Role::Failed)).touching()
 }
 
 /// `text` in `style`.
@@ -842,12 +1002,13 @@ fn turn_end(finished: &TurnFinished, took: Option<Duration>, files: usize, price
         .flatten()
         .flat_map(|number| [mark::separator(), number])
         .collect();
-    ended_row(mark, how, &numbers)
+    ended_row(mark, how, "", &numbers)
 }
 
-/// A line saying how something ended: `mark`, then `how`, red when it
-/// failed and plain otherwise, then `numbers`, dim.
-pub(crate) fn ended_row(mark: Mark, how: &str, numbers: &str) -> Row {
+/// A line saying how something ended: `mark`, then `how` and `what` it
+/// was, if given, red when it failed and plain otherwise, then `numbers`,
+/// dim. `what` is cut for the line to fit one row.
+pub(crate) fn ended_row(mark: Mark, how: &str, what: &str, numbers: &str) -> Row {
     let style = if mark == Mark::Failed {
         mark.style()
     } else {
@@ -855,7 +1016,18 @@ pub(crate) fn ended_row(mark: Mark, how: &str, numbers: &str) -> Row {
     };
     let mut row = Row::new(mark.lead(), vec![Span::raw("  ")]);
     row.push(how, style);
+    if !what.is_empty() {
+        row.push_label(&format!(": {what}"), style);
+    }
     row.push(numbers, OUTPUT_STYLE);
+    row.touching()
+}
+
+/// A closing `row` that counts the `replies` folded since the last one.
+fn counting(mut row: Row, replies: usize) -> Row {
+    let noun = if replies == 1 { "reply" } else { "replies" };
+    let count = format!("{}+{replies} {noun} (ctrl+o to expand)", mark::separator());
+    row.push_if_it_fits(&count, OUTPUT_STYLE);
     row
 }
 

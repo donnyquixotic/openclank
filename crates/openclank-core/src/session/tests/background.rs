@@ -180,21 +180,29 @@ fn a_finished_report_starts_a_turn_and_exec_ends_after_its_answer() {
 
 #[test]
 fn the_limit_set_lets_that_many_run_and_the_next_fails_saying_so() {
-    let mut d = background(
-        vec![delegating_many(3), reply("Waiting.")],
-        (0..3).map(|_| vec![Scripted::Silent]).collect(),
-    );
-    d.session.max_agents = NonZeroUsize::new(2).unwrap();
-    d.say("Look everywhere.");
-    let records = d.parent_records();
-    let results: Vec<&ToolOutcome> = outcomes(&records);
-    assert_eq!(results[1].status, ToolStatus::Ok);
-    assert_eq!(
-        results[2].result,
-        "2 agents are running, the most at once; start this one after one of them reports."
-    );
-    d.session.stop_agents(None);
-    d.run_agents_until(0);
+    for (most, refused) in [
+        (
+            1,
+            "1 agent is running, the most at once; start this one after it reports.",
+        ),
+        (
+            2,
+            "2 agents are running, the most at once; start this one after one of them reports.",
+        ),
+    ] {
+        let mut d = background(
+            vec![delegating_many(3), reply("Waiting.")],
+            (0..3).map(|_| vec![Scripted::Silent]).collect(),
+        );
+        d.session.max_agents = NonZeroUsize::new(most).unwrap();
+        d.say("Look everywhere.");
+        let records = d.parent_records();
+        let results: Vec<&ToolOutcome> = outcomes(&records);
+        assert_eq!(results[most - 1].status, ToolStatus::Ok);
+        assert_eq!(results[most].result, refused);
+        d.session.stop_agents(None);
+        d.run_agents_until(0);
+    }
 }
 
 #[test]
@@ -445,7 +453,7 @@ fn yes_for_the_session_to_an_edit_reaches_an_agent_already_running() {
     );
     d.say("Look.");
     // As an approval in this session does for edits.
-    d.session.change_mode(PermissionMode::Allow).unwrap();
+    d.session.change_mode(PermissionMode::Allow.into()).unwrap();
     d.session.last(Lasting::Edits).unwrap();
     gate.store(true, Ordering::SeqCst);
     d.run_agents_until(0);

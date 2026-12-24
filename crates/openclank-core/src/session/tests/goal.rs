@@ -307,6 +307,21 @@ fn a_goal_run_stops_at_its_limit_unless_the_judge_has_met_it() {
         inputs(&bodies)[1],
         "the tests still fail\n\nSpent so far: $0.0066 of $0.006."
     );
+    // Under it, the next turn is told both amounts in the same form.
+    let (bodies, _) = pursued_within(
+        vec![
+            reply("Started."),
+            reply("not met: the tests still fail"),
+            reply("Fixed."),
+            reply("met: done"),
+        ],
+        &PLAIN,
+        Some("0.5"),
+    );
+    assert_eq!(
+        inputs(&bodies)[1],
+        "the tests still fail\n\nSpent so far: $0.0066 of $0.50."
+    );
     // The judge's "met" reaches it: the goal was met.
     let (bodies, _) = pursued_within(
         vec![reply("Started."), reply("met: done")],

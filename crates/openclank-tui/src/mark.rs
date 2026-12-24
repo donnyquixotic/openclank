@@ -16,6 +16,9 @@ use ratatui::text::Span;
 /// Whether the plain forms are drawn.
 static PLAIN: AtomicBool = AtomicBool::new(false);
 
+/// Whether the selector alone is drawn in its plain form.
+static PLAIN_SELECTOR: AtomicBool = AtomicBool::new(false);
+
 /// Whether color is drawn.
 static COLOR: AtomicBool = AtomicBool::new(true);
 
@@ -23,6 +26,12 @@ static COLOR: AtomicBool = AtomicBool::new(true);
 /// for a terminal whose locale isn't UTF-8.
 pub fn use_plain_forms() {
     PLAIN.store(true, Ordering::Relaxed);
+}
+
+/// Draws the selector as `>` from now on, for a terminal whose font has every
+/// other mark but not `❯`.
+pub fn use_plain_selector() {
+    PLAIN_SELECTOR.store(true, Ordering::Relaxed);
 }
 
 /// Draws no color from now on, as `NO_COLOR` asks.
@@ -45,7 +54,7 @@ fn plain() -> bool {
 pub(crate) enum Mark {
     /// Not begun, or queued: ○, dim.
     Waiting,
-    /// •, which fades in the dark and light themes and pulses elsewhere.
+    /// ●, which fades in the dark and light themes and pulses elsewhere.
     Working,
     /// ●, green.
     Finished,
@@ -55,8 +64,9 @@ pub(crate) enum Mark {
     Failed,
     /// ●, dim.
     Stopped,
-    /// A step as it starts: ●, in the working colour, still, since
-    /// scrollback can't be redrawn once it ends.
+    /// ●, in the working colour, still: a step as it starts, since
+    /// scrollback can't be redrawn once it ends, and what runs above the
+    /// input while the status line's mark moves.
     Step,
 }
 
@@ -65,8 +75,7 @@ impl Mark {
     pub(crate) fn glyph(self) -> &'static str {
         match (self, plain()) {
             (Self::Waiting, false) => "○",
-            (Self::Waiting | Self::Working, true) => "o",
-            (Self::Working, false) => "•",
+            (Self::Waiting, true) => "o",
             (_, false) => "●",
             (_, true) => "*",
         }
@@ -134,7 +143,11 @@ pub(crate) fn corner() -> &'static str {
 
 /// What marks the row Enter acts on, and starts the user's input.
 pub(crate) fn selector() -> &'static str {
-    if plain() { "> " } else { "❯ " }
+    if plain() || PLAIN_SELECTOR.load(Ordering::Relaxed) {
+        "> "
+    } else {
+        "❯ "
+    }
 }
 
 /// OpenClank's name as its wordmark sets it in a terminal, in lowercase like
@@ -198,7 +211,7 @@ mod tests {
             arrows(),
             down(),
         ];
-        assert_eq!(unicode, ["○", "•", "❯ ", " · ", "…", "─", "↑↓", "↓"]);
+        assert_eq!(unicode, ["○", "●", "❯ ", " · ", "…", "─", "↑↓", "↓"]);
         assert_eq!(Mark::Finished.glyph(), "●");
         use_plain_forms();
         let plain = [
@@ -214,11 +227,20 @@ mod tests {
         ];
         assert_eq!(
             plain,
-            ["o", "o", "*", "> ", " | ", "...", "-", "Up/Down", "v"]
+            ["o", "*", "*", "> ", " | ", "...", "-", "Up/Down", "v"]
         );
         // Even in a fading theme, the plain forms pulse.
         theme::use_theme(theme::Theme::Dark, theme::Overrides::new());
         assert_pulses();
+    }
+
+    #[test]
+    fn the_plain_selector_changes_no_other_mark() {
+        use_plain_selector();
+        assert_eq!(
+            [selector(), Mark::Waiting.glyph(), separator(), ellipsis()],
+            ["> ", "○", " · ", "…"]
+        );
     }
 
     /// Asserts that the working mark is bold in one second and dim in the
@@ -252,6 +274,17 @@ mod tests {
         assert_ne!(at(0).fg, at(1_000).fg);
         assert_eq!(at(0), at(2_000));
         assert_eq!(working_step(Duration::from_millis(1_250)), 12);
+    }
+
+    #[test]
+    fn a_working_mark_has_a_finished_ones_shape_and_only_its_fade_differs() {
+        theme::use_theme(theme::Theme::Dark, theme::Overrides::new());
+        assert_eq!(Mark::Working.glyph(), Mark::Finished.glyph());
+        for tenth in 0..=20_u32 {
+            let style = working_at(Duration::from_millis(100) * tenth);
+            assert_eq!(Some(style), theme::working_fade(tenth.into()));
+            assert_ne!(style, Mark::Finished.style());
+        }
     }
 
     #[test]

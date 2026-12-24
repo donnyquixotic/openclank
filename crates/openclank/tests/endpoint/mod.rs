@@ -6,7 +6,7 @@
 use std::io::Write;
 
 #[cfg(unix)]
-mod command;
+pub(crate) mod command;
 #[cfg(unix)]
 pub(crate) use command::{assert_ends_within_a_second, long_command, shell_call, started_group};
 #[cfg(unix)]

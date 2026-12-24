@@ -445,6 +445,33 @@ fn the_projects_configuration_and_openclanks_own_files_stay_read_only() {
 
 #[test]
 #[ignore = "needs MXC"]
+fn a_file_linked_into_the_configuration_directory_stays_read_only_in_place() {
+    let mut fixture = Fixture::new();
+    let (file, link) = (
+        fixture.workspace.join("config.toml"),
+        fixture.home.join("config.toml"),
+    );
+    fs::write(&file, "kept").unwrap();
+    fs::write(fixture.workspace.join("other.toml"), "other").unwrap();
+    // Making a symbolic link needs a privilege the runner may not grant.
+    let linked = std::os::windows::fs::symlink_file(&file, &link).is_ok();
+    fixture.sandbox.own = vec![if linked { link } else { file.clone() }];
+    fixture.refuses(&[
+        "Set-Content config.toml x".to_owned(),
+        "Clear-Content config.toml".to_owned(),
+        "Copy-Item -Force other.toml config.toml".to_owned(),
+        "Move-Item -Force other.toml config.toml".to_owned(),
+        "Rename-Item config.toml moved.toml".to_owned(),
+        "Remove-Item -Force config.toml".to_owned(),
+    ]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "kept");
+    let (exit, printed) = fixture.run("Get-Content config.toml; Set-Content new.toml ok");
+    assert_eq!(exit, Exit::Code(0), "{printed}");
+    assert!(printed.contains("kept"), "{printed}");
+}
+
+#[test]
+#[ignore = "needs MXC"]
 fn with_the_network_off_nothing_on_your_machine_or_beyond_is_reached() {
     let fixture = Fixture::new();
     let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -733,4 +760,53 @@ fn a_cmd_exe_in_the_workspace_never_stands_in_for_the_probes() {
     )
     .unwrap();
     assert_eq!(fixture.sandbox.probe().unwrap(), "MXC");
+}
+
+#[test]
+#[ignore = "needs MXC"]
+fn the_sandbox_turned_back_on_keeps_commands_in_and_off_again_lets_them_out() {
+    use std::sync::{Arc, OnceLock};
+
+    use openclank_core::permissions::ModeChoice;
+    use openclank_core::record::{PermissionMode, Sandbox as Placed};
+    use openclank_core::tools::ShellCall;
+    use openclank_core::tools::command::{AutoRuns, CommandBackend as _, Shell};
+
+    use crate::command::backend::Backend;
+    use crate::command::environment::Environment;
+
+    let fixture = Fixture::new();
+    let outside = fixture.home.join("made.txt");
+    let backend = Backend {
+        shell: fixture.shell,
+        runs_in: Shell::PowerShell,
+        workspace: fixture.workspace.clone(),
+        environment: Environment::new(std::env::vars_os(), &[]),
+        unsandboxed: false.into(),
+        network: Arc::new(false.into()),
+        own: vec![fixture.own],
+        data: fixture.workspace.with_file_name("data"),
+        temp: fixture.temp,
+        // The fixture's names `openclank` as its launcher, not this test.
+        sandbox: OnceLock::from(fixture.sandbox),
+    };
+    let command = format!("Set-Content ran.txt x; Set-Content {} x", literal(&outside));
+    let gets_out = |choice| {
+        let placed = match backend.switch(choice).unwrap() {
+            AutoRuns::Unsandboxed => Placed::Outside,
+            AutoRuns::Sandboxed | AutoRuns::SandboxedWithNetwork => Placed::Sandboxed,
+        };
+        let call = ShellCall::new(command.clone(), 60);
+        let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+        backend.run(&call, placed, &stop, &mut |_| {}).unwrap();
+        fs::remove_file(fixture.workspace.join("ran.txt")).unwrap();
+        fs::remove_file(&outside).is_ok()
+    };
+    for back in [PermissionMode::Auto, PermissionMode::Ask] {
+        assert!(
+            gets_out(ModeChoice::AutoWithoutSandbox),
+            "off before {back:?}"
+        );
+        assert!(!gets_out(back.into()), "on by {back:?}");
+    }
 }

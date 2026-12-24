@@ -15,17 +15,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use openclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission, View};
+use openclank_core::frontend::{Command, Event, EventKind, Submission, View, sandbox_off};
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::ModelRef;
-use openclank_core::record::{Goal, GoalStop, InputSource, Money, PermissionMode, RecordBody};
+use openclank_core::record::{Goal, GoalStop, InputSource, Money, RecordBody};
 use openclank_core::redact::Redactor;
 use openclank_core::session::{Ending, EventSink, SessionError};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::launch::{self, LaunchError, Mode, Opening, Sandboxing};
+use crate::launch::{self, LaunchError, Mode, Opening};
 use crate::report;
-use openclank_tui::Price;
+use openclank_tui::{McpStart, Price};
 use text::{Terminals, Text};
 
 mod finish;
@@ -78,7 +79,8 @@ pub(crate) struct Args {
     /// here; `allow` also allows edits.
     #[arg(long, value_enum)]
     mode: Option<Mode>,
-    /// Runs auto's commands as you, without the sandbox.
+    /// In auto mode, runs commands as you, without the sandbox; in another
+    /// mode, changes nothing.
     #[arg(long)]
     no_sandbox: bool,
     /// Sends no further request once the run's spending, its agents'
@@ -167,17 +169,13 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     };
     let place = launch::place(opening)?;
     let connection = launch::connection_at(&place, args.model.as_deref(), redactor)?;
-    let mode = launch::mode(args.mode, connection.mode);
+    let choice = launch::mode(args.mode, connection.mode, args.no_sandbox);
     let output = Output::default();
     let lines = Arc::clone(&connection.redactor);
     let view = connection.view;
-    let sandboxing = Sandboxing::from_flag(args.no_sandbox);
     let unpriced = args
         .max_budget_usd
         .map(|usd| (usd, connection.models.prices()));
-    if mode == PermissionMode::Auto && sandboxing == Sandboxing::Off {
-        writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
-    }
     // The signal listener runs on the worker, so a session that never
     // yields cannot keep a stop signal from being seen, and listens before
     // the start, so a stop while MCP servers start still stops them.
@@ -208,13 +206,18 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let started = launch::start(
         place,
         connection,
-        mode,
-        sandboxing,
+        choice,
         printer(args, view, output.clone(), lines, unpriced),
         // A script never takes a session from the terminal it's open in.
         launch::IfHeld::Copy,
         &quit,
+        &mut None,
     )?;
+    if choice == ModeChoice::AutoWithoutSandbox {
+        let off = sandbox_off(started.start.wide_folder);
+        writeln!(io::stderr().lock(), "{off}").map_err(ExecError::Output)?;
+    }
+    say_unstarted(&started.start.mcp, redactor).map_err(ExecError::Output)?;
     if let Some(note) = &started.start.model_note {
         writeln!(
             io::stderr().lock(),
@@ -229,6 +232,19 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let session = started.session.with_spend_limit(args.max_budget_usd);
     let completion = runtime.block_on(session.run(commands, Ending::Exec, quit));
     finish::run(completion, stopped.get().copied(), &output)
+}
+
+/// Says which MCP servers didn't start and why, so a script that needs one
+/// learns of it; a terminal session lists them in `/mcp` instead.
+fn say_unstarted(servers: &[(String, McpStart)], redactor: &Redactor) -> io::Result<()> {
+    let unstarted: Vec<String> = servers
+        .iter()
+        .filter_map(|(name, start)| match start {
+            McpStart::Failed(why) => Some(format!("MCP server `{name}` didn't start: {why}")),
+            McpStart::Started(_) | McpStart::NotHere => None,
+        })
+        .collect();
+    launch::left_out(&unstarted, redactor, &mut None)
 }
 
 /// The task's text and where it came from: the argument, with piped input

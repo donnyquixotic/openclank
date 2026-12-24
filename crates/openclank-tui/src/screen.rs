@@ -53,7 +53,7 @@ pub(crate) fn cut(text: &str, width: u16) -> String {
     if whole.len() == text.len() {
         return whole.to_owned();
     }
-    let ellipsis = crate::mark::ellipsis();
+    let ellipsis = fitting_prefix(crate::mark::ellipsis(), width);
     let room = width.saturating_sub(self::width(ellipsis));
     format!("{}{ellipsis}", fitting_prefix(&text, room))
 }

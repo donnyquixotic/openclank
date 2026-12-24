@@ -6,6 +6,7 @@ use std::path::Path;
 
 use openclank_core::permissions::RuleFiles;
 use openclank_core::provider::Protocol;
+use openclank_core::workspace::plain;
 
 use super::{Config, KeySource};
 
@@ -31,13 +32,13 @@ pub(crate) fn lines(
         .map_or_else(String::new, |path| format!("{} and ", path.display()));
     lines.push(format!(
         "rules: {global}{}, which \"always\" saves to",
-        rules.project().display()
+        plain(rules.project()).display()
     ));
     let configs: Vec<String> = rules
         .configs()
         .iter()
         .filter(|path| path.is_file())
-        .map(|path| path.display().to_string())
+        .map(|path| plain(path).display().to_string())
         .collect();
     if !configs.is_empty() {
         lines.push(format!("project configuration: {}", configs.join(", ")));
@@ -147,7 +148,7 @@ network = true
             format!(
                 "rules: {} and {}, which \"always\" saves to",
                 dir.join("rules.toml").display(),
-                rules.project().display()
+                plain(rules.project()).display()
             ),
             format!(
                 "personal instructions: none at {}",

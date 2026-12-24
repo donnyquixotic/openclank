@@ -2,28 +2,26 @@
 //! through the assembler, and the records of what came back and what it
 //! cost. A failed attempt that accepted nothing is retried as the
 //! provider contract's policy allows, up to three attempts under one op; one
-//! the endpoint refused or kept limiting may go once more on the fallback
-//! model; any other failure ends the turn.
+//! the endpoint refused or kept limiting, or that could not reach it, may go
+//! once more on the fallback model; any other failure ends the turn.
 
 use std::pin::pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
 use super::admit::Ran;
 use super::calls::{ToolUse, tool_uses};
-use super::commands::Refusal;
 use super::inbox::Woke;
 use super::{Session, SessionError, Totals, error_message};
-use crate::frontend::{ContextUse, EventKind};
+use crate::frontend::{ContextUse, EventKind, Retry};
 use crate::provider::{
     Assembler, Capabilities, Completion, ContentBlock, Limits, Message, ModelRequest, Outcome,
     ProviderError, Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
 };
 use crate::record::{
-    ErrorClass, ErrorInfo, ModelOutput, Money, Op, RecordBody, RequestOutcome, RequestStarted,
-    RequestStatus, StopReason, TurnEnd, Usage,
+    ErrorClass, ErrorInfo, ModelOutput, Money, Op, RecordBody, Refusal, RequestOutcome,
+    RequestStarted, RequestStatus, StopReason, TurnEnd, Usage,
 };
 use crate::redact::Redactor;
 
@@ -67,9 +65,22 @@ pub(super) struct Ended {
     pub(super) completion: Option<Completion>,
     /// Set when the turn ends whatever the model asked for.
     end: Option<TurnEnd>,
-    /// How long to wait before another attempt, when the retry policy
-    /// allows one.
-    pub(super) retry: Option<Duration>,
+    /// The wait before another attempt, when the retry policy allows one.
+    pub(super) retry: Option<Retry>,
+    /// Set when the last attempt was refused, still limited or never
+    /// connected, with nothing accepted: what may move to the fallback.
+    pub(super) fallback: Option<Moves>,
+}
+
+/// What moves to the fallback model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Moves {
+    /// The endpoint was still limiting or failing after the retries, which
+    /// usually clears by itself.
+    Turn,
+    /// The endpoint refused, asked for too long a wait or could not be
+    /// reached, so the next turn would fail too.
+    Session,
 }
 
 impl Ended {
@@ -104,6 +115,7 @@ impl Ended {
             stop: completion.stop.clone(),
             end: cut.then_some(TurnEnd::Error),
             retry: None,
+            fallback: None,
             completion: Some(completion),
         }
     }
@@ -119,7 +131,14 @@ impl Ended {
         // Only an attempt that accepted nothing is worth another, and only
         // within the attempts and the wait the policy allows.
         let retryable = error.retryable(partial.is_some());
-        let retry = retryable.then(|| error.retry_delay(next, jitter)).flatten();
+        let retry = retryable
+            .then(|| error.retry_delay(next, jitter))
+            .flatten()
+            .map(|delay| Retry {
+                delay,
+                attempt: next,
+                cause: error.clone(),
+            });
         let class = match error {
             ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
             ProviderError::Status {
@@ -128,6 +147,13 @@ impl Ended {
             ProviderError::Status { .. } if retryable && retry.is_none() => ErrorClass::Limited,
             _ if retryable => ErrorClass::Retryable,
             _ => ErrorClass::Final,
+        };
+        let fallback = match (class, error) {
+            _ if partial.is_some() || retry.is_some() => None,
+            (ErrorClass::Limited, _) if !error.asks_too_long() => Some(Moves::Turn),
+            (ErrorClass::Refused | ErrorClass::Limited, _)
+            | (_, ProviderError::Unreachable { .. }) => Some(Moves::Session),
+            _ => None,
         };
         Self {
             status: if cancelled {
@@ -150,6 +176,7 @@ impl Ended {
                 TurnEnd::Error
             }),
             retry,
+            fallback,
         }
     }
 }
@@ -233,8 +260,9 @@ impl Session {
     /// Sends the turn's next request, retrying it as
     /// [`ProviderError::retryable`] allows, and
     /// records what came of each attempt; one the endpoint refused or kept
-    /// limiting, with nothing accepted, is sent again by the next step, on
-    /// the fallback model when the turn can move to it.
+    /// limiting, or that could not reach it, with nothing accepted, is sent
+    /// again by the next step, on the fallback model when the turn can move
+    /// to it.
     pub(super) async fn step(
         &mut self,
         cancel: &CancellationToken,
@@ -268,20 +296,18 @@ impl Session {
             if attempt == 1 {
                 totals.steps += 1;
             }
-            let ended = Ended::of(
+            let mut ended = Ended::of(
                 outcome,
                 &self.redactor,
                 (attempt + 1, self.pause.jitter()),
                 request.limits.max_output_tokens,
             );
-            let retry = ended.retry;
-            // Only the last attempt is classed either way.
-            let refused = ended.completion.is_none()
-                && ended.error.as_ref().is_some_and(|error| {
-                    matches!(error.class, ErrorClass::Refused | ErrorClass::Limited)
-                });
+            let (retry, fallback) = (ended.retry.take(), ended.fallback);
             let (next, calls) = self.record_outcome(op, attempt, ended, totals)?;
-            if refused && !cancel.is_cancelled() && self.fall_back()? {
+            if let Some(moves) = fallback
+                && !cancel.is_cancelled()
+                && self.fall_back(moves)?
+            {
                 return Ok(Next::Continue);
             }
             let ran = match calls {
@@ -292,26 +318,26 @@ impl Session {
                 None => Ran::Finished,
             };
             let next = Self::after_calls(next, ran, cancel.is_cancelled());
-            let Some(delay) = retry else {
+            let Some(retry) = retry else {
                 return Ok(next);
             };
-            if !self.wait(delay, cancel).await? {
+            if !self.wait(retry, cancel).await? {
                 return Ok(Next::End(TurnEnd::Cancelled));
             }
             attempt += 1;
         }
     }
 
-    /// Waits `delay` before a retry, acting on commands meanwhile; says
+    /// Waits before `retry`, acting on commands meanwhile; says
     /// whether the wait ran its course rather than being cancelled.
     pub(super) async fn wait(
         &mut self,
-        delay: Duration,
+        retry: Retry,
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
-        self.emit(EventKind::Retrying { delay });
         let pause = Arc::clone(&self.pause);
-        let mut slept = pause.sleep(delay);
+        let mut slept = pause.sleep(retry.delay);
+        self.emit(EventKind::Retrying(retry));
         let mut cancelled = pin!(cancel.cancelled());
         loop {
             match self

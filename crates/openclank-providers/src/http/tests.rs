@@ -1,7 +1,9 @@
 use std::cell::Cell;
 use std::future::{poll_fn, ready};
 use std::task::Poll;
+use std::time::UNIX_EPOCH;
 
+use reqwest::header::{HeaderName, HeaderValue};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -257,4 +259,84 @@ fn a_refusal_by_a_proxy_for_another_host_is_not_called_nothing_listening() {
             )
         );
     });
+}
+
+/// What `retry_after` reads in `headers`, ten seconds before
+/// Sun, 06 Nov 1994 08:49:37 GMT.
+fn wait_asked(headers: &[(&'static str, &[u8])]) -> Option<Duration> {
+    let headers = headers
+        .iter()
+        .map(|(name, value)| {
+            let value = HeaderValue::from_bytes(value).unwrap();
+            (HeaderName::from_static(name), value)
+        })
+        .collect();
+    retry_after(&headers, UNIX_EPOCH + Duration::from_secs(784_111_767))
+}
+
+#[test]
+fn every_form_of_retry_after_is_read_as_the_wait_it_asks_for() {
+    let seconds = |seconds| Some(Duration::from_secs(seconds));
+    let millis = |millis| Some(Duration::from_millis(millis));
+    for (value, wait) in [
+        ("7", seconds(7)),
+        (" 7 ", seconds(7)),
+        ("1.5", millis(1500)),
+        ("31", seconds(31)),
+        ("99999999999999999999999999", Some(Duration::MAX)),
+        ("Sun, 06 Nov 1994 08:49:37 GMT", seconds(10)),
+        ("Sunday, 06-Nov-94 08:49:37 GMT", seconds(10)),
+        ("Sun Nov  6 08:49:37 1994", seconds(10)),
+        ("Sun, 06 Nov 1994 08:50:37 GMT", seconds(70)),
+        ("Sun, 06 Nov 1994 08:49:27 GMT", None),
+        ("Sun, 06 Nov 1994 08:49:07 GMT", None),
+        ("0", None),
+        ("-7", None),
+        ("NaN", None),
+        ("soon", None),
+        ("", None),
+        ("\u{0667}", None),
+    ] {
+        assert_eq!(
+            wait_asked(&[("retry-after", value.as_bytes())]),
+            wait,
+            "{value}"
+        );
+    }
+    for (value, wait) in [
+        ("1500", millis(1500)),
+        ("0.5", Some(Duration::from_micros(500))),
+        ("1e400", Some(Duration::MAX)),
+        ("0", None),
+        ("-1500", None),
+        ("\u{0667}", None),
+        ("Sun, 06 Nov 1994 08:49:37 GMT", None),
+    ] {
+        assert_eq!(
+            wait_asked(&[("retry-after-ms", value.as_bytes())]),
+            wait,
+            "{value}"
+        );
+    }
+    assert_eq!(wait_asked(&[]), None);
+}
+
+#[test]
+fn milliseconds_come_before_retry_after_unless_they_give_no_wait() {
+    let after = ("retry-after", b"7".as_slice());
+    let both = |value: &'static [u8]| wait_asked(&[("retry-after-ms", value), after]);
+    assert_eq!(both(b"1500"), Some(Duration::from_millis(1500)));
+    for unusable in [b"0".as_slice(), b"-1500", b"soon", b"\xff"] {
+        assert_eq!(both(unusable), Some(Duration::from_secs(7)));
+    }
+}
+
+#[test]
+fn an_endpoint_that_asks_for_no_retry_gets_none() {
+    let after = ("retry-after", b"7".as_slice());
+    let refused = wait_asked(&[("x-should-retry", b"false"), after]);
+    assert_eq!(refused, Some(Duration::MAX));
+    let allowed = wait_asked(&[("x-should-retry", b"true"), after]);
+    assert_eq!(allowed, Some(Duration::from_secs(7)));
+    assert_eq!(wait_asked(&[("x-should-retry", b"true")]), None);
 }

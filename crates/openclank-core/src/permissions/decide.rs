@@ -18,6 +18,7 @@ use super::rules::{Rule, Rules, most_specific};
 use crate::hash::ContentHash;
 use crate::record::PermissionMode;
 use crate::tools::command::Shell;
+use crate::tools::mcp;
 use crate::workspace::Workspace;
 
 pub use outside::decide_outside_sandbox;
@@ -230,9 +231,6 @@ fn decide_line(line: &CommandLine, context: &Context<'_>) -> Verdict {
             always: Vec::new(),
         };
     }
-    if let Some(problem) = context.rules.problems().first() {
-        return asks(&format!("{problem}; every command asks until it is fixed."));
-    }
     if let Some(rule) = line
         .all()
         .find_map(|part| context.matching(Decision::Ask, part))
@@ -341,9 +339,60 @@ fn asks(reason: &str) -> Verdict {
     }
 }
 
+/// Why every command the allow rule `rule` covers in `shell` is refused, by
+/// the built-in deny list or a deny rule of `rules`: one that refuses the
+/// rule's own words refuses them with any others after. A push read with its
+/// options moved is the exception, since a later word can come between them
+/// and the remote a deny rule names, so it isn't read that way here.
+#[must_use]
+pub fn always_denied(rule: &Rule, rules: &Rules, shell: Shell) -> Option<String> {
+    // An MCP tool's name is compared as written in every shell, as bash's
+    // words are.
+    let shell = if rule.to_string().starts_with(mcp::PREFIX) {
+        Shell::Bash
+    } else {
+        shell
+    };
+    let part = match shell {
+        Shell::Bash | Shell::Sh => Part::of(rule.words().to_vec()),
+        Shell::PowerShell | Shell::WindowsPowerShell => powershell::part(rule.words()),
+    };
+    if let Some(what) = built_in_denial(&part, shell) {
+        return Some(format!(
+            "the built-in deny list refuses {what}, and no rule lifts it."
+        ));
+    }
+    let denies = rules.rules().iter().filter(|deny| {
+        deny.decision() == Decision::Deny
+            && match shell {
+                Shell::Bash | Shell::Sh => deny.matches(&part),
+                Shell::PowerShell | Shell::WindowsPowerShell => powershell::matches(deny, &part),
+            }
+    });
+    // A rule for a whole MCP server refuses its tools, though it isn't a
+    // prefix of their names' words.
+    let deny =
+        most_specific(denies).or_else(|| rules.matching_tool(Decision::Deny, &rule.to_string()));
+    deny.map(|deny| {
+        format!(
+            "the deny rule `{deny}` in {} refuses it. Take that rule out of the file first.",
+            deny.source().display()
+        )
+    })
+}
+
+/// What the built-in deny list refuses in `part`, a command's in `shell`, if
+/// anything.
+fn built_in_denial(part: &Part, shell: Shell) -> Option<&'static str> {
+    match shell {
+        Shell::Bash | Shell::Sh => built_in_bash_denial(part),
+        Shell::PowerShell | Shell::WindowsPowerShell => powershell::built_in_denial(part),
+    }
+}
+
 /// What the built-in deny list refuses in `part`, a bash command's, if
 /// anything.
-fn built_in_denial(part: &Part) -> Option<&'static str> {
+fn built_in_bash_denial(part: &Part) -> Option<&'static str> {
     let program = basename(part.program());
     let arguments = part.arguments();
     match program {
@@ -532,11 +581,7 @@ fn basename(program: &str) -> &str {
 impl Context<'_> {
     /// Why a deny rule refuses `part`, if one does.
     fn denial(&self, part: &Part) -> Option<String> {
-        let built_in = match self.shell {
-            Shell::Bash | Shell::Sh => built_in_denial(part),
-            Shell::PowerShell | Shell::WindowsPowerShell => powershell::built_in_denial(part),
-        };
-        if let Some(what) = built_in {
+        if let Some(what) = built_in_denial(part, self.shell) {
             return Some(format!("The built-in deny list refuses {what}."));
         }
         self.matching(Decision::Deny, part).map(|rule| {
@@ -951,7 +996,8 @@ impl Context<'_> {
 
     /// Whether `part` is `mkdir`, `touch`, `cp` or `mv` on literal paths an
     /// edit could change without asking. A short option with its value
-    /// attached, such as `-tdir`, asks, since its path is not checked.
+    /// attached, such as `-tdir`, asks, since its path is not checked, and
+    /// so does `cp` or `mv` on a folder that holds OpenClank's own files.
     fn file_command(&self, part: &Part) -> bool {
         let takes_value = match part.program() {
             "cp" | "mv" => "tS",
@@ -959,6 +1005,7 @@ impl Context<'_> {
             "touch" => "rdt",
             _ => return false,
         };
+        let only_adds = matches!(part.program(), "mkdir" | "touch");
         let literal = part
             .arguments()
             .iter()
@@ -988,6 +1035,7 @@ impl Context<'_> {
                     && self.workspace.locate(text).is_ok_and(|location| {
                         location.inside()
                             && !self.workspace.is_protected(&location)
+                            && (only_adds || !self.workspace.holds_own(&location))
                             && !self
                                 .workspace
                                 .is_excluded(&location, self.rules.exclusions())

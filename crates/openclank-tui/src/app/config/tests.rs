@@ -2,7 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use openclank_core::frontend::{Command, EventKind, View};
+use openclank_core::frontend::{Command, EventKind, ModelRole, View};
+use openclank_core::permissions::ModeChoice;
 use openclank_core::provider::ModelRef;
 use openclank_core::record::{Effort, ModeSet, PermissionMode, RecordBody};
 use openclank_core::tools::command::AutoRuns;
@@ -130,7 +131,7 @@ fn pick(app: &mut App, down: usize) -> Option<Command> {
 fn list(app: &App) -> Vec<String> {
     match &app.picker {
         Some(super::Open::Picker(picker, _)) => picker
-            .rows(80, app.typing_reaches_input())
+            .rows(80, app.typing(), &app.redactor)
             .iter()
             .map(Row::text)
             .collect(),
@@ -199,24 +200,22 @@ fn a_picked_value_is_saved_and_shown_and_esc_closes_the_choices_then_the_panel()
         list(&app),
         [
             "Default mode",
+            "Applies from the next start. The mode in force stays, also after /clear.",
             "  read",
             "❯ ask",
             "  allow",
             "  auto",
+            "  auto (no sandbox)",
             "↑↓ to move, Enter to pick, Esc or type to close",
         ]
     );
-    assert_eq!(
-        pick(&mut app, 2),
-        None,
-        "the mode applies at the next session"
-    );
-    assert_eq!(file.saved(), [Change::Mode(PermissionMode::Auto)]);
-    assert_eq!(list(&app)[2], "❯ Default mode     auto");
+    assert_eq!(pick(&mut app, 3), None, "the session keeps its mode");
+    assert_eq!(file.saved(), [Change::Mode(ModeChoice::AutoWithoutSandbox)]);
+    assert_eq!(list(&app)[2], "❯ Default mode     auto (no sandbox)");
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(list(&app)[0], "Default mode");
     assert_eq!(press(&mut app, KeyCode::Esc), None);
-    assert_eq!(list(&app)[2], "❯ Default mode     auto");
+    assert_eq!(list(&app)[2], "❯ Default mode     auto (no sandbox)");
     assert_eq!(press(&mut app, KeyCode::Esc), None);
     assert!(app.picker.is_none());
     assert_eq!(file.saved().len(), 1);
@@ -332,19 +331,47 @@ fn a_role_set_to_its_fallback_has_its_key_removed() {
     open(&mut app);
     assert_eq!(pick(&mut app, 6), None);
     assert_eq!(
-        list(&app)[1..4],
+        list(&app)[1..5],
         [
+            "Filter: ",
             "  use fallback: session model",
             "  openrouter/vendor/model",
             "❯ openrouter/vendor/next"
         ]
     );
     assert_eq!(press(&mut app, KeyCode::Home), None);
-    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(pick(&mut app, 0), Some(set(ModelRole::Agents, None)));
     assert_eq!(file.saved(), [Change::Agents(None)]);
     assert_eq!(
         list(&app)[6],
         "❯ Agents           use fallback: session model"
+    );
+}
+
+/// What sets `role` to the model `name` in the running session.
+fn set(role: ModelRole, name: Option<&str>) -> Command {
+    let model = name.map(model);
+    Command::SetRole { role, model }
+}
+
+#[test]
+fn a_planner_or_reviewer_picked_is_saved_and_applies_to_this_session() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 4), None);
+    assert_eq!(pick(&mut app, 2), Some(set(ModelRole::Planner, Some(NEXT))));
+    assert_eq!(pick(&mut app, 1), None);
+    assert_eq!(
+        pick(&mut app, 1),
+        Some(set(ModelRole::Reviewer, Some(MODEL)))
+    );
+    assert_eq!(
+        file.saved(),
+        [
+            Change::Planner(Some(model(NEXT))),
+            Change::Reviewer(Some(model(MODEL)))
+        ]
     );
 }
 
@@ -357,8 +384,14 @@ fn the_fallback_model_is_none_until_one_is_picked() {
     let mut app = app(&file);
     open(&mut app);
     assert_eq!(pick(&mut app, 7), None);
-    assert_eq!(list(&app)[1..3], ["❯ none", "  openrouter/vendor/model"]);
-    assert_eq!(pick(&mut app, 1), None);
+    assert_eq!(
+        list(&app)[1..4],
+        ["Filter: ", "❯ none", "  openrouter/vendor/model"]
+    );
+    assert_eq!(
+        pick(&mut app, 1),
+        Some(set(ModelRole::Fallback, Some(MODEL)))
+    );
     assert_eq!(file.saved(), [Change::Fallback(Some(model(MODEL)))]);
     assert!(list(&app).contains(&"❯ Fallback model   openrouter/vendor/model".to_owned()));
 }
@@ -374,6 +407,7 @@ fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line
     assert_eq!(pick(&mut app, 8), None);
     assert_eq!(pick(&mut app, 1), Some(Command::SetNetwork(true)));
     assert_eq!(file.saved(), [Change::Network(true)]);
+    app.apply(&event(EventKind::AutoRuns(AutoRuns::SandboxedWithNetwork)));
     assert!(
         app.status
             .line(120, false, std::time::Instant::now())
@@ -386,6 +420,7 @@ fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line
         press(&mut app, KeyCode::Enter),
         Some(Command::SetNetwork(false))
     );
+    app.apply(&event(EventKind::AutoRuns(AutoRuns::Sandboxed)));
     assert!(
         !app.status
             .line(120, false, std::time::Instant::now())
@@ -600,6 +635,7 @@ fn mcp_says_why_nothing_changed_and_what_the_session_opened_again_found() {
             ("jira".to_owned(), failed),
         ],
         sandbox: crate::app::SandboxCheck::NotChecked,
+        wide_folder: None,
         copied: None,
     });
     app.take_finished(300);
@@ -646,3 +682,56 @@ fn mcp_context7_without_a_key_says_where_the_key_goes() {
         "{said}"
     );
 }
+
+#[test]
+fn a_model_lines_choices_narrow_as_you_type_and_other_lines_close() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 7), None);
+    for typed in "NEXT".chars() {
+        assert_eq!(press(&mut app, KeyCode::Char(typed)), None);
+    }
+    assert_eq!(
+        list(&app),
+        [
+            "Fallback model · 1 of 3 match",
+            "Filter: NEXT",
+            "❯ openrouter/vendor/next",
+            "↑↓ to move, Enter to pick, type to filter, Esc to clear"
+        ]
+    );
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(set(ModelRole::Fallback, Some(NEXT)))
+    );
+    assert_eq!(file.saved(), [Change::Fallback(Some(model(NEXT)))]);
+    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(press(&mut app, KeyCode::Char('z')), None);
+    assert_eq!(list(&app)[2], "No model matches");
+    assert_eq!(press(&mut app, KeyCode::Enter), None, "nothing to pick");
+    assert_eq!(list(&app)[2], "No model matches", "still open");
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert_eq!(list(&app)[1], "Filter: ", "Esc cleared the filter");
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert_eq!(list(&app)[0], " Config   Status ", "Esc again went back");
+    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(press(&mut app, KeyCode::Char('/')), None);
+    assert!(app.picker.is_none(), "/ closed the choices");
+    assert!(app.menu_typed().is_some(), "and opened the / menu");
+}
+
+#[test]
+fn a_line_whose_choices_are_not_models_still_closes_when_you_type() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 3), None);
+    assert!(list(&app).last().unwrap().ends_with("Esc or type to close"));
+    assert_eq!(press(&mut app, KeyCode::Char('v')), None);
+    assert!(app.picker.is_none(), "the Output line's choices closed");
+    assert_eq!(app.input.text().0, "v");
+    assert_eq!(file.saved(), []);
+}
+
+mod default_model;

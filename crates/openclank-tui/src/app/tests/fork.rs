@@ -187,6 +187,33 @@ fn a_goal_set_during_a_turn_leaves_the_next_message_its_own() {
     );
 }
 
+#[test]
+fn a_resumed_sessions_messages_can_be_forked_from() {
+    let goal = RecordBody::Goal(Goal::Set {
+        condition: "tests pass".to_owned(),
+    });
+    let records: Vec<Record> = [said("fix the parser"), goal, said("tests pass")]
+        .into_iter()
+        .zip(2..)
+        .map(|(body, seq)| Record {
+            seq: Seq(seq),
+            session: SessionId::generate(),
+            at: String::new(),
+            body,
+        })
+        .collect();
+    let mut app = app();
+    app.history(&records);
+    assert_eq!(submit(&mut app, "/fork"), None);
+    let list = screen(&app);
+    assert!(list.contains("  Your message: fix the parser"), "{list}");
+    app.key(key(KeyCode::Down));
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::Fork { at: Some(Seq(3)) })
+    );
+}
+
 /// A request in `session` costing `usd`.
 fn spent(usd: &str) -> RecordBody {
     use openclank_core::record::{Money, RequestOutcome, RequestStatus, Usage};
@@ -322,6 +349,7 @@ fn a_copy_of_a_session_another_process_holds_says_so_in_place_of_forked_here() {
         offer_init: false,
         mcp: Vec::new(),
         sandbox: crate::SandboxCheck::NotChecked,
+        wide_folder: None,
         copied: Some("That session is open in another OpenClank process".to_owned()),
     });
     app.history(&records);
@@ -331,4 +359,68 @@ fn a_copy_of_a_session_another_process_holds_says_so_in_place_of_forked_here() {
         "{shown:?}"
     );
     assert!(!shown.join(" ").contains("Forked here"), "{shown:?}");
+}
+
+#[test]
+fn a_forks_copied_turns_end_as_they_did_live() {
+    use super::delegation::{CHILD, PARENT, id};
+    use crate::status::Price;
+    use openclank_core::record::{Forked, Header, SCHEMA, TurnFinished, Usage};
+    let header = |forked| {
+        RecordBody::Header(Header {
+            schema: SCHEMA,
+            workspace: "/work".to_owned(),
+            model: Binding {
+                endpoint: "local".to_owned(),
+                model: "small".to_owned(),
+                effort: None,
+            },
+            openclank: "0.0.0".to_owned(),
+            forked,
+        })
+    };
+    let ended = RecordBody::TurnFinished(TurnFinished {
+        turn: 1,
+        reason: TurnEnd::Completed,
+        steps: 1,
+        usage: Usage {
+            input: 120,
+            output: 12,
+            ..Usage::default()
+        },
+        cost_usd: Spending {
+            usd: "0.25".parse().unwrap(),
+            ..Spending::default()
+        },
+    });
+    let end = |app: &mut App| {
+        let shown = finished(app);
+        shown.into_iter().find(|row| row.contains("done")).unwrap()
+    };
+    let forked = Some(Forked {
+        from: id(CHILD),
+        at: Seq(2),
+    });
+    let copied: Vec<Record> = [header(forked), ended.clone()]
+        .into_iter()
+        .zip(1..)
+        .map(|(body, seq)| Record {
+            seq: Seq(seq),
+            session: id(PARENT),
+            at: String::new(),
+            body,
+        })
+        .collect();
+    for (price, line) in [
+        (Price::Local, "● done · 132 tokens"),
+        (Price::Known, "● done · $0.25"),
+    ] {
+        let app = || app().with_model_prices(move |_| price);
+        let (mut live, mut replayed) = (app(), app());
+        live.apply(&at(1, header(None)));
+        live.apply(&at(2, ended.clone()));
+        replayed.history(&copied);
+        assert_eq!(end(&mut live), line);
+        assert_eq!(end(&mut replayed), line);
+    }
 }

@@ -9,17 +9,15 @@
 
 use std::sync::Arc;
 
-use super::commands::Refusal;
 use super::compact::text_of;
 use super::model::{Active, Roles};
 use super::{Session, SessionError, Setup};
 use crate::agents::{Agent, AgentModel, Agents};
 use crate::behavior::agent_prompt;
-use crate::frontend::FALLBACK;
 use crate::provider::{ModelRef, SystemBlock};
 use crate::record::{
-    ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, Op, RecordBody, ToolIntent,
-    ToolStatus, TurnEnd, TurnFinished, Writer,
+    ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, Op, RecordBody, Refusal,
+    ToolIntent, ToolStatus, TurnEnd, TurnFinished, Writer,
 };
 use crate::tools::{DelegateArgs, OutputCollector};
 
@@ -72,10 +70,13 @@ impl Session {
             return self.not_delegated(op, &text);
         }
         if self.running() >= self.max_agents.get() {
-            let text = format!(
-                "{} agents are running, the most at once; start this one after one of them reports.",
-                self.max_agents
-            );
+            let text = match self.max_agents.get() {
+                1 => "1 agent is running, the most at once; start this one after it reports."
+                    .to_owned(),
+                most => format!(
+                    "{most} agents are running, the most at once; start this one after one of them reports."
+                ),
+            };
             return self.not_delegated(op, &text);
         }
         let model = self.model_of(&agent)?;
@@ -272,7 +273,9 @@ fn failure(child: &Session) -> Option<&str> {
             RecordBody::RequestOutcome(outcome) => {
                 outcome.error.as_ref().map(|error| error.message.as_str())
             }
-            RecordBody::Error(error) if error.class != FALLBACK => Some(error.message.as_str()),
+            RecordBody::Error(error) if !error.is(Refusal::Fallback) => {
+                Some(error.message.as_str())
+            }
             _ => None,
         })
 }

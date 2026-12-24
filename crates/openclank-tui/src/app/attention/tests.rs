@@ -26,7 +26,7 @@ fn the_title_is_the_state_and_the_folders_name() {
     let mut app = app_in("~/src/openclank-demo");
     assert_eq!(app.title(), "○ openclank-demo");
     app.apply(&turn_started());
-    assert_eq!(app.title(), "• openclank-demo");
+    assert_eq!(app.title(), "● openclank-demo");
     app.apply(&asking());
     assert_eq!(app.title(), "● needs you · openclank-demo");
     app.apply(&turn_finished(TurnEnd::Completed));

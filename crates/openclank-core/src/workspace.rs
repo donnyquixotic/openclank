@@ -5,6 +5,7 @@
 //! workspace, whether a secret exclusion names it, and whether it is
 //! protected from writes.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -12,8 +13,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::permissions::Exclusions;
 
 /// The directory a session works in, its temp directory, the Git
-/// repository around it, and the directories OpenClank keeps its own
-/// configuration and data in.
+/// repository around it, and where OpenClank keeps its own configuration
+/// and data.
 #[derive(Clone, Debug)]
 pub struct Workspace {
     root: PathBuf,
@@ -25,6 +26,7 @@ pub struct Workspace {
     /// Why a `.git` around the workspace could not be read, which leaves
     /// the workspace without a repository.
     unreadable_git: Option<String>,
+    /// OpenClank's own directories and files, links resolved.
     own: Vec<PathBuf>,
     names: Names,
 }
@@ -43,6 +45,29 @@ pub enum Names {
     Windows,
 }
 
+impl Names {
+    /// Whether `name` opens the file `other` does in the same directory.
+    fn same(self, name: &OsStr, other: &OsStr) -> bool {
+        let (name, other) = (name.to_string_lossy(), other.to_string_lossy());
+        match self {
+            Self::Exact => name == other,
+            Self::AnyCase => name.eq_ignore_ascii_case(&other),
+            Self::Windows => windows_name(&name).eq_ignore_ascii_case(windows_name(&other)),
+        }
+    }
+
+    /// Whether `path` is `dir` or inside it. A path that doesn't exist yet
+    /// keeps the spelling it was given, so each name is compared.
+    fn within(self, path: &Path, dir: &Path) -> bool {
+        let mut names = path.components();
+        dir.components().all(|part| {
+            names
+                .next()
+                .is_some_and(|name| self.same(name.as_os_str(), part.as_os_str()))
+        })
+    }
+}
+
 /// A path a tool call names, resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
@@ -56,11 +81,12 @@ impl Workspace {
     /// Opens the workspace at `start`, finding the Git repository around it;
     /// a `.git` that cannot be read leaves it without one, which
     /// [`Workspace::unreadable_git`] says. `own` lists OpenClank's
-    /// configuration and data directories, which the tools never write.
+    /// configuration and data directories and the files linked into them,
+    /// which the tools never write.
     ///
     /// # Errors
     ///
-    /// Returns the error of a `start` or an `own` directory that cannot be
+    /// Returns the error of a `start` or an `own` path that cannot be
     /// resolved.
     pub fn open(start: &Path, own: &[PathBuf]) -> io::Result<Self> {
         let root = fs::canonicalize(start)?;
@@ -70,7 +96,7 @@ impl Workspace {
         };
         let own = own
             .iter()
-            .map(|dir| resolve(dir))
+            .map(|path| resolve(path))
             .collect::<io::Result<_>>()?;
         Ok(Self {
             root,
@@ -163,13 +189,26 @@ impl Workspace {
     }
 
     /// Whether `location` is somewhere the tools never write: inside any
-    /// `.git`, any `.openclank/config.toml`, or OpenClank's own directories.
+    /// `.git`, any `.openclank/config.toml`, or OpenClank's own directories
+    /// and files.
     #[must_use]
     pub fn is_protected(&self, location: &Location) -> bool {
         [location.requested.as_path(), location.path.as_path()]
             .into_iter()
             .any(|path| protected_name(path, self.names))
-            || self.own.iter().any(|dir| location.path.starts_with(dir))
+            || self
+                .own
+                .iter()
+                .any(|own| self.names.within(&location.path, own))
+    }
+
+    /// Whether one of OpenClank's own directories or files is at `location`
+    /// or below it, so that moving or copying onto it could replace that.
+    #[must_use]
+    pub fn holds_own(&self, location: &Location) -> bool {
+        self.own
+            .iter()
+            .any(|own| self.names.within(own, &location.path))
     }
 }
 
@@ -276,7 +315,11 @@ fn small_file(path: &Path) -> Option<String> {
 
 /// `path` made absolute with links resolved, through its deepest existing
 /// ancestor when it does not exist.
-fn resolve(path: &Path) -> io::Result<PathBuf> {
+///
+/// # Errors
+///
+/// Returns the error of an ancestor that cannot be resolved.
+pub fn resolve(path: &Path) -> io::Result<PathBuf> {
     let mut missing = Vec::new();
     let mut existing = path;
     loop {
@@ -307,15 +350,7 @@ fn protected_name(path: &Path, names: Names) -> bool {
         let Component::Normal(name) = component else {
             return false;
         };
-        let name = name.to_string_lossy();
-        let name = match names {
-            Names::Windows => windows_name(&name),
-            Names::Exact | Names::AnyCase => &name,
-        };
-        let same = |reserved: &str| match names {
-            Names::Exact => name == reserved,
-            Names::AnyCase | Names::Windows => name.eq_ignore_ascii_case(reserved),
-        };
+        let same = |reserved: &str| names.same(name, OsStr::new(reserved));
         let protected = same(".git") || (after_openclank && same("config.toml"));
         after_openclank = same(".openclank");
         protected
@@ -351,6 +386,7 @@ pub fn plain(path: &Path) -> PathBuf {
     reason = "plain data: the names of the changes and their kinds carry the meaning"
 )]
 pub mod changes;
+mod entries;
 mod git;
 
 #[cfg(test)]

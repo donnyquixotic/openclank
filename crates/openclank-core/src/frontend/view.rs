@@ -9,11 +9,14 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::record::{
-    Exit, HookRan, HookResult, Money, Op, RecordBody, RequestOutcome, ToolIntent, ToolOutcome,
-    ToolStatus,
+    Exit, HookRan, HookResult, Money, Op, RecordBody, RequestOutcome, Sandbox, ToolIntent,
+    ToolOutcome, ToolStatus,
 };
-use crate::tools::CHANGED;
-use crate::tools::DelegateArgs;
+use crate::session::change_display::bounded;
+use crate::tools::{
+    CHANGED, DelegateArgs, EditArgs, GlobArgs, GrepArgs, ListArgs, ReadArgs, ShellCall, TodoArgs,
+    WebFetchArgs, WriteArgs,
+};
 
 /// How much a front-end shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -41,12 +44,12 @@ pub enum Shown {
     Line(String),
     /// What a call returned.
     Result(String),
-    /// Why a call failed or was refused, and the call, by its own line or
-    /// else by its tool, for the line that says it ended so.
+    /// Why a call didn't end well, and the call, by its own line or else by
+    /// its tool, for the line that says how it ended.
     Failed {
         text: String,
         call: String,
-        refused: bool,
+        status: ToolStatus,
     },
 }
 
@@ -70,6 +73,8 @@ struct Call {
     line: Option<String>,
     /// Whether its display was an approval's request, which stays shown.
     asked: bool,
+    /// Whether it runs a command as you, once it started.
+    outside: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,12 +94,12 @@ enum Tool {
 impl Tool {
     fn of(name: &str) -> Option<Self> {
         match name {
-            "edit" | "write" => Some(Self::Change),
-            "shell" => Some(Self::Command),
-            "todo" => Some(Self::Todo),
+            EditArgs::NAME | WriteArgs::NAME => Some(Self::Change),
+            ShellCall::NAME => Some(Self::Command),
+            TodoArgs::NAME => Some(Self::Todo),
             DelegateArgs::NAME => Some(Self::Delegate),
-            "read" | "list" | "glob" | "grep" => Some(Self::Lookup),
-            "web_fetch" => Some(Self::Fetch),
+            ReadArgs::NAME | ListArgs::NAME | GlobArgs::NAME | GrepArgs::NAME => Some(Self::Lookup),
+            WebFetchArgs::NAME => Some(Self::Fetch),
             _ if name.starts_with(crate::tools::mcp::PREFIX) => Some(Self::Mcp),
             _ => None,
         }
@@ -134,6 +139,12 @@ impl Activity {
         self.tool(op) == Some(Tool::Command)
     }
 
+    /// Whether a call under way runs a command outside the sandbox.
+    #[must_use]
+    pub fn command_outside(&self) -> bool {
+        self.calls.values().any(|call| call.outside)
+    }
+
     /// Whether the call `op` is a fetch.
     #[must_use]
     pub fn is_fetch(&self, op: Op) -> bool {
@@ -166,6 +177,7 @@ impl Activity {
                         name: call.tool.clone(),
                         line: None,
                         asked: false,
+                        outside: false,
                     };
                     self.calls.insert(call.op, shown);
                 }
@@ -175,10 +187,11 @@ impl Activity {
                 self.display(requested.op, &requested.display, true)
             }
             RecordBody::ToolIntent(intent) => {
-                if let Some(call) = self.calls.get_mut(&intent.op)
-                    && matches!(call.tool, Tool::Lookup | Tool::Fetch)
-                {
-                    call.line = Some(covered(intent));
+                if let Some(call) = self.calls.get_mut(&intent.op) {
+                    call.outside = intent.sandbox == Some(Sandbox::Outside);
+                    if matches!(call.tool, Tool::Lookup | Tool::Fetch) {
+                        call.line = Some(covered(intent));
+                    }
                 }
                 None
             }
@@ -224,6 +237,13 @@ impl Activity {
             (Tool::Command, View::Minimal, Some(_), Some(exit)) => {
                 Some(Shown::Result(exited(exit)))
             }
+            // Only a start in the background ends well with no exit, and what
+            // it returned tells the model how to follow it.
+            (Tool::Command, View::Minimal, Some(line), None) => Some(if call.asked {
+                Shown::Result("background".to_owned())
+            } else {
+                Shown::Line(format!("{line} (background)"))
+            }),
             (Tool::Lookup | Tool::Fetch, View::Verbose, Some(covered), _) => Some(Shown::Line(
                 format!("{covered} · {}", lines(&outcome.result)),
             )),
@@ -248,8 +268,8 @@ impl Activity {
         }
     }
 
-    /// What a call that didn't end well shows: why, and a line naming it
-    /// and saying whether it was refused or failed. A lookup or a fetch
+    /// What a call that didn't end well shows: why, and what the line
+    /// saying how it ended needs, its name and its status. A lookup or a fetch
     /// shows only when refused, or in the verbose view.
     fn failed(&self, call: Call, outcome: &ToolOutcome) -> Option<Shown> {
         let denied = outcome.status == ToolStatus::Denied;
@@ -267,7 +287,7 @@ impl Activity {
         Some(Shown::Failed {
             text,
             call: call.line.unwrap_or(call.name),
-            refused: denied,
+            status: outcome.status,
         })
     }
 }
@@ -278,6 +298,27 @@ impl Activity {
 pub fn command_output(result: &str) -> &str {
     let rest = result.strip_prefix(SUCCEEDED).unwrap_or(result);
     rest.strip_prefix(['\n', ' ']).unwrap_or(rest)
+}
+
+/// What a call allowed without a prompt showed before it ran, from its
+/// recorded `intent`: an edit or a write only as its tool and path, since
+/// neither its counts nor its diff are recorded. `None` for a call that
+/// showed nothing.
+#[must_use]
+pub fn recorded_display(intent: &ToolIntent) -> Option<String> {
+    match intent.tool.as_str() {
+        ShellCall::NAME => {
+            let line = format!("$ {}", argument(intent, "command"));
+            Some(bounded(&line).into_owned())
+        }
+        tool @ (EditArgs::NAME | WriteArgs::NAME) => {
+            Some(format!("{tool} {}", argument(intent, "path")))
+        }
+        TodoArgs::NAME => TodoArgs::validate(&intent.args)
+            .ok()
+            .map(|todo| todo.render()),
+        _ => None,
+    }
 }
 
 /// A `delegate` call's agent and the first line of its task; `None` for
@@ -303,7 +344,7 @@ pub fn hook_line(ran: &HookRan, view: View) -> Option<String> {
     let (event, command) = (&ran.event, &ran.command);
     Some(match &ran.result {
         HookResult::Refused { reason } => format!("hook `{command}` refused it: {reason}"),
-        HookResult::Failed { why } => format!("hook failed: `{command}` {why}"),
+        HookResult::Failed { why } => format!("hook `{command}` failed: {why}"),
         HookResult::Continued { reason } => format!("Stop hook `{command}`: {reason}"),
         HookResult::Ended => format!("Stop hook `{command}` ended the turn"),
         _ if view != View::Verbose => return None,
@@ -327,8 +368,10 @@ fn covered(intent: &ToolIntent) -> String {
         path => path,
     };
     match intent.tool.as_str() {
-        "glob" | "grep" => format!("{} {} in {path}", intent.tool, argument(intent, "pattern")),
-        "web_fetch" => format!("fetch {}", argument(intent, "url")),
+        GlobArgs::NAME | GrepArgs::NAME => {
+            format!("{} {} in {path}", intent.tool, argument(intent, "pattern"))
+        }
+        WebFetchArgs::NAME => format!("fetch {}", argument(intent, "url")),
         tool => format!("{tool} {path}"),
     }
 }

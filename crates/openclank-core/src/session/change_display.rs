@@ -21,7 +21,7 @@ pub(super) fn change_display(redactor: &Redactor, raw: &str) -> String {
 
 /// `text` whole when it fits, and otherwise its lines up to the last one
 /// that leaves room for `[… N more lines not shown]`, then that line.
-fn bounded(text: &str) -> Cow<'_, str> {
+pub(crate) fn bounded(text: &str) -> Cow<'_, str> {
     if text.len() <= MAX_DISPLAY_BYTES {
         return Cow::Borrowed(text);
     }
@@ -36,8 +36,9 @@ fn bounded(text: &str) -> Cow<'_, str> {
         kept += 1;
     }
     let omitted = text.split_inclusive('\n').count() - kept;
+    let lines = if omitted == 1 { "line" } else { "lines" };
     Cow::Owned(format!(
-        "{}[… {omitted} more lines not shown]",
+        "{}[… {omitted} more {lines} not shown]",
         &text[..shown]
     ))
 }
@@ -74,6 +75,10 @@ mod tests {
         assert_eq!(
             change_display(&Redactor::new(), &raw),
             "[… 2 more lines not shown]"
+        );
+        assert_eq!(
+            change_display(&Redactor::new(), &"y".repeat(MAX_DISPLAY_BYTES + 1)),
+            "[… 1 more line not shown]"
         );
     }
 }

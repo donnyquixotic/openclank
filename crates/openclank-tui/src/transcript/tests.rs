@@ -11,7 +11,7 @@ use super::Transcript;
 use crate::row::Row;
 use crate::status::Price;
 use crate::testing::{
-    OP, delta, draw, record, texts, turn_body, turn_finished, turn_started, written,
+    OP, delta, draw, record, switched, texts, turn_body, turn_finished, turn_started, written,
 };
 
 const NONE: [&str; 0] = [];
@@ -226,7 +226,6 @@ fn a_refused_or_still_limited_request_hints_at_another_model() {
     let hinted = [
         "error: the endpoint said no",
         "/model switches to another model.",
-        "",
         "● failed · $0",
     ];
     assert_eq!(shown(&[Refused]), hinted);
@@ -234,15 +233,81 @@ fn a_refused_or_still_limited_request_hints_at_another_model() {
     for class in [Retryable, Final, Unsupported] {
         assert_eq!(
             shown(&[class]),
-            ["error: the endpoint said no", "", "● failed · $0"],
+            ["error: the endpoint said no", "● failed · $0"],
             "{class:?}"
         );
     }
 }
 
 #[test]
+fn a_failed_turns_line_starts_its_own_block_when_the_failure_isnt_right_above() {
+    use openclank_core::frontend::View::{Normal, Verbose};
+    let shown = |view, between: Option<Event>, end| {
+        let mut transcript = Transcript::new(view);
+        transcript.apply(&turn_started());
+        transcript.apply(&failed_attempt(
+            1,
+            ErrorClass::Final,
+            "the endpoint said no",
+        ));
+        if let Some(between) = between {
+            transcript.apply(&between);
+        }
+        transcript.apply(&turn_finished(end));
+        finished(&mut transcript)
+    };
+    assert_eq!(
+        shown(Normal, Some(delta(2, "A reply.")), TurnEnd::Error),
+        [
+            "error: the endpoint said no",
+            "",
+            "A reply.",
+            "",
+            "● failed · $0"
+        ]
+    );
+    assert_eq!(
+        shown(Normal, None, TurnEnd::Cancelled),
+        ["error: the endpoint said no", "", "● cancelled · $0"]
+    );
+    // The verbose view's request line stays in the block.
+    assert_eq!(
+        shown(Verbose, None, TurnEnd::Error),
+        [
+            "error: the endpoint said no",
+            "request · 0 input · 0 output · cache 0 read, 0 written · price unknown",
+            "● failed · $0"
+        ]
+    );
+}
+
+#[test]
+fn verboses_line_for_a_request_the_fallback_answered_stays_out_of_the_failures_block() {
+    let mut transcript = Transcript::new(openclank_core::frontend::View::Verbose);
+    transcript.apply(&failed_attempt(1, ErrorClass::Refused, "402 on mine"));
+    transcript.apply(&record(RecordBody::Error(EngineError {
+        class: FALLBACK.to_owned(),
+        message: "Switched.".to_owned(),
+    })));
+    transcript.apply(&record(RecordBody::RequestOutcome(RequestOutcome {
+        op: OP,
+        attempt: 1,
+        status: RequestStatus::Completed,
+        error: None,
+        usage: Usage::default(),
+        cost_usd: None,
+        stop_reason: None,
+    })));
+    let request = "request · 0 input · 0 output · cache 0 read, 0 written · price unknown";
+    assert_eq!(
+        finished(&mut transcript),
+        ["error: 402 on mine", request, "Switched.", "", request]
+    );
+}
+
+#[test]
 fn a_move_to_the_fallback_shows_dim_in_the_hints_place_until_the_fallback_fails_too() {
-    let moved = "Retrying on openrouter/fallback, your fallback model, for this turn.";
+    let moved = "Switched to openrouter/fallback, your fallback model; /model switches back.";
     let mut transcript = transcript();
     transcript.apply(&turn_started());
     transcript.apply(&failed_attempt(1, ErrorClass::Refused, "402 on mine"));
@@ -250,6 +315,8 @@ fn a_move_to_the_fallback_shows_dim_in_the_hints_place_until_the_fallback_fails_
         class: FALLBACK.to_owned(),
         message: moved.to_owned(),
     })));
+    // The line already says it, so the switch itself adds nothing.
+    transcript.apply(&record(switched("fallback")));
     transcript.apply(&failed_attempt(
         1,
         ErrorClass::Refused,
@@ -265,8 +332,35 @@ fn a_move_to_the_fallback_shows_dim_in_the_hints_place_until_the_fallback_fails_
             "",
             "error: 402 on the fallback",
             "/model switches to another model.",
-            "",
             "● failed · $0"
+        ]
+    );
+    assert!(buffer[(0, 1)].modifier.contains(Modifier::DIM));
+}
+
+#[test]
+fn a_turn_that_alone_runs_on_the_fallback_says_so_dim_and_later_switches_still_show() {
+    let moved = "Retrying on openrouter/fallback, your fallback model, for this turn.";
+    let mut transcript = transcript();
+    transcript.apply(&turn_started());
+    transcript.apply(&failed_attempt(3, ErrorClass::Limited, "429 on mine"));
+    transcript.apply(&record(RecordBody::Error(EngineError {
+        class: FALLBACK.to_owned(),
+        message: moved.to_owned(),
+    })));
+    transcript.apply(&output(1));
+    transcript.apply(&record(switched("other")));
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    let (rows, buffer) = finished_drawn(&mut transcript);
+    assert_eq!(
+        rows,
+        [
+            "error: 429 on mine",
+            moved,
+            "",
+            "● done · $0",
+            "",
+            "switched to openrouter/other, from the next turn"
         ]
     );
     assert!(buffer[(0, 1)].modifier.contains(Modifier::DIM));
@@ -331,6 +425,17 @@ fn a_turn_ends_with_how_it_ended_its_time_its_files_and_its_cost_as_a4_draws_it(
     };
     assert!(!dim(TurnEnd::Completed, 2) && dim(TurnEnd::Completed, 9));
     assert!(!dim(TurnEnd::Error, 2) && dim(TurnEnd::Error, 11));
+}
+
+#[test]
+fn a_resume_says_only_what_was_interrupted() {
+    let mut transcript = transcript();
+    transcript.apply(&record(RecordBody::Resumed));
+    assert_eq!(finished(&mut transcript), NONE);
+    transcript.apply(&turn_started());
+    transcript.apply(&record(RecordBody::Resumed));
+    transcript.apply(&turn_finished(TurnEnd::Interrupted));
+    assert_eq!(finished(&mut transcript), ["interrupted"]);
 }
 
 #[test]
@@ -467,14 +572,7 @@ fn minimal_shows_a_line_per_edit_and_command_and_normal_their_diff_and_output() 
     use openclank_core::frontend::View;
     assert_eq!(
         tools_shown(View::Minimal),
-        [
-            "● edit src/lib.rs (+1 -0)",
-            "",
-            "$ ls (exit 0)",
-            "",
-            "Todo",
-            "● one",
-        ]
+        ["● edit src/lib.rs (+1 -0)", "$ ls (exit 0)",]
     );
     assert_eq!(
         tools_shown(View::Normal),
@@ -594,6 +692,75 @@ fn a_failed_step_ends_with_a_red_line_naming_it() {
     assert_eq!(buffer[(0, 0)].fg, Color::Reset);
 }
 
+/// A report's turn in the minimal view, another agent at work, with a reply
+/// streamed and held back.
+fn holding() -> Transcript {
+    let mut transcript = Transcript::new(openclank_core::frontend::View::Minimal);
+    transcript.set_agents_working(true);
+    transcript.apply(&turn_started());
+    transcript.apply(&delta(1, "Checking the other one."));
+    assert_eq!(live(&transcript), NONE);
+    transcript
+}
+
+#[test]
+fn a_held_reply_shows_as_its_turn_calls_a_tool_even_one_without_a_line() {
+    let mut transcript = holding();
+    transcript.apply(&output(1));
+    transcript.apply(&tool_call(1, "read"));
+    assert_eq!(finished(&mut transcript), ["Checking the other one."]);
+}
+
+#[test]
+fn a_held_reply_shows_if_the_view_no_longer_folds_it() {
+    let mut transcript = holding();
+    transcript.set_view(openclank_core::frontend::View::Normal);
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(finished(&mut transcript), ["Checking the other one."]);
+}
+
+#[test]
+fn an_agents_question_shows_after_what_streamed_before_it() {
+    let mut transcript = transcript();
+    transcript.apply(&turn_started());
+    transcript.apply(&delta(1, "Checking."));
+    transcript.request("worker-1: $ make test");
+    assert_eq!(
+        finished(&mut transcript),
+        ["Checking.", "", "● worker-1: $ make test"]
+    );
+}
+
+#[test]
+fn a_held_reply_with_nothing_to_show_isnt_counted() {
+    let mut transcript = holding();
+    transcript.apply(&delta(2, "\n"));
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(transcript.folded, 1);
+}
+
+#[test]
+fn each_held_reply_counts_though_nothing_came_between_them() {
+    let mut transcript = holding();
+    transcript.apply(&delta(2, "Still checking."));
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    transcript.set_agents_working(false);
+    transcript.apply(&turn_started());
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    let rows = finished(&mut transcript);
+    assert!(rows.concat().contains("+2 replies"), "{rows:?}");
+}
+
+#[test]
+fn a_held_reply_shows_before_the_failure_that_cut_it_off() {
+    let mut transcript = holding();
+    transcript.apply(&failed_attempt(1, ErrorClass::Final, "connection reset"));
+    transcript.apply(&turn_finished(TurnEnd::Error));
+    let rows = finished(&mut transcript);
+    assert_eq!(rows[..2], ["Checking the other one.", ""]);
+    assert!(rows[2].starts_with("error: "), "{rows:?}");
+}
+
 #[test]
 fn the_todo_list_marks_each_step_and_says_which_is_working() {
     use ratatui::style::Modifier;
@@ -609,7 +776,7 @@ fn the_todo_list_marks_each_step_and_says_which_is_working() {
     ));
     transcript.apply(&change(1, "Todo\n[x] parse\n[~] wire\n[ ] test"));
     let (shown, buffer) = finished_drawn(&mut transcript);
-    assert_eq!(shown, ["Todo", "● parse", "• wire · working", "○ test"]);
+    assert_eq!(shown, ["Todo", "● parse", "● wire · working", "○ test"]);
     assert_eq!(buffer[(0, 1)].fg, Color::Green);
     assert!(buffer[(0, 2)].modifier.contains(Modifier::BOLD));
     assert!(buffer[(0, 3)].modifier.contains(Modifier::DIM));
@@ -641,7 +808,7 @@ fn the_plain_forms_change_only_openclanks_own_marks() {
             "",
             "Todo",
             "* été",
-            "o wire | working",
+            "* wire | working",
             "o test"
         ]
     );
@@ -1150,6 +1317,27 @@ fn a_result_after_an_agents_request_keeps_its_blank_row_at_the_edge() {
 }
 
 #[test]
+fn a_call_that_timed_out_failed() {
+    use openclank_core::record::ToolStatus;
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ sleep 9"));
+    transcript.apply(&record(ended(1, ToolStatus::Timeout, "Timed out.")));
+    let shown = finished(&mut transcript);
+    assert_eq!(shown.last().unwrap(), "● $ sleep 9 failed");
+}
+
+#[test]
+fn a_call_cancelled_before_it_ran_says_so() {
+    use openclank_core::record::ToolStatus;
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "todo"));
+    let text = "The call was cancelled.";
+    transcript.apply(&record(ended(1, ToolStatus::Cancelled, text)));
+    assert_eq!(finished(&mut transcript), [text, "● todo cancelled"]);
+}
+
+#[test]
 fn a_call_stopped_by_esc_ends_under_it_and_nothing_hangs_under_the_turns_end() {
     use openclank_core::record::ToolStatus;
     let mut stopped = transcript();
@@ -1158,10 +1346,15 @@ fn a_call_stopped_by_esc_ends_under_it_and_nothing_hangs_under_the_turns_end() {
     stopped.apply(&change(1, "$ sleep 9"));
     stopped.apply(&record(ended(1, ToolStatus::Cancelled, "Stopped.")));
     stopped.apply(&turn_finished(TurnEnd::Cancelled));
+    let lines = stopped.units().concat();
+    let closing = lines.iter().find(|row| row.text().contains("cancelled"));
+    let line = closing.unwrap().wrap(80).remove(0);
+    assert_eq!(line.spans[0].style, crate::mark::Mark::Stopped.style());
+    assert_eq!(line.spans[1].style, crate::mark::Mark::Stopped.style());
     let shown = finished(&mut stopped);
     assert_eq!(
         shown[..3],
-        ["$ sleep 9", "  └ Stopped.", "● $ sleep 9 failed"]
+        ["$ sleep 9", "  └ Stopped.", "● $ sleep 9 cancelled"]
     );
     assert_eq!(shown[3], "", "{shown:?}");
 
@@ -1174,7 +1367,7 @@ fn a_call_stopped_by_esc_ends_under_it_and_nothing_hangs_under_the_turns_end() {
     late.apply(&record(ended(1, ToolStatus::Cancelled, "Stopped.")));
     let shown = finished(&mut late);
     assert!(
-        shown.ends_with(&["", "Stopped.", "● $ sleep 9 failed"].map(str::to_owned)),
+        shown.ends_with(&["", "Stopped.", "● $ sleep 9 cancelled"].map(str::to_owned)),
         "{shown:?}"
     );
 }
@@ -1408,13 +1601,20 @@ fn verboses_request_line_is_a_note_without_a_mark() {
         op: OP,
         attempt: 1,
         status: RequestStatus::Completed,
-        usage: Usage::default(),
-        cost_usd: None,
+        usage: Usage {
+            input: 1_200,
+            output: 300,
+            cache_read: 48_210,
+            cache_write: 0,
+        },
+        cost_usd: Some("0.01".parse().unwrap()),
         error: None,
         stop_reason: None,
     })));
-    let shown = finished(&mut transcript);
-    assert!(shown[0].starts_with("request: 0 input"), "{shown:?}");
+    assert_eq!(
+        finished(&mut transcript),
+        ["request · 1.2k input · 300 output · cache 48.2k read, 0 written · $0.01"]
+    );
 }
 
 #[test]

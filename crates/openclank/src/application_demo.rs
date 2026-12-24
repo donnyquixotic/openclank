@@ -54,8 +54,7 @@ fn child() {
     }
     let place = crate::launch::place(crate::launch::Opening::New).unwrap();
     let started = crate::launch::start(place, connection,
-        if matches!(case.as_str(), "fix-allow" | "script-allow") {PermissionMode::Allow} else {PermissionMode::Ask},
-        crate::launch::Sandboxing::On,
+        if matches!(case.as_str(), "fix-allow" | "script-allow") {PermissionMode::Allow} else {PermissionMode::Ask}.into(),
         Box::new(move |event| {
             if !identified {
                 fs::write(event_root.join("id.next"), event.session.to_string()).unwrap();
@@ -67,7 +66,7 @@ fn child() {
             }
             if event_case.starts_with("script-") {script_support::event(&event_root,&event_case,&event);}
             sink.send(event).ok();
-        }), crate::launch::IfHeld::Copy, &CancellationToken::new()).unwrap();
+        }), crate::launch::IfHeld::Copy, &CancellationToken::new(), &mut None).unwrap();
     let (sender, commands) = tokio::sync::mpsc::channel(64);
     if case.starts_with("script-") {
         script_support::scope_snapshot(&root, "after-startup");
@@ -108,7 +107,7 @@ fn child() {
         });
     }
     let mut app = openclank_tui::App::new(redactor);
-    let shown = openclank_tui::run(&mut app, &events, &mut |command| {
+    let shown = openclank_tui::run(&mut app, None, &events, &mut |command| {
         sender.blocking_send(command).ok();
     });
     openclank_tui::test_support::clear();

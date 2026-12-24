@@ -374,29 +374,31 @@ fn a_rule_names_one_tool_exactly_or_one_whole_server() {
 }
 
 #[test]
-fn an_allow_rule_asks_while_a_rules_file_cant_be_read() {
-    let scratch = Scratch::new();
-    scratch.file("config/rules.toml", "allow = [\"mcp__github\"]\n");
-    scratch.file(
-        "repo/.openclank/config.toml",
-        "[mcp_servers.tool]\ncommand = \"x\"\n",
-    );
-    let workspace = Workspace::open(&scratch.join("repo"), &[]).unwrap();
-    let files = RuleFiles::new(
-        &workspace,
-        Some(&scratch.join("config")),
-        &scratch.join("data"),
-    );
-    let loaded = files.load();
-    assert_eq!(loaded.problems().len(), 1);
-    let called = call(
-        PermissionMode::Auto,
-        loaded,
-        PromptAnswer::No,
-        servers(found),
-        None,
-    );
-    assert_eq!(called.prompts.len(), 1);
+fn a_rule_last_read_from_a_file_that_broke_since_still_decides() {
+    let config = "repo/.openclank/config.toml";
+    for (ask, prompts) in [("", 0), ("ask = [\"mcp__github\"]\n", 1)] {
+        let scratch = Scratch::new();
+        scratch.file("config/rules.toml", "allow = [\"mcp__github\"]\n");
+        scratch.file(config, ask);
+        let workspace = Workspace::open(&scratch.join("repo"), &[]).unwrap();
+        let files = RuleFiles::new(
+            &workspace,
+            Some(&scratch.join("config")),
+            &scratch.join("data"),
+        );
+        let loaded = files.load();
+        // Both break before the turn starts and reads them again.
+        scratch.file("config/rules.toml", "allow = [\n");
+        scratch.file(config, "ask = [\n");
+        let called = call(
+            PermissionMode::Auto,
+            loaded,
+            PromptAnswer::No,
+            servers(found),
+            Some(files),
+        );
+        assert_eq!(called.prompts.len(), prompts, "{ask}");
+    }
 }
 
 #[test]

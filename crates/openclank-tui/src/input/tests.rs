@@ -29,7 +29,7 @@ fn lines(input: &Input, width: u16) -> Vec<String> {
         .layout(width, &Redactor::new())
         .0
         .iter()
-        .map(ToString::to_string)
+        .map(|(line, _)| line.to_string())
         .collect()
 }
 
@@ -292,7 +292,7 @@ fn a_key_is_drawn_as_the_marker_and_submitted_as_typed() {
     let mut input = Input::default();
     input.paste("use abcdefgh-1234 now");
     let (lines, cursor) = input.layout(60, &redactor);
-    let shown: Vec<String> = lines.iter().map(ToString::to_string).collect();
+    let shown: Vec<String> = lines.iter().map(|(line, _)| line.to_string()).collect();
     assert_eq!(shown, ["❯ use [REDACTED:credential] now"]);
     assert_eq!(cursor, Some(Position::new(31, 0)));
     for _ in 0..6 {

@@ -19,7 +19,7 @@ use crate::config::{self, ConfigError};
 use crate::filesystem;
 
 /// The file, in the configuration folder.
-const FILE: &str = "phones.toml";
+pub(crate) const FILE: &str = "phones.toml";
 
 /// A paired phone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

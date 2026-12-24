@@ -112,7 +112,8 @@ pub enum ProviderError {
     #[error("the endpoint answered {code}{}", said(body_excerpt))]
     Status {
         code: u16,
-        /// As the endpoint asked, before the engine's cap.
+        /// As the endpoint asked, before the engine's cap; `Duration::MAX`
+        /// when it asked for no retry.
         retry_after: Option<Duration>,
         /// Redacted, and bounded by the adapter.
         body_excerpt: String,
@@ -190,6 +191,24 @@ impl ProviderError {
         }
     }
 
+    /// The failure in a few words, without the endpoint's own, for the line
+    /// shown while another attempt waits.
+    #[must_use]
+    pub fn in_brief(&self) -> String {
+        match self {
+            Self::Unreachable { .. } => "couldn't connect".to_owned(),
+            Self::Status { code, .. } => match code {
+                408 => format!("timed out ({code})"),
+                429 | 529 => format!("busy ({code})"),
+                _ => format!("error ({code})"),
+            },
+            Self::Transport { reason, .. } => reason.clone(),
+            Self::Unsupported { .. } | Self::InvalidDelivery { .. } | Self::Cancelled { .. } => {
+                self.to_string()
+            }
+        }
+    }
+
     /// Whether the retry policy allows another attempt, given whether anything of
     /// the response was accepted; the attempt count is the caller's.
     #[must_use]
@@ -204,6 +223,12 @@ impl ProviderError {
         }
     }
 
+    /// Whether the endpoint asks for a longer wait than the engine honors.
+    #[must_use]
+    pub(crate) fn asks_too_long(&self) -> bool {
+        matches!(self, Self::Status { retry_after: Some(asked), .. } if *asked > RETRY_AFTER_CAP)
+    }
+
     /// How long to wait before attempt `next` (from 2), or `None` when
     /// there is none: past [`MAX_ATTEMPTS`], or when the endpoint asks for
     /// longer than the engine honors. `jitter` is uniform in −1 to 1 and
@@ -211,7 +236,7 @@ impl ProviderError {
     /// `retry_after` is taken as it is.
     #[must_use]
     pub fn retry_delay(&self, next: u32, jitter: f64) -> Option<Duration> {
-        if !(2..=MAX_ATTEMPTS).contains(&next) {
+        if !(2..=MAX_ATTEMPTS).contains(&next) || self.asks_too_long() {
             return None;
         }
         if let Self::Status {
@@ -219,7 +244,7 @@ impl ProviderError {
             ..
         } = self
         {
-            return (*asked <= RETRY_AFTER_CAP).then_some(*asked);
+            return Some(*asked);
         }
         let base = Duration::from_secs(1) * 2_u32.pow(next - 2);
         let factor = 1.0 + 0.3 * jitter.clamp(-1.0, 1.0);

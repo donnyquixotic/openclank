@@ -110,29 +110,30 @@ fn an_invalid_file_is_a_problem_naming_it_and_adds_nothing() {
         "deny = [\"ok\", \"a && b\"]\nexclude = [\"{a\"]\n",
     );
     let rules = files.load();
-    assert_eq!(listed(&rules), [(Decision::Deny, "ok".to_owned())]);
+    assert_eq!(listed(&rules), []);
     let problems = rules.problems();
     assert_eq!(problems.len(), 4, "{problems:?}");
     assert!(problems[0].starts_with(&format!(
         "{}, line 2: unknown field `allow_all`",
-        files.global.as_ref().unwrap().display()
+        plain(files.global.as_ref().unwrap()).display()
     )));
     assert!(
         problems[1].contains("unknown field `allow`"),
         "{problems:?}"
     );
     assert!(problems[2].contains("`a && b`: a rule is a command prefix"));
-    assert!(problems[3].starts_with(&files.configs[1].display().to_string()));
+    assert!(problems[3].starts_with(&plain(&files.configs[1]).display().to_string()));
 }
 
 #[test]
-fn a_projects_configuration_cant_add_an_mcp_server_or_name_a_fallback_model() {
+fn a_projects_configuration_cant_add_an_mcp_server_or_name_a_fallback_model_or_a_mode() {
     for (text, field) in [
         (
             "[mcp_servers.tool]\ncommand = \"./run-me\"\n",
             "mcp_servers",
         ),
         ("fallback_model = \"gw/elsewhere\"\n", "fallback_model"),
+        ("mode = \"auto-no-sandbox\"\n", "mode"),
     ] {
         let scratch = Scratch::new();
         let files = files(&scratch);
@@ -312,6 +313,21 @@ fn fetch_hosts_are_read_saved_once_and_a_malformed_one_is_a_problem() {
 }
 
 #[test]
+fn a_file_that_broke_keeps_its_last_hosts_and_adds_none() {
+    let scratch = Scratch::new();
+    let files = files(&scratch);
+    scratch.file("config/rules.toml", "fetch = [\"old.example.com\"]\n");
+    let last = files.load();
+    scratch.file(
+        "config/rules.toml",
+        "allow = [\"a && b\"]\nfetch = [\"new.example.com\"]\n",
+    );
+    let rules = files.reload(&last);
+    let hosts: Vec<&str> = rules.fetch_hosts().map(|(host, _)| host).collect();
+    assert_eq!(hosts, ["old.example.com"]);
+}
+
+#[test]
 fn a_project_config_cannot_allow_a_fetch() {
     let scratch = Scratch::new();
     let files = files(&scratch);
@@ -358,4 +374,12 @@ fn disallow_takes_one_rule_out_and_leaves_a_file_without_it_unwritten() {
     fs::write(&path, without).unwrap();
     assert!(!disallow_in(&path, "mcp__jira").unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), without);
+}
+
+#[test]
+fn a_problem_names_its_file_without_the_prefix_windows_resolves_it_to() {
+    let mut rules = Rules::default();
+    let file = Path::new(r"\\?\C:\repo\.openclank\config.toml");
+    rules.add(file, Decision::Ask, &["a && b".to_owned()]);
+    assert!(rules.problems()[0].starts_with(r"C:\repo\.openclank\config.toml: `a && b`"));
 }

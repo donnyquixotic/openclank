@@ -11,18 +11,13 @@
 
 mod admit;
 mod approval;
-mod calls;
-mod change_display;
-mod commands;
-use crate::tools::mcp::McpServers;
-use crate::tools::web_fetch::Fetcher;
-use commands::Refusal;
-use std::num::NonZeroUsize;
 mod attach;
 mod background;
-pub use background::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
 mod background_command;
 mod bound;
+mod calls;
+pub(crate) mod change_display;
+mod commands;
 mod compact;
 mod delegate;
 mod diff;
@@ -52,6 +47,7 @@ mod web_fetch;
 mod worker;
 
 use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -66,12 +62,15 @@ use crate::permissions::{RuleFiles, Rules, Written};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Binding, ChildOf, Conversation, Header, InputSource, InputState, ModeSet, Money, Op,
-    PermissionMode, Record, RecordBody, SCHEMA, Seq, SkillLoaded, Spending, SpendingOverflow,
-    StoreError, Usage, UserInput, Writer,
+    PermissionMode, Record, RecordBody, Refusal, SCHEMA, Seq, SkillLoaded, Spending,
+    SpendingOverflow, StoreError, Usage, UserInput, Writer,
 };
 use crate::redact::Redactor;
 use crate::skills::{Folders, Skills};
 use crate::tools::FileTools;
+use crate::tools::mcp::McpServers;
+use crate::tools::web_fetch::Fetcher;
+pub use background::{DEFAULT_MAX_AGENTS, MOST_AGENTS};
 use calls::{Offering, Registry, registry};
 pub use commands::Ending;
 use error::error_message;
@@ -223,9 +222,6 @@ pub struct Session {
     system: Vec<SystemBlock>,
     /// The running turn's prefix: the system prompt with its guidance.
     prefix: Vec<SystemBlock>,
-    /// About how many tokens the system prompt and tools of the last
-    /// completed request took; `None` before the first.
-    prefix_measured: Option<u64>,
     limits: Limits,
     tools: Registry,
     files: Option<Arc<FileTools>>,
@@ -272,11 +268,8 @@ pub struct Session {
     quitting: bool,
     /// `exec`'s spending limit, shared with the agents; `None` without one.
     limit: Option<Arc<limit::Limit>>,
-    /// Set by `/compact`, with its focus: the conversation is compacted once
-    /// no turn runs.
-    compact_asked: Option<String>,
-    /// The mode before `/plan`, while planning.
-    planned_from: Option<PermissionMode>,
+    compaction: compact::Compaction,
+    planning: plan::Planning,
     /// The goal `/goal` set, while one is.
     goal: Option<goal::Pursuit>,
     hooks: Arc<crate::hooks::Hooks>,
@@ -288,13 +281,8 @@ pub struct Session {
     /// The agent this session runs, as a hook is told; `None` for yours.
     agent_type: Option<String>,
 
-    /// Set by accepting a plan, with whether to clear the context first:
-    /// the work starts once no turn runs.
-    plan_accepted: Option<bool>,
     /// Stops the read of changes running for `/diff` or `v`, if any.
     reading: Option<CancellationToken>,
-    /// The automatic compactions since a request last left enough room.
-    compactions_in_a_row: u32,
     /// The background agents running now, in the order they started.
     background: Vec<background::Running>,
     /// The background agents that ended and aren't reported yet.
@@ -408,7 +396,6 @@ impl Session {
             models: setup.models,
             next: None,
             prefix: setup.system.clone(),
-            prefix_measured: None,
             system: setup.system,
             limits: setup.limits,
             tools: registry(
@@ -439,10 +426,9 @@ impl Session {
             prompt: None,
             inbox: None,
             quitting: false,
-            compact_asked: None,
+            compaction: compact::Compaction::default(),
             limit: None,
-            planned_from: None,
-            plan_accepted: None,
+            planning: plan::Planning::default(),
             goal: None,
             hooks: Arc::clone(&setup.hooks),
             hook_runner: setup.hook_runner.clone(),
@@ -450,7 +436,6 @@ impl Session {
             agent_type: None,
 
             reading: None,
-            compactions_in_a_row: 0,
             background: Vec::new(),
             ended: Vec::new(),
             commands: Vec::new(),

@@ -4,59 +4,78 @@
 
 use std::sync::Arc;
 
-use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::frontend::{EventKind, ListedRule, Permissions};
 use crate::permissions::{
-    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, Rule, RuleFiles, disallow_in,
+    Autonomy, BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, ModeChoice, Rule, RuleFiles,
+    always_denied, disallow_in,
 };
-use crate::record::{ModeSet, PermissionMode, RecordBody};
+use crate::record::{ModeSet, PermissionMode, RecordBody, Refusal};
+use crate::tools::command::{AutoRuns, Shell};
 
 /// Why `/permissions add` refuses a wildcard or quotes.
 const NO_WILDCARD: &str = "Not a rule: a rule is a command prefix and needs no wildcard or quotes; `cargo` covers `cargo build`.";
+
+/// What a note says of a rules file that broke during the session.
+const STILL_APPLY: &str = "The rules and exclusions read before it broke still apply; your next message after a fix reads it again.";
 
 /// The docs' page that lists the hosts `web_fetch` reaches without asking.
 const DOCUMENTATION_HOSTS_PAGE: &str = "https://openclank.ai/docs/tools";
 
 impl Session {
-    /// Switches to `mode`, recording the change. Auto mode is refused, with
-    /// why, where it can't start.
-    pub(super) fn set_mode(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
-        if mode == PermissionMode::Auto
-            && let Some(why) = self.auto_refused()
+    /// Switches to `choice` as you asked, which leaves planning unless it's
+    /// refused.
+    pub(super) fn set_mode(&mut self, choice: ModeChoice) -> Result<(), SessionError> {
+        if self.change_mode(choice)? {
+            self.planning.leave();
+        }
+        Ok(())
+    }
+
+    /// The mode in force, with whether auto runs in the sandbox as the
+    /// command backend says.
+    pub(super) fn mode_choice(&self) -> ModeChoice {
+        let auto = || self.shell.as_ref().map(|shell| shell.auto());
+        if self.mode() == PermissionMode::Auto && auto() == Some(Ok(AutoRuns::Unsandboxed)) {
+            ModeChoice::AutoWithoutSandbox
+        } else {
+            self.mode().into()
+        }
+    }
+
+    /// Switches to `choice`, recording its mode, and returns whether it was
+    /// taken: refused, with why, where auto can't start. The commands'
+    /// sandbox goes with it, so every change of the mode comes through
+    /// here; an agent's own leaves the sandbox, which it shares, alone.
+    /// Nothing is recorded for the mode in force.
+    pub(super) fn change_mode(&mut self, choice: ModeChoice) -> Result<bool, SessionError> {
+        if choice == self.mode_choice() {
+            return Ok(true);
+        }
+        if self.parent.is_none()
+            && let Some(switched) = self.shell.as_ref().map(|shell| shell.switch(choice))
         {
-            return self.refuse(Refusal::Mode, &why);
+            match switched {
+                Ok(runs) => self.emit(EventKind::AutoRuns(runs)),
+                Err(why) => {
+                    self.refuse(Refusal::Mode, &why)?;
+                    return Ok(false);
+                }
+            }
         }
-        self.change_mode(mode)
-    }
-
-    /// Switches to auto with the sandbox off for the rest of the session,
-    /// recording the switch even in auto already, so the interface shows
-    /// it; refused, with why, where auto can't start.
-    pub(super) fn set_auto_without_sandbox(&mut self) -> Result<(), SessionError> {
-        if let Some(Err(why)) = self.shell.as_ref().map(|shell| shell.drop_sandbox()) {
-            return self.refuse(Refusal::Mode, &why);
-        }
-        self.emit(EventKind::SandboxOff);
-        self.mode = PermissionMode::Auto;
+        self.mode = choice.mode();
         self.append(RecordBody::Mode(ModeSet { mode: self.mode }))?;
-        Ok(())
+        Ok(true)
     }
 
-    /// Why auto can't start, as the command backend says; nothing
-    /// stops it where no command runs.
-    fn auto_refused(&self) -> Option<String> {
-        self.shell.as_ref().and_then(|shell| shell.auto().err())
-    }
-
-    /// Records `mode` as the mode from now on, unless it already is.
-    pub(super) fn change_mode(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
-        if mode == self.mode() {
-            return Ok(());
+    /// Turns the network of sandboxed commands on or off.
+    pub(super) fn set_network(&self, network: bool) {
+        if let Some(shell) = &self.shell {
+            let runs = shell.set_network(network);
+            if self.parent.is_none() {
+                self.emit(EventKind::AutoRuns(runs));
+            }
         }
-        self.mode = mode;
-        self.append(RecordBody::Mode(ModeSet { mode }))?;
-        Ok(())
     }
 
     /// Shows the mode and every rule with where it came from, the hosts
@@ -129,14 +148,19 @@ impl Session {
 
     /// Adds the allow rule `text` to the project's rules file, or with `add`
     /// false takes it out of that file and your global `rules.toml`; then
-    /// reads the rules again and shows them. Text that isn't a rule, a rule
+    /// reads the rules again and shows them. Text that isn't a rule, one to
+    /// add that you have or a deny always refuses, one to remove that
     /// neither file holds and a failure to change a file are refused, with
     /// why.
     pub(super) fn change_allow_rule(&mut self, text: &str, add: bool) -> Result<(), SessionError> {
+        let shell = self
+            .shell
+            .as_ref()
+            .map_or(Shell::Bash, |shell| shell.shell());
         let changed = self
             .rule_files
             .as_ref()
-            .map(|files| edit_allow_rule(files, text, add));
+            .map(|files| edit_allow_rule(files, text, add, shell));
         // A removal can change one file before failing on the next.
         self.reload_rules()?;
         if let Some(Err(why)) = changed {
@@ -148,11 +172,28 @@ impl Session {
 
     /// Reads the rules files again, so a change to one applies from this
     /// turn on. The lasting answers any thread gave are taken first, so
-    /// what the files say now wins over an "always" removed from them.
+    /// what the files say now wins over an "always" removed from them. A
+    /// file that broke keeps what was last read from it, and a note says so,
+    /// once for each problem.
     pub(super) fn reload_rules(&mut self) -> Result<(), SessionError> {
         self.take_lasting()?;
-        if let Some(files) = &self.rule_files {
-            self.rules = Arc::new(files.load());
+        let Some(files) = &self.rule_files else {
+            return Ok(());
+        };
+        let rules = files.reload(&self.rules);
+        let notes: Vec<String> = rules
+            .problems()
+            .iter()
+            .filter(|problem| !self.rules.problems().contains(problem))
+            .map(|problem| {
+                self.redactor
+                    .redact(&format!("{problem}. {STILL_APPLY}"))
+                    .into_owned()
+            })
+            .collect();
+        self.rules = Arc::new(rules);
+        if !notes.is_empty() {
+            self.emit(EventKind::Found(notes));
         }
         Ok(())
     }
@@ -162,7 +203,7 @@ impl Session {
         &'a self,
         workspace: &'a crate::workspace::Workspace,
         locate: &'a (dyn Fn(&str) -> Option<std::path::PathBuf> + Sync),
-        shell: crate::tools::command::Shell,
+        shell: Shell,
     ) -> Context<'a> {
         Context {
             locate,
@@ -183,13 +224,16 @@ impl Session {
 /// that file and the global one, leaving their deny and ask rules, their
 /// hosts and a repository's configuration as they are; `Err` says why it
 /// didn't, and what it did first.
-fn edit_allow_rule(files: &RuleFiles, text: &str, add: bool) -> Result<(), String> {
+fn edit_allow_rule(files: &RuleFiles, text: &str, add: bool, shell: Shell) -> Result<(), String> {
     if add && text.contains(['*', '\'', '"']) {
         return Err(NO_WILDCARD.to_owned());
     }
     let rule = Rule::parse(Decision::Allow, text, files.project())
         .map_err(|invalid| format!("Not a rule: {invalid}"))?;
     if add {
+        if let Some(why) = needless(&rule, files, shell) {
+            return Err(format!("Not added: {why}"));
+        }
         return files
             .save(&[rule])
             .map_err(|error| format!("The rule was not saved: {error}"));
@@ -215,4 +259,28 @@ fn edit_allow_rule(files: &RuleFiles, text: &str, add: bool) -> Result<(), Strin
     removed
         .map(drop)
         .ok_or_else(|| format!("No allow rule of yours reads `{text}`."))
+}
+
+/// Why adding `rule` would change nothing, as `files` read now: you have it
+/// already, a deny refuses all it covers in `shell`, or it names a tool of an
+/// MCP server you allow.
+fn needless(rule: &Rule, files: &RuleFiles, shell: Shell) -> Option<String> {
+    let rules = files.load();
+    let text = rule.to_string();
+    // The project's file is read after the global one, and named when both
+    // hold the rule.
+    let yours = rules
+        .rules()
+        .iter()
+        .rfind(|held| held.decision() == Decision::Allow && held.to_string() == text);
+    let already = |held: &Rule| {
+        format!(
+            "`{held}` is already an allow rule of yours, in {}.",
+            held.source().display()
+        )
+    };
+    yours
+        .map(already)
+        .or_else(|| always_denied(rule, &rules, shell))
+        .or_else(|| rules.matching_tool(Decision::Allow, &text).map(already))
 }

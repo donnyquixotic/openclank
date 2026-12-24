@@ -13,17 +13,19 @@ use tokio_util::sync::CancellationToken;
 use super::Session;
 use super::SessionError;
 use super::bound;
-use super::commands::Refusal;
 use super::step::Ended;
 use crate::frontend::EventKind;
 use crate::provider::{Capabilities, ContentBlock, Message, MessageRole, ToolChoice};
 use crate::record::{
-    Compacted, CompactedInTurn, Conversation, Cut, CutAt, ErrorClass, Op, RecordBody,
+    Compacted, CompactedInTurn, Conversation, Cut, CutAt, ErrorClass, Op, RecordBody, Refusal,
     RequestOutcome, RequestStatus,
 };
 
 /// The turns a compaction keeps as they were, the last one included.
 const KEPT_TURNS: u32 = 2;
+
+/// What `/compact` says when it has nothing to summarize.
+const NOTHING_TO_COMPACT: &str = "Nothing to compact yet: the last turns are kept as they are.";
 
 /// Why a turn stops when two compactions in a row couldn't free room.
 pub(super) const STILL_FULL: &str = "The context is still full after two compactions: the latest results are too large for this model's window. Ask for less at once, or switch to a model with a larger window.";
@@ -38,17 +40,46 @@ const MAX_COMPACTIONS_IN_A_ROW: u32 = 2;
 /// What the model is asked for, after the turns it summarizes.
 pub(super) const SUMMARY_PROMPT: &str = "Summarize the conversation so far, so that you can continue the work from the summary alone. Keep the user's goals and instructions, the decisions made and why, the files read or changed and how, the commands run and what they showed, and what remains to be done. Be specific and brief. Reply with the summary only.";
 
+/// What compaction keeps from one request or turn to the next.
+#[derive(Default)]
+pub(super) struct Compaction {
+    /// Set by `/compact`, with its focus: the conversation is compacted once
+    /// no turn runs.
+    asked: Option<String>,
+    /// The automatic compactions since a request last left enough room.
+    in_a_row: u32,
+    /// About how many tokens the system prompt and tools of the last
+    /// completed request took; `None` before the first.
+    prefix_measured: Option<u64>,
+}
+
+impl Compaction {
+    pub(super) fn ask(&mut self, focus: String) {
+        self.asked = Some(focus);
+    }
+
+    /// Whether the automatic compactions in a row reached their limit.
+    const fn is_spent(&self) -> bool {
+        self.in_a_row >= MAX_COMPACTIONS_IN_A_ROW
+    }
+}
+
 impl Session {
-    /// Compacts the conversation when `/compact` asked for it.
+    /// Compacts the conversation when `/compact` asked for it, unless only
+    /// the last compaction's summary comes before the turns it keeps.
     pub(super) async fn compact_if_asked(
         &mut self,
         quit: &CancellationToken,
     ) -> Result<(), SessionError> {
-        let Some(focus) = self.compact_asked.take() else {
+        let Some(focus) = self.compaction.asked.take() else {
             return Ok(());
         };
         if self.quitting {
             return Ok(());
+        }
+        let folded = self.fold()?;
+        if folded.only_summary_before(first_kept_turn(&folded)) {
+            return self.refuse(Refusal::Compact, NOTHING_TO_COMPACT);
         }
         // Between turns, on the model the next turn would run on: a planner
         // only while planning.
@@ -67,10 +98,7 @@ impl Session {
     ) -> Result<bool, SessionError> {
         let folded = self.fold()?;
         let Some((kept_from, earlier)) = earlier_turns(&folded) else {
-            self.refuse(
-                Refusal::Compact,
-                "Nothing to compact yet: the last turns are kept as they are.",
-            )?;
+            self.refuse(Refusal::Compact, NOTHING_TO_COMPACT)?;
             return Ok(false);
         };
         let Some((op, summary)) = self.summarize(earlier, focus, cancel).await? else {
@@ -170,7 +198,7 @@ impl Session {
                     },
                 ));
             };
-            let ended = Ended::of(
+            let mut ended = Ended::of(
                 outcome,
                 &self.redactor,
                 (attempt + 1, self.pause.jitter()),
@@ -187,10 +215,10 @@ impl Session {
                 cost_usd: cost,
                 stop_reason: ended.stop.as_ref().map(Into::into),
             })?;
-            let Some(delay) = ended.retry else {
+            let Some(retry) = ended.retry.take() else {
                 break ended;
             };
-            if !self.wait(delay, cancel).await? {
+            if !self.wait(retry, cancel).await? {
                 waited_out = false;
                 break ended;
             }
@@ -233,7 +261,7 @@ impl Session {
         // prefix counts: it may have grown since the context was recorded.
         let prefix_gained = self
             .prefix_tokens()
-            .saturating_sub(self.prefix_measured.unwrap_or(0));
+            .saturating_sub(self.compaction.prefix_measured.unwrap_or(0));
         Ok(Some(
             folded
                 .context
@@ -263,10 +291,10 @@ impl Session {
             .context_needed(&caps)?
             .is_none_or(|needed| needed <= u64::from(caps.max_context))
         {
-            self.compactions_in_a_row = 0;
+            self.compaction.in_a_row = 0;
             return Ok(None);
         }
-        if self.compactions_in_a_row >= MAX_COMPACTIONS_IN_A_ROW {
+        if self.compaction.is_spent() {
             self.refuse(Refusal::Compact, STILL_FULL)?;
             return Ok(Some(STILL_FULL));
         }
@@ -289,7 +317,7 @@ impl Session {
             };
             Some(cut)
         };
-        self.compactions_in_a_row += 1;
+        self.compaction.in_a_row += 1;
         let compacted = match cut {
             // Only `/compact` says there is nothing to compact; this request
             // goes as it is.
@@ -299,10 +327,7 @@ impl Session {
         };
         // The second refusal in a row stops the turn at once; a cancel ends
         // it as a cancel instead.
-        if !compacted
-            && !cancel.is_cancelled()
-            && self.compactions_in_a_row >= MAX_COMPACTIONS_IN_A_ROW
-        {
+        if !compacted && !cancel.is_cancelled() && self.compaction.is_spent() {
             self.refuse(Refusal::Compact, STILL_FULL)?;
             return Ok(Some(STILL_FULL));
         }
@@ -322,7 +347,7 @@ impl Session {
     /// tools took, which the next estimate counts any growth from.
     pub(super) fn append_outcome(&mut self, outcome: RequestOutcome) -> Result<(), SessionError> {
         if outcome.status == RequestStatus::Completed {
-            self.prefix_measured = Some(self.prefix_tokens());
+            self.compaction.prefix_measured = Some(self.prefix_tokens());
         }
         self.append(RecordBody::RequestOutcome(outcome))?;
         Ok(())

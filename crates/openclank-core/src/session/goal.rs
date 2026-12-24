@@ -12,13 +12,12 @@ use std::mem;
 
 use tokio_util::sync::CancellationToken;
 
-use super::commands::Refusal;
 use super::compact::{Aside, STILL_FULL, TOO_LARGE_ALONE};
 use super::{Session, SessionError};
 use crate::frontend::Submission;
 use crate::provider::{ContentBlock, Message, MessageRole};
 use crate::record::{
-    ErrorClass, Goal, GoalStop, InputSource, InputState, RecordBody, Seq, TurnEnd, Verdict,
+    ErrorClass, Goal, GoalStop, InputSource, InputState, RecordBody, Refusal, Seq, TurnEnd, Verdict,
 };
 
 /// The most characters a condition holds, as in Claude Code.
@@ -209,9 +208,9 @@ impl Session {
             Verdict::NotMet => {
                 let reason = match self.limit.as_deref() {
                     Some(limit) => format!(
-                        "{reason}\n\nSpent so far: {} of ${}.",
+                        "{reason}\n\nSpent so far: {} of {}.",
                         limit.spent().shown(),
-                        limit.usd
+                        limit.usd.shown()
                     ),
                     None => reason,
                 };

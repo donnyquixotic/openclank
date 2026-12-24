@@ -3,7 +3,8 @@
 //! conversation or from the plan alone.
 
 use super::*;
-use crate::frontend::{Command, Submission};
+use crate::frontend::{Command, ModelRole, Submission};
+use crate::permissions::ModeChoice;
 use crate::record::{Binding, Compacted, InputSource, ModeSet, PermissionMode, UserInput};
 use crate::session::inbox::Inbound;
 
@@ -155,10 +156,10 @@ fn a_running_session_accepts_the_plan_once_the_planning_turn_ends() {
         matches!(
             after_plan[..],
             [
-                RecordBody::Compacted(_),
                 RecordBody::Mode(ModeSet {
                     mode: PermissionMode::Ask
                 }),
+                RecordBody::Compacted(_),
                 RecordBody::UserInput(UserInput { text, .. }),
             ] if text == "The plan is accepted, and the session is back in the mode it was in before planning. Implement it now."
         ),
@@ -406,4 +407,136 @@ fn a_switch_that_names_no_effort_keeps_the_sessions() {
         })
         .unwrap();
     assert_eq!(switched.effort, Some(crate::record::Effort::High));
+}
+
+#[test]
+fn a_planner_set_in_the_session_makes_the_next_plan() {
+    let planner = Arc::new(FakeProvider::new(vec![reply("1. Add x.")]));
+    let other = Arc::new(FakeProvider::new(Vec::new()));
+    let mut h = with_planner(vec![reply("Never.")], &planner, &other, Roles::default());
+    send(
+        &mut h,
+        Command::SetRole {
+            role: ModelRole::Planner,
+            model: planner_role().planner,
+        },
+    );
+    send(&mut h, Command::Plan("Plan: add x".to_owned()));
+    run(&mut h);
+    assert_eq!(turn_models(&h), ["fake/planner"]);
+}
+
+#[test]
+fn a_plan_is_accepted_once_as_the_last_answer_says() {
+    let mut h = planned();
+    send(&mut h, Command::AcceptPlan { clear: true });
+    send(&mut h, Command::AcceptPlan { clear: false });
+    h.session.accept_plan_if_asked().unwrap();
+    let accepted = h.bodies();
+    assert!(
+        !accepted
+            .iter()
+            .any(|body| matches!(body, RecordBody::Compacted(_)))
+    );
+    h.session.accept_plan_if_asked().unwrap();
+    assert_eq!(h.bodies(), accepted);
+    send(&mut h, Command::AcceptPlan { clear: false });
+    h.session.accept_plan_if_asked().unwrap();
+    assert_eq!(errors(&h), ["No plan is waiting: /plan starts one."]);
+}
+
+#[test]
+fn a_clear_start_before_any_plan_is_refused_once_and_planning_goes_on() {
+    let mut h = harness(Vec::new());
+    send(&mut h, Command::Plan("Plan: add x".to_owned()));
+    send(&mut h, Command::AcceptPlan { clear: true });
+    h.session.accept_plan_if_asked().unwrap();
+    h.session.accept_plan_if_asked().unwrap();
+    assert_eq!(errors(&h), ["There is no plan to start from yet."]);
+    assert_eq!(h.session.mode(), PermissionMode::Read);
+    send(&mut h, Command::AcceptPlan { clear: false });
+    h.session.accept_plan_if_asked().unwrap();
+    assert_eq!(h.session.mode(), PermissionMode::Ask);
+}
+
+/// Accepts the plan, as `h` answers it.
+fn accept(h: &mut Harness) {
+    send(h, Command::AcceptPlan { clear: false });
+    h.session.accept_plan_if_asked().unwrap();
+}
+
+#[test]
+fn a_refused_switch_to_auto_leaves_the_plan_waiting_and_a_taken_one_doesnt() {
+    let planned_without_sandbox = || {
+        let mut h = planned();
+        let mut backend = shell::Backend::default();
+        backend.auto = Err("no sandbox".to_owned());
+        h.session.shell = Some(Arc::new(backend));
+        h
+    };
+    let mut refused = planned_without_sandbox();
+    send(&mut refused, Command::SetMode(PermissionMode::Auto));
+    assert_eq!(refused.session.mode(), PermissionMode::Read);
+    accept(&mut refused);
+    assert_eq!(errors(&refused), ["no sandbox"]);
+    assert_eq!(refused.session.mode(), PermissionMode::Ask);
+
+    let mut taken = planned_without_sandbox();
+    send(&mut taken, Command::AutoWithoutSandbox);
+    accept(&mut taken);
+    assert_eq!(errors(&taken), ["No plan is waiting: /plan starts one."]);
+    assert_eq!(taken.session.mode(), PermissionMode::Auto);
+}
+
+#[test]
+fn accepting_a_plan_whose_auto_cant_come_back_records_only_why() {
+    for clear in [false, true] {
+        let mut h = harness(vec![reply("1. Add x.")]);
+        h.session.shell = Some(Arc::new(shell::Backend::default()));
+        send(&mut h, Command::SetMode(PermissionMode::Auto));
+        send(&mut h, Command::Plan("Plan: add x".to_owned()));
+        run(&mut h);
+        let mut broken = shell::Backend::default();
+        broken.auto = Err("no sandbox".to_owned());
+        h.session.shell = Some(Arc::new(broken));
+        let before = h.bodies().len();
+        send(&mut h, Command::AcceptPlan { clear });
+        h.session.accept_plan_if_asked().unwrap();
+        assert!(matches!(&h.bodies()[before..], [RecordBody::Error(_)]));
+        assert_eq!(errors(&h), ["no sandbox"]);
+        assert_eq!(h.session.mode(), PermissionMode::Read);
+    }
+}
+
+#[test]
+fn a_plan_made_from_either_auto_turns_the_sandbox_on_and_accepting_it_returns_to_that_auto() {
+    for (switch, choice) in [
+        (
+            Command::SetMode(PermissionMode::Auto),
+            PermissionMode::Auto.into(),
+        ),
+        (Command::AutoWithoutSandbox, ModeChoice::AutoWithoutSandbox),
+    ] {
+        let mut h = harness(vec![reply("1. Add x.")]);
+        let backend = shell::Backend::default();
+        let switched = Arc::clone(&backend.switched);
+        h.session.shell = Some(Arc::new(backend));
+        send(&mut h, switch);
+        send(&mut h, Command::Plan("Plan: add x".to_owned()));
+        let read = PermissionMode::Read.into();
+        assert_eq!(*switched.lock().unwrap(), Some(read));
+        run(&mut h);
+        accept(&mut h);
+        assert_eq!(*switched.lock().unwrap(), Some(choice));
+        assert_eq!(h.session.mode(), PermissionMode::Auto);
+    }
+}
+
+#[test]
+fn a_switch_outside_planning_says_nothing_of_the_planner() {
+    let planner = Arc::new(FakeProvider::new(Vec::new()));
+    let other = Arc::new(FakeProvider::new(Vec::new()));
+    let mut h = with_planner(Vec::new(), &planner, &other, planner_role());
+    send(&mut h, Command::SetModel(other_model()));
+    assert_eq!(errors(&h), Vec::<String>::new());
 }

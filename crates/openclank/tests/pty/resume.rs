@@ -39,7 +39,7 @@ fn continue_shows_the_conversation_used_last_and_goes_on_with_it() {
     exec(&dir, "work", "the first question");
     let mut terminal = Terminal::arguments(&dir, &["--continue"]);
     terminal.trust();
-    terminal.wait_for("nothing that was interrupted runs again");
+    terminal.wait_for("○ ask · echo");
     // A resumed session isn't a first one, so it doesn't name `/init`.
     assert!(!terminal.shown().contains("/init"), "{}", terminal.shown());
     // The echo model answered with the question, so the earlier
@@ -355,7 +355,7 @@ fn continue_opens_the_session_used_last_and_passes_over_one_you_sent_nothing_in(
             == count
     };
     let mut resumed = Terminal::arguments(&dir, &["--resume", &older]);
-    resumed.wait_for("nothing that was interrupted runs again");
+    resumed.wait_for("○ ask · echo");
     resumed.submit("charlie");
     until(|| turns(3), "the resumed turn", || resumed.shown());
     assert!(resumed.quit(), "{}", resumed.shown());
@@ -429,8 +429,14 @@ fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() 
     turns(2);
     terminal.submit("/resume");
     terminal.wait_for("Last message:");
+    let start = terminal.written().len();
     terminal.send(b"\r");
-    terminal.wait_for("resumed;");
+    // Written as each session shows the fullscreen view.
+    until(
+        || terminal.written()[start..].contains("\x1b[?1000h"),
+        "the session to be resumed",
+        || terminal.shown(),
+    );
     terminal.submit("after-the-resume");
     turns(3);
     let modes: Vec<Value> = records(&dir)
@@ -442,90 +448,130 @@ fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() 
     assert!(terminal.quit());
 }
 
-/// Starts a session on the echo model in `dir`, turns the sandbox off,
-/// submits `then`, and clears: the mode the next session records first,
-/// and what was drawn after the clear.
-fn cleared_after_the_sandbox_went_off(dir: &Path, then: Option<&str>) -> (Value, String) {
-    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
-    let mut terminal = Terminal::arguments(dir, &[]);
-    terminal.trust();
-    terminal.wait_for("○ ask · echo");
-    terminal.submit("/permissions auto --no-sandbox");
-    terminal.wait_for("The sandbox is off");
-    if let Some(then) = then {
-        terminal.submit(then);
+/// Opens each kind of next session in `terminal`, which has had a message,
+/// and checks that each shows `mode`.
+pub(super) fn every_next_session_starts_in(terminal: &Terminal, mode: &str) {
+    let opened = |send: &dyn Fn()| {
+        let starts = |shown: &str| shown.matches("openclank v").count();
+        let before = starts(&terminal.shown());
+        send();
         until(
-            || modes(dir).len() == 3,
-            "the switch to be recorded",
+            || {
+                let shown = terminal.shown();
+                let last = shown.rsplit("openclank v").next().unwrap_or_default();
+                starts(&shown) > before && last.contains(&format!("{mode} · echo"))
+            },
+            &format!("the next session in {mode}"),
+            || terminal.shown(),
+        );
+    };
+    // A panel is drawn cell by cell, so its spaces aren't written.
+    let picked = |command: &str, asks: &str| {
+        let shown = || terminal.shown().replace(' ', "").matches(asks).count();
+        let asked = shown();
+        terminal.submit(command);
+        until(|| shown() > asked, asks, || terminal.shown());
+    };
+    opened(&|| terminal.submit("/clear"));
+    opened(&|| {
+        picked("/resume", "Lastmessage:");
+        terminal.send(b"\r");
+    });
+    opened(&|| {
+        picked("/fork", "conversation:");
+        terminal.send(b"\r");
+    });
+    opened(&|| {
+        picked("/setup", "Endpoints:");
+        terminal.send(b"\x1b");
+    });
+    opened(&|| terminal.submit("/mcp add files -- true"));
+    opened(&|| terminal.submit("/mcp remove files"));
+}
+
+/// The modes Shift+Tab records in `terminal`, whose sessions are in `dir`,
+/// pressed once for each of `drawn`, what the status line then draws; and
+/// whether the presses say the sandbox is off.
+pub(super) fn pressed(dir: &Path, terminal: &Terminal, drawn: &[&str]) -> (Vec<Value>, bool) {
+    // The sessions' files come in no order, so by when each was recorded.
+    let modes = || {
+        let mut switched: Vec<Value> = records(dir)
+            .into_iter()
+            .filter(|record| record["type"] == "mode")
+            .collect();
+        switched.sort_by_key(|record| record["at"].to_string());
+        switched
+    };
+    let started = modes().len();
+    let shown = terminal.shown().len();
+    for drawn in drawn {
+        let before = terminal.shown().len();
+        terminal.send(b"\x1b[Z");
+        // The next press goes on from the mode shown.
+        until(
+            || terminal.shown()[before..].contains(drawn),
+            &format!("the press to show {drawn}"),
             || terminal.shown(),
         );
     }
-    terminal.submit("/clear");
-    let next = || {
-        records(dir)
-            .iter()
-            .filter(|record| record["type"] == "header")
-            .map(|header| header["session"].clone())
-            .max_by(|one, other| one.as_str().cmp(&other.as_str()))
-    };
+    let off = terminal.shown()[shown..].contains("The sandbox is off");
+    let recorded = modes().split_off(started);
+    let modes = recorded.iter().map(|record| record["mode"].clone());
+    (modes.collect(), off)
+}
+
+#[test]
+fn each_next_session_starts_as_the_last_one_stood_and_a_new_process_as_its_launch_says() {
+    let dir = scratch("carried-mode");
+    let config = format!("model = \"echo/echo\"\n{SCROLLBACK}");
+    fs::write(dir.join("config/config.toml"), config).unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "auto", "--no-sandbox"]);
+    terminal.trust();
+    terminal.wait_for("auto (no sandbox) · echo");
+    terminal.submit("before-the-switch");
     until(
         || {
-            records(dir)
+            records(&dir)
                 .iter()
-                .filter(|record| record["type"] == "header")
-                .count()
-                == 2
+                .any(|record| record["type"] == "turn_finished")
         },
-        "a second session to start",
+        "the turn to end",
         || terminal.shown(),
     );
-    let session = next().unwrap();
-    let first_mode = || {
-        records(dir)
-            .into_iter()
-            .find(|record| record["type"] == "mode" && record["session"] == session)
-    };
-    until(|| first_mode().is_some(), "its mode", || terminal.shown());
-    until(
-        || {
-            terminal
-                .shown()
-                .rsplit("/clear")
-                .next()
-                .is_some_and(|after| after.contains(" · echo"))
-        },
-        "the new session to draw",
-        || terminal.shown(),
-    );
-    let after = terminal.shown().rsplit("/clear").next().unwrap().to_owned();
+    // The launch line's flag is spent once the sandbox is back on.
+    terminal.submit("/permissions auto");
+    terminal.wait_for("● sandbox ready");
+    every_next_session_starts_in(&terminal, "auto");
+    // Each handed on that Shift+Tab reaches auto without the sandbox.
+    // The status line redraws only the cells that change: auto's `a` stays
+    // for ask, and ask's for allow. The separator tells auto from auto (no
+    // sandbox).
+    let both = ["sk", "llow", "read", "auto (no sandbox)", "auto · ", "sk"];
+    let (modes, off) = pressed(&dir, &terminal, &both);
+    assert_eq!(modes, ["ask", "allow", "read", "auto", "auto", "ask"]);
+    assert!(off, "{}", terminal.shown());
+    terminal.submit("/permissions auto --no-sandbox");
+    terminal.wait_for("auto (no sandbox) · echo");
+    every_next_session_starts_in(&terminal, "auto (no sandbox)");
     assert!(terminal.quit(), "{}", terminal.shown());
-    (first_mode().unwrap()["mode"].clone(), after)
-}
-
-/// Each mode the sessions in `dir` have recorded, in order.
-fn modes(dir: &Path) -> Vec<Value> {
-    records(dir)
-        .into_iter()
-        .filter(|record| record["type"] == "mode")
-        .map(|record| record["mode"].clone())
-        .collect()
+    let mut terminal = Terminal::bare(&dir);
+    terminal.wait_for("○ ask · echo");
+    let (modes, off) = pressed(&dir, &terminal, &["llow", "read", "auto", "sk"]);
+    assert_eq!(modes, ["allow", "read", "auto", "ask"]);
+    assert!(!off, "{}", terminal.shown());
+    assert!(terminal.quit(), "{}", terminal.shown());
 }
 
 #[test]
-fn clear_starts_as_the_program_did_after_the_sandbox_went_off_in_auto() {
-    let dir = scratch("clear-sandbox-off");
-    let (mode, after) = cleared_after_the_sandbox_went_off(&dir, None);
-    assert_eq!(mode, "ask", "{after}");
-    assert!(after.contains("ask · echo"), "{after}");
-    assert!(!after.contains("no sandbox"), "{after}");
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn clear_keeps_another_mode_picked_after_the_sandbox_went_off() {
-    let dir = scratch("clear-sandbox-off-read");
-    let (mode, after) = cleared_after_the_sandbox_went_off(&dir, Some("/permissions read"));
-    assert_eq!(mode, "read", "{after}");
-    assert!(after.contains("read · echo"), "{after}");
-    fs::remove_dir_all(dir).unwrap();
+fn a_session_handed_auto_whose_sandbox_broke_does_not_start() {
+    let dir = scratch("carried-broken");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "auto"]);
+    terminal.trust();
+    terminal.wait_for("○ auto · echo");
+    fs::create_dir(dir.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("work/.openclank")).unwrap();
+    terminal.submit("/clear");
+    terminal.wait_for("openclank: Not run: the sandbox can't protect");
+    assert!(!terminal.child.wait().unwrap().success());
 }

@@ -2,10 +2,10 @@
 //! change or a command, then how it ended.
 
 use std::borrow::Cow;
-use std::iter;
+use std::{iter, mem};
 
 use openclank_core::frontend::{Shown, View, delegation, delegation_line};
-use openclank_core::record::{Delegated, Op, RecordBody, ToolIntent};
+use openclank_core::record::{Delegated, Op, RecordBody, ToolIntent, ToolStatus};
 use openclank_core::tools::{TodoArgs, TodoStatus};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
@@ -47,7 +47,7 @@ impl Delegation {
     }
 
     pub(super) fn rows(&self, view: View) -> Vec<Row> {
-        vec![call_row(&self.call(view))]
+        vec![call_row(&self.call(view)).touching()]
     }
 }
 
@@ -78,11 +78,15 @@ impl Transcript {
     }
 
     /// Shows what a call another session asks for will do, as its question
-    /// opens: nothing it returns shows here.
+    /// opens: nothing it returns shows here, and a reply held back stays so.
     pub(crate) fn request(&mut self, display: &str) {
         let rows = change_rows(display);
-        self.end_reply();
+        if !self.reply.as_ref().is_some_and(|reply| reply.held) {
+            self.end_reply();
+        }
+        let settling = mem::take(&mut self.settling);
         self.finish(rows);
+        self.settling = settling;
     }
 
     /// Shows an error a delegated agent's session recorded, `message`
@@ -106,6 +110,11 @@ impl Transcript {
         self.activity.is_command(op)
     }
 
+    /// Whether a command the turn waits for runs outside the sandbox.
+    pub(crate) fn command_outside(&self) -> bool {
+        self.activity.command_outside()
+    }
+
     /// Shows what the view shows of a change allowed without a prompt, the
     /// todo list with each step's mark.
     pub(super) fn change(&mut self, op: Op, display: &str) {
@@ -114,7 +123,8 @@ impl Transcript {
             Some(Shown::Display(_)) if todo => {
                 if let Some(rows) = self.todo.as_ref().map(todo_rows) {
                     self.end_reply();
-                    self.finish(rows);
+                    let folded = self.minimal().then(Vec::new);
+                    self.push_unit(rows, folded, false);
                 }
             }
             shown => self.shown(op, shown, None),
@@ -141,7 +151,7 @@ impl Transcript {
     /// any: a display, which what the call returns hangs under, a line, or
     /// what the call returned.
     fn shown(&mut self, op: Op, shown: Option<Shown>, call: Option<&str>) {
-        let call = call.map(call_row);
+        let call = call.map(|call| call_row(call).touching());
         match shown {
             Some(Shown::Display(display)) => {
                 let rows = change_rows(&display);
@@ -157,7 +167,9 @@ impl Transcript {
             }
             Some(Shown::Line(line)) => {
                 self.end_reply();
-                let rows = call.into_iter().chain([heading_row(&line, note_style())]);
+                let rows = call
+                    .into_iter()
+                    .chain([heading_row(&line, note_style()).touching()]);
                 self.finish(rows.collect());
             }
             Some(Shown::Result(text)) => self.result(op, call, &text, None),
@@ -166,12 +178,20 @@ impl Transcript {
             Some(Shown::Failed {
                 text,
                 call: named,
-                refused,
+                status,
             }) => {
-                let how = if refused { " refused" } else { " failed" };
+                let (mark, how) = match status {
+                    ToolStatus::Denied => (Mark::Failed, " refused"),
+                    ToolStatus::Cancelled => (Mark::Stopped, " cancelled"),
+                    ToolStatus::Ok
+                    | ToolStatus::Error
+                    | ToolStatus::Timeout
+                    | ToolStatus::NotExecuted
+                    | ToolStatus::Interrupted => (Mark::Failed, " failed"),
+                };
                 let room = CALL_CELLS.saturating_sub(screen::width(how));
                 let ended = format!("{}{how}", screen::cut(&named, room));
-                let closing = marked(Mark::Failed, &ended, Mark::Failed.style());
+                let closing = marked(mark, &ended, mark.style());
                 self.result(op, call, &text, Some(closing));
             }
             None => {
