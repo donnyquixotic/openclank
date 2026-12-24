@@ -2,7 +2,7 @@
 //! endpoint's key or the name of the variable that holds it, tries the model
 //! with a short request, and only then saves the key and writes the
 //! configuration. Nothing is chosen for the user; the catalog marks one
-//! model per endpoint as recommended. Run again, it changes only the
+//! model of each shortlist as recommended. Run again, it changes only the
 //! endpoint and the model it sets up.
 
 mod commit;
@@ -214,7 +214,7 @@ pub(crate) fn set_up(cx: &mut Context<'_>) -> Result<(), SetupError> {
 /// after a failed try, or the key or the configuration cannot be saved.
 pub(crate) fn run(cx: &mut Context<'_>) -> Result<ModelRef, SetupError> {
     cx.say(
-        "OpenClank setup. Pick an endpoint and a model; nothing is chosen for you, and one model per endpoint is marked as recommended.",
+        "OpenClank setup. Pick an endpoint and a model; nothing is chosen for you, and where models are listed with prices, one is marked as recommended.",
     )?;
     let preset = choose_preset(cx)?;
     let id = endpoint_id(cx, preset)?;
