@@ -244,7 +244,7 @@ pub const FALLBACK: &str = "fallback";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WideFolder {
     Home,
-    /// `/`, or a drive's root on Windows.
+    /// `/`, or the root of a drive or a share on Windows.
     Root,
 }
 
@@ -270,6 +270,21 @@ pub const fn sandbox_off(wide: Option<WideFolder>) -> &'static str {
         }
         Some(WideFolder::Root) => {
             "The sandbox is off: commands run as you, without asking. This is a root folder, so file edits reach every file you can write too."
+        }
+    }
+}
+
+/// What leaving auto without the sandbox says while an agent or a command
+/// runs, in a workspace that is `wide`, where auto's sandbox, which an
+/// agent still in auto needs for its commands, is refused.
+#[must_use]
+pub const fn still_outside(wide: Option<WideFolder>) -> &'static str {
+    match wide {
+        None => {
+            "Commands already running finish outside the sandbox; agents use it from their next command."
+        }
+        Some(WideFolder::Home | WideFolder::Root) => {
+            "Commands already running finish outside the sandbox. Here, agents' next commands are refused; their file edits go on."
         }
     }
 }

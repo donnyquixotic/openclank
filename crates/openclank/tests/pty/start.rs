@@ -201,7 +201,13 @@ fn at_home_shift_tab_and_each_next_session_keep_auto_without_the_sandbox() {
     terminal.wait_for("○ auto (no sandbox) · echo");
     // The press to auto stays, saying why once, and later laps skip it.
     terminal.send(b"\x1b[Z");
-    let refused = || terminal.shown().matches("Auto's sandbox can't").count();
+    let refused = || {
+        let records = records(&dir);
+        records
+            .iter()
+            .filter(|record| record["type"] == "error")
+            .count()
+    };
     terminal.wait_for("Auto's sandbox can't protect your home folder");
     let lap = ["ask", "llow", "read", "auto (no sandbox)"];
     let (modes, off) = resume::pressed(&dir, &terminal, &[lap, lap].concat());
@@ -212,8 +218,13 @@ fn at_home_shift_tab_and_each_next_session_keep_auto_without_the_sandbox() {
     // A typed switch is refused too, and changes nothing.
     terminal.submit("/permissions auto");
     until(|| refused() == 2, "the refusal", || terminal.shown());
+    // One to the mode in force says nothing new.
+    let warned = || terminal.shown().matches("The sandbox is off").count();
+    let before = warned();
+    terminal.submit("/permissions auto --no-sandbox");
     terminal.submit("before-the-switch");
     terminal.wait_for("● done");
+    assert_eq!(warned(), before);
     resume::every_next_session_starts_in(&terminal, "auto (no sandbox)");
     assert!(terminal.quit(), "the session ends cleanly");
 }

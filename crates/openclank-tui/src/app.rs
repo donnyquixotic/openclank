@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
-use openclank_core::frontend::{Command, Event, EventKind, Submission, WideFolder, sandbox_off};
+use openclank_core::frontend::{
+    Command, Event, EventKind, Submission, WideFolder, sandbox_off, still_outside,
+};
 use openclank_core::provider::{EndpointId, ModelRef};
 use std::collections::{HashMap, VecDeque};
 
@@ -231,11 +233,6 @@ const EXIT_AGAIN: &str = "Press Ctrl+C again to exit";
 
 /// What a fork says where its copy ends.
 const FORKED: &str = "Forked here: the conversation before this is a copy. No file was changed, and the original session keeps its cost, /undo, agents and background commands.";
-
-/// What leaving auto without the sandbox says while an agent or a command
-/// runs.
-const STILL_OUTSIDE: &str =
-    "Commands already running finish outside the sandbox; agents use it from their next command.";
 
 /// A question the keys answer, which the terminal shows, and drains the
 /// input typed before it, before keys may answer it.
@@ -835,7 +832,7 @@ impl App {
             && (self.agents_running() + self.commands_running() > 0
                 || self.transcript.command_outside())
         {
-            rows.push(note_row(STILL_OUTSIDE));
+            rows.push(note_row(still_outside(self.wide_folder)));
         }
         if !rows.is_empty() {
             self.transcript.show(rows);

@@ -550,7 +550,8 @@ fn foreground_command(sandbox: Runs) -> Vec<Event> {
 
 #[test]
 fn leaving_auto_without_the_sandbox_says_what_still_runs_outside_it() {
-    const LINE: &str = "Commands already running finish outside the sandbox; agents use it from their next command.";
+    const PROJECT: &str = "Commands already running finish outside the sandbox; agents use it from their next command.";
+    const WIDE: &str = "Commands already running finish outside the sandbox. Here, agents' next commands are refused; their file edits go on.";
     let agent = vec![in_background(CHILD, "worker-1")];
     let mut app = sandbox(Sandbox::On, PermissionMode::Auto);
     app.apply(&agent[0]);
@@ -569,17 +570,23 @@ fn leaving_auto_without_the_sandbox_says_what_still_runs_outside_it() {
         result: String::new(),
         edit: None,
     })));
-    for (work, says) in [
+    let works = [
         (agent, true),
         (command, true),
         (foreground_command(Runs::Outside), true),
         (foreground_command(Runs::Sandboxed), false),
         (ended, false),
         (Vec::new(), false),
+    ];
+    for (wide, line) in [
+        (None, PROJECT),
+        (Some(WideFolder::Home), WIDE),
+        (Some(WideFolder::Root), WIDE),
     ] {
-        for by_key in [false, true] {
+        for ((work, says), by_key) in works.iter().flat_map(|work| [(work, false), (work, true)]) {
             let mut app = without_sandbox();
-            for event in &work {
+            app.wide_folder = wide;
+            for event in work {
                 app.apply(event);
             }
             said(&mut app);
@@ -589,11 +596,11 @@ fn leaving_auto_without_the_sandbox_says_what_still_runs_outside_it() {
                 switched(&mut app, PermissionMode::Ask);
             }
             let named = (!by_key).then_some("Mode: ask");
-            let expected: Vec<&str> = named.into_iter().chain(says.then_some(LINE)).collect();
+            let expected: Vec<&str> = named.into_iter().chain(says.then_some(line)).collect();
             assert_eq!(said(&mut app), expected, "by key: {by_key}");
             // Said once, and never on the way in.
             sandbox_turned_off(&mut app);
-            assert!(!said(&mut app).contains(&LINE.to_owned()));
+            assert!(!said(&mut app).contains(&line.to_owned()));
         }
     }
 }
