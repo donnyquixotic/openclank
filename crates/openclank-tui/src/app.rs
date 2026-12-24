@@ -31,7 +31,7 @@ use crate::command::{
 };
 use crate::input::{Edit, Input};
 use crate::menu::{Chose, Menu};
-use crate::picker::{Picked, Picker};
+use crate::picker::{Picked, Picker, Typing};
 use crate::prompt::{Kind, Prompt};
 use crate::remote::{Asking, Remote};
 use crate::resume::{Resumable, ResumeList, Sessions};
@@ -179,7 +179,8 @@ pub struct App {
     path_entries: Option<PathEntries>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
-    /// The question typing just closed.
+    /// The question typing closed since the terminal last looked, which it
+    /// takes on its next tick.
     typed_over: Option<Question>,
     /// Where what the interface takes in now was typed.
     keyboard: Keyboard,
@@ -270,10 +271,8 @@ enum Picking {
     Model,
     /// The confirmation about this turn.
     Undo(u32),
-    /// The offer to accept the plan, and whether an arrow moved in it.
-    Plan {
-        moved: bool,
-    },
+    /// The offer to accept the plan.
+    Plan,
     /// `/config`'s Config tab.
     Settings,
     /// `/effort`'s levels: the model's default, then lowest first.
@@ -327,7 +326,7 @@ impl Open {
                 | Picking::Autonomy(_)
                 | Picking::Permissions
                 // What you type goes to the model, still planning.
-                | Picking::Plan { .. } => true,
+                | Picking::Plan => true,
                 // A model line's choices filter.
                 Picking::Setting(_) => picker.filter().is_none(),
                 Picking::Model
@@ -792,7 +791,7 @@ impl App {
                         let choices = command::PLAN_CHOICES.map(str::to_owned).to_vec();
                         self.confirmations += 1;
                         self.picker = Picker::new("Accept the plan?", choices, 0)
-                            .map(|picker| Open::Picker(picker, Picking::Plan { moved: false }));
+                            .map(|picker| Open::Picker(picker, Picking::Plan));
                     }
                 }
                 RecordBody::Mode(_) => self.mode_set(previous_mode),
@@ -889,10 +888,7 @@ impl App {
             (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),
             (
                 None,
-                Some(Open::Picker(
-                    _,
-                    Picking::Undo(_) | Picking::Plan { .. } | Picking::TakeOver(_),
-                )),
+                Some(Open::Picker(_, Picking::Undo(_) | Picking::Plan | Picking::TakeOver(_))),
             ) => Some(Question::Confirmation(self.confirmations)),
             (None, _) => None,
         }
@@ -1104,7 +1100,7 @@ impl App {
             Picking::Model if code == KeyCode::Tab => return self.pick_default(),
             Picking::Model
             | Picking::Undo(_)
-            | Picking::Plan { .. }
+            | Picking::Plan
             | Picking::Effort
             | Picking::Theme
             | Picking::Mcp
@@ -1253,11 +1249,11 @@ impl App {
             }),
             // The last choice keeps planning: what is typed next goes to
             // the model, still in read mode.
-            Picking::Plan { .. } if index < 2 => {
+            Picking::Plan if index < 2 => {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
-            Picking::Plan { .. } | Picking::Status | Picking::Mcp | Picking::Permissions => None,
+            Picking::Plan | Picking::Status | Picking::Mcp | Picking::Permissions => None,
             Picking::Fork => self.fork_from(index),
             Picking::Effort => Some(Command::SetEffort(
                 index
@@ -1408,8 +1404,7 @@ impl App {
 
     /// Whether `key` closes the list open and goes into the input: a
     /// character where typing goes there, and Enter on a draft over the
-    /// offer to accept a plan, which the draft answers, unless an arrow
-    /// moved in the offer.
+    /// offer to accept a plan, which the draft answers.
     fn types_over(&self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Char(_) => {
@@ -1417,14 +1412,32 @@ impl App {
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                     && (self.typing_reaches_input() || self.slash_opens_menu(key.code))
             }
+            // Alt+Enter, a new line in the draft, doesn't accept either.
             KeyCode::Enter => {
-                !self.input.is_empty()
-                    && matches!(
-                        self.picker,
-                        Some(Open::Picker(_, Picking::Plan { moved: false }))
-                    )
+                !key.modifiers.contains(KeyModifiers::CONTROL) && self.draft_answers_offer()
             }
             _ => false,
+        }
+    }
+
+    /// Whether Enter sends the draft over the offer to accept a plan: one is
+    /// written, no approval or pairing question covers the offer, and no key
+    /// that moves the selection was pressed in it.
+    const fn draft_answers_offer(&self) -> bool {
+        self.pairing.is_none()
+            && self.prompt.is_none()
+            && !self.input.is_empty()
+            && matches!(&self.picker, Some(Open::Picker(picker, Picking::Plan)) if !picker.moved())
+    }
+
+    /// What typing does while a list is open, as its keys' line says.
+    fn typing(&self) -> Typing {
+        if self.draft_answers_offer() {
+            Typing::Sends
+        } else if self.typing_reaches_input() {
+            Typing::Closes
+        } else {
+            Typing::Ignored
         }
     }
 
@@ -1434,17 +1447,9 @@ impl App {
         self.picker = None;
     }
 
-    /// Blocks answers while the question open isn't the one `displayed`.
-    /// One that typing closed blocks nothing: what follows in the same
-    /// burst is typed too.
-    pub(crate) fn block_unseen(&mut self, displayed: &mut Option<Question>) {
-        let closed = self.typed_over.take();
-        if closed.is_some() && closed == *displayed {
-            *displayed = None;
-        }
-        if self.question() != *displayed {
-            self.answers_blocked = true;
-        }
+    /// Takes the question typing closed, if any.
+    pub(crate) const fn take_typed_over(&mut self) -> Option<Question> {
+        self.typed_over.take()
     }
 
     /// What `code`, typed at `now`, does to the list open.
@@ -1452,12 +1457,6 @@ impl App {
         let list = self.picker.as_mut()?;
         if list.filters() && matches!(code, KeyCode::Char(_) | KeyCode::Backspace) {
             self.typed = Some(now);
-        }
-        if let Open::Picker(_, Picking::Plan { moved }) = list {
-            *moved |= matches!(
-                code,
-                KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
-            );
         }
         let picked = match list {
             Open::Picker(picker, picking) => (picker.key(code), Some(*picking)),
@@ -1841,7 +1840,7 @@ impl App {
         }
         self.pairing
             .as_ref()
-            .map(|(picker, _)| picker.rows(width, false, &self.redactor))
+            .map(|(picker, _)| picker.rows(width, Typing::Ignored, &self.redactor))
             .or_else(|| self.prompt.as_ref().map(|prompt| prompt.rows(width)))
             .or_else(|| {
                 self.picker
@@ -1849,7 +1848,7 @@ impl App {
                     .filter(|_| self.question().is_some())
                     .and_then(|open| match open {
                         Open::Picker(picker, _) => {
-                            Some(picker.rows(width, self.typing_reaches_input(), &self.redactor))
+                            Some(picker.rows(width, self.typing(), &self.redactor))
                         }
                         Open::Resume(_) | Open::Changes(_) => None,
                     })
@@ -1864,7 +1863,7 @@ impl App {
         }
         match &self.picker {
             Some(Open::Picker(picker, _)) => Some((
-                picker.rows(width, self.typing_reaches_input(), &self.redactor),
+                picker.rows(width, self.typing(), &self.redactor),
                 picker.selected_row(),
             )),
             Some(Open::Resume(list)) => Some(list.rows(width, SystemTime::now(), &self.redactor)),

@@ -2316,6 +2316,37 @@ mod plan {
     }
 
     #[test]
+    fn the_offers_keys_line_says_what_enter_does() {
+        let mut app = planning();
+        app.apply(&turn_finished(TurnEnd::Completed));
+        let picks = "↑↓ to move, Enter to pick, Esc or type to close";
+        assert!(screen(&app).contains(picks));
+
+        let mut app = planning();
+        app.paste("hold on");
+        app.apply(&turn_finished(TurnEnd::Completed));
+        let shown = screen(&app);
+        let sends = "↑↓ to move, Enter to send what you typed, Esc or type to close";
+        assert!(shown.contains(sends), "{shown}");
+        // The first item is selected, so Up moves nothing, and still counts.
+        app.key(key(KeyCode::Up));
+        assert!(screen(&app).contains(picks));
+    }
+
+    #[test]
+    fn alt_enter_on_a_draft_over_the_offer_adds_a_line_rather_than_accept() {
+        let mut app = planning();
+        app.paste("hold on");
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert_eq!(
+            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
+            None
+        );
+        assert_eq!(app.input.text().0, "hold on\n");
+        assert!(!screen(&app).contains("Accept the plan?"));
+    }
+
+    #[test]
     fn enter_after_an_arrow_picks_from_the_offer_over_a_draft() {
         for (arrows, clear) in [
             (&[KeyCode::Down][..], true),

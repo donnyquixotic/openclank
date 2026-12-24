@@ -116,4 +116,11 @@ fn doctor_says_why_auto_is_refused_in_a_folder_though_the_sandbox_works() {
         "{line}"
     );
     assert_eq!(held(), before, "it made nothing");
+    let line = sandbox_line(&data, Path::new("/"), &data);
+    assert!(
+        line.starts_with("note ")
+            && line.contains("Auto mode doesn't start in your home directory or at a root")
+            && !line.contains("isn't installed"),
+        "{line}"
+    );
 }

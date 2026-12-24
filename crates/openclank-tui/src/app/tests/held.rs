@@ -10,6 +10,7 @@ use super::delegation::{CHILD, PARENT, SECOND, asking, id, in_background, in_ses
 use super::*;
 use crate::app::{Open, Question};
 use crate::resume::{Resumable, ResumeList};
+use crate::terminal::block_unseen;
 use crate::testing::event;
 
 /// A session with a turn and two background agents running, at the moment
@@ -376,11 +377,11 @@ fn a_plans_offer_closed_by_typing_leaves_the_held_approval_a_second_and_its_own_
             assert_eq!(desk.app.question(), None, "the offer closed");
             if looks {
                 assert!(!desk.opens(2_499));
-                desk.app.block_unseen(&mut displayed);
+                block_unseen(&mut desk.app, &mut displayed);
                 assert!(!desk.app.answers_blocked(), "typing goes on");
             }
             assert!(desk.opens(2_500));
-            desk.app.block_unseen(&mut displayed);
+            block_unseen(&mut desk.app, &mut displayed);
             let blocked = desk.app.answers_blocked();
             assert!(blocked, "not yet displayed");
             let early = desk.at(2_500);
