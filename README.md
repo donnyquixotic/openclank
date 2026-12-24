@@ -1,10 +1,10 @@
-<h1 align="center">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/wordmark-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/wordmark-light.svg">
     <img alt="OpenClank" src=".github/assets/wordmark-light.svg" height="44">
   </picture>
-</h1>
+</p>
 
 OpenClank is a model-agnostic, terminal-native coding harness, written in Rust, with parallel agents and sandboxed auto mode.
 
