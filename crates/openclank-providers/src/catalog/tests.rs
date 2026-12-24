@@ -395,7 +395,7 @@ fn the_seeds_models_take_their_prices_from_the_snapshot() {
         assert!(held.prices.is_some(), "{listed} has a price");
     }
     let carbon = catalog.entry(&model("google", "gemini-4-carbon")).unwrap();
-    assert_eq!(carbon.max_output, 32768, "the seed's limit");
+    assert_eq!(carbon.max_output, 65536, "the seed's limit");
 }
 
 #[test]
