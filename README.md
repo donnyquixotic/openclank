@@ -14,7 +14,7 @@ It runs any model that can call tools, hosted or local, through the endpoint you
 
 [Documentation](https://openclank.ai/docs/) · [Quickstart](https://openclank.ai/docs/quickstart/) · [Install](https://openclank.ai/docs/install/) · [Changelog](https://openclank.ai/changelog/)
 
-<img alt="A tour of OpenClank in a sample project, with a stand-in model whose replies are written in advance: auto mode picked in /permissions, one task split between two agents while the session writes the README, the list in /tasks, one agent's thread, the whole suite passing, and /diff." src=".github/assets/tour.gif" width="1200">
+<img alt="A tour of OpenClank in a sample project, with a stand-in model whose replies are written in advance: auto mode picked in /permissions, one task split between two agents while the session writes the README, the list in /tasks, one agent's thread, the whole suite passing and the changed files in /diff; then auto without the sandbox, to start the server and check /health against it, and Shift+Tab back to the sandbox." src=".github/assets/tour.gif" width="1200">
 
 ## Install
 
