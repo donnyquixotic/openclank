@@ -635,6 +635,7 @@ fn mcp_says_why_nothing_changed_and_what_the_session_opened_again_found() {
             ("jira".to_owned(), failed),
         ],
         sandbox: crate::app::SandboxCheck::NotChecked,
+        wide_folder: None,
         copied: None,
     });
     app.take_finished(300);

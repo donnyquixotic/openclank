@@ -70,7 +70,7 @@ pub(crate) struct Status {
     pub(crate) auto: AutoRuns,
     /// Whether Shift+Tab reaches auto without the sandbox: from a launch
     /// with `--no-sandbox` or with that mode saved, or once the engine said
-    /// auto runs without it, until a press into it is refused.
+    /// auto runs without it.
     pub(crate) unsandboxed_key: bool,
     /// The session's own, from the meter.
     spent: Spending,

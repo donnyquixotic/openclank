@@ -111,31 +111,122 @@ fn auto_without_the_sandbox_saved_in_a_session_stays_off_the_key_until_the_next_
     assert!(terminal.quit(), "the session ends cleanly");
 }
 
-#[cfg(unix)]
+/// `openclank` with `args` where the shell command `place` puts it, from
+/// `dir`'s `work` folder, with `mode` as the saved mode.
+fn started_at(dir: &Path, place: &str, mode: &str, args: &[&str]) -> Terminal {
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("model = \"echo/echo\"\nmode = \"{mode}\"\n{SCROLLBACK}"),
+    )
+    .unwrap();
+    let mut command = CommandBuilder::new("sh");
+    command.args([
+        "-c",
+        &format!("{place} && exec \"$0\" \"$@\""),
+        env!("CARGO_BIN_EXE_openclank"),
+    ]);
+    command.args(args);
+    Terminal::spawned(dir, command)
+}
+
+/// Puts a start in your home folder.
+const AT_HOME: &str = "export HOME=\"$PWD\"";
+
+/// Puts a start at a root.
+const AT_ROOT: &str = "cd /";
+
 #[test]
-fn a_start_in_auto_in_your_home_directory_is_refused_before_it_asks_about_trust() {
-    let saved = |mode: &str| format!("model = \"echo/echo\"\nmode = \"{mode}\"\n");
-    for (mode, args) in [
-        ("ask", &["--mode", "auto"][..]),
-        ("ask", &["--mode", "auto", "--no-sandbox"]),
-        ("auto", &[]),
-        ("auto-no-sandbox", &[]),
-    ] {
-        let dir = scratch("start-home");
-        fs::write(dir.join("config/config.toml"), saved(mode)).unwrap();
-        let mut command = CommandBuilder::new("sh");
-        command.args([
-            "-c",
-            "HOME=\"$PWD\" exec \"$0\" \"$@\"",
-            env!("CARGO_BIN_EXE_openclank"),
-        ]);
-        command.args(args);
-        let mut terminal = Terminal::spawned(&dir, command);
-        terminal.wait_for("openclank: Auto mode doesn't start in your home directory");
-        assert!(!terminal.child.wait().unwrap().success());
-        assert!(!terminal.shown().contains("Trust"), "{}", terminal.shown());
-        assert!(!dir.join("data/trusted-folders.json").exists());
+fn a_start_in_auto_at_home_or_a_root_is_refused_before_it_asks_about_trust() {
+    for place in [AT_HOME, AT_ROOT] {
+        for (mode, args) in [("ask", &["--mode", "auto"][..]), ("auto", &[])] {
+            let dir = scratch("start-wide");
+            let mut terminal = started_at(&dir, place, mode, args);
+            terminal.wait_for("openclank: Auto's sandbox can't protect your home folder or a root");
+            assert!(!terminal.child.wait().unwrap().success());
+            assert!(!terminal.shown().contains("Trust"), "{}", terminal.shown());
+            assert!(!dir.join("data/trusted-folders.json").exists());
+            assert_eq!(records(&dir), Vec::<Value>::new());
+        }
     }
+}
+
+#[test]
+fn a_start_in_auto_without_the_sandbox_at_home_or_a_root_says_what_edits_reach() {
+    let flag = &["--mode", "auto", "--no-sandbox"][..];
+    let (asked, saved) = (
+        "Sandboxoff,as--no-sandboxasked.",
+        "Sandboxoff,asmodeinconfig.tomlasks.",
+    );
+    for (place, mode, args, row, warning) in [
+        (AT_HOME, "ask", flag, asked, "This is your home folder"),
+        (
+            AT_HOME,
+            "auto-no-sandbox",
+            &[],
+            saved,
+            "This is your home folder",
+        ),
+        (AT_ROOT, "ask", flag, asked, "This is a root folder"),
+        (
+            AT_ROOT,
+            "auto-no-sandbox",
+            &[],
+            saved,
+            "This is a root folder",
+        ),
+    ] {
+        let dir = scratch("start-wide-off");
+        let mut terminal = started_at(&dir, place, mode, args);
+        terminal.wait_for("Security");
+        // The trust screen is drawn cell by cell, so its spaces aren't
+        // written.
+        let row = format!("{row}{}.", warning.replace(' ', ""));
+        let shown = terminal.shown().replace(' ', "");
+        assert!(shown.contains(&row), "{shown}");
+        terminal.trust();
+        terminal.wait_for("○ auto (no sandbox) · echo");
+        terminal.wait_for(&format!("without asking. {warning}, so"));
+        let shown = terminal.shown();
+        assert_eq!(shown.matches("The sandbox is off").count(), 1, "{shown}");
+        assert!(terminal.quit(), "the session ends cleanly");
+    }
+}
+
+#[test]
+fn at_home_shift_tab_and_each_next_session_keep_auto_without_the_sandbox() {
+    let dir = scratch("home-keys");
+    let args = ["--mode", "auto", "--no-sandbox"];
+    let mut terminal = started_at(&dir, AT_HOME, "ask", &args);
+    terminal.trust();
+    terminal.wait_for("○ auto (no sandbox) · echo");
+    // The press to auto stays, saying why once, and later laps skip it.
+    terminal.send(b"\x1b[Z");
+    let refused = || {
+        let records = records(&dir);
+        records
+            .iter()
+            .filter(|record| record["type"] == "error")
+            .count()
+    };
+    terminal.wait_for("Auto's sandbox can't protect your home folder");
+    let lap = ["ask", "llow", "read", "auto (no sandbox)"];
+    let (modes, off) = resume::pressed(&dir, &terminal, &[lap, lap].concat());
+    let lap = ["ask", "allow", "read", "auto"];
+    assert_eq!(modes, [lap, lap].concat());
+    assert!(off, "{}", terminal.shown());
+    assert_eq!(refused(), 1);
+    // A typed switch is refused too, and changes nothing.
+    terminal.submit("/permissions auto");
+    until(|| refused() == 2, "the refusal", || terminal.shown());
+    // One to the mode in force says nothing new.
+    let warned = || terminal.shown().matches("The sandbox is off").count();
+    let before = warned();
+    terminal.submit("/permissions auto --no-sandbox");
+    terminal.submit("before-the-switch");
+    terminal.wait_for("● done");
+    assert_eq!(warned(), before);
+    resume::every_next_session_starts_in(&terminal, "auto (no sandbox)");
+    assert!(terminal.quit(), "the session ends cleanly");
 }
 
 /// The trust question for `dir`'s `work` folder, a repository, asked from

@@ -239,9 +239,55 @@ pub const RULES_REFUSED: &str = "rules";
 /// your fallback model.
 pub const FALLBACK: &str = "fallback";
 
+/// A workspace wider than a project, which auto's sandbox can't protect:
+/// it holds your shell's start files and the programs you run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WideFolder {
+    Home,
+    /// `/`, or the root of a drive or a share on Windows.
+    Root,
+}
+
+impl WideFolder {
+    /// The sentence that says the workspace is this folder.
+    #[must_use]
+    pub const fn named(self) -> &'static str {
+        match self {
+            Self::Home => "This is your home folder.",
+            Self::Root => "This is a root folder.",
+        }
+    }
+}
+
 /// What the interface and `exec` say when auto starts with the sandbox
-/// turned off.
-pub const SANDBOX_OFF: &str = "The sandbox is off: commands run as you, without asking.";
+/// turned off, and what file edits reach when the workspace is `wide`.
+#[must_use]
+pub const fn sandbox_off(wide: Option<WideFolder>) -> &'static str {
+    match wide {
+        None => "The sandbox is off: commands run as you, without asking.",
+        Some(WideFolder::Home) => {
+            "The sandbox is off: commands run as you, without asking. This is your home folder, so file edits reach all of it too."
+        }
+        Some(WideFolder::Root) => {
+            "The sandbox is off: commands run as you, without asking. This is a root folder, so file edits reach every file you can write too."
+        }
+    }
+}
+
+/// What leaving auto without the sandbox says while an agent or a command
+/// runs, in a workspace that is `wide`, where auto's sandbox, which an
+/// agent still in auto needs for its commands, is refused.
+#[must_use]
+pub const fn still_outside(wide: Option<WideFolder>) -> &'static str {
+    match wide {
+        None => {
+            "Commands already running finish outside the sandbox; agents use it from their next command."
+        }
+        Some(WideFolder::Home | WideFolder::Root) => {
+            "Commands already running finish outside the sandbox. Here, agents' next commands are refused; their file edits go on."
+        }
+    }
+}
 
 /// The mode and the rules in force.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

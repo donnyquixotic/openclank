@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use openclank_core::frontend::WideFolder;
 use openclank_core::permissions::ModeChoice;
 use openclank_core::record::{Exit, PermissionMode, Sandbox};
 use openclank_core::tools::command::{AutoRuns, CommandBackend, CommandError, Shell};
@@ -78,24 +79,30 @@ pub(crate) fn open(
     }))
 }
 
-/// Refuses `workspace` where it is your home directory or a root, such as
-/// `/`, where the sandbox would protect nothing and auto doesn't start.
+/// Whether `workspace` is a root, such as `/`, or your home folder.
+pub(crate) fn wide_folder(workspace: &Path) -> Option<WideFolder> {
+    let real = |path: &Path| fs::canonicalize(path).ok();
+    let workspace = real(workspace)?;
+    // A root has no parent: `/`, or a drive's on Windows.
+    if workspace.parent().is_none() {
+        return Some(WideFolder::Root);
+    }
+    std::env::home_dir()
+        .is_some_and(|home| real(&home) == Some(workspace))
+        .then_some(WideFolder::Home)
+}
+
+/// Refuses auto's sandbox in `workspace` where it is your home folder or a
+/// root, which it can't protect.
 ///
 /// # Errors
 ///
 /// Returns the refusal, worded for you.
 pub(crate) fn in_a_project(workspace: &Path) -> Result<(), String> {
-    let real = |path: &Path| fs::canonicalize(path).ok();
-    let workspace = real(workspace);
-    // A root has no parent: `/`, or a drive's on Windows.
-    if workspace
-        .as_deref()
-        .is_some_and(|path| path.parent().is_none())
-        || std::env::home_dir().is_some_and(|home| real(&home) == workspace)
-    {
-        return Err("Auto mode doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Use it in a project folder; here, use another mode, such as ask (at a start, --mode ask).".to_owned());
+    match wide_folder(workspace) {
+        None => Ok(()),
+        Some(WideFolder::Home | WideFolder::Root) => Err("Auto's sandbox can't protect your home folder or a root, such as / or C:\\: a command could change your shell's start files and the programs you run. Use auto in a project folder; here, use ask, allow or auto (no sandbox).".to_owned()),
     }
-    Ok(())
 }
 
 /// `doctor`'s line on auto's sandbox in `workspace`: that it works, or as
@@ -126,8 +133,8 @@ impl Backend {
         }
     }
 
-    /// Starts the sandbox unless it has started: never in your home
-    /// directory or at a root, and only once one command ran in it.
+    /// Starts the sandbox unless it has started: never in your home folder
+    /// or at a root, and only once one command ran in it.
     fn start_sandbox(&self) -> Result<(), String> {
         // A refusal isn't kept, so the next try sees what you fixed.
         if self.sandbox.get().is_none() {
@@ -224,11 +231,11 @@ impl CommandBackend for Backend {
 
     fn switch(&self, choice: ModeChoice) -> Result<AutoRuns, String> {
         match choice {
-            ModeChoice::AutoWithoutSandbox => in_a_project(&self.workspace)?,
             ModeChoice::Mode(PermissionMode::Auto) => self.start_sandbox()?,
             ModeChoice::Mode(
                 PermissionMode::Read | PermissionMode::Ask | PermissionMode::Allow,
-            ) => {}
+            )
+            | ModeChoice::AutoWithoutSandbox => {}
         }
         let unsandboxed = choice == ModeChoice::AutoWithoutSandbox;
         self.unsandboxed.store(unsandboxed, Ordering::Relaxed);

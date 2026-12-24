@@ -71,10 +71,9 @@ impl Asked {
         self.cycled_to.take() == Some(choice)
     }
 
-    /// Takes in a refused switch, and returns what Shift+Tab asked for, if
-    /// it was the key's.
-    pub(super) const fn mode_refused(&mut self) -> Option<ModeChoice> {
-        self.cycled_to.take()
+    /// Takes in a refused switch, which ends what Shift+Tab asked for.
+    pub(super) const fn mode_refused(&mut self) {
+        self.cycled_to = None;
     }
 
     pub(super) fn rules_refused(&mut self) {

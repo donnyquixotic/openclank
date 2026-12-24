@@ -450,7 +450,7 @@ fn clear_and_resume_keep_the_mode_the_session_is_in_not_the_one_it_started_in() 
 
 /// Opens each kind of next session in `terminal`, which has had a message,
 /// and checks that each shows `mode`.
-fn every_next_session_starts_in(terminal: &Terminal, mode: &str) {
+pub(super) fn every_next_session_starts_in(terminal: &Terminal, mode: &str) {
     let opened = |send: &dyn Fn()| {
         let starts = |shown: &str| shown.matches("openclank v").count();
         let before = starts(&terminal.shown());

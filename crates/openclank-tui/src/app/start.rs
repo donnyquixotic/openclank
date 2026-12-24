@@ -3,6 +3,7 @@
 //! and `/init` in a folder trusted just now whose project has no
 //! `AGENTS.md`.
 
+use openclank_core::frontend::WideFolder;
 use openclank_core::record::Binding;
 use ratatui::style::Style;
 
@@ -39,6 +40,8 @@ pub struct Start {
     pub mcp: Vec<(String, McpStart)>,
     /// What the start found of the sandbox.
     pub sandbox: SandboxCheck,
+    /// Which folder wider than a project the session works in, if one.
+    pub wide_folder: Option<WideFolder>,
     /// What a copy of a session another process holds says where the copy
     /// ends, in place of a fork's line.
     pub copied: Option<String>,
@@ -74,6 +77,7 @@ impl App {
     pub fn with_start(mut self, start: &Start) -> Self {
         self.transcript.show(start_rows(start));
         self.sandbox.clone_from(&start.sandbox);
+        self.wide_folder = start.wide_folder;
         self.copied.clone_from(&start.copied);
         self.mcp.clone_from(&start.mcp);
         self.name_folder(&start.folder);
@@ -154,6 +158,7 @@ mod tests {
                 ("github".to_owned(), McpStart::Started(3)),
             ],
             sandbox: SandboxCheck::NotChecked,
+            wide_folder: None,
             copied: None,
         }
     }

@@ -16,7 +16,7 @@ mod runner;
 pub(crate) mod sandbox;
 mod temp;
 
-pub(crate) use backend::{in_a_project, open, status};
+pub(crate) use backend::{in_a_project, open, status, wide_folder};
 pub(crate) use hook::Hooks;
 
 /// The shell commands run in: bash on the `PATH`, or else `/bin/sh`.

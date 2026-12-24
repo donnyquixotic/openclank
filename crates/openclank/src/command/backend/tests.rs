@@ -451,15 +451,48 @@ fn auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
     assert!(backend.auto().is_err());
 }
 
+/// Set for [`in_a_home_folder`], whose home folder is a made one.
+const AT_HOME: &str = "OPENCLANK_TEST_AT_HOME";
+
+/// Checks auto in the home folder, when [`AT_HOME`] is set.
 #[test]
-fn neither_auto_is_taken_at_a_root() {
-    let at_root = backend(Path::new("/bin/sh"), Path::new("/"));
-    for choice in [PermissionMode::Auto.into(), ModeChoice::AutoWithoutSandbox] {
-        assert!(at_root.switch(choice).is_err_and(|why| {
-            why.starts_with("Auto mode doesn't start in your home directory or at a root")
-        }));
-        assert_eq!(at_root.runs(), AutoRuns::Sandboxed);
+fn in_a_home_folder() {
+    if std::env::var_os(AT_HOME).is_some() {
+        auto_runs_only_without_the_sandbox(&std::env::home_dir().unwrap());
     }
+}
+
+#[test]
+fn at_home_and_a_root_auto_runs_only_without_the_sandbox() {
+    auto_runs_only_without_the_sandbox(Path::new("/"));
+    let home = crate::fixture::Scratch::created("backend-home");
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "command::backend::tests::in_a_home_folder"])
+        .env(AT_HOME, "1")
+        .env("HOME", &*home)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// Checks each switch in `folder`, and a command of an agent, which stays in
+/// auto when you leave it.
+fn auto_runs_only_without_the_sandbox(folder: &Path) {
+    let backend = backend(Path::new("/bin/sh"), folder);
+    let refused = |answer: Result<AutoRuns, String>| {
+        answer.is_err_and(|why| why.starts_with("Auto's sandbox can't protect your home folder"))
+    };
+    assert!(refused(backend.switch(PermissionMode::Auto.into())));
+    assert_eq!(
+        backend.switch(ModeChoice::AutoWithoutSandbox),
+        Ok(AutoRuns::Unsandboxed)
+    );
+    assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
+    assert!(refused(backend.switch(PermissionMode::Auto.into())));
+    assert_eq!(backend.auto(), Ok(AutoRuns::Unsandboxed));
+    backend.switch(PermissionMode::Ask.into()).unwrap();
+    assert!(refused(backend.auto()));
 }
 
 #[cfg(unix)]

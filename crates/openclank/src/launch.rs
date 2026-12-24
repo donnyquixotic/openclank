@@ -568,6 +568,7 @@ pub(crate) fn start(
         offer_init: just_trusted && resume.is_none() && files.project_guidance().is_empty(),
         mcp: mcp_found,
         sandbox: sandbox_check(choice),
+        wide_folder: crate::command::wide_folder(files.workspace().root()),
         copied: None,
     };
     let project_guidance = files.project_guidance().to_vec();
@@ -751,8 +752,8 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
 /// it is listed already, with what the sandbox's check found when it isn't
 /// usable, and lists it on a yes; `quit` cancelled answers no. A folder
 /// whose path holds a key the connection's redactor knows is refused first,
-/// so the question never shows it, and so is a start in auto in your home
-/// directory or at a root, which no answer would let start. A headless
+/// so the question never shows it, and so is a start in sandboxed auto in
+/// your home folder or at a root, which no answer would let start. A headless
 /// start doesn't ask. Returns the fullscreen view for the session:
 /// `screen`, which the one before left up, or the question's, unless the
 /// session draws in the scrollback.
@@ -770,14 +771,21 @@ pub(crate) fn trust_folder(
     if trust::trusted(&place.data, folder).map_err(LaunchError::Trust)? {
         return Ok(screen);
     }
-    if choice.mode() == PermissionMode::Auto {
+    if choice == ModeChoice::Mode(PermissionMode::Auto) {
         crate::command::in_a_project(place.workspace.root()).map_err(LaunchError::Auto)?;
     }
     let sandbox = match choice {
-        ModeChoice::AutoWithoutSandbox if connection.mode == Some(choice) => {
-            Some("Sandbox off, as mode in config.toml asks".to_owned())
+        ModeChoice::AutoWithoutSandbox => {
+            let asked = if connection.mode == Some(choice) {
+                "Sandbox off, as mode in config.toml asks"
+            } else {
+                "Sandbox off, as --no-sandbox asked"
+            };
+            Some(match crate::command::wide_folder(place.workspace.root()) {
+                Some(wide) => format!("{asked}. {}", wide.named()),
+                None => asked.to_owned(),
+            })
         }
-        ModeChoice::AutoWithoutSandbox => Some("Sandbox off, as --no-sandbox asked".to_owned()),
         ModeChoice::Mode(_) => crate::command::sandbox::status_outside(connection.network, folder)
             .err()
             .map(|unavailable| format!("Sandbox {unavailable}")),
