@@ -219,8 +219,9 @@ impl Session {
         Ok(Ran::Finished)
     }
 
-    /// Writes the outcome of a read or fetch that was stopped after its
-    /// intent; `timed_out` is what the model is told if it reached its limit.
+    /// Writes the outcome of a read or fetch that was stopped, or of any call
+    /// cancelled before it ran; `timed_out` is what the model is told if it
+    /// reached its limit.
     pub(super) fn stopped(
         &mut self,
         op: Op,

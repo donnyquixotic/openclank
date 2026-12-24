@@ -1328,6 +1328,16 @@ fn a_call_that_timed_out_failed() {
 }
 
 #[test]
+fn a_call_cancelled_before_it_ran_says_so() {
+    use openclank_core::record::ToolStatus;
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "todo"));
+    let text = "The call was cancelled.";
+    transcript.apply(&record(ended(1, ToolStatus::Cancelled, text)));
+    assert_eq!(finished(&mut transcript), [text, "● todo cancelled"]);
+}
+
+#[test]
 fn a_call_stopped_by_esc_ends_under_it_and_nothing_hangs_under_the_turns_end() {
     use openclank_core::record::ToolStatus;
     let mut stopped = transcript();

@@ -3,8 +3,9 @@
 use super::*;
 use crate::frontend::ContextUse;
 use crate::provider::{ProviderError, StreamEvent, UsageSeen};
-use crate::record::{ErrorClass, Money, RequestOutcome, RequestStatus, Spending};
-use fake::{cancelled_after, failing};
+use crate::record::{ErrorClass, Money, RequestOutcome, RequestStatus, Spending, ToolStatus};
+use fake::{calls_cut_by, cancelled_after, failing};
+use full::file_tools_over;
 
 fn money(text: &str) -> Money {
     text.parse().unwrap()
@@ -86,6 +87,65 @@ fn a_cancelled_request_keeps_what_arrived_and_the_usage_known_so_far() {
         h.conversation().messages.len(),
         2,
         "the partial answer is kept"
+    );
+}
+
+/// Checks that the calls of a response cut by `end` are recorded as
+/// `expected`, and that the model's next request carries the same results.
+fn assert_calls_cut_by(end: Scripted, expected: [(ToolStatus, &str); 2]) {
+    let root = Scratch::new();
+    let mut h = harness(vec![calls_cut_by(end), reply("Done.")]);
+    h.session.files = Some(file_tools_over(&root));
+    h.say("Go.");
+    h.say("Go on.");
+    let bodies = h.bodies();
+    let recorded: Vec<_> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::ToolOutcome(outcome) => Some((outcome.status, outcome.result.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, expected);
+    let next = &h.provider.requests()[1];
+    let sent: Vec<_> = next
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id, text, ..
+            } => Some((tool_use_id.as_str(), text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [("whole", expected[0].1), ("cut", expected[1].1)]);
+}
+
+#[test]
+fn calls_your_cancel_stopped_before_they_ran_are_cancelled() {
+    let cancelled = (ToolStatus::Cancelled, "The call was cancelled.");
+    assert_calls_cut_by(Scripted::Cancel, [cancelled; 2]);
+}
+
+#[test]
+fn calls_a_broken_stream_stopped_are_not_executed() {
+    let broken = ProviderError::Transport {
+        reason: "connection reset".to_owned(),
+        usage: UsageSeen::default(),
+    };
+    assert_calls_cut_by(
+        Scripted::Yield(Err(broken)),
+        [
+            (
+                ToolStatus::NotExecuted,
+                "The turn ended before this call could run.",
+            ),
+            (
+                ToolStatus::NotExecuted,
+                "arguments were incomplete when the stream ended",
+            ),
+        ],
     );
 }
 
