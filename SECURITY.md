@@ -6,7 +6,7 @@ Report a vulnerability privately through [GitHub's private vulnerability reporti
 
 ## Supported versions
 
-OpenClank has no released version yet. Fixes land on `main`.
+The latest release gets fixes.
 
 ## Threat model
 
@@ -46,7 +46,3 @@ With the phone remote on, four more matter.
 - Remote state beyond your own credentials.
 - Recorded remote sessions against someone who can later break X25519 and also takes that phone's pre-shared key from the phone or the computer, since the key never changes. A recorded pairing gives up both ends' long-term keys to such a break, though not the pre-shared key unless they also hold a copy of that QR code. The relay's HTTPS has no such key: someone who can break today's public-key cryptography as it happens could serve your phone a changed page.
 - The integrity of the phone's page beyond the relay you run, or the tunnel that ends HTTPS for it: whoever controls either can serve a page that acts as you. Run the relay on a server you trust, or on your own computer behind a tunnel.
-
-## Implementation status
-
-Pre-release. The controls above are the design the implementation follows; until v1.0.0 ships, no security guarantee is made for any build.
