@@ -292,7 +292,7 @@ fn the_models_a_switch_can_name_start_on_the_sessions_endpoint() {
         .iter()
         .map(ToString::to_string)
         .collect();
-    assert_eq!(names[0], "openrouter/anthropic/claude-sonnet-5.5");
+    assert_eq!(names[0], "openrouter/anthropic/claude-sonnet-5.6");
     assert!(names.contains(&"openrouter/anthropic/claude-haiku-5.5".to_owned()));
     // An endpoint's address is checked when a switch opens it, so one that
     // cannot be reached is listed and then refused.
@@ -313,7 +313,7 @@ fn the_model_list_shows_the_catalogs_price_context_and_recommendation() {
     let keychain = FakeKeychain::with("openrouter", KEY);
     let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
     let details = connection.models.details();
-    let sonnet = details(&model("openrouter", "anthropic/claude-sonnet-5.5")).unwrap();
+    let sonnet = details(&model("openrouter", "anthropic/claude-sonnet-5.6")).unwrap();
     assert!(sonnet.prices.is_some() && sonnet.recommended, "{sonnet:?}");
     assert_eq!(sonnet.context, 1_000_000);
     let unpriced = details(&model("local", "unpriced")).unwrap();

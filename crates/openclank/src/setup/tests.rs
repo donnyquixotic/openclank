@@ -182,14 +182,14 @@ fn a_pasted_key_goes_to_the_keychain_and_the_recommended_model_is_the_default() 
     run.result.as_ref().unwrap();
     let config = run.config();
     let model = config.model.clone().unwrap();
-    assert_eq!(model.to_string(), "openrouter/anthropic/claude-sonnet-5.5");
+    assert_eq!(model.to_string(), "openrouter/anthropic/claude-sonnet-5.6");
     let endpoint = &config.endpoints[&id("openrouter")];
     assert_eq!(endpoint.key, Some(KeySource::Keychain));
     assert_eq!(endpoint.base_url, "https://openrouter.ai/api/v1");
     assert_eq!(keychain.held("openrouter").as_deref(), Some(KEY));
     assert_eq!(
         run.tried,
-        [("openrouter/anthropic/claude-sonnet-5.5".to_owned(), true)]
+        [("openrouter/anthropic/claude-sonnet-5.6".to_owned(), true)]
     );
     assert!(!run.file().contains(KEY));
     assert!(!run.script.transcript().contains(KEY));
@@ -206,7 +206,7 @@ fn a_pasted_key_goes_to_the_keychain_and_the_recommended_model_is_the_default() 
 #[test]
 fn a_variable_is_named_and_its_key_read_but_not_stored() {
     let keychain = FakeKeychain::default();
-    let run = run_with(&["1", "$MY_KEY", "2"], &keychain);
+    let run = run_with(&["1", "$MY_KEY", "3"], &keychain);
     run.result.as_ref().unwrap();
     let config = run.config();
     assert_eq!(
@@ -215,7 +215,7 @@ fn a_variable_is_named_and_its_key_read_but_not_stored() {
     );
     assert_eq!(
         config.model.unwrap().to_string(),
-        "openrouter/anthropic/claude-opus-5.5"
+        "openrouter/anthropic/claude-opus-5.6"
     );
     assert_eq!(keychain.held("openrouter"), None);
     assert!(run.tried[0].1, "the variable's key reached the redactor");
@@ -578,7 +578,7 @@ fn a_model_is_taken_by_its_name_with_the_catalogs_entry_or_assumed_limits() {
             .script
             .asked
             .iter()
-            .any(|asked| asked == "Model [1-3, default 1, or its name]: ")
+            .any(|asked| asked == "Model [1-5, default 1, or its name]: ")
     );
     assert_eq!(known.config().model.unwrap().to_string(), "openai/gpt-5.5");
     assert_eq!(known.config().models, []);
@@ -632,7 +632,7 @@ fn the_endpoints_are_listed_openrouter_first_then_by_kind() {
 #[test]
 fn numbers_out_of_range_are_asked_again() {
     let run = run_with(
-        &["16", "x", "0", &numbered("openai"), KEY, "7", "3"],
+        &["16", "x", "0", &numbered("openai"), KEY, "7", "5"],
         &FakeKeychain::default(),
     );
     run.result.as_ref().unwrap();
@@ -642,7 +642,7 @@ fn numbers_out_of_range_are_asked_again() {
         3
     );
     assert_eq!(
-        said.matches("Answer with a number from 1 to 3, or the model's name.")
+        said.matches("Answer with a number from 1 to 5, or the model's name.")
             .count(),
         1
     );
@@ -714,7 +714,7 @@ fn a_rerun_keeps_what_else_the_file_holds() {
     );
     let config = run.config();
     assert_eq!(config.endpoints.len(), 2);
-    assert_eq!(config.model.unwrap().to_string(), "openai/gpt-6.1-sol");
+    assert_eq!(config.model.unwrap().to_string(), "openai/gpt-6.2-sol");
     // OpenAI's choice speaks the Responses API, with no dialect to write.
     assert!(
         run.file()

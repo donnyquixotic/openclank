@@ -333,14 +333,22 @@ fn the_seed_asks_openrouter_to_cache_claude_and_leaves_openai_to_cache_itself() 
             .cache
     };
     for claude in [
+        "anthropic/claude-sonnet-5.6",
         "anthropic/claude-sonnet-5.5",
+        "anthropic/claude-opus-5.6",
         "anthropic/claude-opus-5.5",
         "anthropic/claude-haiku-5.5",
         "anthropic/claude-sonnet-4.6",
     ] {
         assert_eq!(cache("openrouter", claude), Cache::Requested, "{claude}");
     }
-    assert_eq!(cache("openrouter", "openai/gpt-6.1-sol"), Cache::Automatic);
+    for gpt in [
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6.3-astra",
+    ] {
+        assert_eq!(cache("openrouter", gpt), Cache::Automatic, "{gpt}");
+    }
 }
 
 #[test]
@@ -370,7 +378,7 @@ fn the_snapshot_fills_in_what_the_shortlist_leaves_out() {
     }
     // The shortlist wins: it recommends OpenRouter's Sonnet.
     let sonnet = catalog
-        .entry(&model("openrouter", "anthropic/claude-sonnet-5.5"))
+        .entry(&model("openrouter", "anthropic/claude-sonnet-5.6"))
         .unwrap();
     assert!(sonnet.recommended && sonnet.cache_requested);
     let keys: BTreeSet<_> = catalog.models.iter().map(|entry| &entry.model).collect();
@@ -423,7 +431,7 @@ fn a_refresh_asks_openrouter_to_cache_the_claude_it_learns_and_nothing_else() {
 #[test]
 fn a_refresh_updates_what_the_listing_knows_and_keeps_what_only_the_seed_does() {
     let listing = r#"{"data": [
-        {"id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5",
+        {"id": "anthropic/claude-sonnet-5.6", "name": "Anthropic: Claude Sonnet 5.6",
          "context_length": 2000000,
          "pricing": {"prompt": "0.000003", "completion": "0.000015"},
          "supported_parameters": ["tools"]},
@@ -432,12 +440,12 @@ fn a_refresh_updates_what_the_listing_knows_and_keeps_what_only_the_seed_does() 
     ]}"#;
     let catalog = Catalog::seed().unwrap().with_openrouter(listing).unwrap();
     let sonnet = catalog
-        .entry(&model("openrouter", "anthropic/claude-sonnet-5.5"))
+        .entry(&model("openrouter", "anthropic/claude-sonnet-5.6"))
         .unwrap();
     assert_eq!(sonnet.context, 2_000_000);
     assert_eq!(sonnet.prices.as_ref().unwrap().input, "3".parse().unwrap());
     assert_eq!(sonnet.reasoning, Reasoning::None);
-    assert_eq!(sonnet.name, "Claude Sonnet 5.5");
+    assert_eq!(sonnet.name, "Claude Sonnet 5.6");
     assert!(sonnet.recommended && sonnet.cache_requested);
     let new = model("openrouter", "vendor/brand-new");
     assert_eq!(catalog.entry(&new).unwrap().context, 8192);

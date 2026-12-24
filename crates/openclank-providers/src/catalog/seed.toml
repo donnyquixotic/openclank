@@ -145,6 +145,18 @@ key = "required"
 
 [[models]]
 endpoint = "openrouter"
+model = "anthropic/claude-sonnet-5.6"
+name = "Claude Sonnet 5.6"
+context = 1000000
+max_output = 128000
+images = true
+tools = true
+reasoning = "effort"
+cache_requested = true
+recommended = true
+
+[[models]]
+endpoint = "openrouter"
 model = "anthropic/claude-sonnet-5.5"
 name = "Claude Sonnet 5.5"
 context = 1000000
@@ -153,7 +165,17 @@ images = true
 tools = true
 reasoning = "effort"
 cache_requested = true
-recommended = true
+
+[[models]]
+endpoint = "openrouter"
+model = "anthropic/claude-opus-5.6"
+name = "Claude Opus 5.6"
+context = 1000000
+max_output = 128000
+images = true
+tools = true
+reasoning = "effort"
+cache_requested = true
 
 [[models]]
 endpoint = "openrouter"
@@ -179,8 +201,28 @@ cache_requested = true
 
 [[models]]
 endpoint = "openrouter"
+model = "openai/gpt-6.2-sol"
+name = "GPT-6.2 Sol"
+context = 1050000
+max_output = 128000
+images = true
+tools = true
+reasoning = "effort"
+
+[[models]]
+endpoint = "openrouter"
 model = "openai/gpt-6.1-sol"
 name = "GPT-6.1 Sol"
+context = 1050000
+max_output = 128000
+images = true
+tools = true
+reasoning = "effort"
+
+[[models]]
+endpoint = "openrouter"
+model = "openai/gpt-6.3-astra"
+name = "GPT-6.3 Astra"
 context = 1050000
 max_output = 128000
 images = true
@@ -231,6 +273,17 @@ open_weight = true
 
 [[models]]
 endpoint = "openai"
+model = "gpt-6.2-sol"
+name = "GPT-6.2 Sol"
+context = 1050000
+max_output = 128000
+images = true
+tools = true
+reasoning = "effort"
+recommended = true
+
+[[models]]
+endpoint = "openai"
 model = "gpt-6.1-sol"
 name = "GPT-6.1 Sol"
 context = 1050000
@@ -238,7 +291,16 @@ max_output = 128000
 images = true
 tools = true
 reasoning = "effort"
-recommended = true
+
+[[models]]
+endpoint = "openai"
+model = "gpt-6.3-astra"
+name = "GPT-6.3 Astra"
+context = 1050000
+max_output = 128000
+images = true
+tools = true
+reasoning = "effort"
 
 [[models]]
 endpoint = "openai"
@@ -262,6 +324,17 @@ reasoning = "effort"
 
 [[models]]
 endpoint = "anthropic"
+model = "claude-sonnet-5-6"
+name = "Claude Sonnet 5.6"
+context = 1000000
+max_output = 128000
+images = true
+tools = true
+reasoning = "effort"
+recommended = true
+
+[[models]]
+endpoint = "anthropic"
 model = "claude-sonnet-5-5"
 name = "Claude Sonnet 5.5"
 context = 1000000
@@ -269,7 +342,16 @@ max_output = 128000
 images = true
 tools = true
 reasoning = "effort"
-recommended = true
+
+[[models]]
+endpoint = "anthropic"
+model = "claude-opus-5-6"
+name = "Claude Opus 5.6"
+context = 1000000
+max_output = 128000
+images = true
+tools = true
+reasoning = "effort"
 
 [[models]]
 endpoint = "anthropic"
