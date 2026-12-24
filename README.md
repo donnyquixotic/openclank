@@ -8,9 +8,9 @@
 
 <p align="center">OpenClank is a model-agnostic, terminal-native coding harness, written in Rust, with parallel agents and sandboxed auto mode.</p>
 
-<p align="center">It runs any model that can call tools, hosted or local, through the endpoint you choose. In auto mode it edits files and runs commands inside your operating system's own sandbox, so the system, not a prompt, keeps them in bounds. The model can hand parts of a task to agents that work in parallel in your folder. Four permission modes and your own rules decide what it may do, and nothing in a repository can widen them. No telemetry.</p>
-
 <p align="center"><a href="https://openclank.ai/docs/">Documentation</a> · <a href="https://openclank.ai/docs/quickstart/">Quickstart</a> · <a href="https://openclank.ai/docs/install/">Install</a> · <a href="https://openclank.ai/changelog/">Changelog</a></p>
+
+It runs any model that can call tools, hosted or local, through the endpoint you choose. In auto mode it edits files and runs commands inside your operating system's own sandbox, so the system, not a prompt, keeps them in bounds. The model can hand parts of a task to agents that work in parallel in your folder. Four permission modes and your own rules decide what it may do, and nothing in a repository can widen them. No telemetry.
 
 <img alt="A tour of OpenClank in a sample project, with a stand-in model whose replies are written in advance: auto mode picked in /permissions, one task split between two agents while the session writes the README, the list in /tasks, one agent's thread, the whole suite passing and the changed files in /diff; then auto without the sandbox, to start the server and check /health against it, and Shift+Tab back to the sandbox." src=".github/assets/tour.gif" width="1200">
 
