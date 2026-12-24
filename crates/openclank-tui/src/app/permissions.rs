@@ -5,11 +5,12 @@
 //! closes; picking a mode, turning a switch, and `/permissions add` or
 //! `remove` each leave one line, and what is wrong with a rules file.
 
+use std::collections::HashMap;
 use std::iter;
 
 use openclank_core::frontend::{Command, Permissions};
 use openclank_core::permissions::{Autonomy, Decision, ModeChoice};
-use openclank_core::record::PermissionMode;
+use openclank_core::record::{Op, PermissionMode, RecordBody, Refusal, SessionId};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
@@ -58,6 +59,10 @@ pub(super) struct Asked {
     /// What `/permissions add` or `remove` did, said once the engine shows
     /// the rules it changed; a refusal clears it.
     rule_changed: Option<String>,
+    /// What each "don't ask again" will say it saved, under the agent whose
+    /// call it answered, `None` for the session's own, and the call's
+    /// operation. It's said once that call starts; a failed save drops it.
+    saving: HashMap<(Option<SessionId>, Op), String>,
 }
 
 impl Asked {
@@ -76,8 +81,19 @@ impl Asked {
         self.cycled_to = None;
     }
 
-    pub(super) fn rules_refused(&mut self) {
-        self.rule_changed = None;
+    /// Keeps `said`, what "don't ask again" saves for the call `op` of
+    /// `asker`, until that call starts.
+    pub(super) fn saving_rules(&mut self, asker: Option<SessionId>, op: Op, said: String) {
+        self.saving.insert((asker, op), said);
+    }
+
+    /// Takes in a change to the rules refused in the agent `asker`, or in
+    /// the session itself: what it was to say is dropped.
+    fn rules_refused(&mut self, asker: Option<SessionId>) {
+        if asker.is_none() {
+            self.rule_changed = None;
+        }
+        self.saving.retain(|(by, _), _| *by != asker);
     }
 
     /// The line for the switch asked to turn, once `permissions` shows it
@@ -93,6 +109,24 @@ impl Asked {
 }
 
 impl App {
+    /// Takes in `body`, a record of the agent `asker` or of the session
+    /// itself. When it starts a call that "don't ask again" allowed, the
+    /// session says what that saved; when it refuses a change to the rules,
+    /// what that change was to say is dropped.
+    pub(super) fn rules_record(&mut self, asker: Option<SessionId>, body: &RecordBody) {
+        match body {
+            RecordBody::ToolIntent(intent) => {
+                if let Some(said) = self.asked.saving.remove(&(asker, intent.op)) {
+                    self.transcript.notice(&[said]);
+                }
+            }
+            RecordBody::Error(error) if error.is(Refusal::Rules) => {
+                self.asked.rules_refused(asker);
+            }
+            _ => {}
+        }
+    }
+
     /// What `/permissions` with `asked` does: opens the panel, switches
     /// the mode, adds or removes an allow rule, or says how it is used.
     pub(super) fn permissions_command(&mut self, asked: PermissionCommand) -> Option<Command> {
