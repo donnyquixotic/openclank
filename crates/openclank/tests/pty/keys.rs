@@ -232,7 +232,7 @@ fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
 #[test]
 fn a_burst_typed_over_the_plans_offer_is_sent_whole_and_accepts_nothing() {
     let dir = scratch("plan-burst");
-    let (port, _server) = serve(vec![reply("1. Add x."), reply("Held.")]);
+    let (port, _server) = serve(vec![reply("1. Add x."), reply("Held."), reply("Done.")]);
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
     let mut terminal = Terminal::bare(&dir);
     terminal.trust();
@@ -249,12 +249,33 @@ fn a_burst_typed_over_the_plans_offer_is_sent_whole_and_accepts_nothing() {
         "the plan to be offered",
         || terminal.shown(),
     );
-    terminal.send(b"hold on\r");
+    // The Down between them moves nothing the Enter could pick.
+    terminal.send(b"hold on\x1b[B\r");
     until(
         || sent(&dir).last().is_some_and(|text| text == "hold on"),
         "the whole burst to be sent",
         || terminal.shown(),
     );
     assert_eq!(modes(&dir).last().unwrap(), "read", "still planning");
+    let offers = || {
+        terminal
+            .shown()
+            .replace(' ', "")
+            .matches("Accepttheplan?")
+            .count()
+    };
+    until(
+        || offers() == 2,
+        "the plan to be offered again",
+        || terminal.shown(),
+    );
+    // Deleting what was typed gives Enter back to the offer.
+    terminal.send(b"no\x7f\x7f\r");
+    until(
+        || modes(&dir).last().is_some_and(|mode| mode != "read"),
+        "the plan to be accepted",
+        || terminal.shown(),
+    );
+    assert_eq!(sent(&dir).len(), 3, "\"no\" wasn't sent");
     assert!(terminal.quit(), "the session ends cleanly");
 }

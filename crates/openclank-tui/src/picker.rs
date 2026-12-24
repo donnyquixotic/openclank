@@ -31,8 +31,6 @@ pub(crate) struct Picker {
     items: Vec<String>,
     /// An item the filter matches, unless none does.
     selected: usize,
-    /// Whether a key that moves the selection was pressed.
-    moved: bool,
     /// What a filter is typed among, as "No model matches" names them;
     /// `None` for a list that typing doesn't narrow.
     entries: Option<&'static str>,
@@ -49,14 +47,15 @@ pub(crate) struct Picker {
     columns_note: String,
 }
 
-/// What typing does while a list that has no filter is open.
+/// What typing does to an open list that has no filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Typing {
     Ignored,
     /// It closes the list and goes into the input.
     Closes,
-    /// As [`Typing::Closes`], and Enter sends the draft already there.
-    Sends,
+    /// Nothing, and Enter sends what's typed, which answers as the last
+    /// item does.
+    Answers,
 }
 
 /// What a key did to the list.
@@ -80,7 +79,6 @@ impl Picker {
             tab: "",
             details: Vec::new(),
             selected: selected.min(items.len() - 1),
-            moved: false,
             entries: None,
             filter: Filter::new(items.len()),
             items,
@@ -100,7 +98,6 @@ impl Picker {
             details: rows,
             items: Vec::new(),
             selected: 0,
-            moved: false,
             entries: None,
             filter: Filter::new(0),
             current: None,
@@ -238,14 +235,7 @@ impl Picker {
             KeyCode::Esc => return Picked::Closed,
             _ => return Picked::Open,
         };
-        self.moved = true;
         Picked::Open
-    }
-
-    /// Whether a key that moves the selection was pressed, even one that
-    /// left it where it was.
-    pub(crate) const fn moved(&self) -> bool {
-        self.moved
     }
 
     /// The item selected, unless the filter matches none.
@@ -292,13 +282,9 @@ impl Picker {
             Some("") => "type to filter, Esc to close",
             Some(_) => "type to filter, Esc to clear",
             None => match typing {
-                Typing::Ignored => "Esc to close",
-                Typing::Closes | Typing::Sends => "Esc or type to close",
+                Typing::Ignored | Typing::Answers => "Esc to close",
+                Typing::Closes => "Esc or type to close",
             },
-        };
-        let enter = match typing {
-            Typing::Ignored | Typing::Closes => "pick",
-            Typing::Sends => "send what you typed",
         };
         let tab = self.tab;
         let mut rows = vec![self.heading.clone()];
@@ -312,8 +298,12 @@ impl Picker {
             rows.push(Row::plain(&format!("{tab}{close}")));
             return rows;
         }
+        let selected = match typing {
+            Typing::Ignored | Typing::Closes => self.selected,
+            Typing::Answers => self.items.len() - 1,
+        };
         let labels: Vec<String> = (0..self.items.len())
-            .map(|index| self.label(index))
+            .map(|index| self.label(index, selected))
             .collect();
         let label_width = labels.iter().map(|label| cells(label)).max().unwrap_or(0);
         let widths = self.column_widths(width, label_width);
@@ -332,7 +322,7 @@ impl Picker {
         }
         for &index in matching.iter().skip(self.first()).take(SHOWN) {
             let label = &labels[index];
-            let style = if index == self.selected {
+            let style = if index == selected {
                 Style::new().add_modifier(Modifier::BOLD)
             } else if Some(index) == self.disabled {
                 theme::style(Role::Dim)
@@ -354,15 +344,21 @@ impl Picker {
         } else {
             String::new()
         };
-        let keys = format!("{} to move, Enter to {enter}, {tab}{close}", mark::arrows());
+        let keys = match typing {
+            Typing::Ignored | Typing::Closes => {
+                format!("{} to move, Enter to pick, {tab}{close}", mark::arrows())
+            }
+            // No wider than the other, so the list keeps its height.
+            Typing::Answers => "Enter sends what you typed, Esc closes".to_owned(),
+        };
         rows.push(Row::plain(&format!("{keys}{more}")));
         rows
     }
 
     /// The item at `index`, after the selector or its room and the mark of
     /// the item in force or its room.
-    fn label(&self, index: usize) -> String {
-        let selector = if index == self.selected {
+    fn label(&self, index: usize, selected: usize) -> String {
+        let selector = if index == selected {
             mark::selector()
         } else {
             "  "
