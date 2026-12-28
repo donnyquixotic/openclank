@@ -147,7 +147,7 @@ toml = { version = "1.1.8", default-features = false, features = [
 # rules "always" saves.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
 # A key typed at setup without showing it.
-rpassword = "7.5.4"
+rpassword = "8.0.0"
 # The terminal interface: layout, styled text, the inline viewport and its
 # crossterm backend.
 ratatui = { version = "0.30.2", default-features = false, features = ["std", "crossterm"] }
